@@ -6,10 +6,10 @@ import { launch, openPage, reviewUrl, settle, skip, useAppDirectory } from "./fi
 import { settled } from "./fixtures/wait.mjs";
 import { git, isolateGit, ok, server, workspace } from "./fixtures/workspace-artifacts.mjs";
 
-// Requirements: docs/requirements/project-settings.md §7, §8, §10, §11, §12, §16.
-// Contract: docs/plans/workspace-management/slice.md clauses 47 to 50; each test names the clauses it checks at the start of its title.
+// Requirements: docs/requirements/project-settings.md §7, §8, §10, §11, §12, §16, §18.
+// Contract: docs/plans/workspace-management/slice.md clauses 51 to 54; each test names the clauses it checks at the start of its title.
 // The approved mockup is scripts/review-demo/mockups/workspace-management/mockup.html.
-// A repository section picks a checkout, shows the change as a diff, commits and pushes it, refuses a changed file, and offers a Markdown configuration's conversion.
+// A repository section of the workspace configuration window picks a checkout, shows the change as a diff, commits and pushes it, refuses a changed file, and offers a Markdown configuration's conversion.
 
 await isolateGit();
 
@@ -60,14 +60,23 @@ async function fixture(context, options = {}) {
   await page.goto(`${reviewUrl(base, "attention")}#write=${grant}`);
   assert.equal((await exchanged).status(), 200);
   await settle(page);
-  await page.locator("#statusbar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("dialog", { name: "Settings" }).getByRole("treeitem", { name: "Repository api", exact: true }).click();
-  const section = page.getByRole("dialog", { name: "Settings" }).getByRole("region", { name: "Repository api", exact: true });
+  // The workspace configuration window opens from the Configure button beside the workspace's name in the context selector.
+  await openSelector(page);
+  await page.locator("#project-menu").getByRole("button", { name: /^Configure / }).first().click();
+  const configuration = page.getByRole("dialog", { name: "Workspace configuration" });
+  await configuration.getByRole("treeitem", { name: "Repository api", exact: true }).click();
+  const section = configuration.getByRole("region", { name: "Repository api", exact: true });
   await section.waitFor();
   return { machine, remote, roots, page, section };
 }
 
 const text = async (locator) => (await locator.innerText()).replace(/\s+/g, " ");
+
+// The context selector's button is enabled once the page has read the workspaces it lists.
+async function openSelector(page) {
+  await page.waitForFunction(() => document.getElementById("project-button")?.hasAttribute("disabled") === false);
+  await page.locator("#project-button").click();
+}
 
 async function change(section, label, value) {
   const field = section.getByLabel(label, { exact: true });
@@ -75,7 +84,7 @@ async function change(section, label, value) {
   await field.press("Enter");
 }
 
-test("clause 47: the checkout picker lists each checkout with its branch and warns when the picked one is not on the default branch", { skip, timeout: 90000 }, async (context) => {
+test("clause 51: the checkout picker lists each checkout with its branch and warns when the picked one is not on the default branch", { skip, timeout: 90000 }, async (context) => {
   const { page, section, roots } = await fixture(context, { feature: true });
   assert.doesNotMatch(await text(section), /This change lands on/);
   const picker = section.getByRole("button", { name: /Checkout/ });
@@ -88,7 +97,7 @@ test("clause 47: the checkout picker lists each checkout with its branch and war
   assert.match(await text(section), /api on feature/);
 });
 
-test("clause 49: a write shows its diff and a commit message, Commit commits it, and Push pushes it", { skip, timeout: 120000 }, async (context) => {
+test("clause 53: a write shows its diff and a commit message, Commit commits it, and Push pushes it", { skip, timeout: 120000 }, async (context) => {
   const { page, section, remote, roots } = await fixture(context);
   await change(section, "Languages", "TypeScript");
   await settled(() => section.getByRole("button", { name: "Commit", exact: true }).count(), 1);
@@ -106,7 +115,7 @@ test("clause 49: a write shows its diff and a commit message, Commit commits it,
   assert.match(await text(section), /main/);
 });
 
-test("clause 49: a refused push shows Git's reason without credentials in a danger banner", { skip, timeout: 120000 }, async (context) => {
+test("clause 53: a refused push shows Git's reason without credentials in a danger banner", { skip, timeout: 120000 }, async (context) => {
   const { page, section, roots } = await fixture(context);
   git(roots[0], "remote", "set-url", "origin", "https://prism-user:secret-token@127.0.0.1:9/acme/api.git");
   await change(section, "Languages", "Go");
@@ -122,7 +131,7 @@ test("clause 49: a refused push shows Git's reason without credentials in a dang
   assert.equal(shown.includes("secret-token") || shown.includes("prism-user"), false);
 });
 
-test("clause 48: a write over a file changed since the screen read it shows the warning and the file's current text", { skip, timeout: 90000 }, async (context) => {
+test("clause 52: a write over a file changed since the screen read it shows the warning and the file's current text", { skip, timeout: 90000 }, async (context) => {
   const { section, roots } = await fixture(context);
   const edited = `${CONFIG}# an agent's note\n`;
   await writeFile(path.join(roots[0], ".prism", "workflow.yaml"), edited);
@@ -132,7 +141,7 @@ test("clause 48: a write over a file changed since the screen read it shows the 
   assert.equal(await readFile(path.join(roots[0], ".prism", "workflow.yaml"), "utf8"), edited);
 });
 
-test("clause 50: a Markdown configuration offers its conversion with a preview, keeps its rows read-only, and Convert writes the YAML file", { skip, timeout: 90000 }, async (context) => {
+test("clause 54: a Markdown configuration offers its conversion with a preview, keeps its rows read-only, and Convert writes the YAML file", { skip, timeout: 90000 }, async (context) => {
   const { section, roots } = await fixture(context, { content: MARKDOWN, file: "workflow.md" });
   assert.match(await text(section), new RegExp(CONVERT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.equal(await section.getByLabel("Test command", { exact: true }).isDisabled(), true);
