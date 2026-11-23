@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { LineCounter, parseDocument } from "../../../vendor/yaml/index.js";
+import { parseStoreJson } from "./store-json.mjs";
 
 // A repository's YAML configuration, .prism/workflow.yaml: one YAML 1.2 mapping that holds schemaVersion 1 and the settings that the shipped JSON Schema names.
 // Prism checks the file against that schema itself, with the few rules the schema uses, so the shipped schema stays the one statement of the format.
@@ -10,7 +11,7 @@ export const YAML_SCHEMA_VERSION = 1;
 type Schema = { type?: string | string[]; const?: unknown; enum?: unknown[]; required?: string[]; properties?: Record<string, Schema>; additionalProperties?: boolean | Schema; items?: Schema };
 
 /** The JSON Schema of the YAML configuration, shipped beside this module. */
-export const CONFIG_SCHEMA: Schema & { title: string } = JSON.parse(readFileSync(new URL("./workflow-config.schema.json", import.meta.url), "utf8"));
+export const CONFIG_SCHEMA: Schema & { title: string } = parseStoreJson(readFileSync(new URL("./workflow-config.schema.json", import.meta.url)));
 
 export class ConfigError extends Error {
   declare code: string;
