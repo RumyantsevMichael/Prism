@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { initiativeDirectory, parseWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
+import { initiativeDirectory, parseWorkflowConfig, parseYamlWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
 import { isRemoteStore, managedStoreId, managedStoresDirectory } from "../workflow/remote-url.mjs";
 
 // Reads the Prism target a tool call names and the shared workflow facts at that call, for run-cost attribution.
@@ -101,6 +101,15 @@ async function recordRoot(toolInput: any, hookProjectRoot: any) {
 // Reads a project's workflow config within its bound: { collection, config }, where an unreadable config is "unknown".
 async function readProjectConfig(root: string, deadline: any) {
   if (typeof root !== "string" || !path.isAbsolute(root)) return { collection: "unknown", config: null };
+  // The YAML configuration decides when the checkout holds one, as readWorkflowConfig reads it; one that cannot be read leaves the switch unknown.
+  const yamlRecord = await readBoundedRecord(path.join(root, ".prism", "workflow.yaml"), CONFIG_MAX_BYTES, deadline);
+  if (yamlRecord.status !== "read" && yamlRecord.status !== "absent") return { collection: "unknown", config: null };
+  if (yamlRecord.status === "read") {
+    let config;
+    try { config = parseYamlWorkflowConfig(yamlRecord.text ?? ""); }
+    catch { return { collection: "unknown", config: null }; }
+    return { collection: runStatisticsCollection(config), config };
+  }
   const configRecord = await readBoundedRecord(path.join(root, ".prism", "workflow.md"), CONFIG_MAX_BYTES, deadline);
   if (configRecord.status !== "read" && configRecord.status !== "absent") return { collection: "unknown", config: null };
   const config = parseWorkflowConfig(configRecord.status === "read" ? configRecord.text : "");

@@ -42,6 +42,9 @@ const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const PUBLIC_DIR = path.join(SERVER_DIR, "public");
 const VENDOR_DIR = path.join(PLUGIN_ROOT, "vendor", "plantuml");
+// The JSON Schema of a repository's .prism/workflow.yaml, which every review app serves to anyone, since it holds no project data.
+const CONFIG_SCHEMA_ROUTE = "/schemas/workflow-config.schema.json";
+const CONFIG_SCHEMA_FILE = path.join(SERVER_DIR, "..", "workflow", "workflow-config.schema.json");
 const VIEWS_DIR = path.join(PUBLIC_DIR, "views");
 const KIT_DIR = path.join(PUBLIC_DIR, "kit");
 // The kit and the area stylesheets are served by extension, and any other file in their folders answers 404.
@@ -639,6 +642,10 @@ export async function sendUnavailable(response: any, reason: string) {
  * and a page load gets the page that says the link no longer works, so a stale tab or a bare address shows the app's own page rather than a line of text.
  */
 export async function serveOutsideSession(request: any, response: any, pathname: string) {
+  if (pathname === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
+    return;
+  }
   if (pathname === "/favicon.svg" || pathname === "/prism-mark.svg") {
     await serveFile(response, path.join(PUBLIC_DIR, pathname.slice(1)), "image/svg+xml");
     return;
@@ -924,6 +931,8 @@ export async function servePageRoute(request: any, response: any, route: string)
     await serveFile(response, path.join(VENDOR_DIR, "viz-global.js"), "text/javascript; charset=utf-8");
   } else if (route === "/c4.min.js" || route === "/vendor/c4.min.js") {
     await serveFile(response, path.join(VENDOR_DIR, "c4.min.js"), "text/javascript; charset=utf-8");
+  } else if (route === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
   } else if (route === "/kit/catalog") {
     await serveFile(response, path.join(KIT_DIR, "catalog.html"), "text/html; charset=utf-8");
   } else if (route.startsWith("/kit/") || route.startsWith("/styles/")) {

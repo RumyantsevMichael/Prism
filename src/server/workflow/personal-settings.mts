@@ -92,13 +92,14 @@ function recordedValue(setting: PersonalSetting, text: unknown) {
   return setting.values.includes(resolved) ? resolved : null;
 }
 
-// The values a project records under ## Interaction in its .prism/workflow.md, by setting name; an unreadable configuration records none.
+// The values a project records under ## Interaction in its .prism/workflow.md, or under interaction in its .prism/workflow.yaml, by setting name; an unreadable configuration records none.
 async function recordedValues(projectRoot: string) {
   const config = await readWorkflowConfig(projectRoot).catch(() => null);
+  const interaction = config?.format === "yaml" ? config.yaml?.data?.interaction : null;
   const lines = Object.entries(config?.sections?.Interaction ?? {}).map(([label, value]): [string, unknown] => [label.trim().toLowerCase(), value]);
   const recorded: Record<string, string> = {};
   for (const setting of PERSONAL_SETTINGS) {
-    const line = lines.find(([label]) => label === setting.label.toLowerCase());
+    const line = interaction && typeof interaction === "object" ? (Object.hasOwn(interaction, setting.name) ? [setting.name, interaction[setting.name]] : undefined) : lines.find(([label]) => label === setting.label.toLowerCase());
     const value = line ? recordedValue(setting, line[1]) : null;
     if (value !== null) recorded[setting.name] = value;
   }

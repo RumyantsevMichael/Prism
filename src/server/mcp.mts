@@ -35,6 +35,8 @@ import { listArtifacts } from "./review/review-server.mjs";
 import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PERSONAL_SETTINGS, PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
+import { readProjectSettings } from "./workflow/project-settings.mjs";
+import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
@@ -417,6 +419,10 @@ function stateErrorData(error: any) {
   if (error instanceof RepositoryIntelligenceSelectionError) {
     return { code: error.code, provider: error.provider, recoverable: error.recoverable };
   }
+  // A configuration file that breaks its format names the file and the line and column of the first problem, each null when unknown.
+  if (error instanceof ConfigError) {
+    return { code: error.code, file: error.file, line: error.line, column: error.column };
+  }
   // A refused personal setting names the first setting it refuses, or null when the change names none.
   if (error instanceof PersonalSettingsError) {
     return { code: error.code, ...(error.setting === undefined ? {} : { setting: error.setting }) };
@@ -579,6 +585,18 @@ const tools = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  },
+  {
+    name: "get_project_settings",
+    description: "Read the project's settings, the ones its repository's configuration keeps and the project-wide ones, whichever file gives them: .prism/workflow.yaml when the checkout holds it, else .prism/workflow.md, else the defaults. It answers format (yaml, markdown, or none), file (the project-relative file read, or null), branch (the checkout's current branch, or null), revision { repository, store } (the sha256 revision of the file read and of the store's project-wide record, each null when there is none), settings, every setting in a fixed order as { key, label, value, kept, source }, where value is the effective value, kept is repository or store (where a change of it is written), and source is file, store, or default, notes and unknownKeys (a YAML file's notes entries and its top-level keys that Prism does not read as settings), diagnostics [{ code, message }], and conversion, the preview of converting a Markdown configuration to YAML, or null. With invalid components, components and sharedPaths are null and diagnostics holds the component refusal. A configuration file that breaks its format is refused with config_invalid, or config_unsupported for another schemaVersion, with data.file, data.line, and data.column of the first problem. It names no absolute path of this machine and changes nothing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectRoot: { type: "string", description: "The absolute path to the project checkout whose settings to read." }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
   ...CONSERVATION_TOOLS,
   ...NATIVE_INTELLIGENCE_TOOLS,
@@ -2002,6 +2020,12 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   }
   if (["propose_migration", "get_migration_run", "finish_migration_run", "fail_migration_run"].includes(name)) {
     return callMigrationTool(name, argumentsValue);
+  }
+  if (name === "get_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {
     const value = await callPersonalSettingsTool(name, argumentsValue);

@@ -637,6 +637,44 @@ Records keep working locally when Git, the network, or the upstream is unavailab
 Without `Store sync: on`, Prism never runs Git in a path store.
 See [Share Prism state across worktrees and machines](shared-records.md) for setup, conflicts, sync status, and cloud sessions.
 
+### YAML configuration
+
+A repository can keep its configuration in `.prism/workflow.yaml` instead of `.prism/workflow.md`.
+When the checkout holds `.prism/workflow.yaml`, Prism reads only that file and reports `config_markdown_ignored` while a `.prism/workflow.md` sits beside it.
+A checkout with only `.prism/workflow.md` keeps working as before, so nothing changes until a repository moves to YAML.
+
+The file is one YAML mapping that starts with `schemaVersion: 1`:
+
+```yaml
+schemaVersion: 1
+repository: api
+store: git@github.com:you/prism-store.git
+paths:
+  plans: docs/plans
+stack:
+  testCommand: npm test
+verification: |
+  Run the API against the fixtures.
+components:
+  billing:
+    folder: packages/billing
+    testCommand: npm test
+    dependsOn: [shared]
+  shared:
+    folder: packages/shared
+sharedPaths: [package-lock.json]
+```
+
+Its keys are `repository`, `store`, `storeSync`, `paths` (`requirements`, `adrs`, `plans`, `features`, `roadmap`, `glossary`, `userGuide`, `productStrategy`), `stack` (`languages`, `testCommand`, `bddHarness`, `typecheck`, `lint`), `repositoryIntelligence.codenibCommand`, `verification`, `components`, `sharedPaths`, `interaction`, `notes`, and `project`.
+`project` holds the project-wide settings, `product` (`name`, `description`), `tracker` (`system`, `labels`), `commits` (`scopes`, `notes`), `constraints`, and `runStatistics.collection`, and Prism reads it only when the file names no record store.
+`verification` and `project.constraints` take any number of lines, and `interaction` records the repository's values of the [personal settings](#personal-settings) by their names, such as `reviewBrowser: external`.
+Prism keeps a top-level key it does not know and lists it, but never reads it as a setting.
+
+The file's JSON Schema ships with Prism at `dist/server/workflow/workflow-config.schema.json`, and every review app serves it at `<review URL>/schemas/workflow-config.schema.json`, which an editor can use to check the file as you type.
+A file that is not valid YAML, is not a mapping, has no `schemaVersion`, or breaks the schema is refused with `config_invalid`, and another `schemaVersion` with `config_unsupported`, each naming the file, line, and column of the first problem, by every Prism tool that reads the configuration.
+
+Agents read every setting through Prism's `get_project_settings` tool, which answers each setting's effective value, where a change of it is kept, and whether the value came from the file or a default, whichever file gave it.
+
 ## Set up a project
 
 `prism:setup` writes `.prism/workflow.md` by asking you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm.

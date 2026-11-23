@@ -6,7 +6,7 @@ import { runGit } from "../workflow/record-store-sync.mjs";
 import { storeIdentity } from "../workflow/remote-url.mjs";
 import { REPOSITORIES, portableRepositoryName } from "../workflow/repository-names.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-import { parseWorkflowConfig } from "../workflow/workflow-config.mjs";
+import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
 import { gitReason } from "./workspace-sync.mjs";
 
@@ -399,24 +399,26 @@ export async function createCodeClones({ directory }: { directory: string }) {
       return defaultFiles.get(key);
     },
 
-    /** The components each branch's .prism/workflow.md declares: { components, problems }, or null without a clone. */
+    /** The components each branch's configuration declares, its .prism/workflow.yaml when the commit holds one, else its .prism/workflow.md: { components, problems }, or null without a clone. */
     async components(workspace: any, repository: string) {
       const base = await cloneOf(workspace, repository);
       if (!base) return null;
       const found = new Map();
       const problems = [];
       for (const branch of await branchesOf(base)) {
-        const blob = await blobAt(base, branch.commit, ".prism/workflow.md");
+        const yaml = await blobAt(base, branch.commit, YAML_CONFIG_FILE);
+        const file = yaml ? YAML_CONFIG_FILE : ".prism/workflow.md";
+        const blob = yaml ?? await blobAt(base, branch.commit, file);
         if (!blob) continue;
         const bytes = await blobBytes(base, blob);
         if (bytes === null) {
-          problems.push({ branch: branch.name, message: "The branch's .prism/workflow.md cannot be read or is over 512 KiB." });
+          problems.push({ branch: branch.name, message: `The branch's ${file} cannot be read or is over 512 KiB.` });
           continue;
         }
         let declaration;
-        try { declaration = readComponents(parseWorkflowConfig(bytes.toString("utf8"))); }
+        try { declaration = readComponents(parseConfigFile(file, bytes.toString("utf8"))); }
         catch (error) {
-          if (!(error instanceof ComponentError)) throw error;
+          if (!(error instanceof ComponentError) && !(error instanceof ConfigError)) throw error;
           problems.push({ branch: branch.name, message: error.message });
           continue;
         }
