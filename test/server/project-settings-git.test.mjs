@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -146,6 +147,56 @@ test("clause 38: a push never carries a commit Prism did not make", async (conte
   assert.equal(refused.body.code, "push_includes_other_commits");
   assert.ok(refused.body.message.includes(own.slice(0, 7)), "the refusal names the person's commit");
   assert.notEqual(git(remote, "rev-parse", "main"), git(root, "rev-parse", "HEAD"), "nothing is pushed");
+});
+
+/** Adds count empty commits of the person's own on top of the checkout's branch, each with a subject longer than any refusal names, through one fast-import. */
+function foreignCommits(root, count, subjectLength) {
+  const parent = git(root, "rev-parse", "HEAD");
+  let stream = "";
+  for (let index = 1; index <= count; index += 1) {
+    const message = `the person's commit ${index} ${"s".repeat(subjectLength)}\n`;
+    stream += `commit refs/heads/main\nmark :${index}\ncommitter Prism Test <test@example.invalid> ${1700000000 + index} +0000\ndata ${Buffer.byteLength(message)}\n${message}from ${index === 1 ? parent : `:${index - 1}`}\n\n`;
+  }
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: stream, stdio: ["pipe", "pipe", "pipe"] });
+}
+
+test("clause 38: over a long history a refusal comes before confirmation, states the exact number of commits Prism did not make, and names at most the 20 newest within 8 KiB", async (context) => {
+  const machine = await workspace(context);
+  const { root, remote } = await checkout(machine);
+  const browser = await review(context, machine, root);
+  foreignCommits(root, 1000, 1000);
+  assert.equal(git(root, "status", "--porcelain"), "", "the person's commits change no file");
+  assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: "Go" })).status, 200);
+  assert.equal((await apply(browser, root, "settings.commit", { message: "Set the languages" })).status, 200);
+  const refused = await apply(browser, root, "settings.push", {}, { confirmed: false });
+  assert.equal(refused.status, 409, "the refusal comes before the push asks for confirmation");
+  assert.equal(refused.body.code, "push_includes_other_commits");
+  assert.equal(refused.body.count, 1000, "the count is exact");
+  const newest = git(root, "rev-list", "--max-count=20", "HEAD~1").split("\n");
+  assert.deepEqual(refused.body.commits.map((item) => item.id), newest, "the 20 newest of the person's commits, newest first");
+  for (const [index, item] of refused.body.commits.entries()) {
+    assert.ok(item.subject.length <= 100, "a subject is cut to 100 characters");
+    assert.ok(`the person's commit ${1000 - index} ${"s".repeat(1000)}`.startsWith(item.subject), "a subject is the start of the commit's own");
+    assert.ok(refused.body.message.includes(item.id.slice(0, 7)), "the message names each listed commit by its short id");
+  }
+  assert.match(refused.body.message, /\b1000 commits\b/);
+  assert.match(refused.body.message, /\band 980 more\b/);
+  assert.ok(Buffer.byteLength(JSON.stringify(refused.body)) < 8192, "the refusal stays under 8 KiB");
+  assert.notEqual(git(remote, "rev-parse", "main"), git(root, "rev-parse", "HEAD"), "nothing is pushed");
+});
+
+test("clause 38: Prism remembers every commit of its own that the upstream lacks, so 51 unpushed settings commits push", async (context) => {
+  const machine = await workspace(context);
+  const { root, remote } = await checkout(machine);
+  const browser = await review(context, machine, root);
+  for (let index = 0; index < 51; index += 1) {
+    assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: `Go ${index}` })).status, 200);
+    assert.equal((await apply(browser, root, "settings.commit", { message: `Set languages ${index}` })).status, 200);
+  }
+  assert.equal(git(root, "rev-list", "--count", "origin/main..HEAD"), "51");
+  const pushed = await apply(browser, root, "settings.push");
+  assert.equal(pushed.status, 200, JSON.stringify(pushed.body));
+  assert.equal(git(remote, "rev-parse", "main"), git(root, "rev-parse", "HEAD"));
 });
 
 test("clause 39: a push that Git refuses shows Git's reason with every credential removed", async (context) => {

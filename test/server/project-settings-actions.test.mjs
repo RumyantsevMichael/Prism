@@ -135,6 +135,33 @@ test("clauses 6, 28, 31: a project-wide change is written to the store against t
   assert.equal(value(agent.settings, "project.tracker.system").value, "GitHub issues", "agents read the screen's change");
 });
 
+test("clause 28: in a workspace with a store the project section reads the store, not a checkout still configured in Markdown, and a change's before is the store's value", async (context) => {
+  const machine = await workspace(context);
+  const api = await checkout(machine, "api");
+  git(api, "rm", "-q", "--", ".prism/workflow.yaml");
+  await mkdir(path.join(api, ".prism"), { recursive: true });
+  await writeFile(path.join(api, ".prism", "workflow.md"), "# Workflow config\n\n## Product\n- Name: md-name\n\n## Stack\n- Test command: node check.mjs\n\n## Workspace\n- Store: ../store\n- Repository: api\n");
+  git(api, "add", "-A");
+  git(api, "commit", "-q", "-m", "configure Prism in Markdown");
+  git(api, "push", "-q");
+  const browser = await review(context, machine, api);
+  const name = (settings) => { const found = value(settings, "project.product.name"); return [found.value, found.kept, found.source]; };
+  const before = await settingsOf(browser);
+  assert.equal(before.checkouts[0].settings.format, "markdown");
+  assert.deepEqual(name(before.project.settings), [null, "store", "default"], "the store holds no name yet, so its default shows");
+  assert.deepEqual(name(before.checkouts[0].settings.settings), ["md-name", "store", "file"], "the Markdown checkout still reads its own file");
+  const first = await apply(browser, "settings:project", "settings.set", { key: "project.product.name", value: "store-name" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual([first.body.applied.before, first.body.applied.after], [{ key: "project.product.name", value: null }, { key: "project.product.name", value: "store-name" }]);
+  const after = await settingsOf(browser);
+  assert.deepEqual(name(after.project.settings), ["store-name", "store", "store"], "the screen shows the change it just made");
+  assert.notEqual(after.project.revision, before.project.revision);
+  assert.deepEqual(name(after.checkouts[0].settings.settings), ["md-name", "store", "file"], "the Markdown checkout keeps its file's value until it converts");
+  const second = await apply(browser, "settings:project", "settings.set", { key: "project.product.name", value: "store-name-2" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.deepEqual(second.body.applied.before, { key: "project.product.name", value: "store-name" }, "before is the store's value, never the file's");
+});
+
 test("clauses 31, 32, 33: a code-bound change is written into the picked checkout, shown as a diff, left uncommitted, and known as the app's own", async (context) => {
   const machine = await workspace(context);
   const api = await checkout(machine, "api");
