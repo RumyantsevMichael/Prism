@@ -22,7 +22,7 @@ export interface CheckoutWrites {
   written: string | null;
   /** The configuration files the app changed since its last commit there. */
   files: string[];
-  /** The commits the app made in the checkout that may still wait for a push, oldest first, with no limit on how many: one is forgotten only once the upstream or no longer the branch holds it. */
+  /** The commits the app made in the checkout that may still wait for a push, oldest first, with no limit on how many: one is forgotten only once a push through the app has sent it. */
   commits: string[];
 }
 
@@ -88,7 +88,7 @@ export function recordCommit(root: string, commit: string, env = process.env) {
   return change(root, env, (entry) => ({ written: null, files: [], commits: [...entry.commits.filter((item) => item !== commit), commit] }));
 }
 
-/** Forget commits the app made that no longer wait for a push, because the upstream holds them or the branch no longer does; a commit recorded meanwhile stays. */
+/** Forget commits the app made that a push through the app has just sent; a commit recorded meanwhile stays. */
 export function forgetCommits(root: string, commits: Iterable<string>, env = process.env) {
   const gone = new Set(commits);
   if (!gone.size) return readCheckoutWrites(root, env);

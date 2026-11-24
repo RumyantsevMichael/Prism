@@ -174,7 +174,7 @@ export async function commitConfiguration(root: string, { message, files }: { me
 /**
  * The commits that the given commit holds, the upstream as this checkout last fetched it lacks, and Prism did not make, counted while Git streams their ids so that memory
  * does not grow with the history: { count, commits, seen }, count exact as git rev-list --count counts, commits at most the listed newest, newest first, as { id, subject }
- * with a subject of at most SUBJECT_MAX characters, and seen the commits of own that are still unpushed, so the caller forgets the rest.
+ * with a subject of at most SUBJECT_MAX characters, and seen the commits of own that are still unpushed, so the caller forgets them once the push has sent them.
  */
 export async function unpushedForeignCommits(root: string, commit: string, upstream: { remote: string; branch: string }, own: ReadonlySet<string>, { listed = LISTED_COMMITS_MAX, env = process.env }: { listed?: number; env?: NodeJS.ProcessEnv } = {}) {
   const tracking = await commitOf(root, trackingRef(upstream));
