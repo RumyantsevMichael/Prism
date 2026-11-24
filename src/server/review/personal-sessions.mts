@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
+import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -95,6 +96,7 @@ const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -3
 export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
+  const hooks = new Map<Promise<unknown>, ReturnType<typeof spawn>>();
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
 
   function startContext(key: string, hello: Hello, cwd: string) {
@@ -106,7 +108,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     child.stdin.on("error", () => {});
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
       let value: any;
-      try { value = JSON.parse(line); } catch { return; }
+      try { value = parseStoreJson(line); } catch { return; }
       if (value?.id !== undefined && context.pending.has(value.id)) {
         const call = context.pending.get(value.id);
         context.pending.delete(value.id);
@@ -182,7 +184,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     return session;
   }
 
-  function end(id: string) {
+  // Ends a session, and settles once its context's process has exited when no other session holds that context.
+  async function end(id: string): Promise<void> {
     const session = sessions.get(id);
     if (!session) return;
     sessions.delete(id);
@@ -195,19 +198,18 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     }
     for (const wake of [...session.waiters]) wake();
     onEnded(id, session.projectDir);
-    if (context) {
-      context.sessions.delete(id);
-      if (context.sessions.size === 0) stopContext(context);
-    }
+    if (!context) return;
+    context.sessions.delete(id);
+    if (context.sessions.size === 0) return stopContext(context);
   }
 
-  function stopContext(context: any) {
+  // A context's process finishes its own cleanup, such as a store write in progress, once its input closes; one that has not exited
+  // within CHILD_STOP_MS is ended, so nothing it started still writes the server's folder once this settles.
+  async function stopContext(context: any) {
     if (contexts.get(context.key) === context) contexts.delete(context.key);
-    if (context.ended) return;
-    context.child.stdin.end();
-    const timer = setTimeout(() => { if (!context.ended) context.child.kill(); }, CHILD_STOP_MS);
-    timer.unref();
-    void context.exited.then(() => clearTimeout(timer));
+    if (!context.ended) context.child.stdin.end();
+    const timer = setTimeout(() => { if (!context.ended) context.child.kill("SIGKILL"); }, CHILD_STOP_MS);
+    try { await context.exited; } finally { clearTimeout(timer); }
   }
 
   async function message(id: string, body: any) {
@@ -284,8 +286,9 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const file = pluginPath("dist", "hooks", `${body.hook}.mjs`);
     if (!HOOK_NAME.test(body.hook) || !(await stat(file).then((info) => info.isFile(), () => false))) throw statusError(404, `This Prism server has no hook ${body.hook}.`);
     const cwd = await workingFolder(hello.context.cwd);
-    return new Promise((resolve) => {
-      const child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let started!: ReturnType<typeof spawn>;
+    const run = new Promise((resolve) => {
+      const child = started = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
@@ -295,11 +298,13 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       child.once("close", (code) => { clearTimeout(timer); resolve({ stdout, stderr, exitCode: code ?? 1 }); });
       child.stdin.end(body.input);
     });
+    hooks.set(run, started);
+    return run.finally(() => hooks.delete(run));
   }
 
   const sweep = setInterval(() => {
     const now = Date.now();
-    for (const session of [...sessions.values()]) if (session.expiresAt <= now) end(session.id);
+    for (const session of [...sessions.values()]) if (session.expiresAt <= now) void end(session.id);
   }, SWEEP_MS);
   sweep.unref();
 
@@ -319,16 +324,22 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (rest === undefined && method === "PUT") return renew(id);
     if (rest === undefined && method === "DELETE") {
       sessionOf(id);
-      end(id);
+      await end(id);
       return {};
     }
     return undefined;
   }
 
-  function close() {
+  // Settles once every context's process has exited.
+  async function close() {
     clearInterval(sweep);
-    for (const id of [...sessions.keys()]) end(id);
-    for (const context of [...contexts.values()]) stopContext(context);
+    // A hook still running gets as long as a context does, then is ended.
+    const timer = setTimeout(() => { for (const child of hooks.values()) child.kill("SIGKILL"); }, CHILD_STOP_MS);
+    try {
+      await Promise.all([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return { answer, close, count: () => sessions.size };

@@ -1015,7 +1015,8 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   close = ({ handoff = false }: any = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
-      sessions.close();
+      // Every session's process exits before the lock is released, so no store write of theirs outlives the server.
+      const contextsStopped = sessions.close();
       for (const view of workspaces.values()) {
         view.watch.stop();
         view.review.closeViewers();
@@ -1023,6 +1024,7 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       hub.close();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await contextsStopped;
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
         if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString() }).catch(() => {});
