@@ -5,7 +5,7 @@ import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
-import { PERSONAL_SETTINGS } from "./personal-settings.mjs";
+import { ConversionError, convertConfiguration, planConversion } from "./config-conversion.mjs";
 import { readProjectRecord, restoreProjectRecord, writeProjectRecord, type ProjectRecord } from "./project-settings-store.mjs";
 import { addressWithoutCredentials } from "./remote-url.mjs";
 import { checkConfiguration, checkSetting } from "./setting-rules.mjs";
@@ -197,7 +197,7 @@ async function answerSettings(projectRoot: string, config: Awaited<ReturnType<ty
     if (definition.key === "store" && typeof given === "string") given = addressWithoutCredentials(given);
     return answer(given, "file");
   });
-  const conversion = config.format === "markdown" ? conversionPreview(config, settings, bytes!.toString("utf8"), hasStore) : null;
+  const conversion = config.format === "markdown" ? conversionPreview(config, settings, bytes!.toString("utf8"), hasStore, stored.record) : null;
   return {
     format: config.format,
     file: config.file,
@@ -211,36 +211,16 @@ async function answerSettings(projectRoot: string, config: Awaited<ReturnType<ty
   };
 }
 
-// What converting a Markdown configuration would write: the keys for the file, the keys for the store, the personal settings it would adopt, and the number of notes entries,
-// one per section, or the lines before the first section, that holds a non-blank line that no setting maps.
-function conversionPreview(config: WorkflowConfig, settings: SettingAnswer[], markdown: string, hasStore: boolean) {
-  const given = settings.filter((item) => item.source === "file" && item.value !== null);
-  const interaction = Object.entries(sectionOf(config.sections, "Interaction") ?? {}).map(([name]) => label(name));
-  const personal = PERSONAL_SETTINGS.filter((item) => interaction.includes(item.label.toLowerCase())).map((item) => item.name);
-  const mapped = (section: string, line: string) => {
-    const entry = /^\s*-\s+([^:]+):/.exec(line);
-    if (section.toLowerCase() === "components" || ["verification", "constraints"].includes(section.toLowerCase())) return true;
-    if (!entry) return false;
-    if (section.toLowerCase() === "interaction") return PERSONAL_SETTINGS.some((item) => item.label.toLowerCase() === label(entry[1]));
-    return SETTINGS.some((item) => item.line !== null && item.section.toLowerCase() === section.toLowerCase() && item.line.toLowerCase() === label(entry[1]));
-  };
-  let notes = 0;
-  let section: string | null = null;
-  let unmapped = false;
-  const close = () => { if (unmapped) notes += 1; unmapped = false; };
-  for (const line of markdown.split(/\r?\n/)) {
-    const heading = /^##\s+(.+?)\s*#*\s*$/.exec(line);
-    if (heading) { close(); section = heading[1].trim(); continue; }
-    if (/^#\s/.test(line) || line.trim() === "") continue;
-    if (section === null || !mapped(section, line)) unmapped = true;
-  }
-  close();
+// What converting a Markdown configuration would write, as planConversion plans it without writing anything: the keys for the file, the keys for the store,
+// the personal settings it would adopt, and the number of notes entries. The preview leaves out components that a convert would refuse.
+function conversionPreview(config: WorkflowConfig, settings: SettingAnswer[], markdown: string, hasStore: boolean, record: ProjectRecord | null) {
+  const plan = planConversion({ config, markdown, definitions: SETTINGS, settings, record, hasStore, strict: false });
   return {
     offered: true as const,
-    repository: given.filter((item) => !(hasStore && item.key.startsWith("project."))).map((item) => item.key),
-    store: hasStore ? given.filter((item) => item.key.startsWith("project.")).map((item) => item.key) : [],
-    personal,
-    notes
+    repository: plan.repository,
+    store: plan.store.map((change) => change.key),
+    personal: Object.keys(plan.personal),
+    notes: plan.notes.length
   };
 }
 
@@ -326,7 +306,7 @@ export async function updateProjectSettings(projectRoot: string, { expectedRevis
     if (current.repository !== request.expected.repository || current.store !== request.expected.store) throw changed(current);
     if (request.operations[0].op === "convert") {
       if (config.format !== "markdown") throw new ProjectSettingsError("conversion_not_needed", `The configuration is not Markdown, so there is nothing to convert${config.format === "yaml" ? `; it is already ${YAML_CONFIG_FILE}` : ""}.`);
-      throw new ProjectSettingsError("conversion_unavailable", "This Prism cannot convert a Markdown configuration yet, so nothing was written.");
+      return convert(projectRoot, config, bytes!, current, via, changed);
     }
     const sets = request.operations as { op: "set"; key: string; value: unknown }[];
     for (const operation of sets) {
@@ -380,4 +360,21 @@ export async function updateProjectSettings(projectRoot: string, { expectedRevis
     }
     return { ...await readProjectSettings(projectRoot), written: { repository: repositoryWritten, store: storeChanges.length > 0 } };
   }, makeError));
+}
+
+// A convert of a Markdown configuration: the plan reads the store's record itself, so a store that cannot be read refuses rather than overwrite what it holds,
+// and an invalid component declaration refuses with its component refusal before anything is written.
+async function convert(projectRoot: string, config: WorkflowConfig, bytes: Buffer, current: Revision, via: "agent" | "review-app", changed: (revision: Revision) => Error) {
+  const markdown = bytes.toString("utf8");
+  const hasStore = config.workspace.store !== null;
+  const record = hasStore ? (await readProjectRecord(projectRoot)).record : null;
+  const before = await answerSettings(projectRoot, config as Awaited<ReturnType<typeof loadWorkflowConfig>>["config"], bytes, { record, revision: current.store });
+  const plan = planConversion({ config, markdown, definitions: SETTINGS, settings: before.settings, record, hasStore, strict: true });
+  try {
+    const { store } = await convertConfiguration(projectRoot, plan, { expectedStore: current.store, via, stale: (revision) => changed({ repository: current.repository, store: revision }) });
+    return { ...await readProjectSettings(projectRoot), written: { repository: true, store } };
+  } catch (error) {
+    if (error instanceof ConversionError) throw new ProjectSettingsError(error.code, error.message, error.data);
+    throw error;
+  }
 }
