@@ -673,7 +673,32 @@ Prism keeps a top-level key it does not know and lists it, but never reads it as
 The file's JSON Schema ships with Prism at `dist/server/workflow/workflow-config.schema.json`, and every review app serves it at `<review URL>/schemas/workflow-config.schema.json`, which an editor can use to check the file as you type.
 A file that is not valid YAML, is not a mapping, has no `schemaVersion`, or breaks the schema is refused with `config_invalid`, and another `schemaVersion` with `config_unsupported`, each naming the file, line, and column of the first problem, by every Prism tool that reads the configuration.
 
-Agents read every setting through Prism's `get_project_settings` tool, which answers each setting's effective value, where a change of it is kept, and whether the value came from the file or a default, whichever file gave it.
+Agents read every setting through Prism's `get_project_settings` tool, which answers each setting's effective value, where a change of it is kept, and whether the value came from the file, the record store, or a default, whichever file gave it.
+
+#### Where each setting is kept
+
+Settings that name the code, its folders, its commands, and its store are code-bound and stay in the repository's `.prism/workflow.yaml`: the repository name, the record store and store sync, the paths, the stack, the CodeNib command, verification, components, and shared paths.
+The product name and description, the tracker and its labels, the commit scopes and notes, the constraints, and run statistics are project-wide.
+When the YAML configuration names a record store, Prism keeps the project-wide settings once in that store, for every repository and branch of the workspace, and store sync carries a change to every machine that shares the store.
+A `project` key in such a file is ignored, and `get_project_settings` reports `project_settings_in_store`.
+Without a store, each repository keeps its project-wide settings under `project` in its own file.
+A Markdown configuration keeps reading its project-wide settings from `.prism/workflow.md`, whatever the store holds.
+
+#### Change a setting
+
+Ask the agent to change a setting, and it uses Prism's `update_project_settings` tool, which writes each setting where it is kept and applies all of a request's changes or none.
+A code-bound change rewrites only the bytes of that value in `.prism/workflow.yaml`, so your comments, spacing, key order, quoting, and keys Prism does not know stay as you wrote them, and the change stays uncommitted for you to review and commit.
+A checkout without a configuration gets a new `.prism/workflow.yaml` that starts with `schemaVersion: 1`.
+A project-wide change goes to the record store, which records each change's key, the value before and after, the time, and whether an agent or the review app made it.
+Setting a value to null clears it, so its default applies.
+
+Prism refuses a change, and writes nothing, when:
+
+- the settings changed since the agent read them (`settings_changed`), so it reads them again first;
+- the key is not a setting (`setting_unknown`);
+- the value breaks a rule (`setting_invalid`), such as a line break in a one-line setting, an absolute path or one that leaves the project, a repository or component name outside the name form, a store address that carries a user name, password, or token, or components that overlap, depend on an unknown component, or depend on each other in a cycle;
+- the configuration is still `.prism/workflow.md` (`conversion_required`);
+- the value, or the mapping that would hold a new key, is written in flow style, behind an anchor or alias, or with a tag (`config_edit_unsupported`), which you change by hand.
 
 ## Set up a project
 
