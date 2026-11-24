@@ -719,12 +719,14 @@ A `## Components` section that Prism refuses, such as two components whose folde
 
 ## Set up a project
 
-`prism:setup` writes `.prism/workflow.md` by asking you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm.
+`prism:setup` asks you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm, and then writes your answers through Prism's `update_project_settings` tool, never by editing a configuration file itself.
+A new project gets a `.prism/workflow.yaml`, each setting goes where [it is kept](#where-each-setting-is-kept), and the repository's changes stay uncommitted for you to review and commit.
 It covers whether the project is new or existing, the stack and test command, a shared store with this repository's name and the workspace name, components, the tracker and commit conventions, how questions reach you, and project constraints.
-How questions reach you, the review browser, whether it opens at session start, and whether a new conversation offers Prism are your [personal settings](#personal-settings), so setup saves them for you on this machine and writes no `## Interaction` section into `.prism/workflow.md`.
+How questions reach you, the review browser, whether it opens at session start, and whether a new conversation offers Prism are your [personal settings](#personal-settings), so setup saves them for you on this machine with `update_personal_settings` and writes none of them into the project's settings.
 In Claude Code the questions use the structured question prompt; elsewhere they are numbered options in the message.
 
-Setup stays the owner of `.prism/workflow.md` after the first run.
+When the project's configuration is still `.prism/workflow.md`, setup first shows you the [conversion's](#convert-a-markdown-configuration) preview in words, what moves to the file, what moves to the record store, which personal settings you adopt, and how many notes it keeps, and converts only after you agree, because Prism changes no setting of a Markdown configuration.
+Setup stays the owner of the project's settings after the first run.
 Run it again, or the agent runs it for you, when you add a test, lint, or BDD tool, when a project with no tests gets its first test runner, when you bring in another repository, or when Prism reports a setting or record from an earlier version.
 During an orchestrated run, the orchestrator runs setup between slices in a child agent and asks you its questions on Attention.
 Setup never adds a component declaration, store, or repository name that you did not approve.
@@ -761,7 +763,7 @@ In Codex the offer needs Prism's hooks to be trusted through `/hooks`, like gate
 
 ## Migrate an older setup
 
-Prism no longer reads `.claude/workflow-config.md`, and `prism:setup` migrates its values into `.prism/workflow.md` without changing the old file.
+Prism no longer reads `.claude/workflow-config.md`, and `prism:setup` migrates its values into the project's settings without changing the old file.
 On resume, orchestration imports a legacy `map.puml` into the initiative record.
 `prism:setup` proposes a roadmap record from a legacy roadmap and replaces the hand-written roadmap Markdown only after you accept it.
 An initiative that the legacy roadmap lists as shipped is recorded as shipped before Prism, without the ship gate, since it has no slices or verification runs to confirm, and the setup report names each one.
