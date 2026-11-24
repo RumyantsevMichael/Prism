@@ -1,0 +1,335 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import readline from "node:readline";
+import { pluginPath } from "../plugin-root.mjs";
+import { errorFields, log } from "../log.mjs";
+
+// The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
+// session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
+// A context is a Prism MCP server of this release in a child process of its own, started with the context's environment, folders, client,
+// and arguments in place of this process's; a process boundary is what keeps two contexts' module state, claim holders, and notes apart.
+// Two relays of one host session share one context, and a context ends once no open session holds it.
+
+export const SESSION_IDLE_MS = 180 * 1000;
+const NOTIFICATION_WAIT_MS = 25 * 1000;
+const NOTIFICATION_LIMIT = 1000;
+const SWEEP_MS = 10 * 1000;
+const CHILD_STOP_MS = 10 * 1000;
+const HOOK_LIMIT_MS = 10 * 60 * 1000;
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+// The variables Prism reads from a session, which a hello carries and which this process never passes from its own environment to a context.
+const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
+// Variables that place the server's own state, which only the server sets for a context.
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY)$|(?:_TOKEN|_KEY)$/;
+// Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
+const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
+
+export const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
+
+function statusError(status: number, message: string) {
+  return Object.assign(new Error(message), { status });
+}
+
+const isObject = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
+const stringOrNull = (value: unknown) => value === null || typeof value === "string";
+
+/** Checks a relay's hello and returns it, or throws a 400 that names the first field that is missing or of another type. */
+export function parseHello(value: unknown) {
+  const refuse = (field: string) => { throw statusError(400, `The hello's ${field} is missing or of another type.`); };
+  if (!isObject(value)) refuse("body");
+  const hello = value as Record<string, any>;
+  if (typeof hello.release !== "string") refuse("release");
+  if (!Number.isSafeInteger(hello.protocol)) refuse("protocol");
+  const { client, context } = hello;
+  if (!(client === null || (isObject(client) && typeof client.name === "string" && typeof client.version === "string"))) refuse("client");
+  if (!isObject(context)) refuse("context");
+  if (typeof context.cwd !== "string") refuse("context.cwd");
+  for (const field of ["projectDir", "pluginData", "hostSession"]) if (!stringOrNull(context[field])) refuse(`context.${field}`);
+  if (!isObject(context.environment) || !Object.values(context.environment).every((entry) => typeof entry === "string")) refuse("context.environment");
+  if (!Array.isArray(context.arguments) || !context.arguments.every((entry: unknown) => typeof entry === "string")) refuse("context.arguments");
+  return {
+    release: hello.release as string,
+    protocol: hello.protocol as number,
+    client: client === null ? null : { name: client.name as string, version: client.version as string },
+    context: {
+      cwd: context.cwd as string,
+      projectDir: context.projectDir as string | null,
+      pluginData: context.pluginData as string | null,
+      hostSession: context.hostSession as string | null,
+      environment: context.environment as Record<string, string>,
+      arguments: context.arguments as string[]
+    }
+  };
+}
+
+type Hello = ReturnType<typeof parseHello>;
+
+/** The environment a context runs with: this process's, without any session's variables, then the hello's own session variables, with the server's folder. */
+export function contextEnvironment(context: Hello["context"], directory: string, base: NodeJS.ProcessEnv = process.env) {
+  const environment: Record<string, string> = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (value === undefined) continue;
+    if (SESSION_VARIABLE.test(name) && !PROCESS_SETTING.test(name)) continue;
+    environment[name] = value;
+  }
+  for (const [name, value] of Object.entries(context.environment)) {
+    if (SESSION_VARIABLE.test(name) && !SERVER_VARIABLE.test(name)) environment[name] = value;
+  }
+  if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === undefined) environment.CLAUDE_PROJECT_DIR = context.projectDir;
+  if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === undefined && environment.PLUGIN_DATA === undefined) environment.PLUGIN_DATA = context.pluginData;
+  environment.PRISM_REVIEW_APP_DIR = directory;
+  return environment;
+}
+
+// A working folder that is gone cannot hold a process, so a context then starts in the home folder, as the app itself does.
+async function workingFolder(cwd: string) {
+  return (await stat(cwd).then((info) => info.isDirectory(), () => false)) ? cwd : homedir();
+}
+
+const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
+
+export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
+  const sessions = new Map<string, any>();
+  const contexts = new Map<string, any>();
+  const mcpPath = pluginPath("dist", "server", "mcp.mjs");
+
+  function startContext(key: string, hello: Hello, cwd: string) {
+    const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    const context: any = { key, child, sessions: new Set<string>(), pending: new Map<number, any>(), tokens: new Map<string, string>(), next: 0, ended: false };
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    context.exited = exited;
+    child.once("error", (error) => log.warn("session_context_failed", errorFields(error)));
+    child.stdin.on("error", () => {});
+    readline.createInterface({ input: child.stdout }).on("line", (line) => {
+      let value: any;
+      try { value = JSON.parse(line); } catch { return; }
+      if (value?.id !== undefined && context.pending.has(value.id)) {
+        const call = context.pending.get(value.id);
+        context.pending.delete(value.id);
+        call.resolve({ ...value, id: call.id });
+        return;
+      }
+      if (typeof value?.method === "string" && value.id === undefined) deliver(context, value);
+    });
+    // A context whose process ended answers each call in progress as lost, and the next call of its sessions starts a new one.
+    void exited.then(() => {
+      context.ended = true;
+      if (contexts.get(key) === context) contexts.delete(key);
+      for (const call of context.pending.values()) call.resolve(lostConnection(call.id));
+      context.pending.clear();
+    });
+    const write = (value: any) => { if (!context.ended) child.stdin.write(`${JSON.stringify(value)}\n`); };
+    context.write = write;
+    context.ready = new Promise<void>((resolve) => {
+      const id = context.next++;
+      context.pending.set(id, { id, resolve: () => { write({ jsonrpc: "2.0", method: "notifications/initialized" }); resolve(); } });
+      write({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, ...(hello.client ? { clientInfo: hello.client } : {}) } });
+    });
+    contexts.set(key, context);
+    return context;
+  }
+
+  // A progress notification goes to the session whose call named its token, and any other notification to every session of the context.
+  function deliver(context: any, value: any) {
+    const token = value.params?.progressToken;
+    const owner = token === undefined ? undefined : context.tokens.get(JSON.stringify(token));
+    const targets = owner !== undefined ? [owner] : token === undefined ? [...context.sessions] : [];
+    for (const id of targets) {
+      const session = sessions.get(id);
+      if (!session) continue;
+      session.notifications.push({ seq: ++session.seq, message: value });
+      if (session.notifications.length > NOTIFICATION_LIMIT) session.notifications.splice(0, session.notifications.length - NOTIFICATION_LIMIT);
+      for (const wake of [...session.waiters]) wake();
+    }
+  }
+
+  async function contextOf(session: any) {
+    let live = contexts.get(session.contextKey);
+    if (!live || live.ended) {
+      const cwd = await workingFolder(session.hello.context.cwd);
+      // A session that ended while its folder was checked starts no context that nothing would end.
+      if (!sessions.has(session.id)) throw statusError(404, `No Prism session ${session.id}.`);
+      live = contexts.get(session.contextKey);
+      if (!live || live.ended) live = startContext(session.contextKey, session.hello, cwd);
+    }
+    const context = live;
+    context.sessions.add(session.id);
+    await context.ready;
+    return context;
+  }
+
+  async function open(body: unknown) {
+    const hello = parseHello(body);
+    let id = randomBytes(12).toString("base64url");
+    while (sessions.has(id)) id = randomBytes(12).toString("base64url");
+    const contextKey = hello.context.hostSession === null ? `session:${id}` : `host:${hello.context.hostSession}`;
+    const session = { id, hello, contextKey, hostSession: hello.context.hostSession, release: hello.release, client: hello.client, projectDir: hello.context.projectDir, expiresAt: Date.now() + SESSION_IDLE_MS, notifications: [] as any[], seq: 0, waiters: new Set<() => void>(), calls: new Map<string, any>() };
+    sessions.set(id, session);
+    // The context starts at once, so a context that names its project lists it and opens the review browser as an MCP server's start does.
+    void contextOf(session).catch(() => {});
+    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt);
+    log.info("session_opened", { release: hello.release, client: hello.client?.name ?? null });
+    return { session: id, release, protocol, startedBy };
+  }
+
+  function sessionOf(id: string) {
+    const session = SESSION_ID.test(id) ? sessions.get(id) : undefined;
+    if (!session) throw statusError(404, `No Prism session ${id}.`);
+    return session;
+  }
+
+  function end(id: string) {
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    const context = contexts.get(session.contextKey);
+    for (const [key, call] of session.calls) {
+      context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The session ended." } });
+      context?.pending.delete(call.internal);
+      call.resolve(null);
+      session.calls.delete(key);
+    }
+    for (const wake of [...session.waiters]) wake();
+    onEnded(id, session.projectDir);
+    if (context) {
+      context.sessions.delete(id);
+      if (context.sessions.size === 0) stopContext(context);
+    }
+  }
+
+  function stopContext(context: any) {
+    if (contexts.get(context.key) === context) contexts.delete(context.key);
+    if (context.ended) return;
+    context.child.stdin.end();
+    const timer = setTimeout(() => { if (!context.ended) context.child.kill(); }, CHILD_STOP_MS);
+    timer.unref();
+    void context.exited.then(() => clearTimeout(timer));
+  }
+
+  async function message(id: string, body: any) {
+    const session = sessionOf(id);
+    const value = body?.message;
+    if (!isObject(value) || typeof value.method !== "string") throw statusError(400, "The body's message must be one JSON-RPC message with a method.");
+    if (value.method === "notifications/cancelled") {
+      const key = JSON.stringify(value.params?.requestId ?? null);
+      const call = session.calls.get(key);
+      if (call) {
+        session.calls.delete(key);
+        const context = contexts.get(session.contextKey);
+        context?.pending.delete(call.internal);
+        context?.write({ ...value, params: { ...value.params, requestId: call.internal } });
+        call.resolve(null);
+      }
+      return {};
+    }
+    if (value.method !== "tools/call" || value.id === undefined || value.id === null) {
+      // A notification gets no response, and any other request is one this server does not answer.
+      if (value.id === undefined) return { message: null };
+      return { message: { jsonrpc: "2.0", id: value.id, error: { code: -32601, message: `Method not found: ${value.method}` } } };
+    }
+    const key = JSON.stringify(value.id);
+    const context = await contextOf(session);
+    if (!sessions.has(id)) throw statusError(404, `No Prism session ${id}.`);
+    if (context.ended) return { message: lostConnection(value.id) };
+    const internal = context.next++;
+    const token = value.params?._meta?.progressToken;
+    if (token !== undefined) context.tokens.set(JSON.stringify(token), id);
+    const answered = new Promise<any>((resolve) => {
+      const call = { id: value.id, internal, resolve };
+      context.pending.set(internal, call);
+      session.calls.set(key, call);
+    });
+    context.write({ ...value, id: internal });
+    const answer = await answered;
+    session.calls.delete(key);
+    if (token !== undefined && context.tokens.get(JSON.stringify(token)) === id) context.tokens.delete(JSON.stringify(token));
+    return { message: answer };
+  }
+
+  async function notifications(id: string, after: number) {
+    const session = sessionOf(id);
+    // The relay has every notification up to `after`, so those are dropped.
+    session.notifications = session.notifications.filter((entry: any) => entry.seq > after);
+    if (!session.notifications.length) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(wake, NOTIFICATION_WAIT_MS);
+        function wake() { clearTimeout(timer); session.waiters.delete(wake); resolve(); }
+        session.waiters.add(wake);
+      });
+    }
+    return { notifications: session.notifications.filter((entry: any) => entry.seq > after) };
+  }
+
+  function renew(id: string) {
+    const session = sessionOf(id);
+    session.expiresAt = Date.now() + SESSION_IDLE_MS;
+    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt);
+    return {};
+  }
+
+  function list() {
+    return { sessions: [...sessions.values()].map((session) => ({ session: session.id, hostSession: session.hostSession, release: session.release, client: session.client, projectDir: session.projectDir, live: true })) };
+  }
+
+  // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
+  async function hook(body: any) {
+    if (!isObject(body)) throw statusError(400, "The body must be an object with hello, hook, and input.");
+    const hello = parseHello(body.hello);
+    if (typeof body.hook !== "string") throw statusError(400, "The body's hook is missing or of another type.");
+    if (typeof body.input !== "string") throw statusError(400, "The body's input is missing or of another type.");
+    const file = pluginPath("dist", "hooks", `${body.hook}.mjs`);
+    if (!HOOK_NAME.test(body.hook) || !(await stat(file).then((info) => info.isFile(), () => false))) throw statusError(404, `This Prism server has no hook ${body.hook}.`);
+    const cwd = await workingFolder(hello.context.cwd);
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      let stdout = "", stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      child.stdin.on("error", () => {});
+      const timer = setTimeout(() => child.kill(), HOOK_LIMIT_MS);
+      child.once("error", (error) => { stderr += error.message; });
+      child.once("close", (code) => { clearTimeout(timer); resolve({ stdout, stderr, exitCode: code ?? 1 }); });
+      child.stdin.end(body.input);
+    });
+  }
+
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const session of [...sessions.values()]) if (session.expiresAt <= now) end(session.id);
+  }, SWEEP_MS);
+  sweep.unref();
+
+  /** Answers a session route, or returns undefined for a route that is not one. */
+  async function answer(method: string, route: string, query: URLSearchParams, body: () => any) {
+    if (route === "/control/sessions" && method === "POST") return open(body());
+    if (route === "/control/sessions" && method === "GET") return list();
+    if (route === "/control/hooks" && method === "POST") return hook(body());
+    const one = /^\/control\/sessions\/([^/]+)(\/messages|\/notifications)?$/.exec(route);
+    if (!one) return undefined;
+    const [, id, rest] = one;
+    if (rest === "/messages" && method === "POST") return message(id, body());
+    if (rest === "/notifications" && method === "GET") {
+      const after = Number(query.get("after") ?? 0);
+      return notifications(id, Number.isFinite(after) ? after : 0);
+    }
+    if (rest === undefined && method === "PUT") return renew(id);
+    if (rest === undefined && method === "DELETE") {
+      sessionOf(id);
+      end(id);
+      return {};
+    }
+    return undefined;
+  }
+
+  function close() {
+    clearInterval(sweep);
+    for (const id of [...sessions.keys()]) end(id);
+    for (const context of [...contexts.values()]) stopContext(context);
+  }
+
+  return { answer, close, count: () => sessions.size };
+}

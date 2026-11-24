@@ -1309,7 +1309,7 @@ async function slowApp(context, directory, { delayMs = null, lockAgeMs = 0, pid 
     if (delayMs === null) return;
     const [nonce] = String(incoming.headers["x-prism-control"] || "").split(".");
     const timer = setTimeout(() => {
-      const body = JSON.stringify({ protocol: 1, pluginVersion: "999.0.0" });
+      const body = JSON.stringify({ protocol: 2, pluginVersion: "999.0.0" });
       outgoing.writeHead(200, { "Content-Type": "application/json", "X-Prism-Proof": proof(controlToken, nonce, body) });
       outgoing.end(body);
     }, delayMs);
@@ -1322,7 +1322,7 @@ async function slowApp(context, directory, { delayMs = null, lockAgeMs = 0, pid 
     const old = new Date(Date.now() - lockAgeMs);
     await utimes(lock, old, old);
   }
-  await writeFile(path.join(directory, "review-app.json"), JSON.stringify({ protocol: 1, port: listener.address().port, controlToken, viewerToken: "b".repeat(32), pid }), { mode: 0o600 });
+  await writeFile(path.join(directory, "review-app.json"), JSON.stringify({ protocol: 2, port: listener.address().port, controlToken, viewerToken: "b".repeat(32), pid }), { mode: 0o600 });
   // The shared cleanup would wait on this listener and on this test process as the lock owner, so this goes first.
   defer(context, async () => {
     await rm(path.join(directory, "review-app.json"), { force: true });

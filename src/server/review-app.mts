@@ -16,7 +16,8 @@ configureRecordSync({ watchPending: true, log });
 setRunLauncher(launchRunSession);
 let app;
 try {
-  app = await startReviewApp({ directory: reviewAppDirectory(), pluginVersion: version });
+  // The desktop app names itself as the starter, so no relay replaces a server it started.
+  app = await startReviewApp({ directory: reviewAppDirectory(), pluginVersion: version, startedBy: process.env.PRISM_STARTED_BY === "desktop" ? "desktop" : "plugin" });
 } catch (error) {
   log.info("process_stopping", { reason: "another app holds the lock or the start failed", ...errorFields(error) });
   await log.flush();

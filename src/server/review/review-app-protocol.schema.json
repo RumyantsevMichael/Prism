@@ -1,5 +1,5 @@
 {
-  "$comment": "The review app surface that crosses plugin versions. Protocol 0 names any app older than the first shared app and exists only so a newer client can replace it. Later protocol versions may add properties and routes but must keep every one listed here with the same meaning. Governing ADR: docs/ADRs/plantuml-review/shared-review-app.md. Requirements: docs/requirements/single-review-app.md sections 1, 5, and 7.",
+  "$comment": "The review app surface that crosses plugin versions. Protocol 2 adds startedBy and the session and hook routes marked since 2. Protocol 0 names any app older than the first shared app and exists only so a newer client can replace it. Later protocol versions may add properties and routes but must keep every one listed here with the same meaning. Governing ADR: docs/ADRs/plantuml-review/shared-review-app.md. Requirements: docs/requirements/single-review-app.md sections 1, 5, and 7.",
   "discovery": {
     "type": "object",
     "required": ["protocol", "port", "controlToken", "viewerToken", "pid"],
@@ -12,7 +12,8 @@
       "pluginVersion": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
       "startedAt": { "type": "string" },
       "handoff": { "type": "boolean" },
-      "handedOffAt": { "type": "string", "description": "ISO time the handoff was written; a successor honors a handoff only within 30 seconds of it" }
+      "handedOffAt": { "type": "string", "description": "ISO time the handoff was written; a successor honors a handoff only within 30 seconds of it" },
+      "startedBy": {"enum": ["plugin", "desktop"], "description": "protocol 2 and newer: desktop when the process started with PRISM_STARTED_BY=desktop, plugin otherwise; a missing value reads as plugin"}
     }
   },
   "health": {
@@ -21,7 +22,8 @@
     "properties": {
       "protocol": { "type": "integer", "minimum": 0 },
       "pluginVersion": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-      "pid": { "type": "integer", "minimum": 1 }
+      "pid": { "type": "integer", "minimum": 1 },
+      "startedBy": {"enum": ["plugin", "desktop"], "description": "protocol 2 and newer, as in the discovery file"}
     }
   },
   "signing": {
@@ -36,6 +38,13 @@
     "registerLease": { "method": "PUT", "path": "/control/projects/<lease>", "body": { "projectRoot": "string", "evidenceDirectory": "absolute path or absent; the evidence store the registering process writes for this project, which the app then serves that project's evidence and gate answers from", "intelligenceDirectory": "absolute path or absent; the index storage the registering process writes", "recordStoreDirectory": "absolute path or absent; the folder of managed record-store clones the registering process uses, where the app then resolves that project's remote record store" } },
     "endLease": { "method": "DELETE", "path": "/control/projects/<lease>" },
     "present": { "method": "POST", "path": "/control/present", "body": { "projectRoot": "string", "tabs": "string[] or absent", "open": "boolean", "start": "true or absent; with open true, a session start that only asks whether to open a window, so the app leaves tabs and other projects' notices alone", "acceptsGrant": "true or absent; true declares that the presenting process adds the answer's writeGrant to the URL it opens; without it the app gives no writeGrant and decides open by counting every connected review tab, since a tab that process opens can never take a write session", "evidenceDirectory": "absolute path or absent, as for registerLease", "intelligenceDirectory": "absolute path or absent, as for registerLease", "recordStoreDirectory": "absolute path or absent, as for registerLease" }, "response": { "url": "string", "open": "boolean", "session": "object", "writeGrant": "string or absent; present only when open is true and the request declared acceptsGrant: a one-time grant of 32 random bytes in base64url, valid for 120 seconds, that the presenting process adds as #write=<grant> to the URL it opens and never prints, returns, or writes" } },
-    "shutdown": { "method": "POST", "path": "/control/shutdown", "body": { "handoff": "boolean" }, "effect": "With handoff true the app rewrites the discovery file with handoff true and handedOffAt before releasing the lock; a successor reuses port and viewerToken only from such a file written within the last 30 seconds and only on that port." }
+    "shutdown": { "method": "POST", "path": "/control/shutdown", "body": { "handoff": "boolean" }, "effect": "With handoff true the app rewrites the discovery file with handoff true and handedOffAt before releasing the lock; a successor reuses port and viewerToken only from such a file written within the last 30 seconds and only on that port." },
+    "openSession": {"method": "POST", "path": "/control/sessions", "since": 2, "body": {"release": "string", "protocol": "integer", "client": "{ name: string, version: string } or null", "context": {"cwd": "string", "projectDir": "string or null", "pluginData": "string or null", "hostSession": "string or null", "environment": "object of strings: the session variables Prism reads", "arguments": "string[]"}}, "response": {"session": "1 to 64 of A-Z, a-z, 0-9, _, -", "release": "string", "protocol": "integer", "startedBy": "plugin or desktop"}, "refusal": "400 { message } for a missing field or a field of another type"},
+    "listSessions": {"method": "GET", "path": "/control/sessions", "since": 2, "response": {"sessions": [{"session": "string", "hostSession": "string or null", "release": "string", "client": "object or null", "projectDir": "string or null", "live": "true"}]}},
+    "sessionMessage": {"method": "POST", "path": "/control/sessions/<session>/messages", "since": 2, "body": {"message": "one JSON-RPC message of the host"}, "response": {"message": "the JSON-RPC response of a tools/call, null for a cancelled call or a notification, or the error -32601 for any other request; notifications/cancelled answers {}"}, "refusal": "404 { message: \"No Prism session <session>.\" }"},
+    "sessionNotifications": {"method": "GET", "path": "/control/sessions/<session>/notifications?after=<n>", "since": 2, "response": {"notifications": [{"seq": "integer greater than n, increasing", "message": "a JSON-RPC notification"}]}, "effect": "waits up to 25 seconds for one when none is pending"},
+    "renewSession": {"method": "PUT", "path": "/control/sessions/<session>", "since": 2, "response": {}, "effect": "a session not renewed for 180 seconds ends"},
+    "endSession": {"method": "DELETE", "path": "/control/sessions/<session>", "since": 2, "response": {}},
+    "hook": {"method": "POST", "path": "/control/hooks", "since": 2, "body": {"hello": "a hello as for openSession", "hook": "a hook command's file name without its extension", "input": "the hook's standard input"}, "response": {"stdout": "string", "stderr": "string", "exitCode": "integer"}, "refusal": "404 { message: \"This Prism server has no hook <hook>.\" }"}
   }
 }

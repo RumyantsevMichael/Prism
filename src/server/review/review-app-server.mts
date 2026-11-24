@@ -43,6 +43,7 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
+import { createPersonalSessions } from "./personal-sessions.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -105,7 +106,7 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+async function serveReviewApp({ directory, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
@@ -152,6 +153,25 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const hub = createViewerHub({ onChange: () => { for (const view of workspaces.values()) view.review.reportViewers(); } });
 
   const viewerPrefix = () => `/session/${viewerToken}`;
+
+  // Each open session whose context names its project keeps that project live, as a project lease does, until the session ends or lapses.
+  const sessionLease = (session: string) => `session:${session}`;
+  const sessions = createPersonalSessions({
+    directory,
+    release: pluginVersion,
+    protocol: REVIEW_APP_PROTOCOL,
+    startedBy,
+    onLive: (session, projectDir, expiresAt) => {
+      void projectFor(projectDir).then(async (project: any) => {
+        project.leases.set(sessionLease(session), expiresAt);
+        await touch(project);
+      }).catch(() => {});
+    },
+    onEnded: (session) => {
+      for (const project of projects.values()) project.leases.delete(sessionLease(session));
+      void rememberProjects();
+    }
+  });
 
   function viewerCount() {
     let count = 0;
@@ -706,7 +726,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   async function controlAnswer(request: any, route: string, text: string) {
     const lease = /^\/control\/projects\/([A-Za-z0-9_-]{1,64})$/.exec(route)?.[1];
     if (route === "/control/health" && request.method === "GET") {
-      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, pid: process.pid };
+      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, startedBy, pid: process.pid };
     }
     if (route === "/control/projects" && request.method === "GET") {
       return { projects: [...projects.values()].map((project) => ({ id: project.id, projectRoot: project.root, live: live(project) })) };
@@ -759,6 +779,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       }
       return { url: review.reviewUrl([]), open: false, session: await review.currentSession() };
     }
+    const session = await sessions.answer(request.method, route, new URL(request.url, "http://127.0.0.1").searchParams, () => parseBody(text));
+    if (session !== undefined) return session;
     if (route === "/control/shutdown" && request.method === "POST") {
       const handoff = parseBody(text).handoff === true;
       setImmediate(() => void close({ handoff }));
@@ -967,7 +989,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);
 
-  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedAt: new Date().toISOString() };
+  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedBy, startedAt: new Date().toISOString() };
   await writeDiscovery(directory, published);
 
   // A losing starter may have overwritten or removed the file, so the owner restores it at each lock renewal.
@@ -984,7 +1006,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);
     const now = Date.now();
-    const busy = viewerCount() > 0 || [...projects.values()].some((project) => live(project, now));
+    const busy = viewerCount() > 0 || sessions.count() > 0 || [...projects.values()].some((project) => live(project, now));
     if (busy) idleSince = now;
     else if (now - idleSince >= idleMs) void close({ handoff: false });
   }, SWEEP_MS);
@@ -993,6 +1015,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   close = ({ handoff = false }: any = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
+      sessions.close();
       for (const view of workspaces.values()) {
         view.watch.stop();
         view.review.closeViewers();
