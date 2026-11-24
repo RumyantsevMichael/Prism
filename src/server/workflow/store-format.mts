@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { pluginVersion } from "../plugin-root.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 
 /*
  * A record store records one store format in store-format.json at its root, with the release that raised the store to it.
@@ -33,7 +34,7 @@ type Found = { format: number | null; release: string | null };
 /** One store-format.json's bytes as { format, release }: format is null when the bytes are not the object a store records, which makes the store's format unknown. */
 export function parseStoreFormat(bytes: Buffer | string): Found {
   let value: any;
-  try { value = JSON.parse(typeof bytes === "string" ? bytes : bytes.toString("utf8")); } catch { return { format: null, release: null }; }
+  try { value = parseStoreJson(bytes); } catch { return { format: null, release: null }; }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { format: null, release: null };
   const release = typeof value.release === "string" && value.release.trim() !== "" && value.release.length <= 200 ? value.release : null;
   const valid = value.schemaVersion === 1 && Number.isSafeInteger(value.format) && value.format >= 1;
