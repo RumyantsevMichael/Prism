@@ -3,6 +3,7 @@ import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { pluginURL } from "./plugin-root.mjs";
 import { tools } from "./mcp-tools.mjs";
 import { mcpIo } from "./mcp-io.mjs";
+import { personalContext } from "./machine-environment.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { assertInput } from "./workflow/artifact-schema.mjs";
 import { CONSERVATION_TOOLS, callConservationTool } from "./conservation/conservation-tools.mjs";
@@ -85,7 +86,7 @@ const pluginManifest = JSON.parse(await readFile(pluginURL(".codex-plugin/plugin
 startProcessLog("mcp", { version: pluginManifest.version, cwd: process.cwd() }, { mirror: true });
 // Each format migration run that a check of this server starts is launched on this machine at once, as a session of its own host.
 // A session context of the personal server asks the server to launch it instead, with its own session's agent host settings.
-setRunLauncher(process.env.PRISM_PERSONAL_CONTEXT === "1" && !reviewAppDisabled() ? ({ projectRoot, run }: any) => reviewServers.launchRun(projectRoot, run.id, agentHostSettings()) : launchRunSession);
+setRunLauncher(personalContext && !reviewAppDisabled() ? ({ projectRoot, run }: any) => reviewServers.launchRun(projectRoot, run.id, agentHostSettings()) : launchRunSession);
 
 function decisionDataDirectory(argumentsValue: any) {
   const configured = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA;

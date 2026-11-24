@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { setMcpIo } from "./mcp-io.mjs";
-import { NOT_IN_HELLO, SESSION_VARIABLE } from "./machine-environment.mjs";
+import { helloVariable } from "./machine-environment.mjs";
 import { pluginVersion } from "./plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, readDiscovery, reviewAppDirectory, trustedDirectory } from "./review/review-app-discovery.mjs";
 import { controlRequest, launchReviewApp, lockCleared } from "./review/review-app-client.mjs";
@@ -35,7 +35,9 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DESKTOP_REASON = "the personal server that the desktop app started is of an older protocol";
 const TIMEOUT_REASON = `it did not answer or start within ${REACH_MS / 1000} seconds`;
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
-const UNREACHABLE = "Prism could not reach or start the personal server, so this call was not applied. Try it again.";
+const notReconnected = (reason: string) => `Prism lost its connection to the personal server and could not connect again, because ${reason}, so this call was not applied. Try it again once the personal server runs.`;
+// An earlier release created the state folder readable by others, and a relay never changes the folder, so the session apart says how to repair it.
+const repairHint = (folder: string) => `To use your personal Prism server again, run \`prism review\` once in a terminal: it makes ${folder} private to you when the folder is yours and nobody else can write to it.`;
 
 const apartNotice = (reason: string) => `Prism runs this session apart from your personal Prism server, because ${reason}, so records written in this session reach the personal server only through the record store's sync.`;
 const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
@@ -57,7 +59,7 @@ const failure = (id: unknown, message: string, code: string) => write({ jsonrpc:
 
 // The session's context, as the hello of §4 of the personal server's contract names it: only the variables that Prism reads from a session.
 function helloEnvironment(env: NodeJS.ProcessEnv = process.env) {
-  return Object.fromEntries(Object.entries(env).filter(([name, value]) => typeof value === "string" && SESSION_VARIABLE.test(name) && !NOT_IN_HELLO.test(name))) as Record<string, string>;
+  return Object.fromEntries(Object.entries(env).filter(([name, value]) => typeof value === "string" && helloVariable(name))) as Record<string, string>;
 }
 
 let client: { name: string; version: string } | null = null;
@@ -141,9 +143,27 @@ async function reach(until: () => number): Promise<Reached> {
 
 type Session = { discovery: any; id: string; seq: number };
 
-async function openSession(discovery: any): Promise<Session> {
-  await initialized;
-  const answer = await controlRequest(discovery, "POST", "/control/sessions", hello(), SESSION_TIMEOUT_MS);
+const hellos = new Set<Promise<void>>();
+const TIMED_OUT = Symbol("timed out");
+const remaining = (until: () => number) => Math.max(0, until() - Date.now());
+const endSession = (discovery: any, id: string) => controlRequest(discovery, "DELETE", `/control/sessions/${id}`, undefined, CLOSE_MS).then(() => {}, () => {});
+
+// The hello is bounded by the relay's deadline; a session that opens after the relay stopped waiting for it, or after its host closed
+// its input, is ended once it answers, so the server keeps no session and no live project for it.
+async function openSession(discovery: any, until: () => number): Promise<Session> {
+  await Promise.race([initialized, sleep(remaining(until))]);
+  let abandoned = false;
+  const pending = controlRequest(discovery, "POST", "/control/sessions", hello(), SESSION_TIMEOUT_MS);
+  const settled = pending.then(async (opened: any) => {
+    if ((abandoned || closing) && typeof opened?.session === "string" && SESSION_ID.test(opened.session)) await endSession(discovery, opened.session);
+  }, () => {});
+  hellos.add(settled);
+  void settled.finally(() => hellos.delete(settled));
+  const answer = await Promise.race([pending, sleep(remaining(until)).then(() => TIMED_OUT)]);
+  if (answer === TIMED_OUT || closing) {
+    abandoned = true;
+    throw Object.assign(new Error("The personal server did not answer the hello in time."), { reachable: false });
+  }
   if (typeof answer?.session !== "string" || !SESSION_ID.test(answer.session)) throw Object.assign(new Error("The personal server answered the hello without a session."), { reachable: false });
   log.info("relay_session_opened", { release: answer.release ?? null, protocol: answer.protocol ?? null, startedBy: answer.startedBy ?? null });
   return { discovery, id: answer.session, seq: 0 };
@@ -155,7 +175,7 @@ async function connect(until: () => number): Promise<{ session: Session } | { ap
     const reached = await reach(until);
     if (!reached || "apart" in reached) return reached;
     try {
-      return { session: await openSession(reached.discovery) };
+      return { session: await openSession(reached.discovery, until) };
     } catch (error) {
       log.info("relay_hello_failed", errorFields(error));
       await sleep(POLL_MS);
@@ -230,6 +250,8 @@ async function apart(reason: string) {
   const calls = new Set<string>();
   const startId = `prism-relay-${randomBytes(8).toString("hex")}`;
   let notice: string | null = apartNotice(reason);
+  const hint = reason.endsWith("is not private to this user") ? repairHint(directory) : null;
+  if (hint) process.stderr.write(`${hint}\n`);
   setMcpIo({
     input,
     write(text, done) {
@@ -243,8 +265,8 @@ async function apart(reason: string) {
           const structured = value.result.structuredContent;
           value.result = {
             ...value.result,
-            content: [...value.result.content, { type: "text", text: notice }],
-            ...(structured && typeof structured === "object" && !Array.isArray(structured) ? { structuredContent: { ...structured, notes: [...(Array.isArray(structured.notes) ? structured.notes : []), notice] } } : {})
+            content: [...value.result.content, ...(hint ? [{ type: "text", text: hint }] : []), { type: "text", text: notice }],
+            ...(structured && typeof structured === "object" && !Array.isArray(structured) ? { structuredContent: { ...structured, notes: [...(Array.isArray(structured.notes) ? structured.notes : []), ...(hint ? [hint] : []), notice] } } : {})
           };
           notice = null;
           text = jsonLine(value);
@@ -274,8 +296,12 @@ function route(entry: any) {
     else void write({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: `Method not found: ${request.method}` } });
     return;
   }
+  if (request.method === "notifications/cancelled") cancelled.add(JSON.stringify(request.params?.requestId ?? null));
   void relay(request);
 }
+
+// The requests that the host cancelled, which get no answer.
+const cancelled = new Set<string>();
 
 // A session that a lost connection, an ended session, or a stopping server left behind is opened again, starting a server when none answers.
 function currentSession(): Promise<Session> {
@@ -295,22 +321,39 @@ function drop(target: Session) {
 }
 
 async function relay(request: any) {
+  try {
+    await relayOnce(request);
+  } finally {
+    if (request.id !== undefined) cancelled.delete(JSON.stringify(request.id));
+  }
+}
+
+async function relayOnce(request: any) {
   for (let attempt = 0; ; attempt += 1) {
     let target: Session;
     try {
       target = await currentSession();
     } catch (error) {
       log.info("relay_unreachable", errorFields(error));
-      if (request.id !== undefined) await failure(request.id, UNREACHABLE, "server_unreachable");
+      if (request.id !== undefined) await failure(request.id, notReconnected(error.message), "server_connection_lost");
       return;
     }
+    const key = request.id === undefined ? null : JSON.stringify(request.id);
     try {
       const answer = await controlRequest(target.discovery, "POST", `/control/sessions/${target.id}/messages`, { message: request }, null, { limit: ANSWER_LIMIT });
-      if (answer?.message !== null && answer?.message !== undefined) await write(answer.message);
+      if (answer?.message !== null && answer?.message !== undefined) {
+        // The call's notifications go to the host before its result, which ends the request.
+        await drainNotifications(target);
+        await write(answer.message);
+      } else if (key !== null && !cancelled.has(key)) {
+        // The server ended the session while the call ran, and no host cancel explains the missing answer.
+        drop(target);
+        await failure(request.id, CONNECTION_LOST, "server_connection_lost");
+      }
       return;
     } catch (error) {
       // An ended session and a stopping server answer before they run the call, so it is sent once more to a new session.
-      if (error.reachable && (error.status === 404 || error.status === 503) && attempt === 0) {
+      if (error.reachable && (error.status === 404 || error.status === 503) && attempt === 0 && !(key !== null && cancelled.has(key))) {
         drop(target);
         continue;
       }
@@ -326,6 +369,22 @@ async function relay(request: any) {
   }
 }
 
+// Each notification is written once, in increasing seq, whichever request brought it.
+async function writeNotifications(target: Session, answer: any) {
+  for (const entry of Array.isArray(answer?.notifications) ? answer.notifications : []) {
+    if (!Number.isSafeInteger(entry?.seq) || entry.seq <= target.seq) continue;
+    target.seq = entry.seq;
+    if (!closing && session === target) await write(entry.message);
+  }
+}
+
+// The notifications that a call sent before its result are pending on the server once the result arrives, so asking without waiting brings them all.
+async function drainNotifications(target: Session) {
+  try {
+    await writeNotifications(target, await controlRequest(target.discovery, "GET", `/control/sessions/${target.id}/notifications?after=${target.seq}&wait=0`, undefined, HEALTH_TIMEOUT_MS, { limit: ANSWER_LIMIT }));
+  } catch {}
+}
+
 // Each notification that the session's calls send reaches the host once and in order, and the session is renewed while the relay runs.
 function startSessionUpkeep() {
   void (async () => {
@@ -337,11 +396,7 @@ function startSessionUpkeep() {
       }
       try {
         const answer = await controlRequest(target.discovery, "GET", `/control/sessions/${target.id}/notifications?after=${target.seq}`, undefined, NOTIFICATION_TIMEOUT_MS, { limit: ANSWER_LIMIT });
-        for (const entry of Array.isArray(answer?.notifications) ? answer.notifications : []) {
-          if (!Number.isSafeInteger(entry?.seq) || entry.seq <= target.seq) continue;
-          target.seq = entry.seq;
-          if (!closing && session === target) await write(entry.message);
-        }
+        await writeNotifications(target, answer);
       } catch (error) {
         if (error.reachable && error.status === 404) drop(target);
         if (!closing) await sleep(1000);
@@ -368,8 +423,9 @@ async function stop(reason: string) {
   log.info("process_stopping", { reason });
   const timer = setTimeout(() => process.exit(0), CLOSE_MS + 1000);
   timer.unref();
+  await Promise.race([Promise.allSettled([...hellos]), sleep(CLOSE_MS)]);
   const target = session;
-  if (target) await controlRequest(target.discovery, "DELETE", `/control/sessions/${target.id}`, undefined, CLOSE_MS).catch(() => {});
+  if (target) await endSession(target.discovery, target.id);
   await log.flush();
   process.exit(0);
 }
@@ -392,12 +448,6 @@ input.on("line", (line) => {
     hostInitialized();
     return;
   }
-  // The handshake is the relay's own, so a request before it other than a tool call, such as Claude Code's server/discover, is answered
-  // here as the server answers it, without waiting for a session that waits for the handshake.
-  if (initializeRequest === null && request.method !== "tools/call") {
-    if (request.id !== undefined) void write({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: `Method not found: ${request.method}` } });
-    return;
-  }
   if (request.method === "notifications/initialized") return;
   if (request.method === "tools/list") {
     // The marker tells a read of run options that the agent has its tools, so it is written only once the list reached the output,
@@ -406,6 +456,12 @@ input.on("line", (line) => {
       const listed = scopedTools(tools, migrationScopeOf(process.env));
       if (await write({ jsonrpc: "2.0", id: request.id, result: { tools: listed } })) markToolsListed(markerEnv, process.argv, listed.map((tool: any) => tool.name));
     });
+    return;
+  }
+  // The handshake is the relay's own, so a request before it other than a tool call, such as Claude Code's server/discover, is answered
+  // here as the server answers it, without waiting for a session that waits for the handshake; a cancel still reaches its call.
+  if (initializeRequest === null && request.method !== "tools/call" && request.method !== "notifications/cancelled") {
+    if (request.id !== undefined) void write({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: `Method not found: ${request.method}` } });
     return;
   }
   if (request.method === "tools/call" && !called) {

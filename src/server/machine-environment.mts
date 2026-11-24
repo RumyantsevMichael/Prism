@@ -48,9 +48,34 @@ export function storeGitValue(env: NodeJS.ProcessEnv) {
 
 /**
  * The variables that Prism reads from a session, as one list: a relay's hello carries each of them that the relay has, apart from those
- * of NOT_IN_HELLO, and a session's context takes them from its hello alone.
+ * that helloVariable refuses, and a session's context takes them from its hello alone.
  */
 export const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
 
-/** The variables that place a relay's own state folders, and any credential by its name, which no hello carries. */
-export const NOT_IN_HELLO = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR)$|(?:_TOKEN|_KEY)$/;
+/**
+ * A variable whose name says it holds a credential, in any letter case: a token, a key, a personal access token, a secret, a password,
+ * or a passphrase, such as GITHUB_TOKEN, OPENAI_API_KEY, PRISM_GITHUB_PAT, MYSQL_PWD, or CLAUDE_CODE_CLIENT_KEY_PASSPHRASE. No such variable
+ * reaches the personal server, a session's context, or anything they run, whatever list would otherwise pass it.
+ */
+export const CREDENTIAL_VARIABLE = /(?:_TOKEN|_KEY|_PAT|_PWD|_PASSWD|_AUTH)$|SECRET|PASSWORD|PASSPHRASE|APIKEY|CREDENTIAL/i;
+
+/** Whether a session variable may travel in a hello: never one that places a relay's own state folders, and never a credential. */
+export function helloVariable(name: string) {
+  return SESSION_VARIABLE.test(name) && !/^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR)$/.test(name) && !CREDENTIAL_VARIABLE.test(name);
+}
+
+/**
+ * The marker by which the personal server starts a session's context or a hook: such a process runs Prism's code itself rather than
+ * relaying back to the server. It is taken out of the environment when this module loads, so a test command, a hook, or a plugin MCP
+ * server that the process starts never inherits it and relays as any session's does.
+ */
+export const PERSONAL_CONTEXT_VARIABLE = "PRISM_PERSONAL_CONTEXT";
+
+function takePersonalContext() {
+  const marked = process.env[PERSONAL_CONTEXT_VARIABLE] === "1";
+  delete process.env[PERSONAL_CONTEXT_VARIABLE];
+  return marked;
+}
+
+/** Whether the personal server started this process as a session's context or hook. */
+export const personalContext = takePersonalContext();

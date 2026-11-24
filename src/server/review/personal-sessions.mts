@@ -6,7 +6,7 @@ import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-import { MACHINE_VARIABLE, SESSION_VARIABLE, STORE_GIT_VARIABLE, storeGitValue } from "../machine-environment.mjs";
+import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -25,7 +25,8 @@ const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 // The variables Prism reads from a session, SESSION_VARIABLE, come to a context from its hello and never from this process's environment.
 // Variables that place the server's own state, which only the server sets for a context.
-const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV)$|(?:_TOKEN|_KEY)$/;
+// No credential travels either, whatever the hello sends: helloVariable refuses one by its name in any letter case.
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
 export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 
@@ -80,13 +81,13 @@ export function contextEnvironment(context: Hello["context"], directory: string,
     if (MACHINE_VARIABLE.test(name) || PROCESS_SETTING.test(name)) environment[name] = value;
   }
   for (const [name, value] of Object.entries(context.environment)) {
-    if (SESSION_VARIABLE.test(name) && !SERVER_VARIABLE.test(name)) environment[name] = value;
+    if (helloVariable(name) && !SERVER_VARIABLE.test(name)) environment[name] = value;
   }
   if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === undefined) environment.CLAUDE_PROJECT_DIR = context.projectDir;
   if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === undefined && environment.PLUGIN_DATA === undefined) environment.PLUGIN_DATA = context.pluginData;
   environment.PRISM_REVIEW_APP_DIR = directory;
   // A context and a hook know they run under the personal server, so a context asks the server to launch an agent run rather than launching one itself.
-  environment.PRISM_PERSONAL_CONTEXT = "1";
+  environment[PERSONAL_CONTEXT_VARIABLE] = "1";
   // The store clones are this server's, so its own Git settings reach a context for the store's Git commands alone, in one variable that
   // the context takes out of its environment as it starts; the context's own environment holds no Git setting.
   const storeGit = storeGitValue(base);
@@ -286,11 +287,12 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     return { message: answer };
   }
 
-  async function notifications(id: string, after: number) {
+  // With wait false, it answers at once, so a relay can take a call's notifications before it writes the call's result.
+  async function notifications(id: string, after: number, wait = true) {
     const session = sessionOf(id);
     // The relay has every notification up to `after`, so those are dropped.
     session.notifications = session.notifications.filter((entry: any) => entry.seq > after);
-    if (!session.notifications.length) {
+    if (!session.notifications.length && wait) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(wake, NOTIFICATION_WAIT_MS);
         function wake() { clearTimeout(timer); session.waiters.delete(wake); resolve(); }
@@ -359,7 +361,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (rest === "/messages" && method === "POST") return message(id, body());
     if (rest === "/notifications" && method === "GET") {
       const after = Number(query.get("after") ?? 0);
-      return notifications(id, Number.isFinite(after) ? after : 0);
+      return notifications(id, Number.isFinite(after) ? after : 0, query.get("wait") !== "0");
     }
     if (rest === undefined && method === "PUT") return renew(id);
     if (rest === undefined && method === "DELETE") {

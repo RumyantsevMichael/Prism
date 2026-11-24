@@ -1060,12 +1060,13 @@ A connected session counts as a session for the 30 minutes, keeps its project ma
 
 The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it.
 It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
-When the connection breaks during a call, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
+When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
+When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
 A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
 A session apart runs Prism in its own process, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
 When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
-An app folder that an earlier Prism release created readable by others makes sessions run apart until it is made private, which `prism review` does once.
+An app folder that an earlier Prism release created readable by others makes sessions run apart until it is made private, which `prism review` does once when the folder is yours and nobody else can write to it, and the first tool result of such a session says so.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.
@@ -1075,10 +1076,9 @@ Set your [personal setting](workflow.md#personal-settings) `reviewBrowserOnStart
 A `reviewBrowser` of `internal` also turns it off, because only the agent can open the internal browser, and a tab there can only read.
 It keeps its state in `~/Library/Application Support/Prism` on macOS, `%LOCALAPPDATA%\Prism` on Windows, and `$XDG_STATE_HOME/prism` or `~/.local/state/prism` elsewhere.
 `PRISM_REVIEW_APP=off`, a setting for developing Prism, makes every session run Prism in its own process with its own review server and the state folder it is given, start no app, and say nothing about it.
-When a session falls back on its own, its page shows a banner with the reason, and the agent's review links say that the link belongs to that session, because another session may show the same project at a different link.
-Each fallback also adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to the session's error output.
-A shared app that is still running but slow to answer, for example on a busy machine, counts as busy rather than gone: a session waits up to 30 seconds more for it and never starts a second app beside it.
-A session that fell back tries the shared app again at most once a minute while the review is in use, and its new review links lead to the shared app once it answers, while tabs already open on the session's own server keep working.
+A plugin session waits for the app at most 5 seconds from its start or from its first tool call, whichever is later, and then runs apart from it for the rest of the session, as described above, even when the app answers later.
+It never starts a second app beside one that runs but is slow to answer, for example on a busy machine.
+When `prism review` serves a review itself, its page shows a banner with the reason, its links say that they belong to that review, and it adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to its error output.
 
 `prism review` opens the project's workspace in the shared review app and returns.
 `prism review --workspaces` opens the app's own address, from any folder, with a tab that can make changes when no such tab is open.

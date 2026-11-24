@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-import { GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
+import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 
 const REQUEST_TIMEOUT_MS = 2000;
 // A running app that misses the usual deadline is busy, not gone, so a request to it waits this much longer before the session gives up on it.
@@ -90,7 +90,7 @@ export function controlRequest(discovery: any, method: string, route: string, bo
 // variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
 // of the starting session, whatever its name, reaches it or a run it launches.
 // Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV)$|(?:_TOKEN|_KEY|SECRET|PASSWORD|_PAT)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV)$/i;
 
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
@@ -109,7 +109,7 @@ export function agentHostSettings(env: NodeJS.ProcessEnv = process.env) {
 export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = process.env) {
   const environment: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) {
-    if (value === undefined || NOT_PASSED.test(name)) continue;
+    if (value === undefined || NOT_PASSED.test(name) || CREDENTIAL_VARIABLE.test(name)) continue;
     if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
   }
   environment.PRISM_REVIEW_APP_DIR = directory;
