@@ -41,29 +41,43 @@ export function parseStoreFormat(bytes: Buffer | string): Found {
   return { format: valid ? value.format : null, release };
 }
 
-/** The bytes of store-format.json that the store holds on this machine's disk as a regular file, null when there is none, and a file that is no regular file or is too large as unknown. */
+/**
+ * The bytes of store-format.json that the store holds on this machine's disk as a regular file, null when there is none, and a file that is no regular file or is too large as unknown.
+ * It looks at the file before it opens it and opens it without blocking, so a FIFO or device there reads as unknown rather than waiting for a writer.
+ */
 async function diskFormat(base: string): Promise<Found | null> {
+  const target = path.join(base, STORE_FORMAT_FILE);
+  const unknown = { format: null, release: null };
+  try { if (!(await lstat(target)).isFile()) return unknown; }
+  catch (error) { return ["ENOENT", "ENOTDIR"].includes(error.code) ? null : unknown; }
   let handle;
-  try { handle = await open(path.join(base, STORE_FORMAT_FILE), constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); }
+  try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }
   catch (error) {
     if (["ENOENT", "ENOTDIR"].includes(error.code)) return null;
-    return { format: null, release: null };
+    return unknown;
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > STORE_FORMAT_BYTES_MAX) return { format: null, release: null };
+    if (!info.isFile() || info.size > STORE_FORMAT_BYTES_MAX) return unknown;
     return parseStoreFormat(await handle.readFile());
   } finally { await handle.close(); }
 }
 
-/** The store-format.json at the tip of the store's branch and at the upstream tip that its last fetch brought, of those that exist, when the store is a Git repository of its own. */
+/**
+ * The store-format.json at the tip of the store's branch and at the upstream tip that its last fetch brought, of those that exist, when the store is a Git repository of its own.
+ * Only Git's answer that a tip holds no such file, or that there is no upstream or no commit yet, means no format there: when Git cannot answer, as when it is missing, times out, or refuses the repository, the store's format is unknown.
+ */
 async function branchFormats(base: string): Promise<Found[]> {
   if (!(await lstat(path.join(base, ".git")).catch(() => null))) return [];
   const { runGit } = await import("./record-store-sync.mjs");
+  const unknown = [{ format: null, release: null }];
+  if (!(await runGit(base, ["rev-parse", "--git-dir"])).ok) return unknown;
   const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
+  // A branch without an upstream, or whose upstream was never fetched, fails with Git's own exit status; a missing or stopped Git leaves the upstream's file unread.
+  if (!upstream.ok && (upstream.missing || upstream.code === -1)) return unknown;
   const revisions = ["HEAD", ...(upstream.ok && upstream.text ? [upstream.text] : [])];
   const listed = await runGit(base, ["cat-file", "--batch-check"], { input: revisions.map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
-  if (!listed.ok) return [];
+  if (!listed.ok) return unknown;
   const found: Found[] = [];
   const wanted: string[] = [];
   for (const line of listed.text.split("\n")) {

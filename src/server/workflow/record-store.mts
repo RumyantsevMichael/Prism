@@ -1195,6 +1195,8 @@ export async function removeRecord(projectRootPath: string, key: any) {
   const { store, located } = await locate(projectRootPath, key, { write: true });
   await assertContained(store.contain, located.target, storeLabel(store), null, { write: true });
   if (!(await regularFile(located.target))) return false;
+  // A removal is a write: a store of an older format records this process's format first, as every other write does.
+  await ensureHousekeeping(store);
   await rm(located.target, { force: true });
   await rmdir(path.dirname(located.target)).catch(() => {});
   if (store.sync) scheduleRecordSync(store.base);
@@ -1315,6 +1317,9 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
   await synced(store);
   const target = path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"));
   await assertContained(store.contain, path.join(target, "x"), storeLabel(store), null, { write: true });
+  // A removal is a write: it is refused while the store's format is newer, and a store of an older format records this process's format first.
+  if (store.external) await refuseFormatOf(store.base);
+  await ensureHousekeeping(store);
   for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
