@@ -15,6 +15,7 @@ import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecord
 import { artifactStoreLocation, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
+import { readProjectSettingsView } from "./project-settings-view.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -828,10 +829,37 @@ const ACTION_STATUS: Record<string, any> = {
   install_running: 409,
   install_refused: 409,
   install_failed: 500,
-  agent_running: 409
+  agent_running: 409,
+  // The refusals of the settings actions: a checkout this machine does not record, a file that changed or holds someone else's change, a setting or value the rules refuse,
+  // a file behind a link, and Git's refusals of a commit or push, whose messages hold no credential.
+  checkout_unknown: 404,
+  setting_unknown: 400,
+  setting_invalid: 400,
+  validation_failed: 400,
+  config_changed: 409,
+  config_uncommitted: 409,
+  config_file_unsafe: 409,
+  config_edit_unsupported: 409,
+  config_invalid: 409,
+  config_unsupported: 409,
+  conversion_required: 409,
+  conversion_not_needed: 409,
+  component_invalid: 409,
+  component_overlap: 409,
+  component_dependency_unknown: 409,
+  component_cycle: 409,
+  project_settings_invalid: 409,
+  settings_changed: 409,
+  git_identity_missing: 409,
+  git_hooks_unsafe: 409,
+  branch_detached: 409,
+  commit_failed: 409,
+  push_includes_other_commits: 409,
+  push_failed: 409
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts"];
+// A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns.
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "key", "rule", "line"];
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 
 export function sendJson(response: any, statusCode: any, body: any) {
@@ -1718,6 +1746,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/agents" && request.method === "GET") {
       // Every agent once: this computer's launched sessions and the workspace's claims that none of them holds; reading needs no write session.
       sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+    } else if (route === "/api/project-settings" && request.method === "GET") {
+      // The project-wide settings and every checkout of the store this machine records, each named by its id; reading needs no write session.
+      sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
@@ -1750,12 +1781,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         // A wake changes what the page shows even when its history entry could not be recorded.
         if (result.applied || result.wake !== undefined) forgetWorkspace();
         // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or comment's artifact stays in the event alone.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}) });
+        // A settings action also answers the file's diff, the commit it made, the branch, what it pushed, and when the change takes effect.
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           // An approval or a comment belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
           const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {});
+          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent", "settings-checkout"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {});
           else notify("action", event);
         }
       } catch (error) {

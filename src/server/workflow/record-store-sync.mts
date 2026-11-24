@@ -249,6 +249,11 @@ export function runGit(base: string, args: string[], options?: GitOptions) {
   return git(base, args, options);
 }
 
+/** The sanitized environment of one Git command in base, with no terminal prompt and SSH in batch mode, as every store command runs with; connects says the command may reach a remote. */
+export function gitCommandEnvironment(base: string, args: string[], { env = {}, connects = false }: { env?: Record<string, string | undefined>; connects?: boolean } = {}) {
+  return commandEnvironment(base, args, env, connects);
+}
+
 // The most bytes of Git output that a sync takes whole, from one command whose output is bounded by construction: a constant answer, one line for each item that the sync handed it, or a merge of three files within their bounds.
 // Every output that can grow with a store's content or history is read record by record through gitRecords instead, with a bound on its records and their bytes.
 const GIT_OUTPUT_MAX = 64 * 1024 * 1024;
