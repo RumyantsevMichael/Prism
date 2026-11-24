@@ -373,6 +373,7 @@ In a repository without components, the root component's rebuild prepares the ch
 
 The review app reads and changes the [project's settings](workflow.md#yaml-configuration) through its actions, so a change from the page passes the same checks as every other action.
 `GET api/project-settings` answers without a write session: the record store's address without credentials, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, this review's checkout first.
+In a workspace with a record store the project-wide settings come from the store's record, each a default where the record holds none, even while a checkout's configuration is still Markdown, whose own settings keep its file's values until it converts; without a store they are those of the first checkout whose configuration reads.
 Each checkout carries an id, the first 16 hexadecimal digits of the SHA-256 of its real path, its repository, its folder, its branch, the branch that its upstream remote's `HEAD` names, whether it is on that branch, its settings, and whether a change Prism wrote there waits to be committed or pushed.
 The page names a checkout only by that id, never by a folder, and an id this computer does not record is refused with `checkout_unknown`.
 
@@ -390,7 +391,9 @@ Each checkout's target, `settings:checkout/<id>`, offers four actions:
 A write takes any setting but the components and shared paths, which you change on the workspace page, and takes a project-wide setting only in a workspace without a record store; an empty value clears a setting so its default applies.
 A write is refused with `config_changed` and the file's current text when the file changed since the page read it, and with `config_uncommitted` when the file holds an uncommitted change that Prism did not write, so Prism never writes over your own edit.
 A commit leaves every other file you changed or staged where it was, and its author and committer are the identity Git resolves for the checkout; without one it is refused with `git_identity_missing`, and on no branch with `branch_detached`.
-A push is refused with `push_includes_other_commits`, naming each commit, when the branch holds a commit that Prism did not make and the upstream lacks, so it never carries your other work.
+A push is refused with `push_includes_other_commits` when the branch holds a commit that Prism did not make and the upstream lacks, so it never carries your other work.
+The refusal comes before the push asks you to confirm, states the exact number of such commits in `count`, and names at most the 20 newest in `commits`, newest first, each with its full id and the first 100 characters of its subject, ending its message with `and <n> more` when there are more, so it stays small however long the history is.
+Prism remembers every commit it made in a checkout until the upstream holds it or the branch no longer does, so a branch whose only unpushed commits are Prism's pushes however many there are.
 A push that Git refuses shows Git's own message with every user name, password, token, query, and fragment of a URL taken out.
 While an agent session of the workspace runs, the read and each settings action say `Running sessions keep the settings they started with. Sessions started after this change use it.`
 A test command changed here runs only after you allow it, as every first run of a command asks, and the question names the configuration file the command came from.
