@@ -152,3 +152,18 @@ test("the held-in note is named by one Prism server of the machine, and a server
   assert.doesNotMatch(notes(again), HELD_NOTE);
   assert.ok((await readdir(path.join(place.storeB, ".prism-sync"))).includes("held-in-named.json"));
 });
+
+test("a held record that this machine changed again before the bring-in, and that the upstream never changed, counts as applied with no copy saved", async (context) => {
+  const { place, held } = await heldStore(context);
+  current();
+  const record = path.join(place.storeB, "initiatives", "web-work", "initiative.json");
+  await writeFile(record, (await readFile(record, "utf8")).replace("\"Reports\"", "\"Reports v2\""));
+  const conflicts = async () => (await readdir(path.join(place.storeB, ".prism-sync", "conflicts")).catch(() => [])).length;
+  const brought = await syncRecordStore(place.storeB);
+  assert.ok(["ok", "conflicts"].includes(brought.state), brought.message);
+  assert.match(remoteFile(place.remote, "initiatives/web-work/initiative.json"), /Reports v2/, "this machine's latest version reached the store");
+  assert.equal(counted(brought.heldIn), held.heldChanges);
+  assert.deepEqual(brought.heldIn.saved.map(({ path: file }) => file), ["initiatives/shared/initiative.json"], JSON.stringify(brought.heldIn));
+  assert.equal(brought.heldIn.applied, held.heldChanges - 1);
+  assert.equal(await conflicts(), 1, "only the merge's own saved copy is in the conflicts folder");
+});

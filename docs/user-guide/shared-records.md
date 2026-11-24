@@ -440,7 +440,7 @@ Its status, which `storeSync` in the review app's `/api/index` answer carries, h
 Every later sync of that release holds the same changes again, and the `heldChanges` of each refusal counts them.
 Update Prism to the named release or later, and writes work again.
 The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`.
-`applied` counts the held files whose version, or removal, the store now holds as this machine wrote it or combined with the other machine's change, together with the files that Prism generates from them, such as generated views and identity files.
+`applied` counts the held files whose version, or removal, the store now holds as this machine wrote it, as this machine changed it again since, or combined with the other machine's change, together with the files that Prism generates from them, such as generated views and identity files.
 `saved` lists `{ path, savedAs, reason }` for every other held file, with `reason` either the upstream changed the same record or the merged record would be invalid, so `applied` and `saved` together count every held change.
 Its `savedAs` is the copy of this machine's version under `.prism-sync/conflicts/` that the merge saved, or that the sync saves then when the upstream's version replaced the file without one, and for a removal that the merge undid, the conflict folder whose note names it.
 A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again, still reporting each copy that the stopped sync's merge saved.
