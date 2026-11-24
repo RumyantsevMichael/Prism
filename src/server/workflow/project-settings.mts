@@ -77,8 +77,16 @@ export interface ProjectSettingsAnswer {
   conversion: { offered: true; repository: string[]; store: string[]; personal: string[]; notes: number } | null;
 }
 
+/** The project-wide settings as the store's record gives them, whatever any checkout's file holds: the record's value with source store, or the default where it holds none, each kept store. */
+export function storeProjectSettings(record: ProjectRecord | null): SettingAnswer[] {
+  return SETTINGS.filter((definition) => definition.kept === "project").map((definition) => {
+    const value = record && Object.hasOwn(record.settings, definition.key) ? record.settings[definition.key] : null;
+    return { key: definition.key, label: definition.label, value: value ?? (definition.default as string | null), kept: "store", source: value === null ? "default" : "store" };
+  });
+}
+
 const revisionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-const label = (value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
+const label =(value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
 const isNone = (value: string) => value.trim() === "" || /^n\/a$/i.test(value.trim());
 
 // A text setting's lines from the first non-blank line to the last, as written, or null when it holds none.

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -11,8 +11,9 @@ import { withoutCredentials } from "./remote-url.mjs";
 
 const GIT_TIMEOUT_MS = 120000;
 const OUTPUT_MAX = 4 * 1024 * 1024;
-// The commits a push refusal names are listed whole, so their listing may be larger than any other command's output.
-const LISTED_COMMITS_OUTPUT_MAX = 256 * 1024 * 1024;
+// A push refusal names at most this many of the commits Prism did not make, each subject cut to SUBJECT_MAX characters, and counts the rest.
+export const LISTED_COMMITS_MAX = 20;
+export const SUBJECT_MAX = 100;
 const ERRORS_MAX = 16 * 1024;
 const HOOKS_FOLDER = "git-hooks-off";
 
@@ -40,11 +41,11 @@ async function hooksFolder(env: NodeJS.ProcessEnv) {
 
 // One Git command in a checkout. The -c settings come after every configuration file, so they win over the checkout's own for this command only:
 // no hook runs, no file system monitor command runs, and no remote helper that runs a command is used.
-async function git(root: string, args: string[], { input, connects = false, env = process.env, outputMax = OUTPUT_MAX }: { input?: string; connects?: boolean; env?: NodeJS.ProcessEnv; outputMax?: number } = {}): Promise<Result> {
+async function git(root: string, args: string[], { input, connects = false, env = process.env }: { input?: string; connects?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<Result> {
   const fixed = ["-c", `core.hooksPath=${await hooksFolder(env)}`, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "--literal-pathspecs", "-C", root];
   const environment = await gitCommandEnvironment(root, args, { connects });
   return new Promise<Result>((resolve) => {
-    const child = execFile("git", [...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: outputMax, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
+    const child = execFile("git", [...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: OUTPUT_MAX, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
       try {
         const errors = withoutCredentials(stderr.subarray(0, ERRORS_MAX).toString("utf8").trim());
         resolve({ ok: !error, stdout, text: stdout.toString("utf8").trim(), stderr: errors || (error ? withoutCredentials(String(error.message ?? "")).split("\n")[0] : "") });
@@ -170,16 +171,64 @@ export async function commitConfiguration(root: string, { message, files }: { me
   return head;
 }
 
-/** Every commit that the given commit holds and the upstream, as this checkout last fetched it, lacks: { id, short, subject }, newest first. */
-export async function unpushedCommits(root: string, commit: string, upstream: { remote: string; branch: string }) {
+/**
+ * The commits that the given commit holds, the upstream as this checkout last fetched it lacks, and Prism did not make, counted while Git streams their ids so that memory
+ * does not grow with the history: { count, commits, seen }, count exact as git rev-list --count counts, commits at most the listed newest, newest first, as { id, subject }
+ * with a subject of at most SUBJECT_MAX characters, and seen the commits of own that are still unpushed, so the caller forgets the rest.
+ */
+export async function unpushedForeignCommits(root: string, commit: string, upstream: { remote: string; branch: string }, own: ReadonlySet<string>, { listed = LISTED_COMMITS_MAX, env = process.env }: { listed?: number; env?: NodeJS.ProcessEnv } = {}) {
   const tracking = await commitOf(root, trackingRef(upstream));
   const range = tracking ? [commit, "--not", tracking] : [commit, "--not", `--remotes=${upstream.remote}`];
-  const result = await git(root, ["log", "--format=%H%x00%h%x00%s", ...range, "--"], { outputMax: LISTED_COMMITS_OUTPUT_MAX });
-  if (!result.ok) throw new SettingsGitError("push_failed", result.stderr || "Git could not list the commits to push.");
-  return result.text.split("\n").filter(Boolean).map((line) => {
-    const [id, short, subject] = line.split("\0");
-    return { id, short, subject: subject ?? "" };
+  const args = ["rev-list", ...range, "--"];
+  const fixed = ["-c", `core.hooksPath=${await hooksFolder(env)}`, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "--literal-pathspecs", "-C", root];
+  const environment = await gitCommandEnvironment(root, args, { connects: false });
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let count = 0;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("git", [...fixed, ...args], { env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => child.kill("SIGKILL"), GIT_TIMEOUT_MS);
+    let rest = "";
+    let errors = "";
+    const take = (line: string) => {
+      if (!line) return;
+      if (own.has(line)) { seen.add(line); return; }
+      count += 1;
+      if (ids.length < listed) ids.push(line);
+    };
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop() ?? "";
+      // A line longer than any commit id is no id, so it is never held whole.
+      if (rest.length > 128) rest = rest.slice(0, 128);
+      for (const line of lines) take(line.trim());
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => { if (errors.length < ERRORS_MAX) errors += chunk.slice(0, ERRORS_MAX - errors.length); });
+    child.on("error", (error) => { clearTimeout(timer); reject(new SettingsGitError("push_failed", `Git could not list the commits to push: ${withoutCredentials(error.message)}`)); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      take(rest.trim());
+      if (code === 0) resolve();
+      else reject(new SettingsGitError("push_failed", withoutCredentials(errors.trim()) || "Git could not list the commits to push."));
+    });
   });
+  const commits: { id: string; subject: string }[] = [];
+  for (const id of ids) {
+    const shown = await git(root, ["log", "-1", "--no-walk", "--format=%s", id, "--"], { env });
+    if (!shown.ok) throw new SettingsGitError("push_failed", shown.stderr || "Git could not read a commit to push.");
+    commits.push({ id, subject: shortSubject(shown.text) });
+  }
+  return { count, commits, seen };
+}
+
+// A subject as a refusal names it: one line without control characters, cut to at most SUBJECT_MAX characters without splitting a character in two.
+function shortSubject(subject: string) {
+  let kept = subject.replace(/[\u0000-\u001f\u007f]/g, " ");
+  if (kept.length <= SUBJECT_MAX) return kept;
+  kept = kept.slice(0, SUBJECT_MAX);
+  return /[\ud800-\udbff]$/.test(kept) ? kept.slice(0, -1) : kept;
 }
 
 /** The commit HEAD names, or null. */

@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { configuredStore, listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { readProjectSettings, type ProjectSettingsAnswer } from "../workflow/project-settings.mjs";
+import { readProjectSettings, storeProjectSettings, type ProjectSettingsAnswer } from "../workflow/project-settings.mjs";
+import { readProjectRecord } from "../workflow/project-settings-store.mjs";
 import { isStoreWithoutCheckout } from "../workflow/record-store.mjs";
 import { addressWithoutCredentials } from "../workflow/remote-url.mjs";
 import { branchHolds, checkoutBranch, committedContent, defaultBranch, inGitWorkTree, upstreamHolds, upstreamOf } from "../workflow/settings-git.mjs";
@@ -128,11 +129,17 @@ export async function readProjectSettingsView({ projectRoot, env = process.env }
   const checkouts = await Promise.all((await settingsCheckouts(projectRoot, env)).map((checkout) => readCheckoutView(checkout, env)));
   const source = checkouts.find((item) => item.settings !== null)?.settings ?? null;
   const store = source?.settings.find((item) => item.key === "store")?.value ?? null;
+  // With a store, the project section is the store's record, even beside a checkout still configured in Markdown, whose own settings keep its file's values until it converts.
+  let project = { revision: null as string | null, settings: source ? source.settings.filter((item) => item.key.startsWith("project.")) : [] };
+  if (typeof store === "string") {
+    const root = checkouts.find((item) => item.settings === source)!.path;
+    const stored = await readProjectRecord(root).catch(() => null);
+    project = { revision: stored ? stored.revision : source?.revision.store ?? null, settings: storeProjectSettings(stored?.record ?? null) };
+  }
   return {
     project: {
       store: typeof store === "string" ? addressWithoutCredentials(store) : null,
-      revision: typeof store === "string" ? source?.revision.store ?? null : null,
-      settings: source ? source.settings.filter((item) => item.key.startsWith("project.")) : []
+      ...project
     },
     checkouts,
     sessions: await runningSessions(projectRoot, env)

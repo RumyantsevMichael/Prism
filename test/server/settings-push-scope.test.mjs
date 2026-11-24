@@ -6,7 +6,7 @@ import test from "node:test";
 import { browserRequest, git, isolateGit, ok, reviewBrowser, server, workspace } from "./fixtures/workspace-artifacts.mjs";
 
 // Requirements: docs/requirements/project-settings.md §11, §12.
-// A push from the review app's settings actions sends the one configuration branch and nothing else, and a refusal names every commit it would have carried.
+// A push from the review app's settings actions sends the one configuration branch and nothing else, and a refusal counts every commit it would have carried and names the newest few.
 
 await isolateGit();
 
@@ -66,7 +66,7 @@ test("a push sends no tag even when the person's Git configuration follows tags"
   assert.equal(git(remote, "for-each-ref", "--format=%(refname)"), "refs/heads/main", "the remote holds only the branch");
 });
 
-test("a push refusal names every commit that Prism did not make, however many there are", async (context) => {
+test("a push refusal counts every commit that Prism did not make and names only the 20 newest, however many there are", async (context) => {
   const machine = await workspace(context);
   const { root, remote } = await checkout(machine);
   const count = 300;
@@ -74,17 +74,38 @@ test("a push refusal names every commit that Prism did not make, however many th
   let parent = git(root, "rev-parse", "HEAD");
   for (let index = 1; index <= count; index += 1) parent = git(root, "commit-tree", blob, "-p", parent, "-m", `the person's work ${index}`);
   git(root, "update-ref", "refs/heads/main", parent);
-  const own = git(root, "rev-list", "--abbrev-commit", `origin/main..main`).split("\n");
-  assert.equal(own.length, count);
+  const newest = git(root, "rev-list", "--max-count=20", "origin/main..main").split("\n");
   const browser = await review(context, machine, root);
   assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: "Go" })).status, 200);
   assert.equal((await apply(browser, root, "settings.commit", { message: "Set the languages" })).status, 200);
   const refused = await apply(browser, root, "settings.push");
   assert.equal(refused.status, 409);
   assert.equal(refused.body.code, "push_includes_other_commits");
+  assert.equal(refused.body.count, count, "the count is exact");
+  assert.deepEqual(refused.body.commits, newest.map((id, index) => ({ id, subject: `the person's work ${count - index}` })), "the 20 newest, newest first");
   assert.match(refused.body.message, new RegExp(`holds ${count} commits that Prism did not make`));
-  for (const index of [1, 20, 21, 201, 202, count]) assert.ok(refused.body.message.includes(`the person's work ${index};`) || refused.body.message.includes(`the person's work ${index}.`), `the refusal names commit ${index}`);
-  for (const short of own) assert.ok(refused.body.message.includes(short), `the refusal names ${short}`);
-  assert.doesNotMatch(refused.body.message, /more/, "the refusal gives no partial count");
+  for (const index of [count, 281]) assert.ok(refused.body.message.includes(`the person's work ${index}`), `the refusal names commit ${index}`);
+  assert.ok(!refused.body.message.includes("the person's work 280;") && !refused.body.message.includes("the person's work 1;"), "older commits are counted, not named");
+  assert.match(refused.body.message, /\band 280 more\b/);
+  assert.ok(Buffer.byteLength(JSON.stringify(refused.body)) < 8192, "the refusal stays under 8 KiB");
   assert.notEqual(git(remote, "rev-parse", "main"), git(root, "rev-parse", "HEAD"), "nothing is pushed");
+});
+
+test("a push refusal of commits with long wide-character subjects stays under 8 KiB", async (context) => {
+  const machine = await workspace(context);
+  const { root } = await checkout(machine);
+  const blob = git(root, "rev-parse", "HEAD^{tree}");
+  let parent = git(root, "rev-parse", "HEAD");
+  for (let index = 1; index <= 25; index += 1) parent = git(root, "commit-tree", blob, "-p", parent, "-m", `${"\u{1F600}\u6F22".repeat(200)} ${index}`);
+  git(root, "update-ref", "refs/heads/main", parent);
+  const browser = await review(context, machine, root);
+  assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: "Go" })).status, 200);
+  assert.equal((await apply(browser, root, "settings.commit", { message: "Set the languages" })).status, 200);
+  const refused = await apply(browser, root, "settings.push", {}, { confirmed: false });
+  assert.equal(refused.body.code, "push_includes_other_commits");
+  assert.equal(refused.body.count, 25);
+  assert.equal(refused.body.commits.length, 20);
+  for (const item of refused.body.commits) assert.ok(item.subject.length <= 100, "a subject is at most 100 characters");
+  assert.match(refused.body.message, /\band 5 more\b/);
+  assert.ok(Buffer.byteLength(JSON.stringify(refused.body)) < 8192, "the refusal stays under 8 KiB");
 });

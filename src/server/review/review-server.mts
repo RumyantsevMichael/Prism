@@ -858,8 +858,8 @@ const ACTION_STATUS: Record<string, any> = {
   push_failed: 409
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
-// A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns.
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "key", "rule", "line"];
+// A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns, and a push refusal the count and the newest of the commits Prism did not make.
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "key", "rule", "line", "count", "commits"];
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 
 export function sendJson(response: any, statusCode: any, body: any) {

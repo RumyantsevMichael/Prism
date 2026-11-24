@@ -12,7 +12,6 @@ import { parseStoreJson } from "./store-json.mjs";
 const WRITES_FILE = "settings-writes.json";
 const SCHEMA_VERSION = 1;
 const LOCK_TIMEOUT_MS = 5000;
-const COMMITS_KEPT = 50;
 
 /** The configuration files that the app writes, commits, and removes, relative to the checkout root, and no other. */
 export const CONFIG_FILES = Object.freeze({ yaml: ".prism/workflow.yaml", markdown: ".prism/workflow.md" });
@@ -23,7 +22,7 @@ export interface CheckoutWrites {
   written: string | null;
   /** The configuration files the app changed since its last commit there. */
   files: string[];
-  /** The commits the app made in the checkout, oldest first. */
+  /** The commits the app made in the checkout that may still wait for a push, oldest first, with no limit on how many: one is forgotten only once the upstream or no longer the branch holds it. */
   commits: string[];
 }
 
@@ -73,7 +72,7 @@ async function change(root: string, env: NodeJS.ProcessEnv, update: (entry: Chec
     if (all === null) throw new Error(`Prism cannot record its settings change, because ${WRITES_FILE} in its application folder is no file it wrote.`);
     const id = checkoutId(root);
     const next = update(entryOf(all[id], root));
-    all[id] = { path: root, written: next.written, files: [...new Set(next.files)].filter((item) => KNOWN_FILES.includes(item)), commits: next.commits.slice(-COMMITS_KEPT) };
+    all[id] = { path: root, written: next.written, files: [...new Set(next.files)].filter((item) => KNOWN_FILES.includes(item)), commits: [...new Set(next.commits)] };
     await writeAtomically(file, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, checkouts: all }, null, 2)}\n`, { mode: 0o600 });
     return next;
   }, undefined, { timeoutMs: LOCK_TIMEOUT_MS }));
@@ -87,4 +86,11 @@ export function recordWrite(root: string, { revision, files }: { revision: strin
 /** Record a commit the app made, which leaves nothing it wrote waiting to be committed. */
 export function recordCommit(root: string, commit: string, env = process.env) {
   return change(root, env, (entry) => ({ written: null, files: [], commits: [...entry.commits.filter((item) => item !== commit), commit] }));
+}
+
+/** Forget commits the app made that no longer wait for a push, because the upstream holds them or the branch no longer does; a commit recorded meanwhile stays. */
+export function forgetCommits(root: string, commits: Iterable<string>, env = process.env) {
+  const gone = new Set(commits);
+  if (!gone.size) return readCheckoutWrites(root, env);
+  return change(root, env, (entry) => ({ ...entry, commits: entry.commits.filter((item) => !gone.has(item)) }));
 }

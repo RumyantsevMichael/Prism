@@ -19,9 +19,9 @@ import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinua
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, updateProjectSettings } from "./project-settings.mjs";
-import { writeProjectRecord } from "./project-settings-store.mjs";
+import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
 import { checkSetting } from "./setting-rules.mjs";
-import { CONFIG_FILES, readCheckoutWrites, recordCommit, recordWrite } from "./settings-writes.mjs";
+import { CONFIG_FILES, forgetCommits, readCheckoutWrites, recordCommit, recordWrite } from "./settings-writes.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
@@ -1391,6 +1391,26 @@ async function readText(root: string, file: string) {
   return (await import("node:fs/promises")).readFile(path.join(root, file), "utf8").catch((error) => { if (error.code === "ENOENT") return null; throw error; });
 }
 
+// The refusal of a push whose branch holds commits that Prism did not make: the exact count, at most the newest few as { id, subject }, and a message naming them,
+// all kept under REFUSAL_BYTES_MAX however long the history or the subjects are, by naming shorter subjects in the message when the full ones would not fit.
+const REFUSAL_BYTES_MAX = 8000;
+function otherCommitsRefusal(count: number, commits: { id: string; subject: string }[]) {
+  const counted = count === 1 ? "a commit" : `${count} commits`;
+  const message = (subjectLength: number) => {
+    const named = commits.map((item) => `${item.id.slice(0, 7)} ${Array.from(item.subject).slice(0, subjectLength).join("")}`.trim()).join("; ");
+    const more = count > commits.length ? ` and ${count - commits.length} more` : "";
+    return `The branch holds ${counted} that Prism did not make and the upstream lacks, so Prism does not push your other work: ${named}${more}. Push the branch yourself.`;
+  };
+  let listed = commits;
+  for (const subjectLength of [100, 60, 30, 10, 0]) {
+    const text = message(subjectLength);
+    if (Buffer.byteLength(JSON.stringify({ code: "push_includes_other_commits", message: text, count, commits: listed })) < REFUSAL_BYTES_MAX) return fail("push_includes_other_commits", text, { count, commits: listed });
+  }
+  // Subjects of wide characters can still be too long together, so the listed subjects shorten too.
+  listed = commits.map((item) => ({ id: item.id, subject: Array.from(item.subject).slice(0, 30).join("") }));
+  return fail("push_includes_other_commits", message(0), { count, commits: listed });
+}
+
 /**
  * Apply a settings action: check the revision, availability, the input, the file's own state, and confirmation, in that order, then change the store's record, the checkout's file, or its Git state.
  * Answers { applied, actions, settings }, settings being { diff, commit, branch, pushed, takesEffect }.
@@ -1418,8 +1438,9 @@ async function applySettingsAction({ projectRoot, parsed, definition, read, requ
     if (definition.id === "settings.set") {
       const found = SETTINGS.find((item) => item.key === values.key)!;
       const value = checkSetting(found, values.value) as string | null;
-      const stored = await readProjectSettings(read.root);
-      before = stored.settings.find((item) => item.key === values.key)?.value ?? null;
+      // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
+      const { record } = await readProjectRecord(read.root);
+      before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
       await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
       after = { key: values.key, value };
       before = { key: values.key, value: before };
@@ -1470,14 +1491,14 @@ async function applySettingsAction({ projectRoot, parsed, definition, read, requ
       const head = await git.headCommit(read.root);
       if (!head) throw fail("push_failed", "The branch holds no commit to push.");
       const writes = await readCheckoutWrites(read.root, env);
-      const others = (await git.unpushedCommits(read.root, head, read.upstream)).filter((item) => !writes.commits.includes(item.id));
-      if (others.length) {
-        // The refusal names each such commit, every one of them rather than a part and a count.
-        const named = others.map((item) => `${item.short} ${item.subject}`.trim()).join("; ");
-        throw fail("push_includes_other_commits", `The branch holds ${others.length === 1 ? "a commit" : `${others.length} commits`} that Prism did not make and the upstream lacks, so Prism does not push your other work: ${named}. Push the branch yourself.`);
-      }
+      const own = new Set(writes.commits);
+      const unpushed = await git.unpushedForeignCommits(read.root, head, read.upstream, own, { env });
+      // A commit of Prism's that the range no longer holds is held by the upstream or no longer by the branch, so it waits for nothing and is forgotten.
+      await forgetCommits(read.root, writes.commits.filter((item) => !unpushed.seen.has(item)), env);
+      if (unpushed.count) throw otherCommitsRefusal(unpushed.count, unpushed.commits);
       if (request.confirmed !== true) throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
       settings.pushed = await git.pushConfiguration(read.root, { commit: head, upstream: read.upstream });
+      await forgetCommits(read.root, unpushed.seen, env);
       after = { pushed: settings.pushed, commit: head };
     }
   } catch (error) {
