@@ -35,7 +35,8 @@ import { listArtifacts } from "./review/review-server.mjs";
 import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PERSONAL_SETTINGS, PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
-import { readProjectSettings } from "./workflow/project-settings.mjs";
+import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
@@ -423,6 +424,13 @@ function stateErrorData(error: any) {
   if (error instanceof ConfigError) {
     return { code: error.code, file: error.file, line: error.line, column: error.column };
   }
+  // A refused project setting names the key, the rule, the line, or the current revision it is about.
+  if (error instanceof ProjectSettingsError) {
+    return { code: error.code, ...error.data };
+  }
+  if (error instanceof SettingError) {
+    return { code: error.code, key: error.key, rule: error.rule };
+  }
   // A refused personal setting names the first setting it refuses, or null when the change names none.
   if (error instanceof PersonalSettingsError) {
     return { code: error.code, ...(error.setting === undefined ? {} : { setting: error.setting }) };
@@ -597,6 +605,36 @@ const tools = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  },
+  {
+    name: "update_project_settings",
+    description: "Change the project's settings, all or none, and answer as get_project_settings does after the change plus written { repository, store }, two booleans. expectedRevision is the revision { repository, store } that get_project_settings last answered. operations is one or more { op: \"set\", key, value }, or exactly one { op: \"convert\" } that converts a Markdown configuration. A set writes a setting kept repository into the checkout's .prism/workflow.yaml, changing only the bytes of that value and leaving the file uncommitted, and creates the file with schemaVersion 1 when the checkout has no configuration; it writes a setting kept store into the workspace's record store, which every repository and machine of the workspace shares. value is a string, null to clear the setting so its default applies, a list of strings for sharedPaths, or for components a list of { name, folder, testCommand, dependsOn }. Refusals change nothing: settings_changed with data.revision, the current revision, when the settings changed since they were read; setting_unknown with data.key; setting_invalid with data.key and data.rule (type, enum, single_line, path_absolute, path_outside_project, repository_name, store_credentials, or a component rule); conversion_required for a set on a Markdown configuration; conversion_not_needed for a convert of a configuration that is not Markdown; and config_edit_unsupported with data.key and data.line for a value written in flow style, behind an anchor or alias, or with a tag. It names no absolute path of this machine.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectRoot: { type: "string", description: "The absolute path to the project checkout whose settings to change." },
+        expectedRevision: {
+          type: "object",
+          description: "The revision that get_project_settings last answered.",
+          properties: { repository: { type: ["string", "null"] }, store: { type: ["string", "null"] } },
+          required: ["repository", "store"],
+          additionalProperties: false
+        },
+        operations: {
+          type: "array",
+          minItems: 1,
+          items: {
+            oneOf: [
+              { type: "object", properties: { op: { const: "set" }, key: { type: "string", description: "A setting key that get_project_settings lists." }, value: {} }, required: ["op", "key", "value"], additionalProperties: false },
+              { type: "object", properties: { op: { const: "convert" } }, required: ["op"], additionalProperties: false }
+            ]
+          }
+        }
+      },
+      required: ["expectedRevision", "operations"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   },
   ...CONSERVATION_TOOLS,
   ...NATIVE_INTELLIGENCE_TOOLS,
@@ -2025,6 +2063,12 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
     catch (error) { error.code = "validation_failed"; throw error; }
     const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "update_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot", "expectedRevision", "operations"], ["expectedRevision", "operations"], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {

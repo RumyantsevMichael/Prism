@@ -37,25 +37,26 @@ const typeOf = (value: unknown) => value === null ? "null" : Array.isArray(value
 const matchesType = (value: unknown, type: string) => type === typeOf(value) || (type === "number" && typeof value === "number") || (type === "integer" && Number.isInteger(value));
 const shown = (value: unknown) => JSON.stringify(value);
 
-// The first rule a value breaks, as { path, message }, or null; path lists the keys and indexes from the document's root.
-function violation(value: unknown, schema: Schema, at: (string | number)[]): { path: (string | number)[]; message: string } | null {
+// The first rule a value breaks, as { path, message, rule }, or null; path lists the keys and indexes from the document's root.
+type Violation = { path: (string | number)[]; message: string; rule: string };
+function violation(value: unknown, schema: Schema, at: (string | number)[]): Violation | null {
   const where = at.length ? at.join(".") : "the configuration";
   if (schema.type !== undefined) {
     const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-    if (!types.some((type) => matchesType(value, type))) return { path: at, message: `${where} must be ${types.map((type) => type === "object" ? "a mapping" : type === "array" ? "a list" : type).join(" or ")}, not ${typeOf(value) === "object" ? "a mapping" : typeOf(value) === "array" ? "a list" : shown(value)} (type).` };
+    if (!types.some((type) => matchesType(value, type))) return { path: at, message: `${where} must be ${types.map((type) => type === "object" ? "a mapping" : type === "array" ? "a list" : type).join(" or ")}, not ${typeOf(value) === "object" ? "a mapping" : typeOf(value) === "array" ? "a list" : shown(value)} (type).`, rule: "type" };
   }
-  if (Object.hasOwn(schema, "const") && value !== schema.const) return { path: at, message: `${where} must be ${shown(schema.const)} (const).` };
-  if (schema.enum && !schema.enum.includes(value)) return { path: at, message: `${where} must be one of ${schema.enum.map(shown).join(", ")} (enum).` };
+  if (Object.hasOwn(schema, "const") && value !== schema.const) return { path: at, message: `${where} must be ${shown(schema.const)} (const).`, rule: "const" };
+  if (schema.enum && !schema.enum.includes(value)) return { path: at, message: `${where} must be one of ${schema.enum.map(shown).join(", ")} (enum).`, rule: "enum" };
   if (typeOf(value) === "object") {
     const object = value as Record<string, unknown>;
-    for (const key of schema.required ?? []) if (!Object.hasOwn(object, key)) return { path: at, message: `${where} must hold ${key} (required).` };
+    for (const key of schema.required ?? []) if (!Object.hasOwn(object, key)) return { path: at, message: `${where} must hold ${key} (required).`, rule: "required" };
     for (const [key, item] of Object.entries(object)) {
       const named = schema.properties?.[key];
       if (named) {
         const found = violation(item, named, [...at, key]);
         if (found) return found;
       } else if (schema.additionalProperties === false) {
-        return { path: [...at, key], message: `${[...at, key].join(".")} is not a key of ${where} (additionalProperties).` };
+        return { path: [...at, key], message: `${[...at, key].join(".")} is not a key of ${where} (additionalProperties).`, rule: "additionalProperties" };
       } else if (typeof schema.additionalProperties === "object") {
         const found = violation(item, schema.additionalProperties, [...at, key]);
         if (found) return found;
@@ -69,6 +70,11 @@ function violation(value: unknown, schema: Schema, at: (string | number)[]): { p
     }
   }
   return null;
+}
+
+/** The first rule of the schema that a configuration's plain data breaks, as { path, message, rule }, or null when it follows the schema. */
+export function schemaViolation(data: unknown): Violation | null {
+  return violation(data, CONFIG_SCHEMA, []);
 }
 
 /**

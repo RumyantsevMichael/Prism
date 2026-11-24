@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { initiativeDirectory, parseWorkflowConfig, parseYamlWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
+import { initiativeDirectory, parseWorkflowConfig, parseYamlWorkflowConfig, runStatisticsCollection, withProjectValues } from "../workflow/workflow-config.mjs";
 import { isRemoteStore, managedStoreId, managedStoresDirectory } from "../workflow/remote-url.mjs";
 
 // Reads the Prism target a tool call names and the shared workflow facts at that call, for run-cost attribution.
@@ -108,6 +108,13 @@ async function readProjectConfig(root: string, deadline: any) {
     let config;
     try { config = parseYamlWorkflowConfig(yamlRecord.text ?? ""); }
     catch { return { collection: "unknown", config: null }; }
+    // With a record store, the project-wide settings, run statistics among them, come from the store's record.
+    if (config.workspace.store !== null) {
+      const base = await recordBase(root, config);
+      const stored = base === null ? { status: "partial", value: null } : await readJsonRecord(path.join(base, "project-settings.json"), deadline);
+      if (stored.status === "partial") return { collection: "unknown", config };
+      config = withProjectValues(config, stored.value?.settings);
+    }
     return { collection: runStatisticsCollection(config), config };
   }
   const configRecord = await readBoundedRecord(path.join(root, ".prism", "workflow.md"), CONFIG_MAX_BYTES, deadline);

@@ -1,10 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
+import { lstat, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { PERSONAL_SETTINGS } from "./personal-settings.mjs";
+import { readProjectRecord, restoreProjectRecord, writeProjectRecord, type ProjectRecord } from "./project-settings-store.mjs";
 import { addressWithoutCredentials } from "./remote-url.mjs";
+import { checkConfiguration, checkSetting } from "./setting-rules.mjs";
 import { DEFAULT_PATHS, loadWorkflowConfig, markdownSections, yamlValue, type PathKey, type WorkflowConfig } from "./workflow-config.mjs";
+import { parseYamlConfig, YAML_CONFIG_FILE } from "./yaml-config.mjs";
+import { editYamlValue, YamlEditError, type EditValue } from "./yaml-edit.mjs";
 
 // A project's settings, whichever file gave them: each setting of the contract's table with its label, where a change of it is kept, the Markdown section and line label that records it, and its default.
 // Code-bound settings stay in the repository's configuration; project-wide ones live in the workspace's record store, or under project in the file when the configuration names no store.
@@ -135,6 +142,19 @@ function declaresComponents(config: WorkflowConfig, kind: "components" | "shared
  */
 export async function readProjectSettings(projectRoot: string): Promise<ProjectSettingsAnswer> {
   const { config, bytes } = await loadWorkflowConfig(projectRoot);
+  return answerSettings(projectRoot, config, bytes, await storedSettings(projectRoot, config));
+}
+
+// The store's project-wide record of a configuration that names a store: a YAML configuration reads its project-wide settings from it, so a store that cannot be read refuses,
+// while a Markdown configuration keeps its own and only reports the record's revision.
+async function storedSettings(projectRoot: string, config: WorkflowConfig): Promise<{ record: ProjectRecord | null; revision: string | null }> {
+  if (config.workspace.store === null) return { record: null, revision: null };
+  if (config.format === "yaml") return readProjectRecord(projectRoot);
+  return readProjectRecord(projectRoot).catch(() => ({ record: null, revision: null }));
+}
+
+// The answer for a configuration read with its bytes and the store's record.
+async function answerSettings(projectRoot: string, config: Awaited<ReturnType<typeof loadWorkflowConfig>>["config"], bytes: Buffer | null, stored: { record: ProjectRecord | null; revision: string | null }): Promise<ProjectSettingsAnswer> {
   const diagnostics = config.diagnostics.map(({ code, message }) => ({ code, message }));
   const hasStore = config.workspace.store !== null;
   const { components, sharedPaths } = componentValues(config, diagnostics);
@@ -144,7 +164,10 @@ export async function readProjectSettings(projectRoot: string): Promise<ProjectS
     const answer = (value: Value, source: "file" | "default"): SettingAnswer => ({ key: definition.key, label: definition.label, value, kept, source });
     const fallback = (): Value => definition.key === "storeSync" ? (config.workspace.sync ? "on" : "off") : Array.isArray(definition.default) ? [...definition.default] : definition.default as string | null;
     // With a store, project-wide settings come from the store, which the file's project key never overrides.
-    if (definition.kept === "project" && hasStore && config.format === "yaml") return answer(fallback(), "default");
+    if (definition.kept === "project" && hasStore && config.format === "yaml") {
+      const value = stored.record && Object.hasOwn(stored.record.settings, definition.key) ? stored.record.settings[definition.key] : null;
+      return value === null ? answer(fallback(), "default") : { ...answer(value, "file"), source: "store" };
+    }
     if (definition.kind === "components") return declaresComponents(config, "components") || components === null ? answer(components, "file") : answer([], "default");
     if (definition.kind === "sharedPaths") return declaresComponents(config, "sharedPaths") || sharedPaths === null ? answer(sharedPaths, "file") : answer([], "default");
     if (definition.kind === "path") {
@@ -154,7 +177,8 @@ export async function readProjectSettings(projectRoot: string): Promise<ProjectS
     let given: string | null | undefined;
     if (config.format === "yaml") {
       const value = yamlValue(config.yaml!.data, definition.key);
-      given = value === undefined ? undefined : typeof value === "string" ? value : null;
+      // A YAML null clears the setting, so its default applies.
+      given = value === undefined || value === null ? undefined : typeof value === "string" ? value : null;
       if (typeof given === "string") given = definition.kind === "text" ? textValue(given.split(/\r?\n/)) : isNone(given) ? null : given.trim();
     } else if (config.format === "markdown") {
       if (definition.kind === "text") {
@@ -178,7 +202,7 @@ export async function readProjectSettings(projectRoot: string): Promise<ProjectS
     format: config.format,
     file: config.file,
     branch: await currentBranch(projectRoot),
-    revision: { repository: bytes ? revisionOf(bytes) : null, store: null },
+    revision: { repository: bytes ? revisionOf(bytes) : null, store: stored.revision },
     settings,
     notes: config.format === "yaml" ? config.yaml!.notes : [],
     unknownKeys: config.format === "yaml" ? config.yaml!.unknownKeys : [],
@@ -218,4 +242,142 @@ function conversionPreview(config: WorkflowConfig, settings: SettingAnswer[], ma
     personal,
     notes
   };
+}
+
+export class ProjectSettingsError extends Error {
+  declare code: string;
+  declare data: Record<string, unknown>;
+  constructor(code: string, message: string, data: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "ProjectSettingsError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
+type Revision = { repository: string | null; store: string | null };
+type Operation = { op: "set"; key: string; value: unknown } | { op: "convert" };
+
+const isRevision = (value: any): value is Revision => value !== null && typeof value === "object" && !Array.isArray(value)
+  && Object.keys(value).every((key) => key === "repository" || key === "store")
+  && ["repository", "store"].every((key) => value[key] === null || typeof value[key] === "string");
+
+// The update's own form: an expected revision, and either set operations or one convert standing alone.
+function checkedRequest(expectedRevision: unknown, operations: unknown): { expected: Revision; operations: Operation[] } {
+  const invalid = (message: string) => new ProjectSettingsError("validation_failed", message);
+  if (!isRevision(expectedRevision)) throw invalid("expectedRevision must be { repository, store } as get_project_settings last answered it.");
+  if (!Array.isArray(operations) || operations.length === 0) throw invalid("operations must list one or more set operations, or exactly one convert.");
+  for (const operation of operations) {
+    const keys = operation !== null && typeof operation === "object" ? Object.keys(operation) : [];
+    const set = operation?.op === "set" && typeof operation.key === "string" && Object.hasOwn(operation, "value") && keys.every((key) => ["op", "key", "value"].includes(key));
+    const convert = operation?.op === "convert" && keys.length === 1;
+    if (!set && !convert) throw invalid("Each operation is { op: \"set\", key, value } or { op: \"convert\" }.");
+  }
+  if (operations.some((operation) => operation.op === "convert") && operations.length > 1) throw invalid("A convert stands alone in its update.");
+  return { expected: { repository: expectedRevision.repository ?? null, store: expectedRevision.store ?? null }, operations };
+}
+
+// A configuration file or its folder that is a symbolic link, or not a regular file or folder, is never written through.
+async function checkFileSafe(projectRoot: string) {
+  const unsafe = () => new ProjectSettingsError("config_file_unsafe", `Prism writes ${YAML_CONFIG_FILE} only as a regular file in a regular .prism folder of the checkout.`);
+  const folder = await lstat(path.join(projectRoot, ".prism")).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
+  if (folder && (folder.isSymbolicLink() || !folder.isDirectory())) throw unsafe();
+  const file = await lstat(path.join(projectRoot, ".prism", "workflow.yaml")).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
+  if (file && (file.isSymbolicLink() || !file.isFile())) throw unsafe();
+}
+
+// The YAML data with a value set at a dotted key, creating the mappings above it, as the edit writes it; a null value for a key the data lacks changes nothing.
+function withValue(data: Record<string, any>, keyPath: readonly string[], value: EditValue) {
+  let holder: Record<string, any> = data;
+  for (const [index, part] of keyPath.entries()) {
+    const last = index === keyPath.length - 1;
+    if (last) {
+      if (value === null && !Object.hasOwn(holder, part)) return;
+      holder[part] = structuredClone(value);
+      return;
+    }
+    if (!Object.hasOwn(holder, part) || holder[part] === null || typeof holder[part] !== "object") {
+      if (value === null) return;
+      holder[part] = {};
+    }
+    holder = holder[part];
+  }
+}
+
+/**
+ * Apply update_project_settings operations to a checkout, all or none: { op: "set", key, value } operations, or one { op: "convert" }.
+ * Each set writes a code-bound setting, or a project-wide one in a project without a store, into .prism/workflow.yaml by replacing only the changed value's bytes,
+ * creating the file with schemaVersion 1 when the checkout has no configuration, and a project-wide setting of a project with a store into the store's record, with via in its history.
+ * Answers the get_project_settings answer after the change, plus written { repository, store }.
+ * Refusals, which change nothing: settings_changed with data.revision, setting_unknown with data.key, setting_invalid with data.key and data.rule, conversion_required,
+ * conversion_not_needed, and config_edit_unsupported with data.key and data.line.
+ */
+export async function updateProjectSettings(projectRoot: string, { expectedRevision, operations }: { expectedRevision: unknown; operations: unknown }, { via = "agent" }: { via?: "agent" | "review-app" } = {}) {
+  const request = checkedRequest(expectedRevision, operations);
+  await checkFileSafe(projectRoot);
+  const target = path.join(projectRoot, ".prism", "workflow.yaml");
+  await mkdir(path.dirname(target), { recursive: true });
+  const makeError = (code: string, message: string) => new ProjectSettingsError(code, message);
+  return withArtifactLock(target, () => withFileLock(target, async () => {
+    const { config, bytes } = await loadWorkflowConfig(projectRoot);
+    const stored = await storedSettings(projectRoot, config);
+    const current: Revision = { repository: bytes ? revisionOf(bytes) : null, store: stored.revision };
+    const changed = (revision: Revision) => new ProjectSettingsError("settings_changed", "The settings changed since get_project_settings answered them; read them again and repeat the change.", { revision });
+    if (current.repository !== request.expected.repository || current.store !== request.expected.store) throw changed(current);
+    if (request.operations[0].op === "convert") {
+      if (config.format !== "markdown") throw new ProjectSettingsError("conversion_not_needed", `The configuration is not Markdown, so there is nothing to convert${config.format === "yaml" ? `; it is already ${YAML_CONFIG_FILE}` : ""}.`);
+      throw new ProjectSettingsError("conversion_unavailable", "This Prism cannot convert a Markdown configuration yet, so nothing was written.");
+    }
+    const sets = request.operations as { op: "set"; key: string; value: unknown }[];
+    for (const operation of sets) {
+      if (!SETTINGS.some((definition) => definition.key === operation.key)) throw new ProjectSettingsError("setting_unknown", `${operation.key} is not a Prism setting; get_project_settings lists every setting by its key.`, { key: operation.key });
+    }
+    if (config.format === "markdown") throw new ProjectSettingsError("conversion_required", `The configuration is ${config.file}, which Prism does not edit; convert it to ${YAML_CONFIG_FILE} first with { op: "convert" }.`);
+    const hasStore = config.workspace.store !== null;
+    const fileChanges: { definition: SettingDefinition; value: EditValue }[] = [];
+    const storeChanges: { key: string; value: string | null }[] = [];
+    for (const operation of sets) {
+      const definition = SETTINGS.find((item) => item.key === operation.key)!;
+      const value = checkSetting(definition, operation.value);
+      if (definition.kept === "project" && hasStore) storeChanges.push({ key: definition.key, value: value as string | null });
+      else fileChanges.push({ definition, value });
+    }
+    const before = bytes ? bytes.toString("utf8") : `schemaVersion: 1\n`;
+    let text = before;
+    if (fileChanges.length) {
+      const expected: Record<string, any> = structuredClone(config.format === "yaml" ? config.yaml!.data : { schemaVersion: 1 });
+      for (const { definition, value } of fileChanges) withValue(expected, definition.key.split("."), value);
+      checkConfiguration(expected, fileChanges.map(({ definition }) => definition));
+      const edit = (safe: boolean) => {
+        let edited = before;
+        for (const { definition, value } of fileChanges) edited = editYamlValue(edited, definition.key.split("."), value, { key: definition.key, safe });
+        return edited;
+      };
+      const readsBack = (edited: string) => { try { return isDeepStrictEqual(parseYamlConfig(edited).data, expected); } catch { return false; } };
+      try {
+        text = edit(false);
+        if (!readsBack(text)) text = edit(true);
+      } catch (error) {
+        if (error instanceof YamlEditError) throw new ProjectSettingsError(error.code, error.message, { key: error.key, line: error.line });
+        throw error;
+      }
+      if (!readsBack(text)) {
+        const key = fileChanges[0].definition.key;
+        throw new ProjectSettingsError("config_edit_unsupported", `Prism cannot write ${key} into ${YAML_CONFIG_FILE} so that the file reads back as the change; change it by hand (config_edit_unsupported).`, { key, line: null });
+      }
+    }
+    const repositoryWritten = fileChanges.length > 0 && (bytes === null || text !== before);
+    let previous: Buffer | null | undefined;
+    if (storeChanges.length) {
+      previous = (await writeProjectRecord(projectRoot, { expectedRevision: current.store, changes: storeChanges, via, stale: (revision) => changed({ repository: current.repository, store: revision }) })).before;
+    }
+    if (repositoryWritten) {
+      try { await writeAtomically(target, text); }
+      catch (error) {
+        if (previous !== undefined) await restoreProjectRecord(projectRoot, previous);
+        throw error;
+      }
+    }
+    return { ...await readProjectSettings(projectRoot), written: { repository: repositoryWritten, store: storeChanges.length > 0 } };
+  }, makeError));
 }

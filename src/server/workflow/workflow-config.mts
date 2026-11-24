@@ -215,6 +215,22 @@ export function parseYamlWorkflowConfig(text: string): WorkflowConfig {
   };
 }
 
+/**
+ * A YAML configuration that names a record store, with the project-wide settings of the store's record in the sections every reader looks them up in, such as run statistics.
+ * settings maps each setting key to its value, as the store's project-wide record keeps them; a Markdown configuration, or one without a store, comes back as it is.
+ */
+export function withProjectValues<T extends WorkflowConfig>(config: T, settings: Record<string, unknown> | null | undefined): T {
+  if (config.format !== "yaml" || config.workspace.store === null || !settings || typeof settings !== "object") return config;
+  const sections = structuredClone(config.sections);
+  for (const [key, section, label] of YAML_SECTIONS) {
+    if (!key.startsWith("project.")) continue;
+    const value = settings[key];
+    if (typeof value !== "string" || value.trim() === "" || /^n\/a$/i.test(value.trim())) continue;
+    (sections[section] ??= {})[label] = value.trim();
+  }
+  return { ...config, sections };
+}
+
 /** Parse a configuration file's text by its project-relative name: .prism/workflow.yaml as YAML, anything else as Markdown. */
 export function parseConfigFile(file: string, text: string): WorkflowConfig {
   return file === YAML_CONFIG_FILE ? parseYamlWorkflowConfig(text) : parseWorkflowConfig(text);
