@@ -37,7 +37,13 @@ const TIMEOUT_REASON = `it did not answer or start within ${REACH_MS / 1000} sec
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
 const notReconnected = (reason: string) => `Prism lost its connection to the personal server and could not connect again, because ${reason}, so this call was not applied. Try it again once the personal server runs.`;
 // An earlier release created the state folder readable by others, and a relay never changes the folder, so the session apart says how to repair it.
+// Only a real folder of this user's that nobody else can write is safe to make private in place, as the app itself does when it starts;
+// a link, another user's folder, or one that others can write may hold entries they placed, so it is moved aside instead, and the app
+// creates a new private folder where it was.
 const repairHint = (folder: string) => `To use your personal Prism server again, make its state folder private to you by running \`chmod 700 ${JSON.stringify(folder)}\` in a terminal.`;
+const unsafeHint = (folder: string) => `Prism does not use ${folder}, because it is a link, belongs to another user, or others can write to it, so entries in it may not be yours: do not make it private in place, but move it aside, and Prism creates a new private folder there the next time it starts its personal server.`;
+// The hint for a state folder that is not private, chosen when the folder is checked.
+let folderHint: string | null = null;
 
 const apartNotice = (reason: string) => `Prism runs this session apart from your personal Prism server, because ${reason}, so records written in this session reach the personal server only through the record store's sync.`;
 const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
@@ -87,12 +93,17 @@ function hello() {
 
 // Why the personal server's folder cannot hold this session, or null: a folder that does not exist yet is fine, since the server creates it privately.
 async function folderProblem(folder: string) {
+  let info;
   try {
-    await lstat(folder);
+    info = await lstat(folder);
   } catch (error) {
     return error.code === "ENOENT" ? null : `its state folder ${folder} cannot be read`;
   }
-  if (!(await trustedDirectory(folder))) return `its state folder ${folder} is not private to this user`;
+  if (!(await trustedDirectory(folder))) {
+    const repairable = info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid?.() && (info.mode & 0o022) === 0;
+    folderHint = repairable ? repairHint(folder) : unsafeHint(folder);
+    return `its state folder ${folder} is not private to this user`;
+  }
   try {
     await access(folder, constants.R_OK | constants.W_OK | constants.X_OK);
   } catch {
@@ -250,7 +261,7 @@ async function apart(reason: string) {
   const calls = new Set<string>();
   const startId = `prism-relay-${randomBytes(8).toString("hex")}`;
   let notice: string | null = apartNotice(reason);
-  const hint = reason.endsWith("is not private to this user") ? repairHint(directory) : null;
+  const hint = folderHint;
   if (hint) process.stderr.write(`${hint}\n`);
   setMcpIo({
     input,

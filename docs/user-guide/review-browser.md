@@ -1066,7 +1066,8 @@ A session runs apart from the app when the app's state folder is not private to 
 A session apart runs Prism in its own process, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
 When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
-An app folder that an earlier Prism release created readable by others makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
+An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
+An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { chmod, mkdir, symlink } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
@@ -181,3 +181,19 @@ test("a session apart because its state folder is not private says how to make t
   assert.ok(APART.test(items.at(-1)), "the notice stays the last text item");
   assert.ok(items.at(-2).includes(`chmod 700 ${JSON.stringify(folder.directory)}`), items.at(-2));
 });
+
+for (const [kind, make] of [
+  ["that others can write", (folder) => mkdir(folder.directory, { recursive: true, mode: 0o775 }).then(() => chmod(folder.directory, 0o775))],
+  ["that is a link", async (folder) => { await mkdir(`${folder.directory}-target`, { recursive: true, mode: 0o700 }); await symlink(`${folder.directory}-target`, folder.directory); }]
+]) {
+  test(`a session apart because its state folder is one ${kind} says not to make it private in place`, { skip: !POSIX && "Windows guards the folder by its ACL" }, async (context) => {
+    const folder = await stateFolder(context);
+    await make(folder);
+    const { root } = await project(context);
+    const host = await relay(context, { cwd: root, env: hostEnv(folder, { CLAUDE_PROJECT_DIR: root }) });
+    const items = textItems((await host.call("list_reviewable_artifacts", { projectRoot: root })).message);
+    assert.ok(APART.test(items.at(-1)), "the notice stays the last text item");
+    assert.ok(items.at(-2).includes("do not make it private in place") && items.at(-2).includes(folder.directory), items.at(-2));
+    assert.equal(items.at(-2).includes("chmod"), false);
+  });
+}
