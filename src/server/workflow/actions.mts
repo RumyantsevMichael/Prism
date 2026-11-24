@@ -1472,8 +1472,9 @@ async function applySettingsAction({ projectRoot, parsed, definition, read, requ
       const writes = await readCheckoutWrites(read.root, env);
       const others = (await git.unpushedCommits(read.root, head, read.upstream)).filter((item) => !writes.commits.includes(item.id));
       if (others.length) {
-        const named = others.slice(0, 20).map((item) => `${item.short} ${item.subject}`.trim()).join("; ");
-        throw fail("push_includes_other_commits", `The branch holds ${others.length === 1 ? "a commit" : "commits"} that Prism did not make and the upstream lacks, so Prism does not push your other work: ${named}${others.length > 20 ? `; and ${others.length - 20} more` : ""}. Push the branch yourself.`);
+        // The refusal names each such commit, every one of them rather than a part and a count.
+        const named = others.map((item) => `${item.short} ${item.subject}`.trim()).join("; ");
+        throw fail("push_includes_other_commits", `The branch holds ${others.length === 1 ? "a commit" : `${others.length} commits`} that Prism did not make and the upstream lacks, so Prism does not push your other work: ${named}. Push the branch yourself.`);
       }
       if (request.confirmed !== true) throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
       settings.pushed = await git.pushConfiguration(read.root, { commit: head, upstream: read.upstream });

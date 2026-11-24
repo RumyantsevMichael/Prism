@@ -11,8 +11,9 @@ import { withoutCredentials } from "./remote-url.mjs";
 
 const GIT_TIMEOUT_MS = 120000;
 const OUTPUT_MAX = 4 * 1024 * 1024;
+// The commits a push refusal names are listed whole, so their listing may be larger than any other command's output.
+const LISTED_COMMITS_OUTPUT_MAX = 256 * 1024 * 1024;
 const ERRORS_MAX = 16 * 1024;
-const LISTED_COMMITS_MAX = 200;
 const HOOKS_FOLDER = "git-hooks-off";
 
 export class SettingsGitError extends Error {
@@ -39,11 +40,11 @@ async function hooksFolder(env: NodeJS.ProcessEnv) {
 
 // One Git command in a checkout. The -c settings come after every configuration file, so they win over the checkout's own for this command only:
 // no hook runs, no file system monitor command runs, and no remote helper that runs a command is used.
-async function git(root: string, args: string[], { input, connects = false, env = process.env }: { input?: string; connects?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<Result> {
+async function git(root: string, args: string[], { input, connects = false, env = process.env, outputMax = OUTPUT_MAX }: { input?: string; connects?: boolean; env?: NodeJS.ProcessEnv; outputMax?: number } = {}): Promise<Result> {
   const fixed = ["-c", `core.hooksPath=${await hooksFolder(env)}`, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "--literal-pathspecs", "-C", root];
   const environment = await gitCommandEnvironment(root, args, { connects });
   return new Promise<Result>((resolve) => {
-    const child = execFile("git", [...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: OUTPUT_MAX, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
+    const child = execFile("git", [...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: outputMax, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
       try {
         const errors = withoutCredentials(stderr.subarray(0, ERRORS_MAX).toString("utf8").trim());
         resolve({ ok: !error, stdout, text: stdout.toString("utf8").trim(), stderr: errors || (error ? withoutCredentials(String(error.message ?? "")).split("\n")[0] : "") });
@@ -169,11 +170,11 @@ export async function commitConfiguration(root: string, { message, files }: { me
   return head;
 }
 
-/** The commits that the given commit holds and the upstream, as this checkout last fetched it, lacks: { id, short, subject }, newest first. */
+/** Every commit that the given commit holds and the upstream, as this checkout last fetched it, lacks: { id, short, subject }, newest first. */
 export async function unpushedCommits(root: string, commit: string, upstream: { remote: string; branch: string }) {
   const tracking = await commitOf(root, trackingRef(upstream));
   const range = tracking ? [commit, "--not", tracking] : [commit, "--not", `--remotes=${upstream.remote}`];
-  const result = await git(root, ["log", `--max-count=${LISTED_COMMITS_MAX + 1}`, "--format=%H%x00%h%x00%s", ...range, "--"]);
+  const result = await git(root, ["log", "--format=%H%x00%h%x00%s", ...range, "--"], { outputMax: LISTED_COMMITS_OUTPUT_MAX });
   if (!result.ok) throw new SettingsGitError("push_failed", result.stderr || "Git could not list the commits to push.");
   return result.text.split("\n").filter(Boolean).map((line) => {
     const [id, short, subject] = line.split("\0");
@@ -193,10 +194,11 @@ export async function branchHolds(root: string, commit: string) {
 
 /**
  * Push the given commit, which the checkout's current branch holds, to the branch's upstream with the machine's Git credentials and hooks off.
+ * The push sends that one branch and nothing else, whatever the person's configuration says: no tag through push.followTags and no submodule commit through push.recurseSubmodules.
  * Refuses push_failed with Git's message without credentials.
  */
 export async function pushConfiguration(root: string, { commit, upstream }: { commit: string; upstream: { remote: string; branch: string } }) {
-  const pushed = await git(root, ["push", "--no-verify", "--porcelain", "--", upstream.remote, `${commit}:refs/heads/${upstream.branch}`], { connects: true });
+  const pushed = await git(root, ["push", "--no-verify", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--", upstream.remote, `${commit}:refs/heads/${upstream.branch}`], { connects: true });
   if (!pushed.ok) throw new SettingsGitError("push_failed", pushed.stderr || "Git did not push the branch.");
   // A push of a commit id updates the remote-tracking ref Git keeps for the branch, so the checkout knows the upstream holds it.
   return { remote: upstream.remote, branch: upstream.branch };
