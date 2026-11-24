@@ -93,7 +93,7 @@ export async function blobIds(projectRoot: string, files: string[]) {
   if (present.length) {
     let hashed: string[] | null = null;
     try {
-      const child = run("git", ["hash-object", "--stdin-paths"], { cwd: projectRoot, maxBuffer: 16 * 1024 * 1024 });
+      const child = run("git", ["hash-object", "--stdin-paths"], { cwd: projectRoot, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
       child.child.stdin!.end(`${present.join("\n")}\n`);
       hashed = (await child).stdout.trim().split("\n");
       if (hashed.length !== present.length) hashed = null;
