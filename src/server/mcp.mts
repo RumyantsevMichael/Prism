@@ -51,6 +51,7 @@ import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { startChangeMapDerivation } from "./conservation/derived-change-map.mjs";
 import { UPDATE_DESIGN_VIEW_SCHEMA, updateDesignView } from "./workflow/design-view.mjs";
+import { TEST_COMMAND_TOOLS, getTestCommands, recordTestCommand } from "./workflow/test-commands.mjs";
 import { ArtifactCheckError, MAX_CHECK_PATHS, checkArtifacts } from "./workflow/artifact-check.mjs";
 import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
@@ -427,7 +428,7 @@ function stateErrorData(error: any) {
   // A refused component declaration or design names the entry, components, dependency, cycle, slice, or crossing paths it is about,
   // an unfinished scope names the leaves it waits on, a blocked ship names each scope and its blocked dependents, an unconfirmed ship its gate and what changed after it was asked, a ship that an open approval stops each ADR and its gates,
   // a ship with open work names its gates, claims, and proposals, and a refused change to a shipped initiative names it and its ship time.
-  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
+  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError", "TestCommandError"].includes(error?.name)) {
     return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
   }
   if (error?.name !== "CoordinationStateError") {
@@ -538,6 +539,7 @@ const tools = [
   ...ROADMAP_TOOLS,
   ...INITIATIVE_TOOLS,
   ...ARTIFACT_TOOLS,
+  ...TEST_COMMAND_TOOLS,
   GET_SKILL_TOOL,
   {
     name: "verify_slice",
@@ -1345,7 +1347,8 @@ async function callStateTool(name: string, argumentsValue: any) {
   } else if (name === "validate_coordination_state") {
     resultValue = await validateCoordinationState(input);
   } else if (name === "update_coordination_state") {
-    resultValue = await updateCoordinationState(input);
+    // An agent's change never counts as Prism's own, whatever its arguments hold.
+    resultValue = await updateCoordinationState({ ...input, prism: false });
     // The prompt hooks deliver a gate's answer only to the session that asked it; a gate the session cannot remember is still answered through its wait or a read of the state.
     const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
@@ -1950,6 +1953,11 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const history = name === "get_review" && typeof argumentsValue.initiative === "string" ? await shippedHistory(projectRoot, argumentsValue.initiative) : null;
     if (history) value = { ...value, shippedHistory: (history as any) };
     return { content: [{ type: "text", text: JSON.stringify(value) }, ...await historyMarksContent(projectRoot, history)], structuredContent: value };
+  }
+  if (name === "get_test_commands" || name === "record_test_command") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = name === "get_test_commands" ? await getTestCommands(input) : await recordTestCommand(input);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_design_view") {
     const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });

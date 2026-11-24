@@ -37,6 +37,8 @@ const FORMAT_MIGRATION_FILE = /^(?:migration-[0-9a-f]{8,64}|run-[0-9a-f]{16})\.j
 export const FORMAT_FINDINGS = "format-findings";
 const FORMAT_FINDING_ID = /^finding-[0-9a-f]{16,64}$/;
 const FORMAT_FINDING_FILE = /^finding-[0-9a-f]{16,64}\.json$/;
+// Each component's test command record is a workspace record of its own, named by the component's identity <repository>/<component>.
+export const TEST_COMMANDS = "test-commands";
 const HOUSEKEEPING = Object.freeze({
   ".gitattributes": "# Prism writes these records through its MCP tools; hosts collapse them in pull request diffs.\n/roadmap.json linguist-generated=true gitlab-generated\n/initiatives/** linguist-generated=true gitlab-generated\n",
   ".gitignore": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
@@ -100,8 +102,8 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "initiative" | "state" | "claim" | "asker" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
- * where an asker key names an initiative's gate with initiative, or an approval gate without one.
+ * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "claim" | "asker" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
+ * where an asker key names an initiative's gate with initiative, or an approval gate without one, and a test-commands key names its component's repository and component.
  */
 export function recordPath(key: any) {
   if (key?.kind === "roadmap") return ROADMAP_RECORD;
@@ -112,6 +114,10 @@ export function recordPath(key: any) {
   if (key?.kind === "format-finding") {
     if (typeof key.id !== "string" || !FORMAT_FINDING_ID.test(key.id)) throw fail("invalid_path", "A format finding id is finding- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/${key.id}.json`;
+  }
+  if (key?.kind === "test-commands") {
+    if (typeof key.repository !== "string" || !COMPONENT_NAME.test(key.repository) || typeof key.component !== "string" || !COMPONENT_NAME.test(key.component)) throw fail("invalid_path", "A test command record names a repository and a component, each lowercase letters, digits, hyphens, or underscores.");
+    return `${RECORD_DIRECTORY}/${TEST_COMMANDS}/${key.repository}/${key.component}.json`;
   }
   if (key?.kind === "asker" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/${requireGate(key.gate)}.json`;
   const initiative = requireSlug(key?.initiative, "initiative");
@@ -128,6 +134,7 @@ export function recordPath(key: any) {
 export function parseRecordPath(relative: string) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
   if (parts[0] !== RECORD_DIRECTORY || parts[1] !== "initiatives" || !SLUG_PATTERN.test(parts[2] ?? "")) return null;
   if (parts.length === 4 && parts[3] === RECORD_FILES.initiative) return { kind: "initiative", initiative: parts[2] };
@@ -146,7 +153,7 @@ export function parseRecordPath(relative: string) {
 
 /** Whether Prism alone writes this project-relative file, so source snapshots never count it. */
 export function isManagedRecordFile(relative: string) {
-  if (relative === ROADMAP_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 
@@ -181,6 +188,7 @@ export function isStoreFile(relative: string) {
   if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
   if (names[0] !== "initiatives") return false;
   const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
   if (key?.kind !== "runs") return key !== null && key.kind !== "roadmap";
@@ -196,7 +204,7 @@ const KiB = 1024, MiB = 1024 * KiB;
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, initiative: MiB, state: MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, runs: 4 * MiB,
+  roadmap: MiB, initiative: MiB, state: MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
   "root-text": MiB, "root-git": 64 * KiB
 });
 /** The most comment files that one artifact's comment folder holds. */
@@ -229,12 +237,13 @@ export function storeFileBound(relative: string) {
 
 /**
  * Whether a store-relative path is a folder that holds files Prism writes in a record store:
- * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
+ * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, a repository's folder of test command records, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
  */
 export function isStoreFolder(relative: string) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;

@@ -152,6 +152,15 @@ export function readComponents(config: any): ComponentDeclaration {
   return { repository: repository.name!, root: rootComponent, declared: components, components: [rootComponent, ...components], sharedPaths };
 }
 
+/**
+ * The command that .prism/workflow.md configures for a component, as verification runs it: { command, folder }, the component's own Test command in its folder,
+ * else the repository's Test command under ## Stack in the project root, with folder "" and command null when neither is set.
+ */
+export function configuredCommand(declaration: ComponentDeclaration, component: Component) {
+  const own = component.identity !== declaration.root.identity && component.testCommand !== null;
+  return { command: own ? component.testCommand : declaration.root.testCommand, folder: own ? component.folder : "" };
+}
+
 /** Whether the configuration lists a component under ## Components, valid or not, rather than only shared paths or nothing. */
 export function listsComponents(config: any) {
   return (config?.lines?.Components ?? []).some((line: string) => {

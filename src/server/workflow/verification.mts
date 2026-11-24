@@ -7,7 +7,7 @@ import path from "node:path";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
-import { findComponent, readComponents } from "./components.mjs";
+import { configuredCommand, findComponent, readComponents } from "./components.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
@@ -137,9 +137,7 @@ async function verificationTarget(root: string, initiative: string, slice: strin
  * and one that leads outside the project through a symbolic link with component_folder_outside.
  */
 async function componentTarget(root: string, declaration: any, component: any) {
-  const own = component !== declaration.root && component.testCommand !== null;
-  const command = own ? component.testCommand : declaration.root.testCommand;
-  const declaredFolder = own ? component.folder : "";
+  const { command, folder: declaredFolder } = configuredCommand(declaration, component);
   if (!command) {
     const message = component === declaration.root ? "The project configures no test command. Add one under ## Stack in .prism/workflow.md as - Test command: <command>." : `Neither the component ${component.identity} nor the project configures a test command. Add one under the component in ## Components as - Test command: <command>, or under ## Stack in .prism/workflow.md.`;
     throw fail("test_command_missing", message, { component: component.identity });

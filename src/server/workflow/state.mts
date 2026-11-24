@@ -613,7 +613,7 @@ function droppedGates(before: any, replacement: any) {
   return dropped.map((gate: any) => closedGate(gate, null));
 }
 
-function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative") {
+function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative", prism = false) {
   const next = [...pending];
   const opened: any[] = [];
   const closed: any[] = [];
@@ -662,7 +662,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      closed.push(decidedGate(operation, index, autonomy));
+      closed.push(decidedGate(operation, index, autonomy, prism));
     } else if (operation.op === "resolve") {
       const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
       if (unknown.length) {
@@ -698,8 +698,9 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
 
 // Under full autonomy a run decides an undoable step by itself: the decision is checked as a decision ask and kept as a closed gate
 // with the run's choice and reason, so the person can read it later, while no question opens.
-function decidedGate(operation: any, index: number, autonomy: string) {
-  if (autonomy !== "full") {
+// Prism's own decisions, such as a discovered test command, are recorded this way under broad autonomy too.
+function decidedGate(operation: any, index: number, autonomy: string, prism = false) {
+  if (autonomy !== "full" && !(prism && autonomy === "broad")) {
     throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
   }
   const unknown = Object.keys(operation).filter((key) => !DECIDE_KEYS.includes(key));
@@ -1156,7 +1157,11 @@ export async function validateCoordinationState({ projectRoot, initiative }: { p
   return readCoordinationState({ projectRoot, initiative });
 }
 
-export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any }) {
+/**
+ * Change an initiative's coordination state at expectedRevision.
+ * prism is true only for a change Prism makes itself, never for an agent's update_coordination_state call: its decide operations are recorded under broad autonomy as under full.
+ */
+export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes, prism = false }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any; prism?: boolean }) {
   validateChanges(changes);
   if (expectedRevision !== null && typeof expectedRevision !== "string") {
     throw error("invalid_revision", "The expectedRevision argument must be a state revision string or null.");
@@ -1170,7 +1175,7 @@ export async function updateCoordinationState({ projectRoot, initiative, expecte
   const result = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     // A ship that landed after the first check refuses the change too, so the state never changes after the initiative shipped.
     await refuseShipped(projectRoot, initiative);
-    return applyStateChange(resolved, expectedRevision, changes, standing);
+    return applyStateChange(resolved, expectedRevision, changes, standing, prism);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   // Each gate opened records its asker beside the gate, never as a field of it, since earlier releases refuse a gate field they do not know.
@@ -1200,7 +1205,7 @@ function resolvesGatesOnly(changes: any) {
   return keys.length === 1 && keys[0] === "gateOperations" && changes.gateOperations.length > 0 && changes.gateOperations.every((operation: any) => operation?.op === "resolve");
 }
 
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null) {
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, prism = false) {
     const current = await loadState(resolved.path);
     if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
@@ -1215,7 +1220,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     // A replacement pending list keeps an answered gate as it stands too, so a resolve in the same change cannot close a reworded copy.
     if (Array.isArray(changes.pending)) assertAnsweredGatesUnchanged(before.pending, changes.pending, []);
     const dropped = droppedGates(before.pending, changes.pending);
-    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy);
+    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy, prism);
     assertAnsweredGatesUnchanged(before.pending, gateResult.pending, gateResult.opened);
     const closed = [...(before.closed ?? []), ...dropped, ...gateResult.closed].slice(-CLOSED_LIMIT);
     const requested = changes.settings === undefined ? null : keepPersonSettings(before, changes.settings);
