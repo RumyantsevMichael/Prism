@@ -167,7 +167,16 @@ export async function pushToRemote(where, bare, files, message = "another machin
   const work = path.join(where.parent, `push-${randomBytes(4).toString("hex")}`);
   git(where.parent, "clone", "-q", bare, work);
   await commitFiles(work, files, message);
-  git(work, "push", "-q", "origin", "HEAD:main");
+  // The servers of the test may sync to the same remote meanwhile, so a rejected push takes their commits and pushes again.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      git(work, "push", "-q", "origin", "HEAD:main");
+      break;
+    } catch (error) {
+      if (attempt >= 5) throw error;
+      git(work, "pull", "-q", "--rebase", "origin", "main");
+    }
+  }
   await rm(work, { recursive: true, force: true });
 }
 
