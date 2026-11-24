@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,7 +120,8 @@ test("clauses 23, 25, 26: a convert writes the YAML file, removes the Markdown f
   assert.deepEqual(values(after), values(before), "every setting keeps its effective value");
   assert.equal(await exists(path.join(root, ".prism", "workflow.md")), false);
   assert.match(await readFile(path.join(root, ".prism", "workflow.yaml"), "utf8"), /^schemaVersion: 1$/m);
-  const status = git(root, "status", "--porcelain").split("\n").sort();
+  // Read the status untrimmed: its first column says a change is staged, so trimming the whole output would cut it.
+  const status = execFileSync("git", ["status", "--porcelain"], { cwd: root }).toString().split("\n").filter((line) => line !== "").sort();
   assert.deepEqual(status, [" D .prism/workflow.md", "?? .prism/workflow.yaml"], "both changes stay uncommitted");
   assertLossless(withStore(CUSTOM, "api"), after);
   assert.deepEqual(after.notes.find((note) => note.section === null), { section: null, text: "# Workflow config\n<!-- Read by the workflow skills. -->\nSome prose before any section." });
