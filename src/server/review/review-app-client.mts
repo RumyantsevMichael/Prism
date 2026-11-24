@@ -3,8 +3,8 @@ import { spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
-import { pluginPath, pluginVersion as installedVersion } from "../plugin-root.mjs";
-import { REVIEW_APP_PROTOCOL, appAlive, lockPath, olderVersion, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
+import { pluginPath } from "../plugin-root.mjs";
+import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 
@@ -27,7 +27,8 @@ function failure(message: any, reachable: any, fields: any = {}) {
 // A request the app did not prove it answered counts as unreachable, so the client never acts on another listener's reply.
 // The whole exchange has one deadline and a size limit, so a listener that trickles or floods bytes cannot hold a tool call.
 // With `alive`, a request past its deadline asks whether the app is still running, and waits up to busyMs more for a running one.
-function controlRequest(discovery: any, method: string, route: string, body?: any, timeoutMs = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS }: any = {}) {
+// A null timeout sets no deadline, for a relayed tool call that runs as long as the call does, and `limit` raises the size limit for its answer.
+export function controlRequest(discovery: any, method: string, route: string, body?: any, timeoutMs: number | null = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS, limit = RESPONSE_LIMIT }: any = {}) {
   return new Promise<any>((settle, fail) => {
     let deadline: any = null, done = false;
     const resolve = (value: any) => { done = true; clearTimeout(deadline); settle(value); };
@@ -46,7 +47,7 @@ function controlRequest(discovery: any, method: string, route: string, body?: an
       let size = 0;
       response.on("data", (chunk) => {
         size += chunk.length;
-        if (size > RESPONSE_LIMIT) abandon("The review app answer is too large.");
+        if (size > limit) abandon("The review app answer is too large.");
         else chunks.push(chunk);
       });
       response.on("end", () => {
@@ -76,10 +77,10 @@ function controlRequest(discovery: any, method: string, route: string, body?: an
       Promise.resolve(alive()).catch(() => false).then((running) => {
         if (done) return;
         if (!running) abandon("The review app did not answer, and it is no longer running.");
-        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round((timeoutMs + busyMs) / 1000)} seconds.`, { busy: true }), Math.max(0, busyMs));
+        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round(((timeoutMs ?? 0) + busyMs) / 1000)} seconds.`, { busy: true }), Math.max(0, busyMs));
       });
     };
-    deadline = setTimeout(late, Math.max(0, timeoutMs));
+    if (timeoutMs !== null) deadline = setTimeout(late, Math.max(0, timeoutMs));
     request.once("error", (error) => reject(Object.assign(error, { reachable: false })));
     request.end(text || undefined);
   });
@@ -133,7 +134,7 @@ export function launchReviewApp({ directory }: { directory: string }) {
   }
 }
 
-async function lockCleared(directory: string, deadline: any) {
+export async function lockCleared(directory: string, deadline: any) {
   while (Date.now() < deadline) {
     try {
       await access(lockPath(directory));
@@ -145,11 +146,12 @@ async function lockCleared(directory: string, deadline: any) {
   return false;
 }
 
-// A client finds the user's review app, starts it when none proves itself, and replaces an app with an older protocol or plugin version.
-// It never replaces a newer app, so sessions of two installed versions settle on the newer one instead of replacing each other.
+// A client finds the user's review app, starts it when none proves itself, and replaces an app of an older protocol that the desktop app did not start.
+// It never replaces an app because its release alone differs, so sessions of two installed releases share the app that runs, which keeps
+// other sessions' runs and gate waits, and it never replaces an app that the desktop app started, which the desktop app keeps running.
 // Every registration and presentation names the evidence store, index storage, and managed record-store clones this process uses, so the app reads each project's
 // evidence, indexing state, and remote record store from them.
-export function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, pluginVersion = installedVersion(), evidenceDirectory, intelligenceDirectory, recordStoreDirectory }: any = {}) {
+export function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, evidenceDirectory, intelligenceDirectory, recordStoreDirectory }: any = {}) {
   const storage = Object.fromEntries(Object.entries<any>({ evidenceDirectory, intelligenceDirectory, recordStoreDirectory }).filter(([, value]) => value !== undefined));
   let current: any = null;
   let connecting = null;
@@ -166,7 +168,8 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     try {
       const health = await controlRequest(candidate, "GET", "/control/health", undefined, remaining(deadline), patient ? { alive: alive(candidate), busyMs: busyTimeoutMs } : {});
       if (!Number.isSafeInteger(health.protocol)) return null;
-      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null };
+      const startedBy = typeof health.startedBy === "string" ? health.startedBy : typeof candidate.startedBy === "string" ? candidate.startedBy : null;
+      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null, startedBy };
     } catch {
       return null;
     }
@@ -178,7 +181,8 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     const deadline = Date.now() + startTimeoutMs;
     const discovery = await readDiscovery(directory);
     const found = await proven(discovery, deadline, { patient: true });
-    if (found && found.protocol >= REVIEW_APP_PROTOCOL && !olderVersion(found.pluginVersion, pluginVersion)) return found;
+    if (found && found.protocol >= REVIEW_APP_PROTOCOL) return found;
+    if (found?.startedBy === "desktop") throw failure("The review app that the desktop app started is of an older protocol.", false);
     // A running app that did not answer is busy; another app would only lose the start race to it and add load.
     if (!found && await appAlive(directory, discovery)) throw failure("The review app is running but too busy to answer.", false, { busy: true });
     if (found) {

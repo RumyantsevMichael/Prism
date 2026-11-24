@@ -6,7 +6,7 @@ import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-import { MACHINE_VARIABLE, STORE_GIT_VARIABLE, storeGitValue } from "../machine-environment.mjs";
+import { MACHINE_VARIABLE, SESSION_VARIABLE, STORE_GIT_VARIABLE, storeGitValue } from "../machine-environment.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -23,8 +23,7 @@ const HOOK_LIMIT_MS = 10 * 60 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-// The variables Prism reads from a session, which a hello carries and which this process never passes from its own environment to a context.
-const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
+// The variables Prism reads from a session, SESSION_VARIABLE, come to a context from its hello and never from this process's environment.
 // Variables that place the server's own state, which only the server sets for a context.
 const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV)$|(?:_TOKEN|_KEY)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.

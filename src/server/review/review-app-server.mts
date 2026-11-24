@@ -168,6 +168,8 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
         // A session that ended while its project was looked up leaves no lease behind.
         if (!open()) return;
         project.leases.set(sessionLease(session), expiresAt);
+        // A live session lists its project's workspace on the review page at once, as a project lease does.
+        await placeProject(project).catch(() => null);
         await touch(project);
       }).catch(() => {});
     },
