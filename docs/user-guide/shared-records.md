@@ -439,9 +439,13 @@ A sync that fetches an upstream of a newer format still commits this machine's c
 Its status, which `storeSync` in the review app's `/api/index` answer carries, has the state `format_newer` with the same message, `storeFormat`, `release`, `heldBy`, the release that held the changes, and `heldChanges`, the number of shared store files that the branch changed since its last commit that the upstream holds.
 Every later sync of that release holds the same changes again, and the `heldChanges` of each refusal counts them.
 Update Prism to the named release or later, and writes work again.
-The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`: `applied` counts the held files that reached the store as this machine wrote them, and `saved` lists `{ path, savedAs, reason }` for each one that the merge saved under `.prism-sync/conflicts/` instead, because the upstream changed the same record or because the merged record would be invalid.
-A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again.
-The next tool result of each Prism server that uses the store then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved.
+The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`.
+`applied` counts the held files whose version, or removal, the store now holds as this machine wrote it or combined with the other machine's change, together with the files that Prism generates from them, such as generated views and identity files.
+`saved` lists `{ path, savedAs, reason }` for every other held file, with `reason` either the upstream changed the same record or the merged record would be invalid, so `applied` and `saved` together count every held change.
+Its `savedAs` is the copy of this machine's version under `.prism-sync/conflicts/` that the merge saved, or that the sync saves then when the upstream's version replaced the file without one, and for a removal that the merge undid, the conflict folder whose note names it.
+A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again, still reporting each copy that the stopped sync's merge saved.
+A sync that held no change brings nothing in and reports no `heldIn`.
+The next tool result of one Prism server on the machine then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved, and a Prism server started later on that machine does not say it again.
 `PRISM_STORE_FORMAT` set to a whole number below the release's format makes a Prism process act as a release of that format, which is meant for tests; no value lets a Prism write a store of a newer format.
 
 ## Read every scope

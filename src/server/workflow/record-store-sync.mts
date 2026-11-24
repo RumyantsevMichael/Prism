@@ -1941,6 +1941,8 @@ async function sync(base: string, options: any) {
     if (merged.failed) return report({ state: "merge_failed", message: merged.failed, ...await counts(base) });
     // A merge that replaced files without moving the branch saved the local versions it replaced, which the next attempt would otherwise commit as the upstream's.
     conflicts.push(...merged.conflicts);
+    // The held changes that this merge saved, and those it combined once it applied, stay recorded for the sync that pushes them, which may be a later one.
+    await noteHeldMerge(base, run, merged.conflicts, merged.applied ? run.combined ?? [] : []);
     busy = !merged.applied;
     if (busy) continue;
     const { ahead } = await counts(base);
@@ -1961,12 +1963,20 @@ async function sync(base: string, options: any) {
 }
 
 // A sync that holds this machine's changes because the upstream is of a newer store format records them in HELD_FILE, which outlasts a failed sync,
-// and the sync of a release that understands the format records in HELD_IN_FILE what it brought in, which each Prism server names once.
+// with what each later merge of a release that understands the format saved or combined of them, so a sync that pushes after one that stopped reports each change as that merge left it.
+// The sync that brings them in records in HELD_IN_FILE what it brought in, and HELD_IN_NAMED marks the record that a Prism server of this machine named, so no later server names it again.
 const HELD_FILE = "held.json";
 const HELD_IN_FILE = "held-in.json";
+const HELD_IN_NAMED = "held-in-named.json";
+const UPSTREAM_CHANGED = "the upstream changed the same record";
+const MERGED_INVALID = "the merged record would be invalid";
 
 const readSyncNote = (base: string, file: string) => readFile(syncPath(base, file), "utf8").then(parseStoreJson).catch(() => null);
+const writeSyncNote = async (base: string, file: string, value: any) => { await mkdir(syncPath(base), { recursive: true }); await writeAtomically(syncPath(base, file), `${JSON.stringify(value, null, 2)}\n`); };
 const commitId = (value: any) => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value) ? value : null;
+const savedEntry = (entry: any) => typeof entry?.path === "string" && typeof entry.savedAs === "string" && typeof entry.reason === "string";
+const heldSaved = (held: any) => Array.isArray(held?.saved) ? held.saved.filter(savedEntry) : [];
+const heldCombined = (held: any) => new Set(Array.isArray(held?.combined) ? held.combined.filter((file: any) => typeof file === "string") : []);
 
 /** The number of local changes that a sync of the store held because its upstream is of a newer store format, or 0 when no sync holds any. */
 export async function readHeldChanges(base: string) {
@@ -1974,12 +1984,17 @@ export async function readHeldChanges(base: string) {
   return Number.isSafeInteger(held?.heldChanges) && held.heldChanges > 0 ? held.heldChanges : 0;
 }
 
-/** What the sync that brought held changes in recorded: { at, release, applied, saved }, or null. */
+/** What the sync that brought held changes in recorded: { at, release, applied, saved }, or null, also once a Prism server of this machine named it. */
 export async function readHeldIn(base: string) {
   const value = await readSyncNote(base, HELD_IN_FILE);
   if (typeof value?.at !== "string" || typeof value.release !== "string" || !Number.isSafeInteger(value.applied) || !Array.isArray(value.saved)) return null;
-  const saved = value.saved.filter((entry: any) => typeof entry?.path === "string" && typeof entry.savedAs === "string" && typeof entry.reason === "string");
-  return { at: value.at, release: value.release, applied: value.applied, saved };
+  if ((await readSyncNote(base, HELD_IN_NAMED))?.at === value.at) return null;
+  return { at: value.at, release: value.release, applied: value.applied, saved: value.saved.filter(savedEntry) };
+}
+
+/** Mark the record of held changes brought in, by the time it names, as named by a Prism server of this machine, so readHeldIn gives it to no later server. */
+export async function markHeldInNamed(base: string, at: string) {
+  await writeSyncNote(base, HELD_IN_NAMED, { at });
 }
 
 // The shared files that the branch changed from one commit to another, the commit before being the branch's last that the upstream holds, or none.
@@ -1991,7 +2006,7 @@ async function changedFiles(base: string, from: string | null, to: string | null
 
 /**
  * When the store's format, read after a fetch, is newer than this process understands, the status of a sync that holds this machine's changes:
- * it records them in HELD_FILE, and returns state format_newer with the refusal's message, the store's format and release, this release as heldBy, and the number of changed shared files.
+ * it records them in HELD_FILE, or drops it when the branch holds none, and returns state format_newer with the refusal's message, the store's format and release, this release as heldBy, and the number of changed shared files.
  * Returns null when the store's format is one this process understands. theirs names the upstream commit when the branch has no upstream yet.
  */
 async function holdForFormat(base: string, theirs: string | null = null) {
@@ -2002,26 +2017,114 @@ async function holdForFormat(base: string, theirs: string | null = null) {
   const shared = head && upstream ? await git(base, ["merge-base", head, upstream]) : null;
   const mergeBase = shared?.ok && shared.text ? shared.text : null;
   const heldChanges = (await changedFiles(base, mergeBase, head)).length;
-  await mkdir(syncPath(base), { recursive: true });
-  await writeAtomically(syncPath(base, HELD_FILE), `${JSON.stringify({ heldBy: RELEASE, storeFormat: check.storeFormat, release: check.release, heldChanges, head, mergeBase }, null, 2)}\n`);
+  // A hold of no change has nothing to bring in, so no later sync reports one.
+  const earlier = await readSyncNote(base, HELD_FILE);
+  if (!heldChanges) await rm(syncPath(base, HELD_FILE), { force: true });
+  else {
+    // What an earlier merge of these changes saved or combined stays recorded, since the copies it saved stay too.
+    const kept = earlier !== null && typeof earlier === "object" ? { at: typeof earlier.at === "string" ? earlier.at : new Date().toISOString(), saved: heldSaved(earlier), combined: [...heldCombined(earlier)] } : { at: new Date().toISOString(), saved: [], combined: [] };
+    await writeSyncNote(base, HELD_FILE, { heldBy: RELEASE, storeFormat: check.storeFormat, release: check.release, heldChanges, head, mergeBase, ...kept });
+  }
   const message = storeFormatMessage(check);
   return { state: "format_newer", message, storeFormat: check.storeFormat, release: check.release, heldBy: RELEASE, heldChanges, ...await counts(base) };
 }
 
 /**
+ * Record in HELD_FILE, while one holds changes, the local versions that a merge saved, as { path, savedAs, reason }, and the files whose merged version combines both sides' changes,
+ * so the sync that pushes them reports each as this merge left it, also when this sync stops before its push.
+ */
+async function noteHeldMerge(base: string, run: any, conflicts: any[], combined: Iterable<string> = []) {
+  const held = await readSyncNote(base, HELD_FILE);
+  if (held === null || typeof held !== "object") return;
+  const saved = heldSaved(held);
+  for (const conflict of conflicts) {
+    if (typeof conflict?.savedAs !== "string" || saved.some((entry: any) => entry.savedAs === conflict.savedAs)) continue;
+    saved.push({ path: conflict.path, savedAs: conflict.savedAs, reason: run.invalid?.has(conflict.path) ? MERGED_INVALID : UPSTREAM_CHANGED });
+  }
+  const together = heldCombined(held);
+  for (const file of combined) together.add(file);
+  await writeSyncNote(base, HELD_FILE, { ...held, saved, combined: [...together].sort() });
+}
+
+// The conflict folder, as a status names it, of a stamp made since a hold whose note names a held removal that the merge undid, or null.
+async function undoneStamp(base: string, file: string, since: number) {
+  const location = isArtifactFile(file) ? file.slice(ARTIFACTS.length + 1) : null;
+  const stamps = (await readdir(syncPath(base, ABOUT)).catch(() => [])).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).filter((stamp) => STAMP.test(stamp) && stampTime(stamp) >= since).sort().reverse();
+  for (const stamp of stamps) {
+    const { undone } = await readAbout(base, stamp);
+    if (undone.some((change: any) => change.record === file || change.file === file || (location !== null && (change.removal === location || change.move === location)))) return `${SYNC_DIRECTORY}/conflicts/${stamp}`;
+  }
+  return null;
+}
+
+// Whether a held file is one that Prism generates from another, as an artifact's identity file or a generated view of a record, which follows the file it is made from rather than counting as a person's change of its own.
+async function generatedFile(base: string, file: string, entry: any) {
+  if (isIdentityFile(file)) return true;
+  if (!entry || !isArtifactFile(file)) return false;
+  const bytes = await readBlob(base, file, entry);
+  return Buffer.isBuffer(bytes) && bytes.includes(GENERATED_VIEW);
+}
+
+/**
  * The status of a sync that merged and pushed, or found nothing to push, with heldIn: { release, applied, saved } when an earlier sync held this machine's changes for a newer store format:
- * release is the release that held them, saved lists { path, savedAs, reason } for each held file that the merge saved instead, and applied counts the other held files.
- * It records heldIn in HELD_IN_FILE for each Prism server to name once, and drops HELD_FILE, so no later sync brings them in again.
+ * release is the release that held them; applied counts the held files whose version, or removal, the store's branch now holds as this machine wrote it, or combined with the upstream's change,
+ * and the files that Prism generates from those, as identity files and generated views; saved lists { path, savedAs, reason } for each other held file,
+ * with the copy that a merge saved of it, else a copy saved now, or for a removal that the merge undid the conflict folder whose note names it, so applied and saved together count every held change.
+ * It records heldIn in HELD_IN_FILE for each Prism server to name once, and drops HELD_FILE, so no later sync brings them in again; a hold of no change records nothing.
  */
 async function heldIn(base: string, run: any, conflicts: any[], status: any) {
+  if ((await readSyncNote(base, HELD_FILE)) === null) return status;
+  await noteHeldMerge(base, run, conflicts);
   const held = await readSyncNote(base, HELD_FILE);
   if (held === null || typeof held !== "object") return status;
-  const kept = new Set(await changedFiles(base, commitId(held.mergeBase), commitId(held.head)));
-  const saved = conflicts.filter((conflict: any) => kept.has(conflict.path) && typeof conflict.savedAs === "string")
-    .map((conflict: any) => ({ path: conflict.path, savedAs: conflict.savedAs, reason: run.invalid?.has(conflict.path) ? "the merged record would be invalid" : "the upstream changed the same record" }))
-    .filter((entry: any, index: number, list: any[]) => list.findIndex((other: any) => other.path === entry.path) === index);
-  const value = { release: typeof held.heldBy === "string" ? held.heldBy : RELEASE, applied: kept.size - saved.length, saved };
-  await writeAtomically(syncPath(base, HELD_IN_FILE), `${JSON.stringify({ at: new Date().toISOString(), ...value }, null, 2)}\n`);
+  const head = commitId(held.head);
+  const kept = await changedFiles(base, commitId(held.mergeBase), head);
+  if (!kept.length) { await rm(syncPath(base, HELD_FILE), { force: true }); return status; }
+  const [mine, now] = await Promise.all([head, await headOf(base)].map(async (commit) => (await partition(await treeFiles(base, commit))).shared));
+  const recorded = heldSaved(held);
+  const combined = heldCombined(held);
+  const since = typeof held.at === "string" && Number.isFinite(Date.parse(held.at)) ? Date.parse(held.at) : 0;
+  // A saved copy of a held file at another path, as a merge saves an artifact at the location it gave the artifact, is found by its bytes.
+  const savedObject = async (entry: any) => (await git(base, ["hash-object", "--no-filters", "--", path.join(base, ...entry.savedAs.split("/"))])).text;
+  const guarded = new Map<string, string[]>();
+  for (const [other, placed] of now) if (isGuardedFile(other)) guarded.set(placed.object, [...(guarded.get(placed.object) ?? []), other]);
+  const elsewhere = (file: string, entry: any) => isGuardedFile(file) && (guarded.get(entry.object) ?? []).some((other) => other !== file);
+  const saved: any[] = [];
+  const copies: [string, any][] = [];
+  const removals: string[] = [];
+  let applied = 0;
+  for (const file of kept) {
+    const ours = mine.get(file);
+    const found = recorded.find((entry: any) => entry.path === file);
+    if (found) { saved.push({ path: file, savedAs: found.savedAs, reason: found.reason }); continue; }
+    if (sameEntry(ours, now.get(file)) || combined.has(file) || (ours && elsewhere(file, ours)) || await generatedFile(base, file, ours)) { applied++; continue; }
+    let copy = null;
+    if (ours) for (const entry of recorded) if (await savedObject(entry) === ours.object) { copy = entry; break; }
+    if (copy) { saved.push({ path: file, savedAs: copy.savedAs, reason: copy.reason }); continue; }
+    if (ours) { copies.push([file, ours]); continue; }
+    const folder = await undoneStamp(base, file, since);
+    if (folder) saved.push({ path: file, savedAs: folder, reason: UPSTREAM_CHANGED }); else removals.push(file);
+  }
+  // A held version that the merge replaced and saved nowhere, as one that the upstream's version of the file replaced whole, is saved now, and a held removal that the merge undid without a note is named in one.
+  if (copies.length || removals.length) {
+    const { rootFile } = await storeLayout();
+    const folder = syncPath(base, "saving", `held-${Date.now()}-${process.pid}`);
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(path.join(folder, "files"), { recursive: true });
+    for (const [file, entry] of copies) {
+      const target = path.join(folder, "files", ...file.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeAtomically(target, await boundedBlob(base, file, entry));
+    }
+    const undone = removals.map((file) => isArtifactFile(file) ? { removal: file.slice(ARTIFACTS.length + 1) } : isRecordFile(file) ? { record: file } : rootFile(file) ? { file } : null).filter(Boolean);
+    const stamp = await publishCopies(base, path.join(folder, "files"), undone.length ? { theirs: [], tooLong: [], surplus: [], bothChanged: [], overBound: [], undone } : null);
+    await rm(folder, { recursive: true, force: true });
+    for (const [file] of copies) saved.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}/${file}`, reason: UPSTREAM_CHANGED });
+    for (const file of removals) saved.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}`, reason: UPSTREAM_CHANGED });
+    saved.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  }
+  const value = { release: typeof held.heldBy === "string" ? held.heldBy : RELEASE, applied, saved };
+  await writeSyncNote(base, HELD_IN_FILE, { at: new Date().toISOString(), ...value });
   await rm(syncPath(base, HELD_FILE), { force: true });
   return { ...status, heldIn: value };
 }
@@ -2091,6 +2194,7 @@ async function publishBranch(base: string, author: any, options: any, run: any, 
 
 // Merge the fetched upstream without touching the working tree, then replace changed files one by one atomically.
 async function merge(base: string, author: any, options: any, run: any, remote: any): Promise<any> {
+  run.combined = null;
   const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}"]);
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   // This machine's changes that its own commit would take past the bound on a store tree's files are this side of the merge, as the commit object that the branch never took,
@@ -2171,6 +2275,8 @@ async function merge(base: string, author: any, options: any, run: any, remote: 
   if (clash) return { failed: `The merge would hold ${describeUnsafeEntry({ path: clash[1], clash: clash[0] })}, so the store was left as it was. Remove or rename one of them.`, conflicts: [] };
   const tree = await writeTree(base, merged);
   const commit = (await required(base, [...author, "commit-tree", tree, "-p", head.text, "-p", theirs, "-m", `prism: merge records from ${(await git(base, ["rev-parse", "--abbrev-ref", "@{upstream}"])).text || "upstream"}`])).text;
+  // The files that this machine changed whose merged version is neither side's alone hold both sides' changes combined.
+  run.combined = [...placed.local].filter(([file, entry]) => !sameEntry(placed.original.get(file), entry) && merged.has(file) && !sameEntry(merged.get(file), entry) && !sameEntry(merged.get(file), placed.upstream.get(file))).map(([file]) => file);
   const copies = conflictCopies(placed.local, placed.upstream, conflicted);
   // A file at the store's root that both sides changed keeps the upstream's version: this machine's copy is saved and named as such, and where this machine removed the file, the removal that gave way is named instead.
   const bothChanged = new Map<any, any>(copies.filter(([file, entry]) => entry && rootFile(file)));

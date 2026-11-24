@@ -12,7 +12,7 @@ import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
-import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
+import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callIsMainAgent, callSessionId, claimHolder, claimHost, configureClaims, harnessName, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
 import { REPOSITORY_CONTEXT_INPUT_LIMITS, planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
@@ -1917,7 +1917,7 @@ async function withStoreFormatNote(argumentsValue: any, value: any) {
   return { ...value, content: [...value.content, { type: "text", text: storeFormatMessage(check) }] };
 }
 
-// The records of held changes brought in that this process named on a tool result, by store folder and time, so each Prism server names each of them once.
+// The records of held changes brought in that this process named on a tool result, by store folder and time; each one named is also marked in the store's sync folder, so no later Prism server of this machine names it again.
 const namedHeldIn = new Set<string>();
 
 /** The text that names what a sync that brought held store changes in did: how many reached the store, and each one saved instead with why. */
@@ -1934,6 +1934,7 @@ async function withHeldInNote(argumentsValue: any, value: any) {
   const key = JSON.stringify([held.base, held.at]);
   if (namedHeldIn.has(key)) return value;
   namedHeldIn.add(key);
+  await markHeldInNamed(held.base, held.at).catch(() => {});
   return { ...value, content: [...value.content, { type: "text", text: heldInText(held) }] };
 }
 
