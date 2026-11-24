@@ -283,7 +283,7 @@ A file in a record store that a run migrated says on its page `Prism migrated th
 
 Every change that the review page makes is an action: answering a question, changing an initiative setting, commenting on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
 The page sends each action with the version of the record it showed you, so when an agent or another tab changed that record in the meantime, Prism refuses your action and changes nothing.
-Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), and the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
+Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, and the settings actions of [Project and repository settings](#project-and-repository-settings), which write, commit, and push only a checkout's Prism configuration file, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
 Answering the approval of a requirement or ADR also needs a tab that can make changes, and Prism records nothing when the file changed since the approval was asked.
 When more than one pending approval holds the same id, as a copied status record or a scope move that stopped halfway can leave, Prism lists each one, names every file and scope that holds the id, and refuses an answer to any of them, so the agent asks again for the file it means.
 A comment needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your comment unsent.
@@ -368,6 +368,37 @@ Each component that `## Components` declares has its own index target, named `<r
 Rebuilding a component's index prepares only that component, also one that has no index yet, retries it when its last build failed, and reuses its index without a build while it is up to date.
 A rebuild is refused while that component's index is already being built, and a rebuild of another component waits for the running build without stopping it.
 In a repository without components, the root component's rebuild prepares the checkout's one index.
+
+### Project and repository settings
+
+The review app reads and changes the [project's settings](workflow.md#yaml-configuration) through its actions, so a change from the page passes the same checks as every other action.
+`GET api/project-settings` answers without a write session: the record store's address without credentials, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, this review's checkout first.
+Each checkout carries an id, the first 16 hexadecimal digits of the SHA-256 of its real path, its repository, its folder, its branch, the branch that its upstream remote's `HEAD` names, whether it is on that branch, its settings, and whether a change Prism wrote there waits to be committed or pushed.
+The page names a checkout only by that id, never by a folder, and an id this computer does not record is refused with `checkout_unknown`.
+
+The target `settings:project` offers **Change a project-wide setting** (`settings.set`), which writes the setting into the record store and reaches everyone who shares the store.
+A workspace without a record store keeps its project-wide settings in each repository's configuration, so the action is unavailable there and says why.
+Each checkout's target, `settings:checkout/<id>`, offers four actions:
+
+| Action | What it does | Asks to confirm |
+| --- | --- | --- |
+| `settings.write` | Writes one setting into the checkout's `.prism/workflow.yaml`, changing only that value's bytes, and leaves it uncommitted. | No |
+| `settings.convert` | Converts the checkout's `.prism/workflow.md` to `.prism/workflow.yaml` and removes the Markdown file, leaving both changes uncommitted. | No |
+| `settings.commit` | Commits only the configuration files Prism changed, on the checkout's current branch, with your message. | Yes |
+| `settings.push` | Pushes the checkout's current branch to its upstream with this computer's Git credentials. | Yes |
+
+A write takes any setting but the components and shared paths, which you change on the workspace page, and takes a project-wide setting only in a workspace without a record store; an empty value clears a setting so its default applies.
+A write is refused with `config_changed` and the file's current text when the file changed since the page read it, and with `config_uncommitted` when the file holds an uncommitted change that Prism did not write, so Prism never writes over your own edit.
+A commit leaves every other file you changed or staged where it was, and its author and committer are the identity Git resolves for the checkout; without one it is refused with `git_identity_missing`, and on no branch with `branch_detached`.
+A push is refused with `push_includes_other_commits`, naming each commit, when the branch holds a commit that Prism did not make and the upstream lacks, so it never carries your other work.
+A push that Git refuses shows Git's own message with every user name, password, token, query, and fragment of a URL taken out.
+While an agent session of the workspace runs, the read and each settings action say `Running sessions keep the settings they started with. Sessions started after this change use it.`
+A test command changed here runs only after you allow it, as every first run of a command asks, and the question names the configuration file the command came from.
+
+Prism runs no command for these actions but Git, and Git only on the configuration file.
+It builds every argument itself without a shell, passes every file path after `--`, takes the remote and branch only from the checkout's own Git configuration, refuses a remote or branch name that Git would not take as a name, and runs Git with an empty hooks folder of its own, so no hook of the checkout or of your configuration runs, and with no terminal or SSH prompt.
+No setting's value or commit message becomes part of a command line.
+A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is refused with `config_file_unsafe`, and the file it leads to is left untouched.
 
 ## ACP agents
 
