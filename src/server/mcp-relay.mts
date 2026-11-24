@@ -37,7 +37,7 @@ const TIMEOUT_REASON = `it did not answer or start within ${REACH_MS / 1000} sec
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
 const notReconnected = (reason: string) => `Prism lost its connection to the personal server and could not connect again, because ${reason}, so this call was not applied. Try it again once the personal server runs.`;
 // An earlier release created the state folder readable by others, and a relay never changes the folder, so the session apart says how to repair it.
-const repairHint = (folder: string) => `To use your personal Prism server again, run \`prism review\` once in a terminal: it makes ${folder} private to you when the folder is yours and nobody else can write to it.`;
+const repairHint = (folder: string) => `To use your personal Prism server again, make its state folder private to you by running \`chmod 700 ${JSON.stringify(folder)}\` in a terminal.`;
 
 const apartNotice = (reason: string) => `Prism runs this session apart from your personal Prism server, because ${reason}, so records written in this session reach the personal server only through the record store's sync.`;
 const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));

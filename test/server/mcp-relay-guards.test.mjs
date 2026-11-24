@@ -179,5 +179,5 @@ test("a session apart because its state folder is not private says how to make t
   const host = await relay(context, { cwd: root, env: hostEnv(folder, { CLAUDE_PROJECT_DIR: root }) });
   const items = textItems((await host.call("list_reviewable_artifacts", { projectRoot: root })).message);
   assert.ok(APART.test(items.at(-1)), "the notice stays the last text item");
-  assert.ok(items.at(-2).includes("prism review") && items.at(-2).includes(folder.directory), items.at(-2));
+  assert.ok(items.at(-2).includes(`chmod 700 ${JSON.stringify(folder.directory)}`), items.at(-2));
 });
