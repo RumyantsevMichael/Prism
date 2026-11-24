@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// Under the personal server, this takes the store Git settings the server handed this hook out of its environment, so no command it runs sees them.
+import "../server/machine-environment.mjs";
 
 // An orchestrating session coordinates and leaves setup, design, implementation, review, triage, and ideation to child
 // agents. This hook remembers which Claude Code executions loaded the orchestrate skill and refuses their own load of

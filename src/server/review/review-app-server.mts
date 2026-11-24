@@ -44,6 +44,8 @@ import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions } from "./personal-sessions.mjs";
+import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
+import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -161,8 +163,10 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     release: pluginVersion,
     protocol: REVIEW_APP_PROTOCOL,
     startedBy,
-    onLive: (session, projectDir, expiresAt) => {
+    onLive: (session, projectDir, expiresAt, open) => {
       void projectFor(projectDir).then(async (project: any) => {
+        // A session that ended while its project was looked up leaves no lease behind.
+        if (!open()) return;
         project.leases.set(sessionLease(session), expiresAt);
         await touch(project);
       }).catch(() => {});
@@ -781,6 +785,22 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     }
     const session = await sessions.answer(request.method, route, new URL(request.url, "http://127.0.0.1").searchParams, () => parseBody(text));
     if (session !== undefined) return session;
+    // A session context launches no agent run itself: it names the run and its session's agent host settings, and this process launches it
+    // with only those settings in place of its own, apart from the answer, as a check of its own would; a run that already has its session here starts none.
+    if (route === "/control/runs" && request.method === "POST") {
+      const body = parseBody(text);
+      if (typeof body.projectRoot !== "string" || !path.isAbsolute(body.projectRoot)) throw statusError(400, "The projectRoot must be an absolute path.");
+      const settings = body.settings ?? {};
+      if (settings === null || typeof settings !== "object" || Array.isArray(settings) || Object.entries(settings).some(([name, value]) => !AGENT_HOST_SETTINGS.includes(name) || typeof value !== "string")) {
+        throw statusError(400, `The settings must be an object of strings named among ${AGENT_HOST_SETTINGS.join(", ")}.`);
+      }
+      const root = await realpath(body.projectRoot).catch(() => { throw statusError(400, "The projectRoot does not exist."); });
+      if (!(await readRun(root, body.run))) throw statusError(404, `No format migration run ${String(body.run)} exists in ${root}.`);
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const name of AGENT_HOST_SETTINGS) delete env[name];
+      void launchMigrationRun(root, body.run, { env: { ...env, ...settings } }).catch((error: any) => log.warn("run_launch_failed", errorFields(error)));
+      return {};
+    }
     if (route === "/control/shutdown" && request.method === "POST") {
       const handoff = parseBody(text).handoff === true;
       setImmediate(() => void close({ handoff }));

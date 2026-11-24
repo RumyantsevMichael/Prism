@@ -1045,6 +1045,17 @@ A session of a newer Prism release replaces an app of an older release on the sa
 A session never replaces a newer app.
 The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
 It runs the tool calls and hooks of each Prism session that connects to it in a process of that session's own, with that session's project folder and settings, so two sessions never share a claim, a gate wait, or a note.
+The review app keeps only these variables of the session that started it: your machine's variables, such as `PATH`, `HOME`, the locale, the temporary folders, the display, the SSH agent, the proxy, and trusted certificates, the `PRISM_*` settings, the plugin's data folder, and Git's settings for its own store syncs, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, and `GIT_ASKPASS`.
+So no credential of yours reaches it under any name, such as an agent's API key, `DATABASE_URL`, or `MYSQL_PWD`, and neither do `NODE_OPTIONS`, host session variables, or agent settings such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`.
+The one exception is a proxy URL, such as `HTTPS_PROXY`, which is your machine's network setting and passes as it is, also when it holds a user and password.
+A session that the review app launches gets the review app's variables without Git's settings.
+So a session that the review app launches signs in through the agent's own stored sign-in, such as `claude login` or `codex login`, or an `env` or `apiKeyHelper` entry in Claude Code's `settings.json`, never through a variable of your shell.
+A format migration run that a connected session's check starts is launched by the review app, never by that session's own process, with that session's own `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`, and without one of them the agent's default, such as `~/.codex`.
+Such a run reads Claude Code's settings from `~/.claude`, because a connected session does not send its `CLAUDE_CONFIG_DIR`.
+Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential, so a test command that a verification runs gets no API key either.
+Its own environment holds none of the review app's Git settings, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, or `GIT_ASKPASS`, because they can carry a credential or an SSH key.
+The record store clones are the review app's, so Git commands on a store clone in a session's process use the review app's Git settings, and its push and fetch work as the review app's own do.
+No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
 A connected session counts as a session for the 30 minutes, keeps its project marked as in use while it is open, and ends when it has not renewed its connection for 3 minutes.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.

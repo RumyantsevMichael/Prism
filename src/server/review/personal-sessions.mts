@@ -6,6 +6,7 @@ import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { MACHINE_VARIABLE, STORE_GIT_VARIABLE, storeGitValue } from "../machine-environment.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -25,9 +26,9 @@ const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The variables Prism reads from a session, which a hello carries and which this process never passes from its own environment to a context.
 const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
 // Variables that place the server's own state, which only the server sets for a context.
-const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY)$|(?:_TOKEN|_KEY)$/;
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV)$|(?:_TOKEN|_KEY)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
-const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
+export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 
 export const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
 
@@ -69,13 +70,15 @@ export function parseHello(value: unknown) {
 
 type Hello = ReturnType<typeof parseHello>;
 
-/** The environment a context runs with: this process's, without any session's variables, then the hello's own session variables, with the server's folder. */
+// This process inherited the environment of whichever session started it, so a context takes from it only the machine's variables of
+// MACHINE_VARIABLE and the process-wide settings above: never a credential, a Node preload, a host's own session variable, or Git settings
+// that can carry a credential or an SSH key.
+/** The environment a context runs with: this process's machine variables and process-wide Prism settings only, then the hello's own session variables, with the server's folder. */
 export function contextEnvironment(context: Hello["context"], directory: string, base: NodeJS.ProcessEnv = process.env) {
   const environment: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) {
     if (value === undefined) continue;
-    if (SESSION_VARIABLE.test(name) && !PROCESS_SETTING.test(name)) continue;
-    environment[name] = value;
+    if (MACHINE_VARIABLE.test(name) || PROCESS_SETTING.test(name)) environment[name] = value;
   }
   for (const [name, value] of Object.entries(context.environment)) {
     if (SESSION_VARIABLE.test(name) && !SERVER_VARIABLE.test(name)) environment[name] = value;
@@ -83,6 +86,12 @@ export function contextEnvironment(context: Hello["context"], directory: string,
   if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === undefined) environment.CLAUDE_PROJECT_DIR = context.projectDir;
   if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === undefined && environment.PLUGIN_DATA === undefined) environment.PLUGIN_DATA = context.pluginData;
   environment.PRISM_REVIEW_APP_DIR = directory;
+  // A context and a hook know they run under the personal server, so a context asks the server to launch an agent run rather than launching one itself.
+  environment.PRISM_PERSONAL_CONTEXT = "1";
+  // The store clones are this server's, so its own Git settings reach a context for the store's Git commands alone, in one variable that
+  // the context takes out of its environment as it starts; the context's own environment holds no Git setting.
+  const storeGit = storeGitValue(base);
+  if (storeGit) environment[STORE_GIT_VARIABLE] = storeGit;
   return environment;
 }
 
@@ -93,10 +102,13 @@ async function workingFolder(cwd: string) {
 
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
 
-export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
+export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
-  const hooks = new Map<Promise<unknown>, ReturnType<typeof spawn>>();
+  // Each hook request from its arrival, with its process once it has one, so a closing server waits for every hook and ends each one it waited too long for.
+  const hooks = new Map<Promise<unknown>, { child: ReturnType<typeof spawn> | null }>();
+  let closing = false;
+  const stopping = () => statusError(503, "This Prism server is stopping.");
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
 
   function startContext(key: string, hello: Hello, cwd: string) {
@@ -156,7 +168,10 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       // A session that ended while its folder was checked starts no context that nothing would end.
       if (!sessions.has(session.id)) throw statusError(404, `No Prism session ${session.id}.`);
       live = contexts.get(session.contextKey);
-      if (!live || live.ended) live = startContext(session.contextKey, session.hello, cwd);
+      if (!live || live.ended) {
+        if (closing) throw stopping();
+        live = startContext(session.contextKey, session.hello, cwd);
+      }
     }
     const context = live;
     context.sessions.add(session.id);
@@ -165,6 +180,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   async function open(body: unknown) {
+    if (closing) throw stopping();
     const hello = parseHello(body);
     let id = randomBytes(12).toString("base64url");
     while (sessions.has(id)) id = randomBytes(12).toString("base64url");
@@ -173,7 +189,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     sessions.set(id, session);
     // The context starts at once, so a context that names its project lists it and opens the review browser as an MCP server's start does.
     void contextOf(session).catch(() => {});
-    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt);
+    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt, () => sessions.get(id) === session);
     log.info("session_opened", { release: hello.release, client: hello.client?.name ?? null });
     return { session: id, release, protocol, startedBy };
   }
@@ -191,8 +207,10 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     sessions.delete(id);
     const context = contexts.get(session.contextKey);
     for (const [key, call] of session.calls) {
-      context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The session ended." } });
-      context?.pending.delete(call.internal);
+      if (call.internal !== null) {
+        context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The session ended." } });
+        context?.pending.delete(call.internal);
+      }
       call.resolve(null);
       session.calls.delete(key);
     }
@@ -221,9 +239,11 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       const call = session.calls.get(key);
       if (call) {
         session.calls.delete(key);
-        const context = contexts.get(session.contextKey);
-        context?.pending.delete(call.internal);
-        context?.write({ ...value, params: { ...value.params, requestId: call.internal } });
+        if (call.internal !== null) {
+          const context = contexts.get(session.contextKey);
+          context?.pending.delete(call.internal);
+          context?.write({ ...value, params: { ...value.params, requestId: call.internal } });
+        }
         call.resolve(null);
       }
       return {};
@@ -234,20 +254,35 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       return { message: { jsonrpc: "2.0", id: value.id, error: { code: -32601, message: `Method not found: ${value.method}` } } };
     }
     const key = JSON.stringify(value.id);
-    const context = await contextOf(session);
+    // The call is the session's from its arrival, so a cancel or an end while its context still starts stops it before it runs.
+    const call: any = { id: value.id, internal: null, resolve: null, cancelled: false };
+    const answered = new Promise<any>((resolve) => {
+      call.resolve = (answer: any) => {
+        if (answer === null) call.cancelled = true;
+        resolve(answer);
+      };
+    });
+    session.calls.set(key, call);
+    let context;
+    try {
+      context = await contextOf(session);
+    } catch (error) {
+      if (session.calls.get(key) === call) session.calls.delete(key);
+      throw error;
+    }
+    if (call.cancelled) return { message: await answered };
     if (!sessions.has(id)) throw statusError(404, `No Prism session ${id}.`);
-    if (context.ended) return { message: lostConnection(value.id) };
-    const internal = context.next++;
+    if (context.ended) {
+      session.calls.delete(key);
+      return { message: lostConnection(value.id) };
+    }
+    call.internal = context.next++;
     const token = value.params?._meta?.progressToken;
     if (token !== undefined) context.tokens.set(JSON.stringify(token), id);
-    const answered = new Promise<any>((resolve) => {
-      const call = { id: value.id, internal, resolve };
-      context.pending.set(internal, call);
-      session.calls.set(key, call);
-    });
-    context.write({ ...value, id: internal });
+    context.pending.set(call.internal, call);
+    context.write({ ...value, id: call.internal });
     const answer = await answered;
-    session.calls.delete(key);
+    if (session.calls.get(key) === call) session.calls.delete(key);
     if (token !== undefined && context.tokens.get(JSON.stringify(token)) === id) context.tokens.delete(JSON.stringify(token));
     return { message: answer };
   }
@@ -269,7 +304,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   function renew(id: string) {
     const session = sessionOf(id);
     session.expiresAt = Date.now() + SESSION_IDLE_MS;
-    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt);
+    if (session.projectDir !== null) onLive(id, session.projectDir, session.expiresAt, () => sessions.get(id) === session);
     return {};
   }
 
@@ -278,7 +313,15 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
-  async function hook(body: any) {
+  function hook(body: any) {
+    if (closing) return Promise.reject(stopping());
+    const entry: { child: ReturnType<typeof spawn> | null } = { child: null };
+    const tracked: Promise<unknown> = runHook(body, entry).finally(() => hooks.delete(tracked));
+    hooks.set(tracked, entry);
+    return tracked;
+  }
+
+  async function runHook(body: any, entry: { child: ReturnType<typeof spawn> | null }) {
     if (!isObject(body)) throw statusError(400, "The body must be an object with hello, hook, and input.");
     const hello = parseHello(body.hello);
     if (typeof body.hook !== "string") throw statusError(400, "The body's hook is missing or of another type.");
@@ -286,9 +329,9 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const file = pluginPath("dist", "hooks", `${body.hook}.mjs`);
     if (!HOOK_NAME.test(body.hook) || !(await stat(file).then((info) => info.isFile(), () => false))) throw statusError(404, `This Prism server has no hook ${body.hook}.`);
     const cwd = await workingFolder(hello.context.cwd);
-    let started!: ReturnType<typeof spawn>;
-    const run = new Promise((resolve) => {
-      const child = started = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    if (closing) throw stopping();
+    return new Promise((resolve) => {
+      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
@@ -298,8 +341,6 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       child.once("close", (code) => { clearTimeout(timer); resolve({ stdout, stderr, exitCode: code ?? 1 }); });
       child.stdin.end(body.input);
     });
-    hooks.set(run, started);
-    return run.finally(() => hooks.delete(run));
   }
 
   const sweep = setInterval(() => {
@@ -332,11 +373,12 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
 
   // Settles once every context's process has exited.
   async function close() {
+    closing = true;
     clearInterval(sweep);
     // A hook still running gets as long as a context does, then is ended.
-    const timer = setTimeout(() => { for (const child of hooks.values()) child.kill("SIGKILL"); }, CHILD_STOP_MS);
+    const timer = setTimeout(() => { for (const { child } of hooks.values()) child?.kill("SIGKILL"); }, CHILD_STOP_MS);
     try {
-      await Promise.all([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
+      await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
     } finally {
       clearTimeout(timer);
     }

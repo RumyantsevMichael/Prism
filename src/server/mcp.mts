@@ -37,6 +37,7 @@ import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PERSONAL_SETTINGS, PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
+import { agentHostSettings } from "./review/review-app-client.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
 import { INITIATIVE_TOOLS, InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
@@ -85,7 +86,8 @@ const pluginManifest = JSON.parse(await readFile(pluginURL(".codex-plugin/plugin
 // The host reads this process's stdout as the protocol, so the log goes to the shared Prism log file, and warnings also to stderr, which hosts keep.
 startProcessLog("mcp", { version: pluginManifest.version, cwd: process.cwd() }, { mirror: true });
 // Each format migration run that a check of this server starts is launched on this machine at once, as a session of its own host.
-setRunLauncher(launchRunSession);
+// A session context of the personal server asks the server to launch it instead, with its own session's agent host settings.
+setRunLauncher(process.env.PRISM_PERSONAL_CONTEXT === "1" && !reviewAppDisabled() ? ({ projectRoot, run }: any) => reviewServers.launchRun(projectRoot, run.id, agentHostSettings()) : launchRunSession);
 
 function decisionDataDirectory(argumentsValue: any) {
   const configured = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA;

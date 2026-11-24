@@ -13,6 +13,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage } from "./store-format.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
@@ -77,7 +78,9 @@ const pendingStores = () => [...new Set([...written, ...writing, ...rerun])].map
 
 function startWatcher() {
   try {
-    const child = spawn(process.execPath, [fileURLToPath(HANDOFF_SCRIPT)], { detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+    // The watcher's store Git commands run with the same store Git settings as this process's, which it takes out of its environment as it loads.
+    const env = Object.keys(storeGitSettings).length ? { ...process.env, [STORE_GIT_VARIABLE]: JSON.stringify(storeGitSettings) } : process.env;
+    const child = spawn(process.execPath, [fileURLToPath(HANDOFF_SCRIPT)], { env, detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     child.on("error", () => {});
     child.stdin.on("error", () => {});
     child.once("exit", () => { if (watcher === child) { watcher = null; watcherList = ""; } });
@@ -187,8 +190,11 @@ function sshEnvironment(env: NodeJS.ProcessEnv, settings: Record<string, any> = 
   return option ? { GIT_SSH_COMMAND: `${line} ${option}` } : {};
 }
 
+// A store command runs with the Git settings that the personal server handed this process for its store clones, which nothing else it runs gets.
+const storeProcessEnvironment = (): NodeJS.ProcessEnv => ({ ...process.env, ...storeGitSettings });
+
 function gitEnvironment(extra: Record<string, string | undefined> = {}, settings: { sshCommand?: string; variant?: string } = {}): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !INHERITED_OUT.test(name)));
+  const env = Object.fromEntries(Object.entries<any>(storeProcessEnvironment()).filter(([name]) => !INHERITED_OUT.test(name) && name !== STORE_GIT_VARIABLE));
   const ssh = sshEnvironment(env, settings);
   // The system attributes file, like the person's own and the store's, never decides which bytes a store command hands over.
   // A replace ref, which pack-objects and push ignore, would make the checks read other objects than the push sends, and a grafts file other parents than every other machine reads,
@@ -212,7 +218,8 @@ function commandOf(args: string[]) {
 // Git reads core.sshCommand and ssh.variant from every configuration that applies in base, so the command reads them there, with its own -c settings, unless GIT_SSH_COMMAND and GIT_SSH_VARIANT already decide both.
 async function commandEnvironment(base: string, args: string[], extra: Record<string, string | undefined>, connects: boolean): Promise<NodeJS.ProcessEnv> {
   const { settings, command } = commandOf(args);
-  if (!(connects || REMOTE_COMMANDS.has(command)) || (process.env.GIT_SSH_COMMAND && process.env.GIT_SSH_VARIANT)) return gitEnvironment(extra);
+  const own = storeProcessEnvironment();
+  if (!(connects || REMOTE_COMMANDS.has(command)) || (own.GIT_SSH_COMMAND && own.GIT_SSH_VARIANT)) return gitEnvironment(extra);
   const listed = await git(base, [...settings, "config", "-z", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant)$"], { env: extra });
   const found: Record<string, string> = {};
   // Each entry is the key, a newline, and the value, and the last value of a key is the one Git uses.

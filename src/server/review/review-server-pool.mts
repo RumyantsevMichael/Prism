@@ -178,7 +178,13 @@ export function createReviewServerPool({ start = startReviewServer, app }: any =
     void client?.start().catch(() => {});
   }
 
-  return { get, close, register, startApp };
+  // A format migration run that a check in a personal server's session context starts is launched by the app, never by the context.
+  function launchRun(projectRoot: string, run: string, settings: Record<string, string> = {}) {
+    if (!client) return Promise.reject(new Error("No review app launches runs for this session."));
+    return client.launchRun(projectRoot, run, settings);
+  }
+
+  return { get, close, register, startApp, launchRun };
 }
 
 /** prism review --workspaces opens the review app's root, its workspace list, with a write grant, from any folder; it needs the shared review app. */

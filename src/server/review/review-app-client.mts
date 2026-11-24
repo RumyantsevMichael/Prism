@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { pluginPath, pluginVersion as installedVersion } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, olderVersion, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 
 const REQUEST_TIMEOUT_MS = 2000;
 // A running app that misses the usual deadline is busy, not gone, so a request to it waits this much longer before the session gives up on it.
@@ -84,6 +85,36 @@ function controlRequest(discovery: any, method: string, route: string, body?: an
   });
 }
 
+// The app answers every session's calls and hooks and launches runs, so it starts from no session's environment: it keeps the machine's
+// variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
+// of the starting session, whatever its name, reaches it or a run it launches.
+// Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV)$|(?:_TOKEN|_KEY|SECRET|PASSWORD|_PAT)$/i;
+
+/**
+ * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
+ * Claude Code's provider switches. The app keeps none of them from the session that started it; a session context sends the ones its own
+ * session has with each run it asks the app to launch, and a run without one uses the agent's default, ~/.claude or ~/.codex.
+ * A launched run signs in through the agent's own stored sign-in, since no credential reaches the app or a context.
+ */
+export const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
+
+/** The agent host settings that an environment holds, by name. */
+export function agentHostSettings(env: NodeJS.ProcessEnv = process.env) {
+  return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name] as string]] : []));
+}
+
+/** The environment the app starts with: only the machine's variables, Git's settings, the plugin's data folder, and Prism's settings of this session's, naming the app's folder. */
+export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = process.env) {
+  const environment: Record<string, string> = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (value === undefined || NOT_PASSED.test(name)) continue;
+    if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
+  }
+  environment.PRISM_REVIEW_APP_DIR = directory;
+  return environment;
+}
+
 // Starts the detached app outside any project, so it holds no project directory open and outlives this session.
 export function launchReviewApp({ directory }: { directory: string }) {
   try {
@@ -92,7 +123,7 @@ export function launchReviewApp({ directory }: { directory: string }) {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...process.env, PRISM_REVIEW_APP_DIR: directory }
+      env: appEnvironment(directory)
     });
     child.on("error", () => {});
     child.unref();
@@ -248,5 +279,11 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     await Promise.allSettled(released.map((lease) => controlRequest(current, "DELETE", `/control/projects/${lease.id}`)));
   }
 
-  return { directory, register, release, present, presentRoot, openAtStart, start, close };
+  // A session's context launches no agent run itself: the app launches it, so every run starts from the one process that launches runs.
+  // It sends the agent host settings of its own session, which the run's host then reads, and nothing else of its environment.
+  function launchRun(projectRoot: string, run: string, settings: Record<string, string> = {}) {
+    return call("POST", "/control/runs", { projectRoot, run, settings });
+  }
+
+  return { directory, register, release, present, presentRoot, openAtStart, start, close, launchRun };
 }

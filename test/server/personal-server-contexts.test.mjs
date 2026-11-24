@@ -18,7 +18,7 @@ const call = (discovery, session, id, name, args) => control(discovery, `/contro
 test("a context takes the session's variables from its hello and never from the server's own process", () => {
   const base = { PATH: "/bin", HOME: "/home/person", CLAUDE_PROJECT_DIR: "/first", CLAUDE_CODE_SESSION_ID: "first", PRISM_TOOL_TIMEOUT_MS: "1", PRISM_LOG_LEVEL: "off", PRISM_STARTED_BY: "desktop", PRISM_REVIEW_APP: "off" };
   const { context } = parseHello(hello({ cwd: "/work", projectDir: "/second", pluginData: "/data", environment: { CLAUDE_CODE_SESSION_ID: "second", NODE_OPTIONS: "--require=/x", PRISM_REVIEW_APP_DIR: "/elsewhere", PRISM_GATE_HOLD_MS: "5", GITHUB_TOKEN: "t" } }));
-  assert.deepEqual(contextEnvironment(context, "/state", base), { PATH: "/bin", HOME: "/home/person", PRISM_LOG_LEVEL: "off", CLAUDE_CODE_SESSION_ID: "second", PRISM_GATE_HOLD_MS: "5", CLAUDE_PROJECT_DIR: "/second", PLUGIN_DATA: "/data", PRISM_REVIEW_APP_DIR: "/state" });
+  assert.deepEqual(contextEnvironment(context, "/state", base), { PATH: "/bin", HOME: "/home/person", PRISM_LOG_LEVEL: "off", CLAUDE_CODE_SESSION_ID: "second", PRISM_GATE_HOLD_MS: "5", CLAUDE_PROJECT_DIR: "/second", PLUGIN_DATA: "/data", PRISM_REVIEW_APP_DIR: "/state", PRISM_PERSONAL_CONTEXT: "1" });
 });
 
 test("a session opened by a server whose own environment names a project still has only the project its hello names", async (context) => {
