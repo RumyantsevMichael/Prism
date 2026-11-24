@@ -47,6 +47,12 @@ If both locations hold different versions of one record, Prism keeps both and us
 Prism also writes `.prism/.gitattributes`, which marks records as generated so GitHub and GitLab collapse them in pull request diffs, and `.prism/.gitignore` for transient lock files.
 MCP tools now take `initiative` and `slice` identifiers instead of record paths, so a script that passed `statePath`, `reviewPath`, or `deltaPath` needs the identifiers instead.
 
+## Converting the configuration to YAML
+
+A repository's configuration can move from `.prism/workflow.md` to `.prism/workflow.yaml`, and nothing changes until you ask for that conversion.
+The conversion writes the code-bound settings to `.prism/workflow.yaml`, the project-wide settings to the record store or, without a store, under `project` in the file, and your `## Interaction` values to your own personal settings, and keeps every line it cannot map in the file's `notes`.
+It removes `.prism/workflow.md` and commits nothing, and [Convert a Markdown configuration](workflow.md#convert-a-markdown-configuration) says where each line goes.
+
 ## Answering in the browser
 
 Attention lists every recorded question with the artifacts to inspect, including read-only source files.
