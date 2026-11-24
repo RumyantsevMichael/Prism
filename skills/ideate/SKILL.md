@@ -12,7 +12,7 @@ Rejecting an idea or recognizing existing coverage is a valid result.
 
 ## 1. Prepare
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read the [workflow](../workflow/SKILL.md), glossary, roadmap, product strategy when present, and related requirements, ADRs, and features.
 
 Configured paths override `docs/Glossary.md`, `docs/roadmap.md`, and `docs/requirements/`.

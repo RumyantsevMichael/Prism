@@ -11,7 +11,7 @@ Triage decides whether a reported problem breaks an obligation that already exis
 
 ## 1. Reproduce
 
-1. Read `.prism/workflow.md`, the project instructions, the glossary, and the report.
+1. Read the project's settings with `get_project_settings`, the project instructions, the glossary, and the report.
 2. Reproduce the defect through its starting surface with the smallest command, input, or test you can, and record the steps and what you observed.
 3. When it does not reproduce, return `NOT_REPRODUCED` with what you tried.
 
