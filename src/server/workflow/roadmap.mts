@@ -203,12 +203,12 @@ export function mergeRoadmapRecord(versions: any) {
       else if (Object.hasOwn(scalars, key)) merged[key] = scalars[key];
     }
     const errors = validateRoadmap(merged);
-    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}`, invalid: true };
     const contents = serializeRoadmap(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB.", invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The roadmap record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The roadmap record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 

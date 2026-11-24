@@ -9,7 +9,7 @@ import { conservationStore } from "./conservation/conservation-store.mjs";
 import { ChangeMapError, GET_CHANGE_MAP_SCHEMA, UPDATE_CHANGE_MAP_SCHEMA, getChangeMap, updateChangeMap } from "./conservation/change-map.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
@@ -1917,6 +1917,26 @@ async function withStoreFormatNote(argumentsValue: any, value: any) {
   return { ...value, content: [...value.content, { type: "text", text: storeFormatMessage(check) }] };
 }
 
+// The records of held changes brought in that this process named on a tool result, by store folder and time, so each Prism server names each of them once.
+const namedHeldIn = new Set<string>();
+
+/** The text that names what a sync that brought held store changes in did: how many reached the store, and each one saved instead with why. */
+function heldInText({ release, applied, saved }: { release: string; applied: number; saved: { path: string; savedAs: string; reason: string }[] }) {
+  return [`${applied} local ${applied === 1 ? "change" : "changes"} that Prism ${release} kept while the store needed a newer Prism reached the store.`,
+    ...saved.map((entry) => `${entry.path} was saved as ${entry.savedAs}, because ${entry.reason}.`)].join(" ");
+}
+
+async function withHeldInNote(argumentsValue: any, value: any) {
+  if (!Array.isArray(value?.content) || value.structuredContent?.status === "cancelled" || argumentsValue === null || typeof argumentsValue !== "object") return value;
+  let held;
+  try { held = await heldInOf(await requestedProjectRoot(argumentsValue)); } catch { return value; }
+  if (!held) return value;
+  const key = JSON.stringify([held.base, held.at]);
+  if (namedHeldIn.has(key)) return value;
+  namedHeldIn.add(key);
+  return { ...value, content: [...value.content, { type: "text", text: heldInText(held) }] };
+}
+
 // The format migration run that this server serves only, when a run's launched session started it, else null, and the project that its launch names.
 const MIGRATION_SCOPE = migrationScopeOf(process.env);
 const MIGRATION_PROJECT = migrationScopeOf(process.env) === null ? null : migrationProjectOf(process.env);
@@ -2116,7 +2136,7 @@ input.on("line", async (line) => {
         const agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
-        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))));
+        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.

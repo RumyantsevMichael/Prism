@@ -13,7 +13,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { parseStoreFormat, STORE_FORMAT_FILE } from "./store-format.mjs";
+import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage } from "./store-format.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
@@ -1933,6 +1933,9 @@ async function sync(base: string, options: any) {
     const fetched = await fetchRemote(base, upstream.remote);
     if (!fetched.ok) return report({ state: "fetch_failed", message: fetched.stderr, ...await counts(base) });
     lastFetch.set(base, Date.now());
+    // An upstream of a store format newer than this process understands is merged by no sync of it: the branch keeps this machine's changes and nothing is pushed or changed on disk.
+    const hold = await holdForFormat(base);
+    if (hold) return report(hold);
     const merged = await merge(base, author, options, run, upstream.remote);
     if (merged.pastTree) return stopped(merged.pastTree);
     if (merged.failed) return report({ state: "merge_failed", message: merged.failed, ...await counts(base) });
@@ -1941,12 +1944,12 @@ async function sync(base: string, options: any) {
     busy = !merged.applied;
     if (busy) continue;
     const { ahead } = await counts(base);
-    if (!ahead && !(await unpublished(base))) return report(settled([]));
+    if (!ahead && !(await unpublished(base))) return report(await heldIn(base, run, conflicts, settled([])));
     const refused = await unpushable(base, upstream.remote);
     if (refused) return report({ state: "merge_failed", message: refused, ...await counts(base) });
     await options.beforePush?.();
     const pushed = await pushBranch(base, upstream.remote, upstream.merge);
-    if (pushed.ok) return report({ ...settled([]), ...await counts(base) });
+    if (pushed.ok) return report(await heldIn(base, run, conflicts, { ...settled([]), ...await counts(base) }));
     // Only a push that lost a race to another push tries again; a remote that refused it for another reason, such as a checked-out branch, says why.
     if (!/\[rejected\]|fetch first|non-fast-forward|cannot lock ref|incorrect old value/i.test(pushed.stderr)) return report({ state: "push_rejected", message: pushed.stderr, ...await counts(base) });
   }
@@ -1955,6 +1958,72 @@ async function sync(base: string, options: any) {
     return report({ state: "merge_failed", message: "Record files changed or stayed locked while the upstream was merged, so the store kept its branch and the next sync merges again.", ...await counts(base) });
   }
   return report({ state: "push_rejected", message: `The push was rejected ${PUSH_ATTEMPTS} times because others pushed first.`, ...await counts(base) });
+}
+
+// A sync that holds this machine's changes because the upstream is of a newer store format records them in HELD_FILE, which outlasts a failed sync,
+// and the sync of a release that understands the format records in HELD_IN_FILE what it brought in, which each Prism server names once.
+const HELD_FILE = "held.json";
+const HELD_IN_FILE = "held-in.json";
+
+const readSyncNote = (base: string, file: string) => readFile(syncPath(base, file), "utf8").then(parseStoreJson).catch(() => null);
+const commitId = (value: any) => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value) ? value : null;
+
+/** The number of local changes that a sync of the store held because its upstream is of a newer store format, or 0 when no sync holds any. */
+export async function readHeldChanges(base: string) {
+  const held = await readSyncNote(base, HELD_FILE);
+  return Number.isSafeInteger(held?.heldChanges) && held.heldChanges > 0 ? held.heldChanges : 0;
+}
+
+/** What the sync that brought held changes in recorded: { at, release, applied, saved }, or null. */
+export async function readHeldIn(base: string) {
+  const value = await readSyncNote(base, HELD_IN_FILE);
+  if (typeof value?.at !== "string" || typeof value.release !== "string" || !Number.isSafeInteger(value.applied) || !Array.isArray(value.saved)) return null;
+  const saved = value.saved.filter((entry: any) => typeof entry?.path === "string" && typeof entry.savedAs === "string" && typeof entry.reason === "string");
+  return { at: value.at, release: value.release, applied: value.applied, saved };
+}
+
+// The shared files that the branch changed from one commit to another, the commit before being the branch's last that the upstream holds, or none.
+async function changedFiles(base: string, from: string | null, to: string | null) {
+  if (!to) return [];
+  const [was, now] = await Promise.all([from, to].map(async (commit) => (await partition(await treeFiles(base, commit))).shared));
+  return [...new Set([...was.keys(), ...now.keys()])].filter((file) => !sameEntry(was.get(file), now.get(file))).sort();
+}
+
+/**
+ * When the store's format, read after a fetch, is newer than this process understands, the status of a sync that holds this machine's changes:
+ * it records them in HELD_FILE, and returns state format_newer with the refusal's message, the store's format and release, this release as heldBy, and the number of changed shared files.
+ * Returns null when the store's format is one this process understands. theirs names the upstream commit when the branch has no upstream yet.
+ */
+async function holdForFormat(base: string, theirs: string | null = null) {
+  const check = await checkStoreFormat(base);
+  if (!check.refused) return null;
+  const head = await headOf(base);
+  const upstream = theirs ?? (await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}"])).text;
+  const shared = head && upstream ? await git(base, ["merge-base", head, upstream]) : null;
+  const mergeBase = shared?.ok && shared.text ? shared.text : null;
+  const heldChanges = (await changedFiles(base, mergeBase, head)).length;
+  await mkdir(syncPath(base), { recursive: true });
+  await writeAtomically(syncPath(base, HELD_FILE), `${JSON.stringify({ heldBy: RELEASE, storeFormat: check.storeFormat, release: check.release, heldChanges, head, mergeBase }, null, 2)}\n`);
+  const message = storeFormatMessage(check);
+  return { state: "format_newer", message, storeFormat: check.storeFormat, release: check.release, heldBy: RELEASE, heldChanges, ...await counts(base) };
+}
+
+/**
+ * The status of a sync that merged and pushed, or found nothing to push, with heldIn: { release, applied, saved } when an earlier sync held this machine's changes for a newer store format:
+ * release is the release that held them, saved lists { path, savedAs, reason } for each held file that the merge saved instead, and applied counts the other held files.
+ * It records heldIn in HELD_IN_FILE for each Prism server to name once, and drops HELD_FILE, so no later sync brings them in again.
+ */
+async function heldIn(base: string, run: any, conflicts: any[], status: any) {
+  const held = await readSyncNote(base, HELD_FILE);
+  if (held === null || typeof held !== "object") return status;
+  const kept = new Set(await changedFiles(base, commitId(held.mergeBase), commitId(held.head)));
+  const saved = conflicts.filter((conflict: any) => kept.has(conflict.path) && typeof conflict.savedAs === "string")
+    .map((conflict: any) => ({ path: conflict.path, savedAs: conflict.savedAs, reason: run.invalid?.has(conflict.path) ? "the merged record would be invalid" : "the upstream changed the same record" }))
+    .filter((entry: any, index: number, list: any[]) => list.findIndex((other: any) => other.path === entry.path) === index);
+  const value = { release: typeof held.heldBy === "string" ? held.heldBy : RELEASE, applied: kept.size - saved.length, saved };
+  await writeAtomically(syncPath(base, HELD_IN_FILE), `${JSON.stringify({ at: new Date().toISOString(), ...value }, null, 2)}\n`);
+  await rm(syncPath(base, HELD_FILE), { force: true });
+  return { ...status, heldIn: value };
 }
 
 /**
@@ -1995,6 +2064,9 @@ async function publishBranch(base: string, author: any, options: any, run: any, 
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const theirs = await git(base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
   if (theirs.ok) {
+    // The pushed branch of a store format newer than this process understands is adopted by no sync of it, so no file on disk changes.
+    const hold = await holdForFormat(base, theirs.text);
+    if (hold) return { status: hold };
     // An unborn branch has nothing local to keep, so it takes the pushed branch's files before it tracks it.
     if (!head.ok) await refuseUnsafeTree(base, theirs.text);
     // A local file at a path the pushed branch holds meets the rules a merge applies: one that this sync withheld is saved before it is replaced, one above its bound by a move of the file unread.
@@ -2065,6 +2137,7 @@ async function merge(base: string, author: any, options: any, run: any, remote: 
   const placed = await placeByIdentity(base, original.shared, local.shared, upstreamFiles.shared);
   const { result, conflicts: fileConflicts } = await mergeFiles(base, placed.original, placed.local, placed.upstream);
   const merges = await structuralMerges(base, placed.original, placed.local, placed.upstream);
+  for (const file of merges.invalid) (run.invalid ??= new Set()).add(file);
   const views = new Set(merges.views);
   // The upstream version wins, as the first push does for a stale revision, and the local version is kept beside the store once the merge applies.
   // A generated view that changed on both sides takes the upstream view whole, which the next write of its record regenerates, so it is neither saved nor reported.
@@ -2773,6 +2846,8 @@ async function structuralMerges(base: string, original: any, local: any, upstrea
   const merged = new Map();
   const fallback = [];
   const views = [];
+  // The records whose merged version would be invalid, as one that fails its kind's checks or passes its bound, so a report of the saved copy says why.
+  const invalid: string[] = [];
   const differs = (side: any, file: string) => !sameEntry(original.get(file), side.get(file));
   const changed = [...new Set([...original.keys(), ...local.keys(), ...upstream.keys()])].filter((file) => differs(local, file) && differs(upstream, file));
   const bytesOf = (side: any, file: string) => readBlob(base, file, side.get(file));
@@ -2804,19 +2879,22 @@ async function structuralMerges(base: string, original: any, local: any, upstrea
       continue;
     }
     const mergeRecord = await recordMergeFor(file);
-    let outcome;
+    let outcome: any;
     try {
       outcome = await mergeRecord!({ path: file, base: was?.toString("utf8") ?? null, local: mine.toString("utf8"), upstream: theirs.toString("utf8") });
     } catch (error) {
-      outcome = { conflict: error.message };
+      outcome = { conflict: error.message, invalid: true };
     }
     // A merged record above its kind's bound keeps the upstream's version, and the local one is saved.
     const contents = typeof outcome?.contents === "string" ? Buffer.from(outcome.contents, "utf8") : null;
     const limit = bound(file);
     if (contents !== null && (limit === null || contents.length <= limit)) merged.set(file, contents);
-    else fallback.push(file);
+    else {
+      fallback.push(file);
+      if (outcome?.invalid === true || contents !== null) invalid.push(file);
+    }
   }
-  return { merged, fallback, views };
+  return { merged, fallback, views, invalid };
 }
 
 // Whether two registrations' bytes hold the same registration apart from the time each machine registered it.

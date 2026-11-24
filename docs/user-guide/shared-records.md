@@ -435,7 +435,13 @@ While a store's format is newer than the running Prism understands, Prism change
 The refusal's message names the release that wrote the store and asks you to update Prism to it or later, and its data carries `storeFormat`, `format`, `release`, and `heldChanges`.
 Reads keep working, and the first result of a Prism server that reads such a store carries the same message once for each format and release it meets.
 Prism's own background work changes nothing in such a store either: it renews no claim, moves no checkout's records or artifacts into the store, starts no format migration run, and marks no shipped history, and a checkout's files that it does not move stay where they are.
+A sync that fetches an upstream of a newer format still commits this machine's changes on the store's branch, but it merges nothing, pushes nothing, and changes no file on disk.
+Its status, which `storeSync` in the review app's `/api/index` answer carries, has the state `format_newer` with the same message, `storeFormat`, `release`, `heldBy`, the release that held the changes, and `heldChanges`, the number of shared store files that the branch changed since its last commit that the upstream holds.
+Every later sync of that release holds the same changes again, and the `heldChanges` of each refusal counts them.
 Update Prism to the named release or later, and writes work again.
+The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`: `applied` counts the held files that reached the store as this machine wrote them, and `saved` lists `{ path, savedAs, reason }` for each one that the merge saved under `.prism-sync/conflicts/` instead, because the upstream changed the same record or because the merged record would be invalid.
+A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again.
+The next tool result of each Prism server that uses the store then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved.
 `PRISM_STORE_FORMAT` set to a whole number below the release's format makes a Prism process act as a release of that format, which is meant for tests; no value lets a Prism write a store of a newer format.
 
 ## Read every scope

@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
@@ -456,6 +456,14 @@ export async function refuseStoreWrites(projectRootPath: string) {
   let check;
   try { check = await storeFormatOf(projectRootPath); } catch { return; }
   if (check?.refused) throw new StoreFormatError(check);
+}
+
+/** What the sync that brought a project's held store changes in recorded, as { base, at, release, applied, saved }, or null in a project without a record store or with nothing brought in. */
+export async function heldInOf(projectRootPath: string) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  const value = await readHeldIn(store.base);
+  return value === null ? null : { base: store.base, ...value };
 }
 
 /** Whether a project's record store refuses writes because its format is newer than this process understands. */

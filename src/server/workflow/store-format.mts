@@ -114,7 +114,9 @@ export async function checkStoreFormat(base: string): Promise<FormatCheck> {
   const format = understoodFormat();
   const { storeFormat, release } = await readStoreFormat(base);
   const refused = storeFormat === null || storeFormat > format;
-  return { refused, lower: !refused && storeFormat < format, storeFormat, format, release, heldChanges: 0 };
+  // A refused store names the local changes that its last sync held for the newer format, which stay held until a release that understands it syncs.
+  const heldChanges = refused ? await (await import("./record-store-sync.mjs")).readHeldChanges(base).catch(() => 0) : 0;
+  return { refused, lower: !refused && storeFormat < format, storeFormat, format, release, heldChanges };
 }
 
 /** The refusal's message for a store whose format this process does not understand. */

@@ -249,14 +249,14 @@ export function mergeInitiativeRecord(versions: any) {
       history: mergeHistory(base.history, local.history, upstream.history, HISTORY_LIMIT)
     };
     const contents = serialize(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB.", invalid: true };
     const raw = parseStoreJson(contents);
     const { errors } = validateRecord(raw, initiative);
     if (merged.schemaVersion !== 1) errors.unshift("schemaVersion must be 1.");
-    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}`, invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The initiative record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The initiative record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 
