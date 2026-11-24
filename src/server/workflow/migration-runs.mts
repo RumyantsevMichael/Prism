@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
-import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
@@ -430,6 +430,8 @@ export function startMigrationRuns(projectRoot: any, checked: any) {
 
 async function startRuns(projectRoot: any, checked: any) {
   const root = await realpath(projectRoot);
+  // A store whose format this process does not understand starts no run.
+  if (await storeWritesRefused(root)) return [];
   let waiting: any[] = [];
   let superseded: any[] = [];
   const started = await withRecordLock(root, START_LOCK, async () => {

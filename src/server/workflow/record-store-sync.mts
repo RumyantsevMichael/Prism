@@ -13,6 +13,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { parseStoreFormat, STORE_FORMAT_FILE } from "./store-format.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
@@ -2779,6 +2780,17 @@ async function structuralMerges(base: string, original: any, local: any, upstrea
   for (const file of changed.filter((item) => item.startsWith(`${ARTIFACTS}/`))) {
     const [mine, theirs] = await Promise.all([local, upstream].map((side) => bytesOf(side, file)));
     if ([mine, theirs].every(Buffer.isBuffer) && !mine.equals(theirs) && [mine, theirs].every((bytes) => bytes.includes(GENERATED_VIEW))) views.push(file);
+  }
+  // Of two versions of store-format.json, the merge keeps the one with the greater format, or the upstream's of two equal formats, and saves neither, since the kept one guards both sides' records.
+  if (changed.includes(STORE_FORMAT_FILE)) {
+    const [mine, theirs] = await Promise.all([local, upstream].map((side) => bytesOf(side, STORE_FORMAT_FILE)));
+    // A version that does not read as a store format, or that holds more than its bound, counts as newer than every format.
+    const rank = (bytes: any) => Buffer.isBuffer(bytes) ? parseStoreFormat(bytes).format ?? Infinity : Infinity;
+    if (mine !== null && theirs !== null) {
+      if (Buffer.isBuffer(mine) && rank(mine) > rank(theirs)) merged.set(STORE_FORMAT_FILE, mine);
+      else if (Buffer.isBuffer(theirs)) merged.set(STORE_FORMAT_FILE, theirs);
+      else fallback.push(STORE_FORMAT_FILE);
+    }
   }
   const both = changed.filter((file) => hasRecordMerge(file) || isRegistrationFile(file));
   for (const file of both) {

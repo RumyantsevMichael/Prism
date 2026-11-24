@@ -13,6 +13,7 @@ import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRA
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { type FormatCheck, beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 
 // Machine records live under .prism beside the workflow config, or in the record store the workflow config names; human documents and generated views stay under the configured paths.
@@ -165,7 +166,7 @@ export const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
  */
 export function isStoreFile(relative: string) {
   if (typeof relative !== "string") return false;
-  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json") return true;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === STORE_FORMAT_FILE) return true;
   const names = relative.split("/");
   if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
   // A status record sits at its artifact's location below artifact-status/, and accepted bytes under their hash below artifact-accepted/.
@@ -197,7 +198,7 @@ const KiB = 1024, MiB = 1024 * KiB;
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
   roadmap: MiB, initiative: MiB, state: MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, runs: 4 * MiB,
-  "root-text": MiB, "root-git": 64 * KiB
+  "root-text": MiB, "root-git": 64 * KiB, "store-format": STORE_FORMAT_BYTES_MAX
 });
 /** The most comment files that one artifact's comment folder holds. */
 export const COMMENTS_PER_ARTIFACT_MAX = 1000;
@@ -220,6 +221,7 @@ export const isRootStoreFile = (relative: string) => INERT_FILES.has(relative) |
 export function storeFileBound(relative: string) {
   if (INERT_FILES.has(relative)) return STORE_FILE_BOUNDS["root-text"];
   if (typeof relative === "string" && Object.hasOwn(HOUSEKEEPING, relative)) return STORE_FILE_BOUNDS["root-git"];
+  if (relative === STORE_FORMAT_FILE) return STORE_FILE_BOUNDS["store-format"];
   if (typeof relative !== "string" || !isStoreFile(relative)) return null;
   const top = relative.split("/")[0];
   const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration" }[top]
@@ -334,7 +336,7 @@ export async function recordStoreSummary(projectRootPath: string) {
 export type RecordStore = { root: string; base: string; contain: string; external: boolean; sync: boolean; checkoutless?: boolean; repository?: string | null };
 export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string> };
 type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; folderChecks: FolderChecks | null };
-type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>> };
+type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
@@ -379,7 +381,12 @@ async function checkedRepository(store: RecordStore) {
   if (!pending) {
     pending = (async () => {
       const name = (await readWorkflowConfig(store.root)).workspace?.repository ?? null;
-      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite: () => ensureHousekeeping(store) });
+      // A store whose format this process does not understand takes no registration: the checkout reads it under its configured name, and a later release registers it.
+      const beforeWrite = async () => { await refuseFormatOf(store.base); await ensureHousekeeping(store); };
+      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite }).catch((error: any) => {
+        if (error instanceof StoreFormatError) return { repository: name, created: false };
+        throw error;
+      });
     })();
     // A refusal is trusted as long as an acceptance, so a refused checkout does not ask Git again on every operation; any other failure, and a refusal because a registration is still pending, is checked again at once.
     pending.catch((error: any) => { if ((!REPOSITORY_REFUSALS.includes(error?.code) || error?.pending === true) && nameChecks.get(key)?.pending === pending) nameChecks.delete(key); });
@@ -413,6 +420,47 @@ export function checkArtifactFolders(config: any) {
 /** Whether an error means a project's records cannot be used, as an unavailable store, a refused repository name, an artifact folder that would take the source tree, or a registrations entry that is no folder of the store does, so a view hides only the records. */
 export function recordsUnavailable(error: any) {
   return error?.code === "store_unavailable" || error?.code === "artifact_folder_invalid" || REPOSITORY_REFUSALS.includes(error?.code) || (error?.code === "invalid_path" && error.storeLayout === true);
+}
+
+/** Check the format of the store in folder base, noting an older one so the next write records this process's format first. */
+// One tool call reads each store's format once, since it opens a store for each record it reads; work outside a tool call reads it at each check.
+async function formatOf(base: string) {
+  const call = toolCalls.getStore();
+  const cached = call?.open ? call.formats?.get(base) : undefined;
+  const pending = cached ?? checkStoreFormat(base);
+  if (call?.open && !cached) (call.formats ??= new Map()).set(base, pending);
+  const check = await pending;
+  noteStoreFormat(base, check);
+  return check;
+}
+
+/** Refuse, with store_format_newer, a change to the store in folder base while its format is newer than this process understands. */
+async function refuseFormatOf(base: string) {
+  const check = await formatOf(base);
+  if (check.refused) throw new StoreFormatError(check);
+  return check;
+}
+
+/**
+ * The format check of a project's record store: { base, refused, lower, storeFormat, format, release, heldChanges }, or null in a project without a record store.
+ * It resolves the store without checking or registering the checkout's repository name, so it changes no store file.
+ */
+export async function storeFormatOf(projectRootPath: string) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  return { base: store.base, ...await formatOf(store.base) };
+}
+
+/** Refuse, with store_format_newer, a change to a project's record store while its format is newer than this process understands; a store that cannot be resolved is left to the change to report. */
+export async function refuseStoreWrites(projectRootPath: string) {
+  let check;
+  try { check = await storeFormatOf(projectRootPath); } catch { return; }
+  if (check?.refused) throw new StoreFormatError(check);
+}
+
+/** Whether a project's record store refuses writes because its format is newer than this process understands. */
+export async function storeWritesRefused(projectRootPath: string) {
+  return (await storeFormatOf(projectRootPath).catch(() => null))?.refused === true;
 }
 
 /** The latest sync outcome of a project's record store, or null when the store does not sync or has not synced yet. */
@@ -524,6 +572,8 @@ async function readBytes(target: string, max: any) {
 async function ensureHousekeeping(store: RecordStore) {
   const directory = store.base;
   await mkdir(directory, { recursive: true });
+  // A write to a store of an older format records this process's format first, so the sync that commits the write commits both.
+  if (store.external) await beforeStoreWrite(directory);
   for (const [name, contents] of Object.entries<any>(HOUSEKEEPING)) {
     const target = path.join(directory, name);
     if (!(await regularFile(target))) await writeAtomically(target, contents);
@@ -1023,6 +1073,8 @@ export async function moveLegacyRecords(projectRootPath: string) {
 export async function ensureRecords(root: string) {
   // A store without a checkout has no checkout records or artifacts to move in.
   if (checkoutlessRoots.has(root)) return { moved: [], conflicts: [] };
+  // A store whose format this process does not understand takes no checkout's records or artifacts, and the checkout's files stay where they are.
+  if ((await storeFormatOf(root).catch(() => null))?.refused) return { moved: [], conflicts: [] };
   const { report, store, config } = await recordsMoved(root);
   if (store.external && inToolCallOf(root)) {
     const artifacts = await migrateArtifactsOnce(root, store, config);
@@ -1077,6 +1129,8 @@ async function synced(store: RecordStore) {
 // Records move into .prism only on a write, while a record store takes a checkout's records on its first access.
 async function openStore(projectRootPath: string, { write = false } = {}) {
   const store = await recordStoreOf(projectRootPath);
+  // A record write to a store whose format this process does not understand is refused before it changes any file, whichever work asked for it.
+  if (write && store.external) await refuseFormatOf(store.base);
   const scope = write ? null : currentScope();
   if (!scope) {
     if (write || store.external) await ensureRecords(store.root);
@@ -1489,6 +1543,7 @@ export async function resolveLedgerFile(seen: any, name: string) {
  */
 export async function withArtifactStoreLock(seen: any, action: any, options = {}) {
   const lock = path.join(seen.store.base, ARTIFACTS);
+  await refuseFormatOf(seen.store.base);
   return withArtifactLock(lock, () => withFileLock(lock, async () => {
     await ensureHousekeeping(seen.store);
     return action();

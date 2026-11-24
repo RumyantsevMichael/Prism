@@ -1,0 +1,166 @@
+import { lstat, open, rename, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import { pluginVersion } from "../plugin-root.mjs";
+
+/*
+ * A record store records one store format in store-format.json at its root, with the release that raised the store to it.
+ * This release understands the formats up to STORE_FORMAT, and a store that records none is of format 0, the stores from before store formats.
+ * While a store's format is newer than the process understands, the process changes no file of the store and every read keeps working.
+ */
+export const STORE_FORMAT_FILE = "store-format.json";
+/** The store format of this release. */
+export const STORE_FORMAT = 1;
+/** The most bytes that store-format.json holds, far above the object it records. */
+export const STORE_FORMAT_BYTES_MAX = 64 * 1024;
+/** The release that this process is, the version that both plugin manifests carry. */
+export const RELEASE = pluginVersion() ?? "0.0.0";
+
+/**
+ * The store format that this process understands: this release's, lowered by PRISM_STORE_FORMAT when it holds a decimal integer of at least 0 below it.
+ * Any other value, a greater one included, is ignored, so no setting lets a process write a store of a newer format; it is read at each check.
+ */
+export function understoodFormat(env: NodeJS.ProcessEnv = process.env) {
+  const value = env.PRISM_STORE_FORMAT;
+  if (typeof value !== "string" || !/^\d{1,9}$/.test(value)) return STORE_FORMAT;
+  const format = Number(value);
+  return format < STORE_FORMAT ? format : STORE_FORMAT;
+}
+
+type Found = { format: number | null; release: string | null };
+
+/** One store-format.json's bytes as { format, release }: format is null when the bytes are not the object a store records, which makes the store's format unknown. */
+export function parseStoreFormat(bytes: Buffer | string): Found {
+  let value: any;
+  try { value = JSON.parse(typeof bytes === "string" ? bytes : bytes.toString("utf8")); } catch { return { format: null, release: null }; }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return { format: null, release: null };
+  const release = typeof value.release === "string" && value.release.trim() !== "" && value.release.length <= 200 ? value.release : null;
+  const valid = value.schemaVersion === 1 && Number.isSafeInteger(value.format) && value.format >= 1;
+  return { format: valid ? value.format : null, release };
+}
+
+/** The bytes of store-format.json that the store holds on this machine's disk as a regular file, null when there is none, and a file that is no regular file or is too large as unknown. */
+async function diskFormat(base: string): Promise<Found | null> {
+  let handle;
+  try { handle = await open(path.join(base, STORE_FORMAT_FILE), constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); }
+  catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes(error.code)) return null;
+    return { format: null, release: null };
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > STORE_FORMAT_BYTES_MAX) return { format: null, release: null };
+    return parseStoreFormat(await handle.readFile());
+  } finally { await handle.close(); }
+}
+
+/** The store-format.json at the tip of the store's branch and at the upstream tip that its last fetch brought, of those that exist, when the store is a Git repository of its own. */
+async function branchFormats(base: string): Promise<Found[]> {
+  if (!(await lstat(path.join(base, ".git")).catch(() => null))) return [];
+  const { runGit } = await import("./record-store-sync.mjs");
+  const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
+  const revisions = ["HEAD", ...(upstream.ok && upstream.text ? [upstream.text] : [])];
+  const listed = await runGit(base, ["cat-file", "--batch-check"], { input: revisions.map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
+  if (!listed.ok) return [];
+  const found: Found[] = [];
+  const wanted: string[] = [];
+  for (const line of listed.text.split("\n")) {
+    const [object, type, size] = line.split(" ");
+    if (type === undefined || size === undefined) continue;
+    if (type !== "blob" || Number(size) > STORE_FORMAT_BYTES_MAX) found.push({ format: null, release: null });
+    else wanted.push(object);
+  }
+  for (const object of wanted) {
+    const read = await runGit(base, ["cat-file", "blob", object]);
+    found.push(read.ok ? parseStoreFormat(read.stdout) : { format: null, release: null });
+  }
+  return found;
+}
+
+const rank = (found: Found) => found.format === null ? Infinity : found.format;
+
+/**
+ * A store's format: the greatest format that its store-format.json records on disk, at the tip of its branch, and at the fetched upstream tip, of those that exist,
+ * as { storeFormat, release }, where storeFormat is null when one of them is not the object a store records, and 0 when none exists, and release is that file's release, or null.
+ */
+export async function readStoreFormat(base: string) {
+  const found = [await diskFormat(base), ...await branchFormats(base)].filter((item): item is Found => item !== null);
+  if (!found.length) return { storeFormat: 0 as number | null, release: null as string | null };
+  let best = found[0];
+  for (const item of found.slice(1)) if (rank(item) > rank(best) || (rank(item) === rank(best) && best.release === null && item.release !== null)) best = item;
+  return { storeFormat: best.format, release: best.release };
+}
+
+export type FormatCheck = { refused: boolean; lower: boolean; storeFormat: number | null; format: number; release: string | null; heldChanges: number };
+
+/** Check a store's format against the format this process understands: refused while the store's is newer or unknown, lower while it is older. */
+export async function checkStoreFormat(base: string): Promise<FormatCheck> {
+  const format = understoodFormat();
+  const { storeFormat, release } = await readStoreFormat(base);
+  const refused = storeFormat === null || storeFormat > format;
+  return { refused, lower: !refused && storeFormat < format, storeFormat, format, release, heldChanges: 0 };
+}
+
+/** The refusal's message for a store whose format this process does not understand. */
+export function storeFormatMessage({ storeFormat, format, release }: { storeFormat: number | null; format: number; release: string | null }) {
+  const holds = storeFormat === null ? "holds records of a format this Prism cannot read" : `holds records of format ${storeFormat}`;
+  const wrote = release === null ? "which a newer Prism wrote" : `which Prism ${release} wrote`;
+  const until = release === null ? "until you update Prism" : `until you update Prism to ${release} or later`;
+  return `This record store ${holds}, ${wrote}, and this Prism ${RELEASE} understands format ${format} and older, so it changes nothing in the store ${until}. Reads keep working.`;
+}
+
+/** The refusal of a change to a store whose format this process does not understand. */
+export class StoreFormatError extends Error {
+  declare code: string;
+  declare storeFormat: number | null;
+  declare format: number;
+  declare release: string | null;
+  declare heldChanges: number;
+  constructor(check: FormatCheck) {
+    super(storeFormatMessage(check));
+    this.name = "StoreFormatError";
+    this.code = "store_format_newer";
+    this.storeFormat = check.storeFormat;
+    this.format = check.format;
+    this.release = check.release;
+    this.heldChanges = check.heldChanges;
+  }
+}
+
+/** The JSON-RPC error data of a refusal. */
+export const storeFormatErrorData = (error: StoreFormatError) => ({ code: error.code, storeFormat: error.storeFormat, format: error.format, release: error.release, heldChanges: error.heldChanges });
+
+// The stores whose last check found an older format, by their folder, with the format the check understood: the next write of a store file there writes store-format.json first.
+const pendingMarkers = new Map<string, { format: number; writing: Promise<void> | null }>();
+
+/** Note what a check of a store found, so a write that follows an older format's check records this process's format first, and one that follows any other check writes no marker. */
+export function noteStoreFormat(base: string, check: FormatCheck) {
+  if (!check.lower) { pendingMarkers.delete(base); return; }
+  const pending = pendingMarkers.get(base);
+  if (!pending || pending.format !== check.format) pendingMarkers.set(base, { format: check.format, writing: null });
+}
+
+/** The bytes of the store-format.json that records a format with this release. */
+export const storeFormatText = (format: number) => `${JSON.stringify({ schemaVersion: 1, format, release: RELEASE })}\n`;
+
+/**
+ * Before Prism writes a file of a store whose last check found an older format, write store-format.json with this process's format and release,
+ * unless the disk already holds one, so the sync that commits the write commits both.
+ */
+export async function beforeStoreWrite(base: string) {
+  const pending = pendingMarkers.get(base);
+  if (!pending) return;
+  pending.writing ??= (async () => {
+    const marker = path.join(base, STORE_FORMAT_FILE);
+    if (await lstat(marker).catch(() => null)) return;
+    // The temporary name matches the store's ignore rule for temporary files, so no sync takes it.
+    const temporary = path.join(base, `.${STORE_FORMAT_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    try {
+      const handle = await open(temporary, "wx", 0o644);
+      try { await handle.writeFile(storeFormatText(pending.format), "utf8"); await handle.sync(); } finally { await handle.close(); }
+      if (!(await lstat(marker).catch(() => null))) await rename(temporary, marker);
+    } finally { await rm(temporary, { force: true }).catch(() => {}); }
+  })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
+  await pending.writing;
+}

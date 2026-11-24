@@ -9,7 +9,8 @@ import { conservationStore } from "./conservation/conservation-store.mjs";
 import { ChangeMapError, GET_CHANGE_MAP_SCHEMA, UPDATE_CHANGE_MAP_SCHEMA, getChangeMap, updateChangeMap } from "./conservation/change-map.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, restoreMigrationReports, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callIsMainAgent, callSessionId, claimHolder, claimHost, configureClaims, harnessName, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
@@ -402,6 +403,8 @@ function failure(id: string, code: any, message: any, data?: any) {
 }
 
 function stateErrorData(error: any) {
+  // A store whose format this process does not understand names that format, the format this process understands, the release that wrote it, and the local changes a sync held.
+  if (error?.name === "StoreFormatError") return storeFormatErrorData(error);
   // A refused repository name carries the name the store would accept, so a client can offer the line to commit.
   if (error?.name === "RecordStoreError" && REPOSITORY_REFUSALS.includes(error.code)) {
     return { code: error.code, proposed: error.proposed ?? null };
@@ -1889,6 +1892,31 @@ async function requireCallClaims(name: string, argumentsValue: any) {
   await requireClaimedWork({ projectRoot, initiative: argumentsValue.initiative, tool: name, work: [{ slug: argumentsValue.slice, own: true }] });
 }
 
+// The tools that change a store file, each refused whole, before it reads or changes anything, while the store's format is newer than this process understands.
+const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_coordination_state", "checkpoint_pause", "update_review", "update_change_map", "update_design_view",
+  "record_workflow_decision", "verify_slice", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
+
+async function refuseStoreWriteTool(name: string, argumentsValue: any) {
+  if (!STORE_WRITE_TOOLS.has(name) || argumentsValue === null || typeof argumentsValue !== "object") return;
+  let projectRoot;
+  try { projectRoot = await requestedProjectRoot(argumentsValue); } catch { return; }
+  await refuseStoreWrites(projectRoot);
+}
+
+// The refusals this process named on a tool result, by store folder, format, and release, so its first result for a store it refuses names the refusal once for each format and release it meets.
+const namedFormatRefusals = new Set<string>();
+
+async function withStoreFormatNote(argumentsValue: any, value: any) {
+  if (!Array.isArray(value?.content) || value.structuredContent?.status === "cancelled" || argumentsValue === null || typeof argumentsValue !== "object") return value;
+  let check;
+  try { check = await storeFormatOf(await requestedProjectRoot(argumentsValue)); } catch { return value; }
+  if (!check?.refused) return value;
+  const key = JSON.stringify([check.base, check.storeFormat, check.release]);
+  if (namedFormatRefusals.has(key)) return value;
+  namedFormatRefusals.add(key);
+  return { ...value, content: [...value.content, { type: "text", text: storeFormatMessage(check) }] };
+}
+
 // The format migration run that this server serves only, when a run's launched session started it, else null, and the project that its launch names.
 const MIGRATION_SCOPE = migrationScopeOf(process.env);
 const MIGRATION_PROJECT = migrationScopeOf(process.env) === null ? null : migrationProjectOf(process.env);
@@ -1927,6 +1955,7 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
       if (served?.artifact) return { content: [{ type: "text", text: JSON.stringify(served.artifact) }], structuredContent: served.artifact };
     }
   }
+  await refuseStoreWriteTool(name, argumentsValue);
   await requireCallClaims(name, argumentsValue);
   if (name === "wait_for_user_gate") {
     return callGateWait(argumentsValue, metadata, requestId);
@@ -2087,7 +2116,7 @@ input.on("line", async (line) => {
         const agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
-        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))));
+        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.

@@ -11,7 +11,7 @@ import { resolveArtifactPath } from "../conservation/change-map.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { revisionMismatch } from "./revision.mjs";
-import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { ARTIFACT_LOCATION_BYTES_MAX, ARTIFACT_NAME_FORM, artifactAddress as artifactAddressOf, collideInLetterCase, locationExcess, locationLimits, STORE_NAME_BYTES_MAX, wellFormedName } from "./artifact-paths.mjs";
 import { acceptArtifactVersions, ArtifactError, storeArtifactLocation } from "./store-artifacts.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
@@ -1524,6 +1524,8 @@ async function undoClaims(resolved: any, plan: any) {
 
 /** Renew one claim this process holds by rewriting only its claim record; returns { renewed } or { lost } with the reason. */
 export async function renewClaim(entry: any) {
+  // A store whose format this process does not understand takes no renewal, and the claim stays held, so a renewal after an update finds it as it was.
+  if (await storeWritesRefused(entry.root)) return { held: true };
   const resolved = await resolveInitiative(entry.root, entry.initiative);
   const model = entry.main ? await readAgentModel(entry.holder) : null;
   return withClaimsLock(resolved, async () => {
