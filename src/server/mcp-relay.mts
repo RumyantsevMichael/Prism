@@ -400,10 +400,11 @@ input.on("line", (line) => {
   }
   if (request.method === "notifications/initialized") return;
   if (request.method === "tools/list") {
-    void import("./mcp-tools.mjs").then(({ tools }) => {
+    // The marker tells a read of run options that the agent has its tools, so it is written only once the list reached the output,
+    // because a read that finds it closes the agent, which would otherwise never read the list.
+    void import("./mcp-tools.mjs").then(async ({ tools }) => {
       const listed = scopedTools(tools, migrationScopeOf(process.env));
-      void write({ jsonrpc: "2.0", id: request.id, result: { tools: listed } });
-      markToolsListed(markerEnv, process.argv, listed.map((tool: any) => tool.name));
+      if (await write({ jsonrpc: "2.0", id: request.id, result: { tools: listed } })) markToolsListed(markerEnv, process.argv, listed.map((tool: any) => tool.name));
     });
     return;
   }

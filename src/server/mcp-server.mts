@@ -1458,8 +1458,8 @@ input.on("line", async (line) => {
       });
     } else if (request.method === "tools/list") {
       const listed = scopedTools(tools, MIGRATION_SCOPE);
-      result(request.id, { tools: listed });
-      markToolsListed(process.env, process.argv, listed.map((tool: any) => tool.name));
+      // A read of run options closes the agent once it finds the marker, so the marker follows the list onto the output.
+      if (await result(request.id, { tools: listed })) markToolsListed(process.env, process.argv, listed.map((tool: any) => tool.name));
     } else if (request.method === "tools/call") {
       callsInProgress.add(request.id);
       const meta = request.params?._meta;
