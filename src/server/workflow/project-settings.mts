@@ -86,7 +86,7 @@ export function storeProjectSettings(record: ProjectRecord | null): SettingAnswe
 }
 
 const revisionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-const label =(value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
+const label = (value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
 const isNone = (value: string) => value.trim() === "" || /^n\/a$/i.test(value.trim());
 
 // A text setting's lines from the first non-blank line to the last, as written, or null when it holds none.

@@ -109,3 +109,30 @@ test("a push refusal of commits with long wide-character subjects stays under 8 
   assert.match(refused.body.message, /\band 5 more\b/);
   assert.ok(Buffer.byteLength(JSON.stringify(refused.body)) < 8192, "the refusal stays under 8 KiB");
 });
+
+test("a push from another branch, refused, unconfirmed, or made, keeps Prism's unpushed commit on main as Prism's", async (context) => {
+  const machine = await workspace(context);
+  const { root, remote } = await checkout(machine);
+  const browser = await review(context, machine, root);
+  assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: "Go" })).status, 200);
+  const made = await apply(browser, root, "settings.commit", { message: "Set languages on main" });
+  assert.equal(made.status, 200);
+  const own = made.body.settings.commit;
+  git(root, "checkout", "-q", "-b", "feature");
+  git(root, "reset", "-q", "--hard", "origin/main");
+  git(root, "push", "-q", "-u", "origin", "feature");
+  await writeFile(path.join(root, "notes.txt"), "the person's work on feature\n");
+  git(root, "commit", "-q", "-am", "the person's work on feature");
+  assert.equal((await apply(browser, root, "settings.push", {}, { confirmed: false })).body.code, "push_includes_other_commits");
+  git(root, "reset", "-q", "--hard", "origin/feature");
+  assert.equal((await apply(browser, root, "settings.write", { key: "stack.languages", value: "Rust" })).status, 200);
+  assert.equal((await apply(browser, root, "settings.commit", { message: "Set languages on feature" })).status, 200);
+  assert.equal((await apply(browser, root, "settings.push", {}, { confirmed: false })).body.code, "confirmation_required");
+  const pushedFeature = await apply(browser, root, "settings.push");
+  assert.equal(pushedFeature.status, 200, JSON.stringify(pushedFeature.body));
+  git(root, "checkout", "-q", "main");
+  assert.equal(git(root, "rev-parse", "HEAD"), own);
+  const pushedMain = await apply(browser, root, "settings.push");
+  assert.equal(pushedMain.status, 200, JSON.stringify(pushedMain.body));
+  assert.equal(git(remote, "rev-parse", "main"), own);
+});

@@ -1493,11 +1493,10 @@ async function applySettingsAction({ projectRoot, parsed, definition, read, requ
       const writes = await readCheckoutWrites(read.root, env);
       const own = new Set(writes.commits);
       const unpushed = await git.unpushedForeignCommits(read.root, head, read.upstream, own, { env });
-      // A commit of Prism's that the range no longer holds is held by the upstream or no longer by the branch, so it waits for nothing and is forgotten.
-      await forgetCommits(read.root, writes.commits.filter((item) => !unpushed.seen.has(item)), env);
       if (unpushed.count) throw otherCommitsRefusal(unpushed.count, unpushed.commits);
       if (request.confirmed !== true) throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
       settings.pushed = await git.pushConfiguration(read.root, { commit: head, upstream: read.upstream });
+      // Only a push that happened forgets anything: the commits of Prism's it sent are now held by the upstream, while one on another branch, or of a refused or unconfirmed push, is kept.
       await forgetCommits(read.root, unpushed.seen, env);
       after = { pushed: settings.pushed, commit: head };
     }
