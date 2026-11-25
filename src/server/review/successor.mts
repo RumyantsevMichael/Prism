@@ -5,9 +5,9 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // A server stopped by `prism restart-server` names the plugin folder whose server starts next, its successor, so a relay or command of
 // the stopping release that must start a server in the gap starts the successor's code rather than its own. That folder is code a
-// later process runs, so it is used only while the plugin folder, every folder of its dist tree, which holds every module the server
-// and its session contexts load, and the server's entry point are real folders and a real file of this user's that no other user can
-// write, reached through no link, and only for a short time after the handoff.
+// later process runs, so it is used only while the plugin folder and every folder and file of its dist tree, which holds every module
+// the server and its session contexts load, are real folders and files of this user's that no other user can write, reached through
+// no link, and only for a short time after the handoff.
 
 /** How long after a handoff a start uses the successor that the discovery file names. */
 export const SUCCESSOR_MS = 10 * 1000;
@@ -15,6 +15,7 @@ export const SUCCESSOR_INVALID = "The successor must be the absolute folder of a
 const ENTRY = ["dist", "server", "review-app.mjs"];
 // The dist tree of a plugin holds a few dozen folders; a tree far larger than that is not a plugin's, and is not walked further.
 const DIST_FOLDER_LIMIT = 5000;
+const DIST_ENTRY_LIMIT = 20000;
 
 /** The successor's entry point, or the reason the folder is not one Prism starts code from. */
 export type SuccessorCheck = { entry: string; reason?: undefined } | { entry?: undefined; reason: string };
@@ -67,9 +68,10 @@ function check(file: string, kind: "directory" | "file"): string | null {
   return untrusted(file, info, kind);
 }
 
-// Every folder of the dist tree, breadth first, each checked as the plugin folder is.
+// Every folder and file of the dist tree, breadth first, each checked as the plugin folder is.
 function distProblem(dist: string): string | null {
   const queue = [dist];
+  let seen = 0;
   for (let index = 0; index < queue.length; index += 1) {
     if (index >= DIST_FOLDER_LIMIT) return `${dist} holds more than ${DIST_FOLDER_LIMIT} folders`;
     const folder = queue[index];
@@ -82,11 +84,12 @@ function distProblem(dist: string): string | null {
     for (const entry of entries) {
       // A link could lead a module import anywhere, so the dist tree holds none.
       if (entry.isSymbolicLink()) return `${path.join(folder, entry.name)} is a link`;
-      if (!entry.isDirectory()) continue;
       const child = path.join(folder, entry.name);
-      const problem = check(child, "directory");
+      if (++seen > DIST_ENTRY_LIMIT) return `${dist} holds more than ${DIST_ENTRY_LIMIT} entries`;
+      // Every module the server and its contexts load is a file of this tree, so each file is checked as a folder is.
+      const problem = check(child, entry.isDirectory() ? "directory" : "file");
       if (problem) return problem;
-      queue.push(child);
+      if (entry.isDirectory()) queue.push(child);
     }
   }
   return null;
