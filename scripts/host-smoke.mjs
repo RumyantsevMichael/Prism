@@ -3,6 +3,7 @@
 // No model or API key is needed: Codex calls the tool through its app server, and Claude Code talks to a scripted local Messages API.
 // The project names a remote record store, so the call proves the server starts the way the host starts it and can clone that store.
 // A third check, codex-turn, runs one real Codex model turn against a scripted local Responses API, so the hooks run too.
+// Each check also proves that the session's hooks and calls reached the one personal server in the host's Prism folder rather than running apart.
 // Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn]...  (all by default; CLAUDE_BIN and CODEX_BIN override the executables)
 // --marketplace installs prism@prism from that marketplace instead of this checkout, which is how a release checks its package.
 // A CLAUDE_BIN or CODEX_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
@@ -78,6 +79,29 @@ function checkClone(name, appFolder, id) {
   if (!existsSync(path.join(clone, ".git"))) throw new Error(`${name}: the remote store was not cloned to ${clone}`);
 }
 
+// A hook or call served apart from the personal server says so in the session's start context or its first tool result, which reach the model or the caller.
+const APART_NOTICE = "Prism runs this session apart from your personal Prism server";
+const personalServerControl = async () => (await import(pathToFileURL(path.join(checkout, "dist/server/review/review-app-client.mjs")).href)).controlRequest;
+const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review-app.json"), "utf8").then(JSON.parse, () => null);
+
+async function checkOneServer(name, appFolder, texts) {
+  const apart = texts.find((text) => text.includes(APART_NOTICE));
+  if (apart !== undefined) throw new Error(`${name}: the session ran apart from the personal server: ${apart.slice(apart.indexOf(APART_NOTICE), apart.indexOf(APART_NOTICE) + 400)}`);
+  const discovery = await readServerDiscovery(appFolder);
+  if (!(discovery?.protocol >= 2)) throw new Error(`${name}: no personal server of protocol 2 published its discovery file in ${appFolder}`);
+  const controlRequest = await personalServerControl();
+  const health = await controlRequest(discovery, "GET", "/control/health").catch((error) => { throw new Error(`${name}: the personal server in ${appFolder} did not answer: ${error.message}`); });
+  if (health.startedBy !== "plugin") throw new Error(`${name}: the personal server says it was started by ${health.startedBy}, not by the plugin's relays`);
+}
+
+// The personal server that a check's relays started outlives the host, so the check stops it before it removes the host's folder.
+async function stopServer(appFolder) {
+  const discovery = await readServerDiscovery(appFolder);
+  if (!discovery) return;
+  const controlRequest = await personalServerControl();
+  await controlRequest(discovery, "POST", "/control/shutdown", { handoff: false }).catch(() => {});
+}
+
 // Claude Code: install the checkout, then run one print-mode turn against a scripted model that calls the tool once.
 async function claude({ project, id }) {
   const bin = process.env.CLAUDE_BIN || "claude";
@@ -90,9 +114,11 @@ async function claude({ project, id }) {
   let result = null;
   let offered = false;
   let announced = false;
+  const bodies = [];
   const model = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    bodies.push(body);
     let json = {};
     try { json = JSON.parse(body); } catch {}
     // The SessionStart hook adds the session key to the context, so seeing it here proves the plugin's hooks ran.
@@ -146,6 +172,11 @@ async function claude({ project, id }) {
     });
   } finally {
     model.close();
+  }
+  try {
+    await checkOneServer("claude", appFolder, bodies);
+  } finally {
+    await stopServer(appFolder);
   }
   if (!announced) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
   if (!offered) throw new Error(`claude: the model was never offered ${tool}, so the plugin's MCP server did not load`);
@@ -229,8 +260,10 @@ async function codex({ project, id }) {
     if (called.isError) throw new Error(`codex: ${TOOL} failed: ${text.slice(0, 1000)}`);
     parseResult("codex", text);
     checkClone("codex", host.appFolder, id);
+    await checkOneServer("codex", host.appFolder, (called.content || []).map((part) => part.text ?? ""));
   } finally {
     server.close();
+    await stopServer(host.appFolder);
   }
 }
 
@@ -261,10 +294,12 @@ async function codexTurn() {
   }).join("");
 
   const results = [];
+  const bodies = [];
   let announced = false;
   const model = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    bodies.push(body);
     if (request.method !== "POST" || !request.url.endsWith("/responses")) {
       response.writeHead(404);
       response.end();
@@ -311,6 +346,11 @@ async function codexTurn() {
     });
   } finally {
     model.close();
+  }
+  try {
+    await checkOneServer("codex-turn", host.appFolder, [...bodies, ...results]);
+  } finally {
+    await stopServer(host.appFolder);
   }
   if (!announced) throw new Error("no Prism hook announced the session key, so the hooks did not run");
   const reported = results.map((text) => text.match(/\{"capacity".*\}/s)?.[0]).find(Boolean);
