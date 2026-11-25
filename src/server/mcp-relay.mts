@@ -4,8 +4,8 @@ import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { setMcpIo } from "./mcp-io.mjs";
 import { pluginVersion } from "./plugin-root.mjs";
-import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, sleep, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
-import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
+import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, running, sleep, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
+import { appAlive, readDiscovery, reviewAppDirectory } from "./review/review-app-discovery.mjs";
 import { controlRequest } from "./review/review-app-client.mjs";
 import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
 import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
@@ -22,6 +22,11 @@ const SESSION_TIMEOUT_MS = 10 * 1000;
 const NOTIFICATION_TIMEOUT_MS = 40 * 1000;
 const RENEW_MS = 60 * 1000;
 const CLOSE_MS = 2000;
+// A stopping server ends its calls in progress for up to 30 seconds before the next one can start, so a relay that saw it stopping waits this long for the next.
+const STOPPING_MS = 45 * 1000;
+// A relay whose session ended or whose server is gone opens a session on a server that answers at most this often, starting none.
+const BACKGROUND_MS = 5 * 1000;
+const REFUSED_POLL_MS = 250;
 // A host sends initialize first; one that sends none still gets its session opened, naming no client, once this passes or its first call arrives.
 const INITIALIZE_GRACE_MS = 2000;
 const ANSWER_LIMIT = 256 * 1024 * 1024;
@@ -84,16 +89,24 @@ async function openSession(discovery: any, until: () => number): Promise<Session
   return { discovery, id: answer.session, seq: 0 };
 }
 
-// Reaches a server and opens a session there before the deadline, or answers why not.
+// Until this time, a server was seen stopping, so the relay waits for the next server rather than giving up after REACH_MS.
+let stoppingUntil = 0;
+const sawStopping = () => { stoppingUntil = Date.now() + STOPPING_MS; };
+const refusedByStopping = (error: any) => error?.reachable === true && error.status === 503;
+
+// Reaches a server and opens a session there before the deadline, or the later deadline of a server seen stopping, or answers why not.
 async function connect(until: () => number): Promise<{ session: Session } | { apart: string } | null> {
-  while (Date.now() < until()) {
-    const reached = await reach(directory, until);
+  const limit = () => Math.max(until(), stoppingUntil);
+  while (Date.now() < limit()) {
+    const reached = await reach(directory, limit, { onStopping: sawStopping });
     if (!reached || "apart" in reached) return reached;
     try {
-      return { session: await openSession(reached.discovery, until) };
+      return { session: await openSession(reached.discovery, limit) };
     } catch (error) {
-      log.info("relay_hello_failed", errorFields(error));
-      await sleep(POLL_MS);
+      // A stopping server refuses the hello until it exits, so the relay asks again until the next server answers.
+      if (refusedByStopping(error)) sawStopping();
+      else log.info("relay_hello_failed", errorFields(error));
+      await sleep(refusedByStopping(error) ? REFUSED_POLL_MS : POLL_MS);
     }
   }
   return null;
@@ -106,6 +119,7 @@ const held: any[] = [];
 let session: Session | null = null;
 let sessionWake: (() => void) | null = null;
 let reconnecting: Promise<Session> | null = null;
+let reopening: Promise<void> | null = null;
 let closing = false;
 
 const started = Date.now();
@@ -215,6 +229,9 @@ const cancelled = new Set<string>();
 function currentSession(): Promise<Session> {
   if (session) return Promise.resolve(session);
   reconnecting ??= (async () => {
+    // A session that the relay is opening in the background serves this call when it opens, so the call opens no second one.
+    if (reopening) await reopening;
+    if (session) return session;
     const until = Date.now() + REACH_MS;
     const connected = await connect(() => until);
     if (!connected || !("session" in connected)) throw new Error(connected?.apart ?? TIMEOUT_REASON);
@@ -226,6 +243,32 @@ function currentSession(): Promise<Session> {
 
 function drop(target: Session) {
   if (session === target) session = null;
+}
+
+// Opens a session on a server that answers now, starting and replacing none, so the relay's project is live on the next server before
+// its next call; a call that arrives meanwhile waits for this rather than opening a second session.
+function reopenInBackground() {
+  reopening ??= (async () => {
+    if (session || reconnecting || closing) return;
+    const found = await running(directory);
+    if (!found || session || reconnecting || closing) return;
+    try {
+      const opened = await openSession(found.discovery, () => Date.now() + SESSION_TIMEOUT_MS);
+      if (session || closing) await endSession(opened.discovery, opened.id);
+      else setSession(opened);
+    } catch (error) {
+      if (refusedByStopping(error)) sawStopping();
+      else log.info("relay_reopen_failed", errorFields(error));
+    }
+  })().finally(() => { reopening = null; });
+  return reopening;
+}
+
+// A session's server is gone once another server holds the discovery file, or its process and lock are gone, not when it is only slow.
+async function serverGone(target: Session) {
+  const discovery = await readDiscovery(directory);
+  if (discovery?.controlToken !== target.discovery.controlToken) return true;
+  return !(await appAlive(directory, target.discovery));
 }
 
 async function relay(request: any) {
@@ -260,10 +303,16 @@ async function relayOnce(request: any) {
       }
       return;
     } catch (error) {
-      // An ended session and a stopping server answer before they run the call, so it is sent once more to a new session.
-      if (error.reachable && (error.status === 404 || error.status === 503) && attempt === 0 && !(key !== null && cancelled.has(key))) {
+      // An ended session, a stopping server, and a refused connection mean the call never ran, so it is sent once more to a new session,
+      // which waits for the next server when this one is stopping; a notification for the stopping server's calls is not sent on.
+      const refused = (error.reachable && (error.status === 404 || error.status === 503)) || (!error.reachable && error.code === "ECONNREFUSED");
+      if (refused) {
+        if (refusedByStopping(error)) sawStopping();
         drop(target);
-        continue;
+        if (request.id === undefined && refusedByStopping(error)) return;
+        if (attempt === 0 && !(key !== null && cancelled.has(key))) continue;
+        if (request.id !== undefined) await failure(request.id, notReconnected(error.message), "server_connection_lost");
+        return;
       }
       if (error.reachable && typeof error.status === "number") {
         if (request.id !== undefined) await write({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error.message } });
@@ -294,20 +343,32 @@ async function drainNotifications(target: Session) {
 }
 
 // Each notification that the session's calls send reaches the host once and in order, and the session is renewed while the relay runs.
+// A session that ended, or whose server is gone, is opened again in the background on the server that answers next.
 function startSessionUpkeep() {
   void (async () => {
+    let reopened = -Infinity;
     while (!closing) {
       const target = session;
       if (!target) {
-        await new Promise<void>((resolve) => { sessionWake = resolve; });
+        const wait = reopened + BACKGROUND_MS - Date.now();
+        if (wait <= 0) {
+          reopened = Date.now();
+          await reopenInBackground();
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(wake, wait);
+          function wake() { clearTimeout(timer); if (sessionWake === wake) sessionWake = null; resolve(); }
+          sessionWake = wake;
+        });
         continue;
       }
       try {
         const answer = await controlRequest(target.discovery, "GET", `/control/sessions/${target.id}/notifications?after=${target.seq}`, undefined, NOTIFICATION_TIMEOUT_MS, { limit: ANSWER_LIMIT });
         await writeNotifications(target, answer);
       } catch (error) {
-        if (error.reachable && error.status === 404) drop(target);
-        if (!closing) await sleep(1000);
+        if ((error.reachable && error.status === 404) || (!error.reachable && await serverGone(target))) drop(target);
+        if (!closing && session === target) await sleep(1000);
       }
     }
   })();

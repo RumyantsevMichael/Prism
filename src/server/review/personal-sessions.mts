@@ -19,6 +19,10 @@ const NOTIFICATION_WAIT_MS = 25 * 1000;
 const NOTIFICATION_LIMIT = 1000;
 const SWEEP_MS = 10 * 1000;
 const CHILD_STOP_MS = 10 * 1000;
+// A stopping server gives each call and hook in progress this long to end with its own answer.
+export const DRAIN_MS = 30 * 1000;
+// The one call that a stop ends at once: a gate wait applies nothing, and would otherwise hold the restart for as long as nobody answers.
+const ENDED_AT_STOP = new Set(["wait_for_user_gate"]);
 // The longest time a host gives a Prism hook, the Stop hook's hour in which it waits for a gate's answer, so a relayed hook keeps it too.
 const HOOK_LIMIT_MS = 60 * 60 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -32,6 +36,8 @@ const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_D
 export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 
 export const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
+export const SERVER_RESTARTED = "Prism's personal server restarted during this call and ended it before it applied anything. Repeat the call.";
+export const STOPPING = "This Prism server is stopping.";
 
 function statusError(status: number, message: string) {
   return Object.assign(new Error(message), { status });
@@ -70,6 +76,8 @@ export function parseHello(value: unknown) {
 }
 
 type Hello = ReturnType<typeof parseHello>;
+// A hook request from its arrival, with its process once it has one, and whether a stop ended it.
+type HookEntry = { child: ReturnType<typeof spawn> | null; broken: boolean };
 
 // This process inherited the environment of whichever session started it, so a context takes from it only the machine's variables of
 // MACHINE_VARIABLE and the process-wide settings above: never a credential, a Node preload, a host's own session variable, or Git settings
@@ -102,14 +110,15 @@ async function workingFolder(cwd: string) {
 }
 
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
+const restarted = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: SERVER_RESTARTED, data: { code: "server_restarted" } } });
 
 export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
   // Each hook request from its arrival, with its process once it has one, so a closing server waits for every hook and ends each one it waited too long for.
-  const hooks = new Map<Promise<unknown>, { child: ReturnType<typeof spawn> | null }>();
+  const hooks = new Map<Promise<unknown>, HookEntry>();
   let closing = false;
-  const stopping = () => statusError(503, "This Prism server is stopping.");
+  const stopping = () => statusError(503, STOPPING);
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
 
   function startContext(key: string, hello: Hello, cwd: string) {
@@ -233,6 +242,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
 
   async function message(id: string, body: any) {
     const session = sessionOf(id);
+    // A stopping server runs nothing more of a session, so the relay may send the message again to the next server.
+    if (closing) throw stopping();
     const value = body?.message;
     if (!isObject(value) || typeof value.method !== "string") throw statusError(400, "The body's message must be one JSON-RPC message with a method.");
     if (value.method === "notifications/cancelled") {
@@ -256,13 +267,14 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     }
     const key = JSON.stringify(value.id);
     // The call is the session's from its arrival, so a cancel or an end while its context still starts stops it before it runs.
-    const call: any = { id: value.id, internal: null, resolve: null, cancelled: false };
+    const call: any = { id: value.id, tool: value.params?.name, internal: null, resolve: null, cancelled: false, answered: null };
     const answered = new Promise<any>((resolve) => {
       call.resolve = (answer: any) => {
         if (answer === null) call.cancelled = true;
         resolve(answer);
       };
     });
+    call.answered = answered;
     session.calls.set(key, call);
     let context;
     try {
@@ -317,13 +329,13 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
   function hook(body: any) {
     if (closing) return Promise.reject(stopping());
-    const entry: { child: ReturnType<typeof spawn> | null } = { child: null };
+    const entry: HookEntry = { child: null, broken: false };
     const tracked: Promise<unknown> = runHook(body, entry).finally(() => hooks.delete(tracked));
     hooks.set(tracked, entry);
     return tracked;
   }
 
-  async function runHook(body: any, entry: { child: ReturnType<typeof spawn> | null }) {
+  async function runHook(body: any, entry: HookEntry) {
     if (!isObject(body)) throw statusError(400, "The body must be an object with hello, hook, and input.");
     const hello = parseHello(body.hello);
     if (typeof body.hook !== "string") throw statusError(400, "The body's hook is missing or of another type.");
@@ -332,7 +344,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (!HOOK_NAME.test(body.hook) || !(await stat(file).then((info) => info.isFile(), () => false))) throw statusError(404, `This Prism server has no hook ${body.hook}.`);
     const cwd = await workingFolder(hello.context.cwd);
     if (closing) throw stopping();
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
@@ -340,7 +352,12 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       child.stdin.on("error", () => {});
       const timer = setTimeout(() => child.kill(), HOOK_LIMIT_MS);
       child.once("error", (error) => { stderr += error.message; });
-      child.once("close", (code) => { clearTimeout(timer); resolve({ stdout, stderr, exitCode: code ?? 1 }); });
+      // A hook that a stop ended answers nothing, so its relay sees the broken connection it would see from a crash.
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        if (entry.broken) reject(Object.assign(new Error("The hook was ended by the server's stop."), { broken: true }));
+        else resolve({ stdout, stderr, exitCode: code ?? 1 });
+      });
       child.stdin.end(body.input);
     });
   }
@@ -373,17 +390,39 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     return undefined;
   }
 
-  // Settles once every context's process has exited.
-  async function close() {
+  // A stop is a restart for every open session: from here on the server takes no new work, each gate wait in progress ends at once as
+  // not applied, and every other call and hook gets DRAIN_MS to end with its own answer; a call still running then answers that the
+  // connection was lost, as a crash would, because what it already wrote cannot be told, and its context ends with the sessions.
+  // Settles once every context's process has exited, with the server's listener still open for the answers.
+  async function close({ drainMs = DRAIN_MS }: { drainMs?: number } = {}) {
     closing = true;
     clearInterval(sweep);
-    // A hook still running gets as long as a context does, then is ended.
-    const timer = setTimeout(() => { for (const { child } of hooks.values()) child?.kill("SIGKILL"); }, CHILD_STOP_MS);
-    try {
-      await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
-    } finally {
-      clearTimeout(timer);
+    const calls = () => [...sessions.values()].flatMap((session) => [...session.calls.values()]);
+    for (const session of sessions.values()) {
+      const context = contexts.get(session.contextKey);
+      for (const [key, call] of [...session.calls]) {
+        if (!ENDED_AT_STOP.has(call.tool)) continue;
+        session.calls.delete(key);
+        if (call.internal !== null) {
+          context?.pending.delete(call.internal);
+          context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The personal server is restarting." } });
+        }
+        call.resolve(restarted(call.id));
+      }
     }
+    let drained: () => void = () => {};
+    const timer = setTimeout(() => drained(), drainMs);
+    await Promise.race([
+      Promise.allSettled([...calls().map((call) => call.answered), ...hooks.keys()]),
+      new Promise<void>((resolve) => { drained = resolve; })
+    ]);
+    clearTimeout(timer);
+    for (const call of calls()) call.resolve(lostConnection(call.id));
+    for (const entry of hooks.values()) {
+      entry.broken = true;
+      entry.child?.kill("SIGKILL");
+    }
+    await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
   }
 
   return { answer, close, count: () => sessions.size };

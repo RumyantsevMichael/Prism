@@ -1,10 +1,16 @@
 import { startStandaloneReview, startWorkspacesReview } from "./review/review-server-pool.mjs";
+import { restartServer } from "./restart-server.mjs";
 
-const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\n";
+const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\n";
 
 const [command = "review", artifactPath, ...extra] = process.argv.slice(2);
 if (["-h", "--help", "help"].includes(command) || ["-h", "--help"].includes(artifactPath)) {
   process.stdout.write(USAGE);
+} else if (command === "restart-server" && artifactPath === undefined) {
+  // The command exits once its line is written, since a connection the server keeps open would otherwise hold it.
+  const [stream, text, code] = await restartServer().then((line) => [process.stdout, `${line}\n`, 0] as const, (error) => [process.stderr, `prism restart-server: ${error.message}\n`, 1] as const);
+  await new Promise((resolve) => stream.write(text, resolve));
+  process.exit(code);
 } else if (command !== "review" || extra.length) {
   process.stderr.write(USAGE);
   process.exitCode = 2;

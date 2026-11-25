@@ -46,6 +46,7 @@ import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions } from "./personal-sessions.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
+import { SUCCESSOR_INVALID, successorEntry } from "./successor.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -55,6 +56,8 @@ const LOCK_RENEW_MS = 5 * 1000;
 const LOCK_STALE_MS = APP_LOCK_STALE_MS;
 const LOCK_TIMEOUT_MS = 1000;
 const OPEN_LEASE_MS = 10 * 1000;
+// A stopping server finishes writing the answers of the calls that ended for at most this long before it closes its connections.
+const ANSWER_FLUSH_MS = 2000;
 const STORAGE_DIRECTORY_LIMIT = 4;
 const STORAGE_FIELDS = [["evidenceDirectory", "evidenceDirectories"], ["intelligenceDirectory", "intelligenceDirectories"], ["recordStoreDirectory", "recordStoreDirectories"]];
 const NOTICE_MS = 60 * 1000;
@@ -804,12 +807,18 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       return {};
     }
     if (route === "/control/shutdown" && request.method === "POST") {
-      const handoff = parseBody(text).handoff === true;
-      setImmediate(() => void close({ handoff }));
+      const body = parseBody(text);
+      // A successor is a plugin whose code the next start runs, so only a folder that is one, of this user's alone, is named.
+      if (body.successor !== undefined && successorEntry(body.successor) === null) throw statusError(400, SUCCESSOR_INVALID);
+      const successor = body.successor === undefined ? null : path.resolve(body.successor);
+      setImmediate(() => void close({ handoff: body.handoff === true || successor !== null, successor }));
       return {};
     }
     throw statusError(404, "Not found");
   }
+
+  // The control answers being written, which a stopping server finishes before it closes its connections.
+  const controlAnswers = new Set<Promise<void>>();
 
   // Control requests must be signed with the control credential and never come from a page, and every answer proves the app knows it.
   async function handleControl(request: any, response: any, route: string) {
@@ -821,9 +830,18 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     }
     let status = 200;
     let body;
+    let answered: () => void = () => {};
+    const answering = new Promise<void>((resolve) => { answered = resolve; });
+    controlAnswers.add(answering);
+    response.once("close", () => { controlAnswers.delete(answering); answered(); });
     try {
       body = JSON.stringify(await controlAnswer(request, route, text));
     } catch (error) {
+      // A hook that the server's stop ended answers its relay as a broken connection.
+      if (error.broken) {
+        response.destroy();
+        return;
+      }
       status = error.status ?? 400;
       body = JSON.stringify({ message: error.message });
     }
@@ -1034,11 +1052,15 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   }, SWEEP_MS);
   sweep.unref();
 
-  close = ({ handoff = false }: any = {}) => {
+  // A stop is a restart for every open session: the listener and the sessions stay while the calls and hooks in progress end, which
+  // the sessions answer, and every new hello, message, and hook is refused meanwhile, so a relay sends it to the next server.
+  close = ({ handoff = false, successor = null }: any = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
+      log.info("review_app_stopping", { handoff, successor: successor !== null });
       // Every session's process exits before the lock is released, so no store write of theirs outlives the server.
-      const contextsStopped = sessions.close();
+      await sessions.close();
+      await Promise.race([Promise.allSettled([...controlAnswers]), new Promise((resolve) => setTimeout(resolve, ANSWER_FLUSH_MS))]);
       for (const view of workspaces.values()) {
         view.watch.stop();
         view.review.closeViewers();
@@ -1046,10 +1068,9 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       hub.close();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await contextsStopped;
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
-        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString() }).catch(() => {});
+        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString(), ...(successor ? { successor } : {}) }).catch(() => {});
         else await removeDiscovery(directory, controlToken).catch(() => {});
       }
       releaseLock();

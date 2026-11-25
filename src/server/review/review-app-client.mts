@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { handedOffEntry } from "./successor.mjs";
 import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 
 const REQUEST_TIMEOUT_MS = 2000;
@@ -117,9 +118,10 @@ export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = proc
 }
 
 // Starts the detached app outside any project, so it holds no project directory open and outlives this session.
-export function launchReviewApp({ directory }: { directory: string }) {
+// Shortly after a server handed off to a successor plugin, the successor's app starts in place of this release's.
+export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }: { directory: string; entry?: string }) {
   try {
-    const child = spawn(process.execPath, [pluginPath("dist", "server", "review-app.mjs")], {
+    const child = spawn(process.execPath, [entry], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",

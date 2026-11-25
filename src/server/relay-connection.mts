@@ -74,11 +74,20 @@ export async function folderProblem(folder: string): Promise<{ reason: string; h
 
 export type Reached = { discovery: any } | { apart: string } | null;
 
+/** A personal server of this protocol or newer that answers now, whatever its release, or null; it starts and replaces none. */
+export async function running(directory: string): Promise<{ discovery: any } | null> {
+  const discovery = await readDiscovery(directory);
+  if (!discovery) return null;
+  const health = await controlRequest(discovery, "GET", "/control/health", undefined, HEALTH_TIMEOUT_MS).catch(() => null);
+  return health && Number.isSafeInteger(health.protocol) && health.protocol >= RELAY_PROTOCOL ? { discovery } : null;
+}
+
 /**
  * Finds a personal server of this protocol or newer whatever its release, replaces one of an older protocol that a plugin started,
  * leaves one of an older protocol that the desktop app started, and starts one when none answers, until the deadline passes.
+ * `onStopping` hears of a server this replaces, which stops before the next one starts, so a caller can wait longer for that one.
  */
-export async function reach(directory: string, until: () => number): Promise<Reached> {
+export async function reach(directory: string, until: () => number, { onStopping = () => {} }: { onStopping?: () => void } = {}): Promise<Reached> {
   let launched = 0;
   let exited = true;
   let replaced: string | null = null;
@@ -99,6 +108,7 @@ export async function reach(directory: string, until: () => number): Promise<Rea
         if (startedBy === "desktop") return { apart: DESKTOP_REASON };
         log.info("personal_server_replaced", { protocol: health.protocol });
         replaced = discovery.controlToken;
+        onStopping();
         await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => {});
         await lockCleared(directory, until());
         launch();

@@ -1074,6 +1074,22 @@ When the apart folder is not private to you either, every tool call of the sessi
 An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
 An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
 
+When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
+A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
+A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
+Every other call, `verify_slice` included, gets up to 30 seconds to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
+A hook in progress also gets up to 30 seconds.
+A call that the stopping app refused, that reached an ended session, or whose connection was refused before it was sent never ran, so the plugin's MCP server sends it once more to the next app, which it waits up to 45 seconds for while an app is stopping, and starts when none runs.
+A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
+An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
+
+Run `prism restart-server`, from the `bin` folder of a Prism plugin, to restart your personal Prism server at that plugin's release, for example after you updated the plugin, since a newer plugin alone never replaces a running app of the same protocol.
+It stops the running app as described above, waits up to 45 seconds for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
+It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
+For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.
+That plugin's folder, and its `dist`, `dist/server`, and `dist/server/review-app.mjs` on the way to the app, must be yours, writable by nobody else, and reached through no link, or the stopping app refuses the restart and keeps running.
+
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.
 Starting several sessions at once opens at most one window.

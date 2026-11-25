@@ -86,6 +86,7 @@ In Codex, pick the same skills from the skill picker or mention them in your req
 In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
 
 Both commands install the latest release, and an update moves you only when a new release is published.
+Your personal Prism server keeps the release it started with until it restarts, so run `prism restart-server` from the updated plugin's `bin` folder to move it at once, as the [review browser guide](docs/user-guide/review-browser.md) describes.
 Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 Before 1.0, a minor release can include a breaking migration, and [Upgrading to managed records](docs/user-guide/upgrading-to-managed-records.md) covers the one in 0.10.0.
 
