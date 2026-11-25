@@ -45,6 +45,7 @@ const RECOMMENDATION_MAX = 500;
 const CONTEXT_MAX = 8000;
 export const SUPERSEDED_REASON = "A newer discovery replaced this test command.";
 const APPLIED_REASON = "Prism applied the person's answer to the component's test command record.";
+const REWRITTEN_REASON = "This question no longer showed the discovered test command, so Prism asked it again as it was recorded.";
 
 /** The manifest files that a component's folder holds at its top level by name, and the name patterns that count as manifests there. */
 export const MANIFEST_NAMES = Object.freeze(["package.json", "deno.json", "deno.jsonc", "bunfig.toml", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "Gemfile", "Rakefile", "mix.exs", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.sbt", "CMakeLists.txt", "Makefile", "justfile", "Justfile", "Taskfile.yml", "Taskfile.yaml", "Package.swift", "pubspec.yaml"]);
@@ -189,31 +190,57 @@ async function gateChange(projectRoot: string, initiative: string, changes: any)
   }
 }
 
-// The person's answer to a gate, from the pending gates or a closed one that kept its answer, or null.
-function answerOf(state: any, id: string) {
-  const gate = [...(state?.pending ?? []), ...(state?.closed ?? [])].find((item: any) => isRecord(item) && item.id === id);
-  return gate?.answer ? { answer: gate.answer, pending: (state?.pending ?? []).includes(gate) } : null;
+// The gate with id, from the pending gates or the closed ones, with whether it is pending, or null.
+function gateOf(state: any, id: string) {
+  const pending = (state?.pending ?? []).find((item: any) => isRecord(item) && item.id === id);
+  if (pending) return { gate: pending, pending: true };
+  const closed = (state?.closed ?? []).find((item: any) => isRecord(item) && item.id === id);
+  return closed ? { gate: closed, pending: false } : null;
+}
+
+// What the person is shown of a decision gate, which an agent may rewrite on an unanswered gate through update_coordination_state.
+const shown = (gate: any) => JSON.stringify([gate?.kind, gate?.slice ?? null, gate?.question, gate?.context ?? null, gate?.artifacts ?? [], gate?.options ?? null, gate?.recommended ?? null]);
+
+// The decision gate that record_test_command asks for a pending entry, from the entry's fields, which never change.
+const entryGate = (entry: any, identity: string) => decisionGate(entry.slice, identity, entry.command, entry.folder, entry.sources ?? [], entry.reason);
+
+// Ask a pending entry's decision gate again, as record_test_command asked it, closing the gate that no longer shows it; returns the new gate's id, or null when it cannot be asked.
+async function askAgain(projectRoot: string, entry: any, identity: string, pending: boolean) {
+  const operations: any[] = [];
+  if (pending) operations.push({ op: "resolve", id: entry.gate, reason: REWRITTEN_REASON });
+  operations.push({ op: "ask", ...entryGate(entry, identity) });
+  const result = await gateChange(projectRoot, entry.initiative, { gateOperations: operations }).catch(() => null);
+  return result?.openedGates?.at(-1)?.id ?? null;
 }
 
 /**
  * Apply the person's answer to the gate of a component's pending entry, under the record's lock: confirm makes it confirmed, reject makes it rejected with the note,
- * and Prism then closes the gate, while an answer with only a note keeps it pending with that note. Returns the record, written when it changed.
+ * and Prism then closes the gate, while an answer with only a note keeps it pending with that note.
+ * A gate that no longer shows what record_test_command asked, answered or not, decides nothing: Prism closes it and asks the entry's question again.
+ * Returns the record, written when it changed.
  */
 async function applyAnswers(projectRoot: string, declaration: ComponentDeclaration, component: Component, record: any) {
   const latest = record.entries.at(-1);
   if (!latest || latest.state !== "pending" || typeof latest.gate !== "string" || typeof latest.initiative !== "string") return { record, close: null };
   const state = await readCoordinationState({ projectRoot, initiative: latest.initiative }).then((read: any) => read.state, () => null);
-  const found = answerOf(state, latest.gate);
+  const found = gateOf(state, latest.gate);
   if (!found) return { record, close: null };
-  const { choice, note } = found.answer;
   const updated = { ...latest };
-  if (choice === "confirm") Object.assign(updated, { state: "confirmed", note: note ?? null, answeredAt: found.answer.answeredAt ?? new Date().toISOString() });
-  else if (choice === "reject") Object.assign(updated, { state: "rejected", note: note ?? null, answeredAt: found.answer.answeredAt ?? new Date().toISOString() });
-  else if (typeof note === "string") updated.note = note;
+  let close = null;
+  if (shown(found.gate) !== shown(entryGate(latest, component.identity))) {
+    const gate = await askAgain(projectRoot, latest, component.identity, found.pending);
+    if (gate !== null) Object.assign(updated, { gate, note: null });
+  } else if (found.gate.answer) {
+    const { choice, note } = found.gate.answer;
+    const answeredAt = found.gate.answer.answeredAt ?? new Date().toISOString();
+    if (choice === "confirm") Object.assign(updated, { state: "confirmed", note: null, answeredAt });
+    else if (choice === "reject") Object.assign(updated, { state: "rejected", note: note ?? null, answeredAt });
+    else if (typeof note === "string") updated.note = note;
+    if ((choice === "confirm" || choice === "reject") && found.pending) close = { initiative: latest.initiative, gate: latest.gate };
+  }
   const changed = JSON.stringify(updated) !== JSON.stringify(latest);
   const next = changed ? { ...record, entries: [...record.entries.slice(0, -1), updated] } : record;
   if (changed) await writeRecord(projectRoot, recordKey(declaration, component), recordContents(next));
-  const close = (choice === "confirm" || choice === "reject") && found.pending ? { initiative: latest.initiative, gate: latest.gate } : null;
   return { record: next, close };
 }
 
@@ -444,7 +471,7 @@ const slugSchema = { type: "string", minLength: 1, maxLength: 120 };
 export const TEST_COMMAND_TOOLS = Object.freeze([
   {
     name: "get_test_commands",
-    description: "Read the test command record of this repository's components: each component's command as agents discovered it and the person confirmed it or autonomy decided it, kept in the record store when .prism/workflow.md names one and otherwise in the checkout at .prism/test-commands/<repository>/<component>.json. components lists identities <repository>/<component> or bare names; without it every component is listed, the root component first and then in ## Components order, and a name that is no component of this repository is refused with component_unknown, whose components lists the identities. It returns { repository, components }, each item { component, folder, state, command, chosenBy, sources, reason, needs, missing, gate, note, stale, changedManifests, recordedAt }: state is the latest entry's pending, confirmed, decided, rejected, no-tests, or needs-missing, or for a component without entries configured when .prism/workflow.md gives it a command (its own Test command run in its folder, else the repository's under ## Stack run in the project root), no-tests when that command is none yet, and none otherwise; chosenBy is person, autonomy, configuration, or null; folder is project-relative and \"\" for the project root; stale is true when a confirmed or decided command's manifest files (its sources and the package manifests, build files, and test runner configurations at the top level of its folder) appeared, disappeared, or changed in the work tree since it was recorded, and changedManifests lists them. Each read applies the person's answer to a pending command's gate first: confirm makes it confirmed, reject makes it rejected with the note, and Prism closes the gate, while an answer with only a note keeps it pending with that note.",
+    description: "Read the test command record of this repository's components: each component's command as agents discovered it and the person confirmed it or autonomy decided it, kept in the record store when .prism/workflow.md names one and otherwise in the checkout at .prism/test-commands/<repository>/<component>.json. components lists identities <repository>/<component> or bare names; without it every component is listed, the root component first and then in ## Components order, and a name that is no component of this repository is refused with component_unknown, whose components lists the identities. It returns { repository, components }, each item { component, folder, state, command, chosenBy, sources, reason, needs, missing, gate, note, stale, changedManifests, recordedAt }: state is the latest entry's pending, confirmed, decided, rejected, no-tests, or needs-missing, or for a component without entries configured when .prism/workflow.md gives it a command (its own Test command run in its folder, else the repository's under ## Stack run in the project root), no-tests when that command is none yet, and none otherwise; chosenBy is person, autonomy, configuration, or null; folder is project-relative and \"\" for the project root; stale is true when a confirmed or decided command's manifest files (its sources and the package manifests, build files, and test runner configurations at the top level of its folder) appeared, disappeared, or changed in the work tree since it was recorded, and changedManifests lists them. Each read applies the person's answer to a pending command's gate first: confirm makes it confirmed, reject makes it rejected with the note, and Prism closes the gate, while an answer with only a note keeps it pending with that note; a gate whose question, context, or options no longer show the recorded command decides nothing, and Prism closes it and asks the question again.",
     inputSchema: { type: "object", additionalProperties: false, required: ["projectRoot"], properties: { projectRoot: projectRootSchema, components: { type: "array", maxItems: 200, items: componentName } } },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
