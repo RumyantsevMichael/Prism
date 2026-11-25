@@ -52,6 +52,8 @@ test("a dependents' gate and a slice's gate never answer each other", async (con
     { command: command("root", 0), folder: "", components: ["root/web"] }
   ]);
   // A changed slice command opens a slice gate, which cannot answer the dependents' gate, nor the other way round.
+  // A slice that recorded its command needs a new one once the configuration changes (test-discovery.md§8), so the slice reads the configuration as one accepted before slices recorded their command.
+  await rm(path.join(root, `.prism/initiatives/${INITIATIVE}/slices/${INITIATIVE}/test-command.json`));
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(command("shared"), `${command("shared")} again`) }));
   const sliceGate = await verify(root);
   assert.equal(sliceGate.status, "approval_needed");
