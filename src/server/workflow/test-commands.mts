@@ -712,6 +712,10 @@ export async function sliceTestCommand(projectRoot: string, initiative: string, 
   // A record of the configuration, entry null, holds the configured command or none, and .prism/workflow.md among its manifests.
   const configured = held.entry === null;
   const entry = configured ? null : record.entries.find((item: any) => item.id === held.entry) ?? null;
+  // An entry recorded by an agent now marked as the slice's implementer never proves its work, however it reached the record, so the slice needs a command recorded by another agent.
+  if (entry !== null && await recordedByImplementer(projectRoot, initiative, slice, entry)) {
+    return { needed: { slice, component: component.identity, state: entry.state, stale: false, changedManifests: [], missing: [], gate: entry.gate ?? null, message: `Verification of ${slice} did not run anything: its test command was recorded by an agent that implements ${slice}, and the implementer never chooses the command that proves its own work. Return BLOCKED naming test_command_needed; an agent other than the implementer discovers the command, and the next verification runs it.` } };
+  }
   const settled = configured || (entry !== null && [...USABLE_STATES, "no-tests"].includes(entry.state));
   const changed = settled ? await changedManifests(projectRoot, held.folder, held.manifests, { sources: entry?.sources ?? [], configured }) : [];
   const state = configured ? (typeof held.command === "string" ? "configured" : (await itemOf(projectRoot, declaration, component, record)).state) : entry?.state ?? "none";
