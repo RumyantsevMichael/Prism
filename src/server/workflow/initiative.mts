@@ -779,7 +779,7 @@ async function sliceCommands(resolved: any, record: any, effects: any) {
     const slice = record.slices[slug];
     const parts = slice?.design && slice.component ? await sliceCommandParts(resolved, slice.component, effects) : null;
     if (!parts) continue;
-    await parts.commands.recordAcceptedCommand(resolved.root, resolved.initiative, slug, parts.declaration, parts.component, slugs);
+    await parts.commands.recordAcceptedCommand(resolved.root, resolved.initiative, slug, parts.declaration, parts.component, slugs, { status: slice.status });
     const item = await parts.commands.unsettledCommand(resolved.root, slug, parts.declaration, parts.component);
     if (item) unsettled.push(item);
   }
