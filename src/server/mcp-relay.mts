@@ -1,16 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, lstat, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { PassThrough } from "node:stream";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { setMcpIo } from "./mcp-io.mjs";
-import { helloVariable } from "./machine-environment.mjs";
 import { pluginVersion } from "./plugin-root.mjs";
-import { REVIEW_APP_PROTOCOL, appAlive, readDiscovery, reviewAppDirectory, trustedDirectory } from "./review/review-app-discovery.mjs";
-import { controlRequest, launchReviewApp, lockCleared } from "./review/review-app-client.mjs";
+import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, sleep, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
+import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
+import { controlRequest } from "./review/review-app-client.mjs";
 import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
 import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
 
@@ -19,7 +15,6 @@ import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
 // release. It runs no Prism tool, reads no store, and writes no store clone. When it can neither reach nor start the personal server, it
 // serves its session apart: the server code runs in this process with a private folder and store clones of its own, and says so once.
 
-const RELAY_PROTOCOL = REVIEW_APP_PROTOCOL;
 const REACH_MS = 5000;
 const POLL_MS = 50;
 const HEALTH_TIMEOUT_MS = 2000;
@@ -32,21 +27,11 @@ const INITIALIZE_GRACE_MS = 2000;
 const ANSWER_LIMIT = 256 * 1024 * 1024;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-const DESKTOP_REASON = "the personal server that the desktop app started is of an older protocol";
-const TIMEOUT_REASON = `it did not answer or start within ${REACH_MS / 1000} seconds`;
+const TIMEOUT_REASON = timeoutReason(REACH_MS);
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this call, so it cannot tell whether the call finished. Read the records before you repeat it.";
 const notReconnected = (reason: string) => `Prism lost its connection to the personal server and could not connect again, because ${reason}, so this call was not applied. Try it again once the personal server runs.`;
-// An earlier release created the state folder readable by others, and a relay never changes the folder, so the session apart says how to repair it.
-// Only a real folder of this user's that nobody else can write is safe to make private in place, as the app itself does when it starts;
-// a link, another user's folder, or one that others can write may hold entries they placed, so it is moved aside instead, and the app
-// creates a new private folder where it was.
-const repairHint = (folder: string) => `To use your personal Prism server again, make its state folder private to you by running \`chmod 700 ${JSON.stringify(folder)}\` in a terminal.`;
-const unsafeHint = (folder: string) => `Prism does not use ${folder}, because it is a link, belongs to another user, or others can write to it, so entries in it may not be yours: do not make it private in place, but move it aside, and Prism creates a new private folder there the next time it starts its personal server.`;
 // The hint for a state folder that is not private, chosen when the folder is checked.
 let folderHint: string | null = null;
-
-const apartNotice = (reason: string) => `Prism runs this session apart from your personal Prism server, because ${reason}, so records written in this session reach the personal server only through the record store's sync.`;
-const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 const release = pluginVersion();
 const directory = reviewAppDirectory();
@@ -63,94 +48,13 @@ const write = (value: unknown) => new Promise<boolean>((resolve) => {
 });
 const failure = (id: unknown, message: string, code: string) => write({ jsonrpc: "2.0", id, error: { code: -32603, message, data: { code } } });
 
-// The session's context, as the hello of §4 of the personal server's contract names it: only the variables that Prism reads from a session.
-function helloEnvironment(env: NodeJS.ProcessEnv = process.env) {
-  return Object.fromEntries(Object.entries(env).filter(([name, value]) => typeof value === "string" && helloVariable(name))) as Record<string, string>;
-}
-
 let client: { name: string; version: string } | null = null;
 let hostInitialized: () => void;
 const initialized = new Promise<void>((resolve) => { hostInitialized = resolve; });
 let initializeRequest: any = null;
 setTimeout(() => hostInitialized(), INITIALIZE_GRACE_MS).unref();
 
-function hello() {
-  const env = process.env;
-  return {
-    release: release ?? "unknown",
-    protocol: RELAY_PROTOCOL,
-    client,
-    context: {
-      cwd: process.cwd(),
-      projectDir: env.CLAUDE_PROJECT_DIR || null,
-      pluginData: env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || null,
-      hostSession: env.CLAUDE_CODE_SESSION_ID || null,
-      environment: helloEnvironment(env),
-      arguments: process.argv.slice(2)
-    }
-  };
-}
-
-// Why the personal server's folder cannot hold this session, or null: a folder that does not exist yet is fine, since the server creates it privately.
-async function folderProblem(folder: string) {
-  let info;
-  try {
-    info = await lstat(folder);
-  } catch (error) {
-    return error.code === "ENOENT" ? null : `its state folder ${folder} cannot be read`;
-  }
-  if (!(await trustedDirectory(folder))) {
-    const repairable = info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid?.() && (info.mode & 0o022) === 0;
-    folderHint = repairable ? repairHint(folder) : unsafeHint(folder);
-    return `its state folder ${folder} is not private to this user`;
-  }
-  try {
-    await access(folder, constants.R_OK | constants.W_OK | constants.X_OK);
-  } catch {
-    return `its state folder ${folder} cannot be read`;
-  }
-  return null;
-}
-
-type Reached = { discovery: any } | { apart: string } | null;
-
-// Finds a personal server of this protocol or newer whatever its release, replaces one of an older protocol that a plugin started,
-// leaves one of an older protocol that the desktop app started, and starts one when none answers, until the deadline passes.
-async function reach(until: () => number): Promise<Reached> {
-  let launched = 0;
-  let exited = true;
-  let replaced: string | null = null;
-  const launch = () => {
-    launched += 1;
-    exited = false;
-    const child = launchReviewApp({ directory });
-    if (!child) exited = true;
-    child?.once?.("exit", () => { exited = true; });
-  };
-  while (Date.now() < until()) {
-    const discovery = await readDiscovery(directory);
-    if (discovery && discovery.controlToken !== replaced) {
-      const health = await controlRequest(discovery, "GET", "/control/health", undefined, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => null);
-      if (health && Number.isSafeInteger(health.protocol)) {
-        if (health.protocol >= RELAY_PROTOCOL) return { discovery };
-        const startedBy = typeof health.startedBy === "string" ? health.startedBy : discovery.startedBy;
-        if (startedBy === "desktop") return { apart: DESKTOP_REASON };
-        log.info("personal_server_replaced", { protocol: health.protocol });
-        replaced = discovery.controlToken;
-        await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => {});
-        await lockCleared(directory, until());
-        launch();
-        continue;
-      }
-      // A running server that missed the health check is busy or still starting, and another start would only lose the race to it.
-      if (await appAlive(directory, discovery)) { await sleep(POLL_MS); continue; }
-    }
-    // A start that lost the race to another session's start exits on purpose, so one more start covers a server that exited at once.
-    if (exited && launched < 2 && !(replaced && discovery?.controlToken === replaced)) launch();
-    await sleep(POLL_MS);
-  }
-  return null;
-}
+const hello = () => relayHello({ release, client, hostSession: process.env.CLAUDE_CODE_SESSION_ID || null });
 
 type Session = { discovery: any; id: string; seq: number };
 
@@ -183,7 +87,7 @@ async function openSession(discovery: any, until: () => number): Promise<Session
 // Reaches a server and opens a session there before the deadline, or answers why not.
 async function connect(until: () => number): Promise<{ session: Session } | { apart: string } | null> {
   while (Date.now() < until()) {
-    const reached = await reach(until);
+    const reached = await reach(directory, until);
     if (!reached || "apart" in reached) return reached;
     try {
       return { session: await openSession(reached.discovery, until) };
@@ -222,7 +126,10 @@ function decide(next: Mode) {
 
 async function decideAtStart() {
   const problem = await folderProblem(directory);
-  if (problem) return apart(problem);
+  if (problem) {
+    folderHint = problem.hint;
+    return apart(problem.reason);
+  }
   // A read of an ACP agent's run options only needs the tools listed, so it reaches the server only when a call needs it.
   if (process.env.PRISM_OPTIONS_READ === "1" || acpToken()) await calledFirst;
   const connected = await connect(() => deadline);
@@ -235,23 +142,13 @@ async function decideAtStart() {
   return apart(connected?.apart ?? TIMEOUT_REASON);
 }
 
-function apartFolder() {
-  if (process.env.PRISM_APART_DIR) return path.resolve(process.env.PRISM_APART_DIR);
-  return path.join(tmpdir(), process.platform === "win32" ? "prism-apart" : `prism-apart-${process.getuid?.() ?? "user"}`);
-}
-
 // Serves the session apart: the server code of this release runs in this process with the apart folder as its state folder and its own
 // review server, reading the host's messages through this relay, which adds the notice to the session's first tool result.
 async function apart(reason: string) {
   const folder = apartFolder();
   log.info("relay_apart", { reason });
-  let trusted = false;
-  try {
-    await mkdir(folder, { recursive: true, mode: 0o700 });
-    trusted = await trustedDirectory(folder);
-  } catch {}
-  if (!trusted) {
-    decide({ kind: "refuse", message: `Prism cannot serve this session: it runs apart from your personal Prism server in ${directory}, because ${reason}, and its apart folder ${folder} is not private to this user.` });
+  if (!(await prepareApartFolder(folder))) {
+    decide({ kind: "refuse", message: untrustedApartMessage(directory, reason, folder) });
     return;
   }
   await initialized;

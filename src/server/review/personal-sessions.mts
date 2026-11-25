@@ -19,7 +19,8 @@ const NOTIFICATION_WAIT_MS = 25 * 1000;
 const NOTIFICATION_LIMIT = 1000;
 const SWEEP_MS = 10 * 1000;
 const CHILD_STOP_MS = 10 * 1000;
-const HOOK_LIMIT_MS = 10 * 60 * 1000;
+// The longest time a host gives a Prism hook, the Stop hook's hour in which it waits for a gate's answer, so a relayed hook keeps it too.
+const HOOK_LIMIT_MS = 60 * 60 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 

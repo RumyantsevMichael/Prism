@@ -66,7 +66,7 @@ test("§11 the turn ends while the run has a result: an open gate of the initiat
 
 test("§12 a stop directly after a block, a stop while a background task runs, and a stop of a session that is not this launch's all end", { skip: posixOnly }, async (t) => {
   const { fixture, id, sessionId } = await running(t);
-  const env = { ...fixture.env, PRISM_LAUNCH: id };
+  const env = { ...fixture.env, PRISM_REVIEW_APP: "off", PRISM_LAUNCH: id };
   assert.equal(await decide(env, stop(sessionId, fixture.root, { stop_hook_active: true })), null, "one reminder only");
   assert.equal(await decide(env, stop(sessionId, fixture.root, { background_tasks: [{ id: "t1", type: "mcp_task", status: "running", description: "wait_for_user_gate" }] })), null, "the run goes on when the task ends");
   assert.equal(await decide(env, stop("11111111-2222-4333-8444-555555555555", fixture.root)), null, "another session, such as a child agent's");

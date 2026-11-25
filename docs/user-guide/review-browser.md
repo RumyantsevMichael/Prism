@@ -1040,7 +1040,7 @@ Prism deletes the store's clone on this machine only when no checkout here names
 A folder store is your own folder, which Prism never deletes.
 A removed workspace that still has registered checkouts stays in the switcher, no longer marked as added.
 
-The app starts with the MCP server of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
+The app starts with the MCP server or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
 A session never replaces a running app because its Prism release differs, so sessions of two installed releases share the app that runs, and the app answers each of their calls with its own release.
 A session replaces an app only when the app speaks an older protocol, the number `protocol` in its discovery file, and the desktop app did not start it; the new app takes the same port, and open review pages reload into the new version.
 The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
@@ -1062,9 +1062,13 @@ The plugin's MCP server connects its session to the app and starts the app when 
 It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
 When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
 When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
+Each of the plugin's hook commands also sends its input to the app, which runs that hook of its own release with the session's project folder and settings, and the command writes and exits as the app's hook did.
+A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
+A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
 A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
 A session apart runs Prism in its own process, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
+A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.
 When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
 An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
 An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
@@ -1076,7 +1080,7 @@ Cloud, CI, print-mode, and display-less sessions open nothing.
 Set your [personal setting](workflow.md#personal-settings) `reviewBrowserOnStart` to `off` to turn this off for every project, or set `PRISM_REVIEW_BROWSER_ON_START=off` to turn it off for every process that has the variable, whatever your settings say.
 A `reviewBrowser` of `internal` also turns it off, because only the agent can open the internal browser, and a tab there can only read.
 It keeps its state in `~/Library/Application Support/Prism` on macOS, `%LOCALAPPDATA%\Prism` on Windows, and `$XDG_STATE_HOME/prism` or `~/.local/state/prism` elsewhere.
-`PRISM_REVIEW_APP=off`, a setting for developing Prism, makes every session run Prism in its own process with its own review server and the state folder it is given, start no app, and say nothing about it.
+`PRISM_REVIEW_APP=off`, a setting for developing Prism, makes every session and every hook command run Prism in its own process with its own review server and the state folder it is given, start no app, and say nothing about it.
 A plugin session waits for the app at most 5 seconds from its start or from its first tool call, whichever is later, and then runs apart from it for the rest of the session, as described above, even when the app answers later.
 It never starts a second app beside one that runs but is slow to answer, for example on a busy machine.
 When `prism review` serves a review itself, its page shows a banner with the reason, its links say that they belong to that review, and it adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to its error output.
