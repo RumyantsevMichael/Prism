@@ -113,7 +113,7 @@ function projectFolder(root: string, target: any) {
  * A slice with a component runs that component's own command in its folder, or the repository's command in the project root when it declares none.
  * Every refusal comes before any approval is asked.
  */
-async function verificationTarget(root: string, initiative: string, slice: string) {
+async function verificationTarget(root: string, initiative: string, slice: string, design: any = null) {
   const identity = await recordedComponent(root, initiative, slice);
   if (identity === undefined) {
     const { config, command } = await configuredTestCommand(root);
@@ -128,9 +128,9 @@ async function verificationTarget(root: string, initiative: string, slice: strin
     const components = declaration.components.map((item) => item.identity);
     throw fail("component_unknown", `The slice ${slice} records the component ${identity}, which is not a component of this repository now. Declare it again under ## Components in .prism/workflow.md, or accept the design again with one of ${components.join(", ")}.`, { slice, component: identity, components });
   }
-  // A slice accepted since slices record their command runs the command its own record holds, in the folder it holds, whatever the configuration says now.
+  // A slice accepted since slices record their command runs the command its own record names, in its folder, whatever the configuration says now; only a slice accepted before reads the configuration.
   const slices = Object.keys(await recordedSlices(root, initiative));
-  const fixed = await sliceTestCommand(root, initiative, slice, declaration, component, slices);
+  const fixed = await sliceTestCommand(root, initiative, slice, declaration, component, slices, { acceptedAt: design?.acceptedAt ?? null });
   if (fixed?.needed) return { config, needed: fixed.needed, component, declaration };
   if (fixed?.none) throw fail("test_command_none", `The component ${component.identity} is recorded as having no tests, so verification of ${slice} has nothing to run and never passes. Its next verification asks for a new command once a test runner or test script appears among its manifest files.`, { slice, component: component.identity, gate: fixed.none.gate });
   if (fixed?.ready) return { config, ...await folderTarget(root, component, fixed.command, fixed.folder), component, declaration, testCommand: fixed.testCommand };
@@ -564,7 +564,7 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
   if (contractDefects) return reportContractDefects(root, initiative, slice, design, contractDefects);
-  const target = await verificationTarget(root, initiative, slice);
+  const target = await verificationTarget(root, initiative, slice, design);
   if (target.needed) return commandNeeded(root, initiative, slice, target, design);
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
