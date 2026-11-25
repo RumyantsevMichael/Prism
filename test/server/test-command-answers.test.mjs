@@ -46,3 +46,21 @@ test("a rewritten decision gate is closed and the recorded command's question is
   await answer(root, item.gate, "confirm");
   assert.equal((await billing(server)).state, "confirmed");
 });
+
+test("a decision gate an agent resolved without the person's choice is asked again, and only the person's answer confirms the command", async (context) => {
+  const root = await discoveryProject(context);
+  const server = await prismServer(context, root);
+  await server.update(DESIGNER, [{ op: "claim", slug: INITIATIVE }]);
+  const recorded = await server.tool(DISCOVERER, "record_test_command", billingDiscovery());
+  const asked = (await coordination(root)).pending.find((gate) => gate.id === recorded.gate);
+  const { revision } = await server.tool(IMPLEMENTER, "get_coordination_state", { initiative: INITIATIVE });
+  await server.call(IMPLEMENTER, "update_coordination_state", { initiative: INITIATIVE, expectedRevision: revision, changes: { gateOperations: [{ op: "resolve", id: recorded.gate, reason: "Handled elsewhere." }] } });
+  const item = await billing(server);
+  assert.equal(item.state, "pending");
+  assert.notEqual(item.gate, recorded.gate);
+  const again = (await coordination(root)).pending.find((gate) => gate.id === item.gate);
+  for (const key of ["kind", "slice", "question", "context", "artifacts", "options", "recommended"]) assert.deepEqual(again[key], asked[key], key);
+  assert.equal((await billing(server)).gate, item.gate, "a second read asks nothing new");
+  await answer(root, item.gate, "confirm");
+  assert.equal((await billing(server)).state, "confirmed");
+});

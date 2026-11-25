@@ -217,17 +217,25 @@ async function askAgain(projectRoot: string, entry: any, identity: string, pendi
  * Apply the person's answer to the gate of a component's pending entry, under the record's lock: confirm makes it confirmed, reject makes it rejected with the note,
  * and Prism then closes the gate, while an answer with only a note keeps it pending with that note.
  * A gate that no longer shows what record_test_command asked, answered or not, decides nothing: Prism closes it and asks the entry's question again.
+ * A gate that left the coordination state, or closed without a confirm or reject choice, cannot be answered any more, so Prism asks the entry's question again.
  * Returns the record, written when it changed.
  */
 async function applyAnswers(projectRoot: string, declaration: ComponentDeclaration, component: Component, record: any) {
   const latest = record.entries.at(-1);
   if (!latest || latest.state !== "pending" || typeof latest.gate !== "string" || typeof latest.initiative !== "string") return { record, close: null };
   const state = await readCoordinationState({ projectRoot, initiative: latest.initiative }).then((read: any) => read.state, () => null);
+  if (!state) return { record, close: null };
   const found = gateOf(state, latest.gate);
-  if (!found) return { record, close: null };
   const updated = { ...latest };
   let close = null;
-  if (shown(found.gate) !== shown(entryGate(latest, component.identity))) {
+  const decisive = (answer: any) => answer?.choice === "confirm" || answer?.choice === "reject";
+  if (!found || (!found.pending && !decisive(found.gate.answer))) {
+    // The gate left the state, or closed without the person's choice, so nothing can settle it: ask the entry's question again, keeping a note-only answer's note.
+    const note = found?.gate.answer?.note;
+    if (typeof note === "string" && shown(found!.gate) === shown(entryGate(latest, component.identity))) updated.note = note;
+    const gate = await askAgain(projectRoot, latest, component.identity, false);
+    if (gate !== null) updated.gate = gate;
+  } else if (shown(found.gate) !== shown(entryGate(latest, component.identity))) {
     const gate = await askAgain(projectRoot, latest, component.identity, found.pending);
     if (gate !== null) Object.assign(updated, { gate, note: null });
   } else if (found.gate.answer) {
