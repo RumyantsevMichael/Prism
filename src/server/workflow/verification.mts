@@ -11,7 +11,7 @@ import { configuredCommand, findComponent, readComponents } from "./components.m
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
-import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
+import { changedPaths, contentTree, crossesComponent, setSliceRef, trackedTree, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
@@ -20,7 +20,7 @@ import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { type HarnessFacts, type SandboxReason, harnessSandbox, keptSandbox, sandboxReasonText } from "../session/harness-sandbox.mjs";
-import { platformSandboxStarts, sandboxedSpawn } from "./sandboxed-command.mjs";
+import { SandboxUnavailable, markPlatformSandboxUnavailable, platformSandboxStarts, sandboxedSpawn } from "./sandboxed-command.mjs";
 
 export { publicRemote };
 
@@ -312,18 +312,22 @@ function commandEnvironment() {
   return Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
 
-// A command that runs in Prism's sandbox is spawned inside it, and its fresh temporary folder is removed once it ended.
+// A command that runs in Prism's sandbox is spawned inside it, and its fresh temporary folder and project copy are removed once it ended.
 async function spawnCommand(command: string, cwd: string, sandboxRoot: string | null) {
   const options = { cwd, env: commandEnvironment(), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as any };
   if (sandboxRoot !== null) return sandboxedSpawn(command, { root: sandboxRoot, ...options });
-  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {} };
+  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {}, started: () => true, viewRoot: null as string | null };
 }
 
-async function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null, sandboxRoot = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any; sandboxRoot?: string | null }) {
+/**
+ * Run a command and collect its outcome. A command in Prism's sandbox writes a disposable copy of the project, so before the copy goes,
+ * trackedChanged compares the copy's tracked files with the project's, and sandboxFailed marks a sandbox that never started the command.
+ */
+async function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null, sandboxRoot = null, config = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any; sandboxRoot?: string | null; config?: any }) {
   const started = Date.now();
   let spawned: Awaited<ReturnType<typeof spawnCommand>>;
   try { spawned = await spawnCommand(command, cwd, sandboxRoot); }
-  catch (error) { return { exitCode: null, signal: null, timedOut: false, cancelled: false, output: `${error.message}\n`, failing: [], durationMs: Date.now() - started, logged: false }; }
+  catch (error) { return { exitCode: null, signal: null, timedOut: false, cancelled: false, output: `${error.message}\n`, failing: [], durationMs: Date.now() - started, logged: false, ...(error instanceof SandboxUnavailable ? { sandboxFailed: true } : {}) }; }
   const { child, cleanup } = spawned;
   const outcome = await new Promise<any>((resolve) => {
     // The log receives every byte as it arrives, so it holds the whole output while memory keeps only the end.
@@ -369,11 +373,20 @@ async function execute(command: string, cwd: string, { signal, timeoutMs, onProg
       const written = log;
       written.end(() => resolve({ ...done, logged: log === written }));
     };
-    child.on("error", (error) => finish(null, null, error));
-    child.on("close", (code, exitSignal) => finish(code, exitSignal));
+    child.on("error", (error: Error) => finish(null, null, error));
+    child.on("close", (code: number | null, exitSignal: NodeJS.Signals | null) => finish(code, exitSignal));
   });
-  await cleanup();
-  return outcome;
+  try {
+    if (sandboxRoot !== null && !spawned.started()) return { ...outcome, sandboxFailed: true };
+    if (sandboxRoot !== null && spawned.viewRoot && config) {
+      const [project, copy] = await Promise.all([trackedTree(sandboxRoot, config), trackedTree(spawned.viewRoot, config)]);
+      // A copy whose tracked files Git cannot hash cannot show the command left them as they were, so it counts as changed.
+      outcome.trackedChanged = project === null || copy === null || project !== copy;
+    }
+    return outcome;
+  } finally {
+    await cleanup();
+  }
 }
 
 /** A local path under the home folder written from ~, as a shared record names it, and any other path as it is. */
@@ -485,10 +498,12 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
     } else {
       const timeoutMs = Number(process.env.PRISM_VERIFY_TIMEOUT_MINUTES || DEFAULT_TIMEOUT_MINUTES) * 60000;
       const logPath = await logPathFor(dataDirectory, root, initiative, slice, id);
-      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath, sandboxRoot: sandbox.kept === "prism" ? root : null });
+      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath, sandboxRoot: sandbox.kept === "prism" ? root : null, config });
+      // A sandbox that could not start the command is no test result, so no run is recorded and the caller asks instead.
+      if (outcome.sandboxFailed) return { sandboxFailed: true, output: outcome.output };
       if (outcome.logged) log = logPath;
       const after = await contentTree(root, config).catch(() => null);
-      const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before ? "tracked_files_changed" : null;
+      const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before || outcome.trackedChanged ? "tracked_files_changed" : null;
       // A passing run keeps a snapshot of the verified source, which the derived change map compares with the design baseline.
       const snapshotId = reason === null && design.baselineId ? await conservationStore.capture(root, { initiative, slice }).then((captured) => captured.snapshotId, () => null) : null;
       // The content a passing run tested stays under the slice's passed ref while the slice has start content, so another slice's boundary check can still read it.
@@ -604,6 +619,11 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const waited = await awaitJob(`${root}\0${initiative}\0${slice}`, `${command}\0${cwd}\0${sandbox.kept}`, (jobSignal: any, progress: any) => verificationRun({ root, initiative, slice, target, key, design, sandbox, dataDirectory, signal: jobSignal, onProgress: progress })
     .then((run) => completeSlice(root, initiative, slice, design, run)), { signal, onProgress, maxWaitMs });
   if (waited.running) return { status: "running", ...names, sandbox, startedAt: waited.startedAt, message: "The run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
+  // A sandbox that failed to start the command means this machine cannot keep it, so this and every later run asks, as where the sandbox is missing.
+  if (waited.finished.sandboxFailed) {
+    markPlatformSandboxUnavailable();
+    return verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs, harness });
+  }
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled" } : resultOf(waited.finished);
 }
 

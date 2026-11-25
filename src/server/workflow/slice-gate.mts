@@ -56,6 +56,33 @@ export async function contentTree(projectRoot: string, config: WorkflowConfig, {
   }
 }
 
+/**
+ * Hash the tracked files of a work tree as a git tree, leaving out what contentTree leaves out, so a disposable copy of the project
+ * that a sandboxed command wrote shows whether the command changed a tracked file: the copy's tree differs from the project's exactly then.
+ */
+export async function trackedTree(folder: string, config: WorkflowConfig) {
+  const root = await realpath(folder);
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "prism-tree-"));
+  try {
+    const index = path.join(temporary, "index");
+    const env = { ...process.env, GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: "0" };
+    const roadmap = roadmapPaths(config);
+    const excluded = [RECORD_DIRECTORY, config.paths.plans, roadmap?.record, roadmap?.projection].filter(Boolean) as string[];
+    const source = path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"]));
+    await copyFile(source, index).then(async () => {
+      const { atime, mtime } = await stat(source);
+      await utimes(index, atime, mtime);
+    }).catch(() => {});
+    await git(root, ["add", "-u", "--", ".", ...excluded.map((excludedPath) => `:(exclude)${excludedPath}`)], env);
+    await git(root, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...excluded], env);
+    return await git(root, ["write-tree"], env);
+  } catch {
+    return null;
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+}
+
 // A content tree recorded by Prism is a Git object identifier, so a recorded value that is not one never reaches Git, where it could read as an option.
 const TREE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
