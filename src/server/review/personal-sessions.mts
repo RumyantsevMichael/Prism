@@ -6,7 +6,8 @@ import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
+import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
+import { releaseNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -31,7 +32,7 @@ const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The variables Prism reads from a session, SESSION_VARIABLE, come to a context from its hello and never from this process's environment.
 // Variables that place the server's own state, which only the server sets for a context.
 // No credential travels either, whatever the hello sends: helloVariable refuses one by its name in any letter case.
-const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV)$/;
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV|PRISM_RELEASE_NOTICE)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
 export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 
@@ -60,9 +61,12 @@ export function parseHello(value: unknown) {
   for (const field of ["projectDir", "pluginData", "hostSession"]) if (!stringOrNull(context[field])) refuse(`context.${field}`);
   if (!isObject(context.environment) || !Object.values(context.environment).every((entry) => typeof entry === "string")) refuse("context.environment");
   if (!Array.isArray(context.arguments) || !context.arguments.every((entry: unknown) => typeof entry === "string")) refuse("context.arguments");
+  // A relay of an earlier release names no plugin folder; the folder is only ever quoted back to its own session, never run or read.
+  if (hello.pluginRoot !== undefined && !stringOrNull(hello.pluginRoot)) throw statusError(400, "The hello's pluginRoot is of another type.");
   return {
     release: hello.release as string,
     protocol: hello.protocol as number,
+    pluginRoot: (hello.pluginRoot ?? null) as string | null,
     client: client === null ? null : { name: client.name as string, version: client.version as string },
     context: {
       cwd: context.cwd as string,
@@ -117,9 +121,26 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   const contexts = new Map<string, any>();
   // Each hook request from its arrival, with its process once it has one, so a closing server waits for every hook and ends each one it waited too long for.
   const hooks = new Map<Promise<unknown>, HookEntry>();
+  // The releases other than this server's that each context's sessions were already told about, so each is told once per context.
+  const told = new Map<string, Set<string>>();
   let closing = false;
   const stopping = () => statusError(503, STOPPING);
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
+
+  // How a hello of another release than this server's is told and refused, or null for a hello of this release.
+  const releasesOf = (hello: Hello) => release === null || hello.release === release ? null : { plugin: hello.release, server: release, startedBy, pluginRoot: hello.pluginRoot };
+
+  // The names of the tools that this release lists, asked of a context once, or null when the context ended before it answered.
+  function toolNames(context: any): Promise<Set<string> | null> {
+    if (!context.tools) {
+      context.tools = new Promise((resolve) => {
+        const id = context.next++;
+        context.pending.set(id, { id, resolve: (value: any) => resolve(Array.isArray(value?.result?.tools) ? new Set(value.result.tools.map((tool: any) => tool?.name)) : null) });
+        context.write({ jsonrpc: "2.0", id, method: "tools/list", params: {} });
+      });
+    }
+    return context.tools;
+  }
 
   function startContext(key: string, hello: Hello, cwd: string) {
     const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
@@ -215,6 +236,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const session = sessions.get(id);
     if (!session) return;
     sessions.delete(id);
+    if (![...sessions.values()].some((other) => other.contextKey === session.contextKey)) told.delete(session.contextKey);
     const context = contexts.get(session.contextKey);
     for (const [key, call] of session.calls) {
       if (call.internal !== null) {
@@ -289,14 +311,38 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       session.calls.delete(key);
       return { message: lostConnection(value.id) };
     }
+    const releases = releasesOf(session.hello);
+    if (releases && typeof call.tool === "string") {
+      const listed = await toolNames(context);
+      if (call.cancelled) return { message: await answered };
+      // A stop that came while the list was asked for finds the call not yet run, so the relay may send it to the next server.
+      if (closing || !sessions.has(id)) {
+        if (session.calls.get(key) === call) session.calls.delete(key);
+        call.resolve(null);
+        throw closing ? stopping() : statusError(404, `No Prism session ${id}.`);
+      }
+      if (listed && !listed.has(call.tool)) {
+        if (session.calls.get(key) === call) session.calls.delete(key);
+        return { message: toolUnavailable(value.id, call.tool, releases) };
+      }
+    }
     call.internal = context.next++;
     const token = value.params?._meta?.progressToken;
     if (token !== undefined) context.tokens.set(JSON.stringify(token), id);
     context.pending.set(call.internal, call);
     context.write({ ...value, id: call.internal });
-    const answer = await answered;
+    let answer = await answered;
     if (session.calls.get(key) === call) session.calls.delete(key);
     if (token !== undefined && context.tokens.get(JSON.stringify(token)) === id) context.tokens.delete(JSON.stringify(token));
+    // The first tool result of each other release in a context tells its session both releases and how to align them.
+    if (releases && answer?.result !== undefined && answer.error === undefined) {
+      const releasesTold = told.get(session.contextKey) ?? new Set<string>();
+      if (!releasesTold.has(releases.plugin)) {
+        releasesTold.add(releases.plugin);
+        told.set(session.contextKey, releasesTold);
+        answer = { ...answer, result: withNotice(answer.result, releaseNotice(releases)) };
+      }
+    }
     return { message: answer };
   }
 
@@ -345,7 +391,11 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const cwd = await workingFolder(hello.context.cwd);
     if (closing) throw stopping();
     return new Promise((resolve, reject) => {
-      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      const env = contextEnvironment(hello.context, directory);
+      // Only the session-start facts hook tells a session of another release, as its own line of the context it adds.
+      const releases = releasesOf(hello);
+      if (releases && body.hook === "record-session-facts") env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases);
+      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });

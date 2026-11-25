@@ -3,6 +3,7 @@ import { access, lstat, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { log } from "./log.mjs";
+import { PLUGIN_ROOT } from "./plugin-root.mjs";
 import { helloVariable } from "./machine-environment.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, readDiscovery, trustedDirectory } from "./review/review-app-discovery.mjs";
 import { controlRequest, launchReviewApp, lockCleared } from "./review/review-app-client.mjs";
@@ -37,6 +38,8 @@ export function relayHello({ release, client = null, hostSession, env = process.
   return {
     release: release ?? "unknown",
     protocol: RELAY_PROTOCOL,
+    // The folder of this relay's plugin, which the server quotes back in the command that restarts it at this release.
+    pluginRoot: path.resolve(PLUGIN_ROOT),
     client,
     context: {
       cwd: process.cwd(),

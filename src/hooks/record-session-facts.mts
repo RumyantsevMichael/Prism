@@ -12,6 +12,7 @@ import {
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
 import { apartLines, runHookCommand } from "../server/hook-relay.mjs";
+import { releaseNotice } from "../server/machine-environment.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = new Set(["SessionStart", "UserPromptSubmit"]);
@@ -87,9 +88,10 @@ export async function recordSessionFacts({
   return { ...capture, hookOutput };
 }
 
-// A session served apart from the personal server learns it once, at its start, as its own line of the context this hook adds.
-function withApartLines(hookOutput: any, event: unknown) {
-  const lines = event === "SessionStart" ? apartLines() : [];
+// A session served apart from the personal server learns it once, at its start, as its own line of the context this hook adds, and so
+// does a session of another plugin release than the personal server's, whose sentence is the last line.
+function withStartLines(hookOutput: any, event: unknown) {
+  const lines = event === "SessionStart" ? [...apartLines(), ...(releaseNotice ? [releaseNotice] : [])] : [];
   if (!lines.length) return hookOutput;
   const added = hookOutput?.hookSpecificOutput?.additionalContext;
   return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...(added ? [added] : []), ...lines].join("\n") } };
@@ -104,7 +106,7 @@ async function main(input: NodeJS.ReadableStream) {
     hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
   } catch {
   }
-  const output = withApartLines(hookOutput, event);
+  const output = withStartLines(hookOutput, event);
   if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 

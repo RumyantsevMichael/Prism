@@ -79,3 +79,19 @@ function takePersonalContext() {
 
 /** Whether the personal server started this process as a session's context or hook. */
 export const personalContext = takePersonalContext();
+
+/**
+ * The sentence by which the personal server tells a session of another plugin release, at its start, both releases and how to align
+ * them; only the server sets it, for its session-start facts hook, and it is taken out of the environment as this module loads, so
+ * nothing the hook starts inherits it and a process that the server did not start never reads one.
+ */
+export const RELEASE_NOTICE_VARIABLE = "PRISM_RELEASE_NOTICE";
+
+function takeReleaseNotice() {
+  const notice = process.env[RELEASE_NOTICE_VARIABLE];
+  delete process.env[RELEASE_NOTICE_VARIABLE];
+  return personalContext && typeof notice === "string" && notice ? notice : null;
+}
+
+/** The release sentence that the personal server gave this hook, or null. */
+export const releaseNotice = takeReleaseNotice();

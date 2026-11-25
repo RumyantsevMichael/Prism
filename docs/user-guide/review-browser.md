@@ -1043,6 +1043,10 @@ A removed workspace that still has registered checkouts stays in the switcher, n
 
 The app starts with the MCP server or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
 A session never replaces a running app because its Prism release differs, so sessions of two installed releases share the app that runs, and the app answers each of their calls with its own release.
+A session whose plugin release differs from the app's is told so once, as the last note of its first tool result and as the last line of the context that the session-start hook adds, with both releases and how to align them.
+When the plugin is older, it says to update the plugin of that harness and start a new session.
+When the plugin is newer, or either release is not of the form `<major>.<minor>.<patch>`, it gives the `prism restart-server` command of that plugin's folder, or, for an app that the desktop app started, says to update the desktop app.
+A tool call from such a session for a tool that the app's release does not have fails with the code `tool_unavailable`, runs nothing, and says the same.
 A session replaces an app only when the app speaks an older protocol, the number `protocol` in its discovery file, and the desktop app did not start it; the new app takes the same port, and open review pages reload into the new version.
 The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
 It runs the tool calls and hooks of each Prism session that connects to it in a process of that session's own, with that session's project folder and settings, so two sessions never share a claim, a gate wait, or a note.
