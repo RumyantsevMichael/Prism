@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -92,21 +92,36 @@ async function readSettings(file: string): Promise<{ settings: any } | { unreada
   catch { return { unreadable: true }; }
 }
 
-async function claudeCodeSandbox(root: string, harness: string | null, env: NodeJS.ProcessEnv) {
-  // Settings passed on Claude Code's command line override the files, and Prism cannot read them reliably, so the sandbox is unknown.
-  if (await parentHasSettingsFlag()) return result("unknown", harness, "settings");
+// One folder's reading of Claude Code's settings: sandboxed with or without narrower limits, none, or unknown for a file it cannot read.
+async function claudeSettingsState(folder: string, env: NodeJS.ProcessEnv): Promise<{ state: SandboxState; limits: boolean }> {
   let enabled: boolean | null = null;
   let limits = false;
-  for (const file of claudeSettingsFiles(root, env)) {
+  for (const file of claudeSettingsFiles(folder, env)) {
     const read = await readSettings(file);
     if (read === null) continue;
-    if ("unreadable" in read) return result("unknown", harness, "settings");
+    if ("unreadable" in read) return { state: "unknown", limits: false };
     const sandbox = read.settings?.sandbox;
     if (!sandbox || typeof sandbox !== "object" || Array.isArray(sandbox)) continue;
     if (enabled === null && typeof sandbox.enabled === "boolean") enabled = sandbox.enabled;
     if (Object.keys(sandbox).some((key) => !KEPT_CLAUDE_SETTINGS.has(key))) limits = true;
   }
-  return enabled === true ? result("sandboxed", harness, "settings", { limits }) : result("none", harness, "settings");
+  return enabled === true ? { state: "sandboxed", limits } : { state: "none", limits: false };
+}
+
+const realFolder = (folder: string) => realpath(folder).catch(() => path.resolve(folder));
+
+/**
+ * Claude Code reads its project settings in the folder it started in, which it names to the server as CLAUDE_PROJECT_DIR and starts
+ * the server in, while the agent names the project root of a call; every such folder is read, and folders that disagree leave the sandbox unknown.
+ */
+async function claudeCodeSandbox(root: string, harness: string | null, env: NodeJS.ProcessEnv) {
+  // Settings passed on Claude Code's command line override the files, and Prism cannot read them reliably, so the sandbox is unknown.
+  if (await parentHasSettingsFlag()) return result("unknown", harness, "settings");
+  const folders = [...new Set(await Promise.all([env.CLAUDE_PROJECT_DIR?.trim() || null, process.cwd(), root].filter((item): item is string => Boolean(item)).map(realFolder)))];
+  const readings = await Promise.all(folders.map((folder) => claudeSettingsState(folder, env)));
+  const [first] = readings;
+  if (readings.some((reading) => reading.state !== first.state || reading.limits !== first.limits) || first.state === "unknown") return result("unknown", harness, "settings");
+  return first.state === "sandboxed" ? result("sandboxed", harness, "settings", { limits: first.limits }) : result("none", harness, "settings");
 }
 
 /** The command-line arguments of the process that started this server, or null where they cannot be read. */
