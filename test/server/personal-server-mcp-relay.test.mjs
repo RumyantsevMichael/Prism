@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { APART, POSIX, RELEASE, control, exists, fakeServer, hostEnv, project, readDiscovery, relay, stateFolder } from "./fixtures/personal-server.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
@@ -36,7 +37,10 @@ test("§4 §11 the hello names the plugin's release, the host, and the session's
   const [opened] = fake.posted("/control/sessions");
   assert.ok(opened, "the relay opened a session");
   const { environment, ...rest } = opened.body.context;
-  assert.deepEqual({ ...opened.body, context: rest }, {
+  // The hello also names the folder of the relay's own plugin, which the release notice's restart command runs.
+  const { pluginRoot, ...hello } = opened.body;
+  assert.equal(pluginRoot, fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]$/, ""));
+  assert.deepEqual({ ...hello, context: rest }, {
     release: RELEASE,
     protocol: 2,
     client: { name: "personal-server-test", version: "1" },
