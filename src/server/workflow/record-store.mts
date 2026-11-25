@@ -20,8 +20,9 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 export const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
-const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
-const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
+const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json", "test-command": "test-command.json" });
+// A slice's test command record holds the command its verification runs, fixed when its design is accepted, beside its runs.
+const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "test-command", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
 const CLAIMS = "claims";
 // The asker of each gate is a record of its own beside the gate: an initiative's gates in its folder, approval gates of requirements and ADRs in a folder of their own.
@@ -102,7 +103,7 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "claim" | "asker" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
+ * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "claim" | "asker" | "review" | "change-map" | "design-view" | "frozen-tests" | "test-command" | "runs", id?, initiative?, slice?, gate? },
  * where an asker key names an initiative's gate with initiative, or an approval gate without one, and a test-commands key names its component's repository and component.
  */
 export function recordPath(key: any) {
@@ -147,6 +148,7 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 6 && [RECORD_FILES["change-map"], LEGACY_CHANGE_MAP].includes(parts[5])) return { kind: "change-map", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["design-view"]) return { kind: "design-view", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["frozen-tests"]) return { kind: "frozen-tests", ...base };
+  if (parts.length === 6 && parts[5] === RECORD_FILES["test-command"]) return { kind: "test-command", ...base };
   if (parts[5] === "runs") return { kind: "runs", ...base };
   return null;
 }
@@ -204,7 +206,7 @@ const KiB = 1024, MiB = 1024 * KiB;
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, initiative: MiB, state: MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
+  roadmap: MiB, initiative: MiB, state: MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, "test-command": 64 * KiB, claim: 64 * KiB, asker: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
   "root-text": MiB, "root-git": 64 * KiB
 });
 /** The most comment files that one artifact's comment folder holds. */

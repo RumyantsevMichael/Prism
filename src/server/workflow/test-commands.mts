@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { componentPath, configuredCommand, findComponent, readComponents, type Component, type ComponentDeclaration } from "./components.mjs";
 import { fitScopes, readInitiative, requireClaimedWork } from "./initiative.mjs";
-import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { currentCallAgent } from "./call-agent.mjs";
+import { listRecordEntries, readRecord, RECORD_DIRECTORY, withRecordLock, writeRecord } from "./record-store.mjs";
+import { claimHolder } from "./slice-claims.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { effectiveSettings, readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -384,6 +387,10 @@ export async function recordTestCommand(input: any) {
   if (absent.length) throw fail("test_source_missing", `Each source of a test command must be a file in the work tree; ${absent.join(", ")} ${absent.length === 1 ? "is" : "are"} not.`, { paths: absent });
   if (sliceRecord.status === "done" && !fitScopes(record).includes(slice)) throw fail("slice_done", `The slice ${slice} is done and is not a fit scope, so no command is recorded for it.`, { slice });
   await requireClaimedWork({ projectRoot, initiative, tool: "record_test_command", work: [{ slug: slice, own: false }] });
+  // The agent that verifies a slice never chooses the command that proves it, and a started slice's command changes only after its verification asked for a new one.
+  if (await verifiedBySameAgent(projectRoot, initiative, slice, record.slices)) throw fail("test_command_implementer", `This agent called verify_slice for ${slice} or a slice below it, so it cannot record the test command that proves its own work. Return BLOCKED and let an agent other than the implementer discover the command.`, { slice });
+  const needed = STARTED.has(sliceRecord.status) ? await neededSince(projectRoot, initiative, slice, declaration, component) : null;
+  if (STARTED.has(sliceRecord.status) && needed === null) throw fail("test_command_fixed", `The slice ${slice} is ${sliceRecord.status}, so its test command stays the one it started with. A new command is recorded for it only after its verification returns test_command_needed.`, { slice });
 
   const needs = (input.needs ?? []).map((need: any) => ({ kind: need.kind, name: need.name.trim(), available: need.available }));
   const missing = missingNeeds(needs);
@@ -452,6 +459,8 @@ export async function recordTestCommand(input: any) {
     return { written: entry, close: answered.close, superseded: replaced && replaced.initiative !== initiative ? replaced : null };
   });
   await closeAnswered(projectRoot, close);
+  // A decided command for a slice that asked for one takes its place at once; a confirmed one does when the person's answer is applied.
+  if (needed !== null && USABLE_STATES.includes(written.state!)) await sliceTestCommand(projectRoot, initiative, slice, declaration, component).catch(() => null);
   if (superseded) await gateChange(projectRoot, superseded.initiative, { gateOperations: [{ op: "resolve", id: superseded.gate, reason: SUPERSEDED_REASON }] }).catch(() => {});
   const place = where(folder);
   const message = written.state === "needs-missing"
@@ -468,6 +477,172 @@ export async function recordTestCommand(input: any) {
     missing,
     message
   };
+}
+
+const STARTED = new Set(["in-progress", "blocked"]);
+const chosenByOf = (state: string | null) => (state === "confirmed" ? "person" : state === "decided" ? "autonomy" : null);
+
+// The agents that called verify_slice for a slice, kept in local plugin data by project, initiative, and slice, so the implementer never records the command that proves its work.
+// An agent is named within its host session, so the session's main agent and each of its sub-agents are told apart.
+function implementerFolder(projectRoot: string) {
+  const data = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), RECORD_DIRECTORY);
+  return path.join(data, "test-command-implementers", createHash("sha256").update(projectRoot).digest("hex").slice(0, 16));
+}
+const agentKey = () => createHash("sha256").update(`${claimHolder()}\0${currentCallAgent()}`).digest("hex").slice(0, 32);
+const implementerFile = (projectRoot: string, initiative: string, slice: string, key: string) => path.join(implementerFolder(projectRoot), createHash("sha256").update(`${initiative}\0${slice}`).digest("hex").slice(0, 32), `${key}.json`);
+
+/** Mark the calling agent as an implementer of a slice, as verify_slice without dependents does for every call. */
+export async function markImplementer(projectRoot: string, initiative: string, slice: string) {
+  const file = implementerFile(projectRoot, initiative, slice, agentKey());
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, `${JSON.stringify({ initiative, slice, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  } catch { /* A mark that cannot be written leaves the agent unmarked, as an agent that never verified. */ }
+}
+
+// Whether the calling agent called verify_slice for the slice or a slice below it.
+async function verifiedBySameAgent(projectRoot: string, initiative: string, slice: string, slices: any) {
+  const key = agentKey();
+  const below = (candidate: string) => {
+    for (let current: any = candidate, depth = 0; current !== null && current !== undefined && depth < 1000; current = slices?.[current]?.parent, depth += 1) if (current === slice) return true;
+    return false;
+  };
+  for (const candidate of Object.keys(slices ?? {}).filter(below)) {
+    if (await lstat(implementerFile(projectRoot, initiative, candidate, key)).then((info) => info.isFile(), () => false)) return true;
+  }
+  return false;
+}
+
+// The latest verification of a started slice when it returned test_command_needed and no usable entry of the component was recorded for the slice since, else null.
+async function neededSince(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component) {
+  const runs = await listRecordEntries(projectRoot, { kind: "runs", initiative, slice }).catch(() => []);
+  const latest = runs.filter((item: any) => item.entry?.kind === "verification").at(-1)?.entry;
+  if (latest?.reason !== "test_command_needed") return null;
+  const since = Date.parse(latest.finishedAt ?? latest.startedAt ?? "");
+  const record = await readTestCommandRecord(projectRoot, declaration, component);
+  const replaced = record.entries.some((entry: any) => entry.slice === slice && entry.initiative === initiative && USABLE_STATES.includes(entry.state) && Date.parse(entry.recordedAt) > since);
+  return replaced ? null : latest;
+}
+
+const sliceKey = (initiative: string, slice: string) => ({ kind: "test-command", initiative, slice });
+
+/** A slice's own test command record, or null for a slice accepted before slices recorded their command, or one whose record is damaged. */
+export async function readSliceTestCommand(projectRoot: string, initiative: string, slice: string) {
+  try {
+    const { bytes } = await readRecord(projectRoot, sliceKey(initiative, slice));
+    const value = bytes ? parseStoreJson(bytes.toString("utf8")) : null;
+    return isRecord(value) && typeof value.component === "string" && isRecord(value.manifests) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const sliceContents = (value: any) => `${JSON.stringify({ component: value.component, entry: value.entry, command: value.command, folder: value.folder, chosenBy: value.chosenBy, from: value.from, manifests: value.manifests, recordedAt: value.recordedAt }, null, 2)}\n`;
+
+// The earliest other slice of the initiative whose record holds the same entry, or the slice that one reuses its command from, else null.
+async function reusedFrom(projectRoot: string, initiative: string, slice: string, entry: string | null, slices: string[]) {
+  if (entry === null) return null;
+  let earliest: any = null;
+  for (const other of slices) {
+    if (other === slice) continue;
+    const held = await readSliceTestCommand(projectRoot, initiative, other);
+    if (held?.entry !== entry) continue;
+    if (!earliest || Date.parse(held.recordedAt) < Date.parse(earliest.held.recordedAt)) earliest = { other, held };
+  }
+  if (!earliest) return null;
+  return isRecord(earliest.held.from) ? earliest.held.from : { initiative, slice: earliest.other };
+}
+
+// Write a slice's record of the given entry, or for a component without entries of its configured command, and return it.
+async function writeSliceRecord(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component, latest: any, { fresh = false, slices = [] as string[] } = {}) {
+  let value: any;
+  if (latest === null) {
+    const configured = configuredCommand(declaration, component);
+    const usable = configured.command !== null && !/^none yet$/i.test(configured.command.trim());
+    const folder = usable ? configured.folder : component.folder;
+    value = { component: component.identity, entry: null, command: usable ? configured.command : null, folder, chosenBy: usable ? "configuration" : null, from: null, manifests: await manifestDigests(projectRoot, folder, [], { configured: true }) };
+  } else {
+    const usable = USABLE_STATES.includes(latest.state);
+    const folder = latest.folder ?? component.folder;
+    const manifests = fresh || !isRecord(latest.manifests) ? await manifestDigests(projectRoot, folder, latest.sources ?? []) : latest.manifests;
+    value = { component: component.identity, entry: latest.id, command: usable ? latest.command : null, folder, chosenBy: chosenByOf(latest.state), from: await reusedFrom(projectRoot, initiative, slice, latest.id, slices), manifests };
+  }
+  value.recordedAt = new Date().toISOString();
+  await writeRecord(projectRoot, sliceKey(initiative, slice), sliceContents(value));
+  return value;
+}
+
+/** The item of an accepted slice whose component's command is not settled, as propose_design and accept_design list it under testCommands, or null when it is settled. */
+export async function unsettledCommand(projectRoot: string, slice: string, declaration: ComponentDeclaration, component: Component) {
+  const { latest, ...item } = await testCommandState(projectRoot, declaration, component);
+  if (!["none", "pending", "rejected", "needs-missing"].includes(item.state) && !item.stale) return null;
+  return { slice, component: item.component, state: item.state, gate: item.gate, changedManifests: item.changedManifests, missing: item.missing };
+}
+
+/** Record, on acceptance of a slice's design, the command the slice verifies with: its component's latest entry, or its configured command. */
+export async function recordAcceptedCommand(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component, slices: string[]) {
+  const record = await readTestCommandRecord(projectRoot, declaration, component);
+  return writeSliceRecord(projectRoot, initiative, slice, declaration, component, record.entries.at(-1) ?? null, { slices });
+}
+
+/**
+ * The refusal of a start while the entry a slice would record waits for the person, as { gate }, or null.
+ * A slice without its own record verifies with the configured command as before, so it is never refused.
+ */
+export async function startRefusal(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component) {
+  if (!await readSliceTestCommand(projectRoot, initiative, slice)) return null;
+  const latest = (await readTestCommandRecord(projectRoot, declaration, component)).entries.at(-1);
+  return latest?.state === "pending" ? { gate: latest.gate ?? null } : null;
+}
+
+/** On a slice's start, record the component's latest entry for it when that entry is settled, not stale, and differs from what the slice holds. */
+export async function recordStartedCommand(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component, slices: string[]) {
+  const held = await readSliceTestCommand(projectRoot, initiative, slice);
+  if (!held) return null;
+  const { latest, ...item } = await testCommandState(projectRoot, declaration, component);
+  if (!latest || !["confirmed", "decided", "no-tests"].includes(latest.state) || item.stale) return held;
+  const usable = USABLE_STATES.includes(latest.state);
+  if (held.entry === latest.id && held.chosenBy === chosenByOf(latest.state) && held.command === (usable ? latest.command : null)) return held;
+  return writeSliceRecord(projectRoot, initiative, slice, declaration, component, latest, { slices });
+}
+
+/**
+ * What verification of a slice with its own record runs: { ready, command, folder, testCommand } with the provenance that results name,
+ * or { needed } with what test_command_needed returns, or { none } for a component recorded as having no tests whose manifests are unchanged; null for a slice without a record.
+ * A usable entry recorded for the slice after its verification returned test_command_needed takes the record's place first, with fresh manifests.
+ */
+export async function sliceTestCommand(projectRoot: string, initiative: string, slice: string, declaration: ComponentDeclaration, component: Component, slices: string[] = []) {
+  let held: any = await readSliceTestCommand(projectRoot, initiative, slice);
+  if (!held) return null;
+  let record = await readTestCommandRecord(projectRoot, declaration, component);
+  const latest = record.entries.at(-1) ?? null;
+  const asked = await listRecordEntries(projectRoot, { kind: "runs", initiative, slice }).then((runs: any[]) => runs.filter((item) => item.entry?.kind === "verification").at(-1)?.entry ?? null, () => null);
+  if (latest && asked?.reason === "test_command_needed" && latest.id !== held.entry && latest.slice === slice && latest.initiative === initiative && USABLE_STATES.includes(latest.state) && Date.parse(latest.recordedAt) > Date.parse(asked.finishedAt ?? "")) {
+    const stale = await changedManifests(projectRoot, latest.folder ?? component.folder, latest.manifests ?? {}, { sources: latest.sources ?? [] });
+    if (!stale.length) held = await writeSliceRecord(projectRoot, initiative, slice, declaration, component, latest, { fresh: true, slices });
+  }
+  // A record taken while the component had no settled command takes the one settled since, as a start would.
+  if (held.entry === null && held.command === null && latest && USABLE_STATES.includes(latest.state)) {
+    const stale = await changedManifests(projectRoot, latest.folder ?? component.folder, latest.manifests ?? {}, { sources: latest.sources ?? [] });
+    if (!stale.length) held = await writeSliceRecord(projectRoot, initiative, slice, declaration, component, latest, { slices });
+  }
+  // A record of the configuration, entry null, holds the configured command or none, and .prism/workflow.md among its manifests.
+  const configured = held.entry === null;
+  const entry = configured ? null : record.entries.find((item: any) => item.id === held.entry) ?? null;
+  const settled = configured || (entry !== null && [...USABLE_STATES, "no-tests"].includes(entry.state));
+  const changed = settled ? await changedManifests(projectRoot, held.folder, held.manifests, { sources: entry?.sources ?? [], configured }) : [];
+  const state = configured ? (typeof held.command === "string" ? "configured" : (await itemOf(projectRoot, declaration, component, record)).state) : entry?.state ?? "none";
+  const command = configured ? held.command ?? null : entry && USABLE_STATES.includes(entry.state) ? held.command ?? entry.command : null;
+  const noTests = !changed.length && (configured ? command === null && state === "no-tests" : entry?.state === "no-tests");
+  const asking = configured && command === null ? latest : entry;
+  const gate = asking?.gate ?? null;
+  const missing = missingNeeds(asking?.needs ?? []);
+  if (noTests) return { none: { slice, component: component.identity, gate } };
+  if (command === null || changed.length) {
+    const reason = changed.length ? `its manifest files ${listed(changed)} changed since the command was recorded` : state === "pending" ? "its component's test command waits for the person's confirmation" : state === "rejected" ? "the person rejected its component's test command" : state === "needs-missing" ? `its component's tests need ${listed(missing.map(needName))}, which ${missing.length === 1 ? "is" : "are"} not available` : "its component has no test command yet";
+    return { needed: { slice, component: component.identity, state, stale: changed.length > 0, changedManifests: changed, missing, gate, message: `Verification of ${slice} did not run anything: ${reason}. Return BLOCKED naming test_command_needed${changed.length ? ` and the changed manifests ${listed(changed)}` : ""}; an agent other than the implementer discovers the command, and the next verification runs it.` } };
+  }
+  return { ready: true, command, folder: held.folder, testCommand: { command, folder: held.folder, component: component.identity, chosenBy: configured ? "configuration" : chosenByOf(entry!.state), gate: configured ? null : entry!.gate ?? null, from: isRecord(held.from) ? held.from : null } };
 }
 
 const isPendingIn = (state: any, id: string) => (state?.pending ?? []).some((item: any) => isRecord(item) && item.id === id);
@@ -488,7 +663,7 @@ export const TEST_COMMAND_TOOLS = Object.freeze([
   },
   {
     name: "record_test_command",
-    description: "Record the test command that an agent discovered for a component, as a new entry of the component's test command record, for the slice or scope it serves. Give exactly one of command (1 to 2000 characters, no line break, run from the component's folder and running all of its tests) and noTests: true for a component without tests, with sources (1 to 50 project-relative files in the work tree it read the command from), reason (1 to 1000 characters), and optional needs, at most 20 items { kind, name, available } with kind service, container, secret, or tool. Under conservative autonomy the entry is pending and Prism asks the person a decision gate on the slice, confirm or reject, which only the person's answer in the review app answers; under broad or full autonomy it is decided and Prism keeps the decision as a closed decision gate with the agent's reason, so no question opens. A need that is not available makes it needs-missing and asks an assistance gate naming each missing need; noTests makes it no-tests and asks nothing. A new entry supersedes the component's earlier pending one and closes its unanswered gate. It returns { component, entry, state, command, gate, missing, message }. Prism refuses, writing nothing and asking nothing, other arguments or a slice the initiative does not hold with validation_failed, a source that is not a file in the work tree with test_source_missing and paths, an unknown component with component_unknown, a shipped initiative with initiative_shipped, a done slice that is not a fit scope with slice_done, and a slice that another holder's live claim covers with slice_claimed.",
+    description: "Record the test command that an agent discovered for a component, as a new entry of the component's test command record, for the slice or scope it serves. Give exactly one of command (1 to 2000 characters, no line break, run from the component's folder and running all of its tests) and noTests: true for a component without tests, with sources (1 to 50 project-relative files in the work tree it read the command from), reason (1 to 1000 characters), and optional needs, at most 20 items { kind, name, available } with kind service, container, secret, or tool. Under conservative autonomy the entry is pending and Prism asks the person a decision gate on the slice, confirm or reject, which only the person's answer in the review app answers; under broad or full autonomy it is decided and Prism keeps the decision as a closed decision gate with the agent's reason, so no question opens. A need that is not available makes it needs-missing and asks an assistance gate naming each missing need; noTests makes it no-tests and asks nothing. A new entry supersedes the component's earlier pending one and closes its unanswered gate. It returns { component, entry, state, command, gate, missing, message }. Prism refuses, writing nothing and asking nothing, other arguments or a slice the initiative does not hold with validation_failed, a source that is not a file in the work tree with test_source_missing and paths, an unknown component with component_unknown, a shipped initiative with initiative_shipped, a done slice that is not a fit scope with slice_done, and a slice that another holder's live claim covers with slice_claimed. It refuses with test_command_implementer, naming the slice, a call by an agent that called verify_slice without dependents for that slice or a slice below it, and with test_command_fixed a call for a slice that is in-progress or blocked unless its latest verification returned test_command_needed and no usable entry was recorded for it since; a usable entry recorded for such a slice takes the place of its command, and its next verification runs it.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

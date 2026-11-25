@@ -16,6 +16,7 @@ import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
@@ -127,6 +128,12 @@ async function verificationTarget(root: string, initiative: string, slice: strin
     const components = declaration.components.map((item) => item.identity);
     throw fail("component_unknown", `The slice ${slice} records the component ${identity}, which is not a component of this repository now. Declare it again under ## Components in .prism/workflow.md, or accept the design again with one of ${components.join(", ")}.`, { slice, component: identity, components });
   }
+  // A slice accepted since slices record their command runs the command its own record holds, in the folder it holds, whatever the configuration says now.
+  const slices = Object.keys(await recordedSlices(root, initiative));
+  const fixed = await sliceTestCommand(root, initiative, slice, declaration, component, slices);
+  if (fixed?.needed) return { config, needed: fixed.needed, component, declaration };
+  if (fixed?.none) throw fail("test_command_none", `The component ${component.identity} is recorded as having no tests, so verification of ${slice} has nothing to run and never passes. Its next verification asks for a new command once a test runner or test script appears among its manifest files.`, { slice, component: component.identity, gate: fixed.none.gate });
+  if (fixed?.ready) return { config, ...await folderTarget(root, component, fixed.command, fixed.folder), component, declaration, testCommand: fixed.testCommand };
   return { config, ...await componentTarget(root, declaration, component), component, declaration };
 }
 
@@ -143,6 +150,11 @@ async function componentTarget(root: string, declaration: any, component: any) {
     throw fail("test_command_missing", message, { component: component.identity });
   }
   refusePlaceholder(command, { component: component.identity });
+  return folderTarget(root, component, command, declaredFolder);
+}
+
+// Where a command runs in a component's folder: { command, folder, declaredFolder, cwd }, refusing a folder that does not exist or leads outside the project.
+async function folderTarget(root: string, component: any, command: string, declaredFolder: string) {
   let cwd = null;
   try {
     const resolved = await realpath(path.join(root, declaredFolder));
@@ -155,8 +167,18 @@ async function componentTarget(root: string, declaration: any, component: any) {
   return { command, folder, declaredFolder, cwd };
 }
 
-// Every result that names a command also names the folder it runs in and, for a slice with a component, that component.
-const named = (target: any) => ({ command: target.command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}) });
+// Every result that names a command also names the folder it runs in, for a slice with a component that component, and for a slice with its own record how its command was chosen.
+const named = (target: any) => ({ command: target.command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}), ...(target.testCommand ? { testCommand: target.testCommand } : {}) });
+
+/** Record that a slice's verification needs a new test command, as a failed run entry that ran nothing, and return the test_command_needed result. */
+async function commandNeeded(root: string, initiative: string, slice: string, target: any, design: any) {
+  const at = new Date().toISOString();
+  const id = `verification-${String(Date.now()).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
+  const { needed } = target;
+  const checkout = await checkoutOf(root, target.config).catch(() => null);
+  const stored = await appendRecord(root, { kind: "runs", initiative, slice }, id, { kind: "verification", startedAt: at, finishedAt: at, command: null, component: needed.component, designAcceptedAt: design.acceptedAt, durationMs: 0, exitCode: null, signal: null, timedOut: false, passed: false, reason: "test_command_needed", state: needed.state, stale: needed.stale, changedManifests: needed.changedManifests, missing: needed.missing, gate: needed.gate, outputTail: "", tree: null, checkout });
+  return { status: "test_command_needed", slice, component: needed.component, state: needed.state, stale: needed.stale, changedManifests: needed.changedManifests, missing: needed.missing, gate: needed.gate, run: stored.path, message: needed.message };
+}
 
 function dataDirectoryOf(dataDirectory: any) {
   return dataDirectory || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), RECORD_DIRECTORY);
@@ -427,7 +449,7 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
   const id = `verification-${String(Date.now()).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
   const frozen = await checkFrozenTests(root, design.frozenTests);
   let log = null;
-  const base = { kind: "verification", startedAt, command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}), commandDigest: key, designAcceptedAt: design.acceptedAt, frozen };
+  const base = { kind: "verification", startedAt, command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}), ...(target.testCommand ? { testCommand: target.testCommand } : {}), commandDigest: key, designAcceptedAt: design.acceptedAt, frozen };
   const stopped = { durationMs: 0, exitCode: null, signal: null, timedOut: false, passed: false, outputTail: "" };
   let entry: any;
   if (frozen.changed.length || frozen.missing.length) {
@@ -535,12 +557,15 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const root = await realpath(projectRoot);
   // A shipped initiative's verification is history, so nothing runs and no contract defect or dependents' run is recorded.
   await refuseShipped(root, initiative);
+  // The agent that verifies a slice is its implementer, which never records the command that proves its work.
+  if (dependents !== true) await markImplementer(root, initiative, slice);
   if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs });
   const design = await acceptedDesign(root, initiative, slice);
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
   if (contractDefects) return reportContractDefects(root, initiative, slice, design, contractDefects);
   const target = await verificationTarget(root, initiative, slice);
+  if (target.needed) return commandNeeded(root, initiative, slice, target, design);
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
@@ -895,8 +920,10 @@ export function verificationBrief(value: any) {
     ...(value.reason ? { reason: value.reason, message: value.message } : {}),
     // A run that left its component lists the paths to move back, so the brief keeps them.
     ...(value.crossing ? { crossing: value.crossing, crossingCount: value.crossingCount } : {}),
+    ...(value.command ? { command: value.command } : {}),
     ...(value.component ? { component: value.component } : {}),
     ...(value.folder !== undefined ? { folder: value.folder } : {}),
+    ...(value.testCommand ? { testCommand: value.testCommand } : {}),
     ...(value.boundary ? { boundary: value.boundary } : {}),
     ...(failing.length ? { failing: failing.slice(0, MAX_FAILING_NAMES), failingCount } : {}),
     ...frozen,
