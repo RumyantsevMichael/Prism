@@ -46,7 +46,7 @@ import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions } from "./personal-sessions.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
-import { SUCCESSOR_INVALID, successorEntry } from "./successor.mjs";
+import { checkSuccessor, successorRefusal } from "./successor.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -809,7 +809,8 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     if (route === "/control/shutdown" && request.method === "POST") {
       const body = parseBody(text);
       // A successor is a plugin whose code the next start runs, so only a folder that is one, of this user's alone, is named.
-      if (body.successor !== undefined && successorEntry(body.successor) === null) throw statusError(400, SUCCESSOR_INVALID);
+      const checked = body.successor === undefined ? null : checkSuccessor(body.successor);
+      if (checked?.reason !== undefined) throw statusError(400, successorRefusal(checked.reason));
       const successor = body.successor === undefined ? null : path.resolve(body.successor);
       setImmediate(() => void close({ handoff: body.handoff === true || successor !== null, successor }));
       return {};

@@ -1,51 +1,135 @@
-import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // A server stopped by `prism restart-server` names the plugin folder whose server starts next, its successor, so a relay or command of
 // the stopping release that must start a server in the gap starts the successor's code rather than its own. That folder is code a
-// later process runs, so it is used only while every part of it on the way to the server's entry point is a real folder or file of
-// this user's that nobody else can write, reached through no link, and only for a short time after the handoff.
+// later process runs, so it is used only while the plugin folder, every folder of its dist tree, which holds every module the server
+// and its session contexts load, and the server's entry point are real folders and a real file of this user's that no other user can
+// write, reached through no link, and only for a short time after the handoff.
 
 /** How long after a handoff a start uses the successor that the discovery file names. */
 export const SUCCESSOR_MS = 10 * 1000;
 export const SUCCESSOR_INVALID = "The successor must be the absolute folder of a Prism plugin.";
 const ENTRY = ["dist", "server", "review-app.mjs"];
+// The dist tree of a plugin holds a few dozen folders; a tree far larger than that is not a plugin's, and is not walked further.
+const DIST_FOLDER_LIMIT = 5000;
 
-// Windows protects the user's folders with ACLs; elsewhere the owner and mode keep other users out, and `mask` names the mode bits that must be clear.
-function trusted(info: Stats, kind: "directory" | "file", mask = 0o022) {
-  if (info.isSymbolicLink() || (kind === "directory" ? !info.isDirectory() : !info.isFile())) return false;
-  if (process.platform === "win32") return true;
-  return info.uid === process.getuid!() && (info.mode & mask) === 0;
+/** The successor's entry point, or the reason the folder is not one Prism starts code from. */
+export type SuccessorCheck = { entry: string; reason?: undefined } | { entry?: undefined; reason: string };
+
+let privateGroup: boolean | null = null;
+
+// A group that only this user belongs to, as a system with user private groups gives each user, may write to the plugin, since a
+// umask of 002 makes every folder that the host copies group-writable; it is private when no other account names it in the account
+// files as its primary group or lists itself as a member. A system whose groups are not in those files keeps group write refused.
+function ownPrivateGroup() {
+  if (privateGroup !== null) return privateGroup;
+  privateGroup = false;
+  try {
+    const gid = process.getgid!();
+    const name = userInfo().username;
+    const othersPrimary = readFileSync("/etc/passwd", "utf8").split("\n").some((line) => {
+      const fields = line.split(":");
+      return fields.length >= 4 && fields[0] !== name && Number(fields[3]) === gid;
+    });
+    const group = readFileSync("/etc/group", "utf8").split("\n").map((line) => line.split(":")).find((fields) => fields.length >= 4 && Number(fields[2]) === gid);
+    const othersMember = !group || group[3].split(",").map((member) => member.trim()).some((member) => member && member !== name);
+    privateGroup = !othersPrimary && !othersMember;
+  } catch {
+    privateGroup = false;
+  }
+  return privateGroup;
+}
+
+// Windows protects the user's folders with ACLs; elsewhere the owner and mode keep other users out.
+function untrusted(file: string, info: Stats, kind: "directory" | "file", { privateMode = false } = {}): string | null {
+  if (info.isSymbolicLink()) return `${file} is a link`;
+  if (kind === "directory" ? !info.isDirectory() : !info.isFile()) return `${file} is not a ${kind === "directory" ? "folder" : "file"}`;
+  if (process.platform === "win32") return null;
+  if (info.uid !== process.getuid!()) return `${file} belongs to another user`;
+  if (privateMode) return (info.mode & 0o077) === 0 ? null : `${file} is not private to this user`;
+  if (info.mode & 0o002) return `other users can write to ${file}`;
+  if ((info.mode & 0o020) && !(info.gid === process.getgid!() && ownPrivateGroup())) return `the group of ${file}, which other users share, can write to it`;
+  return null;
 }
 
 const samePath = (left: string, right: string) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 
-/** The successor's server entry point, or null when `folder` is not the absolute, link-free folder of a Prism plugin that only this user can change. */
-export function successorEntry(folder: unknown): string | null {
-  if (typeof folder !== "string" || !path.isAbsolute(folder)) return null;
+function check(file: string, kind: "directory" | "file"): string | null {
+  let info: Stats;
   try {
-    const root = path.resolve(folder);
-    if (!samePath(realpathSync.native(root), root)) return null;
-    let current = root;
-    if (!trusted(lstatSync(current), "directory")) return null;
-    for (const [index, part] of ENTRY.entries()) {
-      current = path.join(current, part);
-      if (!trusted(lstatSync(current), index === ENTRY.length - 1 ? "file" : "directory")) return null;
-    }
-    return current;
+    info = lstatSync(file);
   } catch {
-    return null;
+    return `${file} does not exist`;
   }
+  return untrusted(file, info, kind);
 }
+
+// Every folder of the dist tree, breadth first, each checked as the plugin folder is.
+function distProblem(dist: string): string | null {
+  const queue = [dist];
+  for (let index = 0; index < queue.length; index += 1) {
+    if (index >= DIST_FOLDER_LIMIT) return `${dist} holds more than ${DIST_FOLDER_LIMIT} folders`;
+    const folder = queue[index];
+    let entries;
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return `${folder} cannot be read`;
+    }
+    for (const entry of entries) {
+      // A link could lead a module import anywhere, so the dist tree holds none.
+      if (entry.isSymbolicLink()) return `${path.join(folder, entry.name)} is a link`;
+      if (!entry.isDirectory()) continue;
+      const child = path.join(folder, entry.name);
+      const problem = check(child, "directory");
+      if (problem) return problem;
+      queue.push(child);
+    }
+  }
+  return null;
+}
+
+/** Checks a successor folder: absolute, reached through no link, a Prism plugin, and changeable by this user alone. */
+export function checkSuccessor(folder: unknown): SuccessorCheck {
+  if (typeof folder !== "string") return { reason: "The successor is not a string." };
+  if (!path.isAbsolute(folder)) return { reason: `${folder} is a relative path.` };
+  const root = path.resolve(folder);
+  let real: string;
+  try {
+    real = realpathSync.native(root);
+  } catch {
+    return { reason: `${root} does not exist.` };
+  }
+  if (!samePath(real, root)) return { reason: `${root} is reached through a link, to ${real}.` };
+  let current = root;
+  let problem = check(current, "directory");
+  for (const [index, part] of ENTRY.entries()) {
+    if (problem) break;
+    current = path.join(current, part);
+    problem = check(current, index === ENTRY.length - 1 ? "file" : "directory");
+  }
+  problem ??= distProblem(path.join(root, "dist"));
+  return problem ? { reason: `${problem[0].toUpperCase()}${problem.slice(1)}.` } : { entry: current };
+}
+
+/** The successor's server entry point, or null when `folder` is not one Prism starts code from. */
+export function successorEntry(folder: unknown): string | null {
+  return checkSuccessor(folder).entry ?? null;
+}
+
+/** The refusal of a shutdown whose successor is not one Prism starts code from: the rule, then why this folder breaks it. */
+export const successorRefusal = (reason: string) => `${SUCCESSOR_INVALID} ${reason}`;
 
 /** The entry point of the successor that a recent handoff in the state folder's discovery file names, or null. */
 export function handedOffEntry(directory: string, now = Date.now()): string | null {
   try {
     // The discovery file is trusted as a session trusts it: a private file in the private state folder.
-    if (!trusted(lstatSync(directory), "directory", 0o077)) return null;
+    if (untrusted(directory, lstatSync(directory), "directory", { privateMode: true })) return null;
     const file = path.join(directory, "review-app.json");
-    if (!trusted(lstatSync(file), "file", 0o077)) return null;
+    if (untrusted(file, lstatSync(file), "file", { privateMode: true })) return null;
     const value = parseStoreJson(readFileSync(file, "utf8"));
     if (value?.handoff !== true || typeof value.successor !== "string") return null;
     const at = Date.parse(value.handedOffAt);

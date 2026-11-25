@@ -1083,12 +1083,14 @@ A call that the stopping app refused, that reached an ended session, or whose co
 A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
 An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
 
-Run `prism restart-server`, from the `bin` folder of a Prism plugin, to restart your personal Prism server at that plugin's release, for example after you updated the plugin, since a newer plugin alone never replaces a running app of the same protocol.
+Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated the plugin, since a newer plugin alone never replaces a running app of the same protocol.
+Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
 It stops the running app as described above, waits up to 45 seconds for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
 It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
 For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.
-That plugin's folder, and its `dist`, `dist/server`, and `dist/server/review-app.mjs` on the way to the app, must be yours, writable by nobody else, and reached through no link, or the stopping app refuses the restart and keeps running.
+That plugin's folder, every folder of its `dist` tree, and `dist/server/review-app.mjs` must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, as a umask of `002` gives on systems with a private group per user.
+Otherwise the stopping app refuses the restart, keeps running, and `prism restart-server` prints which path broke the rule and how.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.

@@ -90,8 +90,12 @@ async function openSession(discovery: any, until: () => number): Promise<Session
 }
 
 // Until this time, a server was seen stopping, so the relay waits for the next server rather than giving up after REACH_MS.
+// The wait counts from the first refusal, so the 503s that the same stop answers meanwhile do not move it.
 let stoppingUntil = 0;
-const sawStopping = () => { stoppingUntil = Date.now() + STOPPING_MS; };
+const sawStopping = () => {
+  const now = Date.now();
+  if (now >= stoppingUntil) stoppingUntil = now + STOPPING_MS;
+};
 const refusedByStopping = (error: any) => error?.reachable === true && error.status === 503;
 
 // Reaches a server and opens a session there before the deadline, or the later deadline of a server seen stopping, or answers why not.

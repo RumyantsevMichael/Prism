@@ -403,6 +403,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       for (const [key, call] of [...session.calls]) {
         if (!ENDED_AT_STOP.has(call.tool)) continue;
         session.calls.delete(key);
+        // A wait whose context still starts is never sent to it, as an ended session's call is not.
+        call.cancelled = true;
         if (call.internal !== null) {
           context?.pending.delete(call.internal);
           context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The personal server is restarting." } });
