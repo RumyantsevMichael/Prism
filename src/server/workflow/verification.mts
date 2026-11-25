@@ -19,6 +19,8 @@ import { readWorkflowConfig } from "./workflow-config.mjs";
 import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { type HarnessFacts, type SandboxReason, harnessSandbox, keptSandbox, sandboxReasonText } from "../session/harness-sandbox.mjs";
+import { platformSandboxStarts, sandboxedSpawn } from "./sandboxed-command.mjs";
 
 export { publicRemote };
 
@@ -218,7 +220,7 @@ async function pendingGate(projectRoot: string, initiative: string, id: string) 
 }
 
 // The approval gates follow the rule for every decision gate: the situation, each option's consequence, and a recommendation.
-const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. The command comes from `.prism/workflow.md`, and Prism has not run it in this folder before, so it asks you once. Whatever the command runs, runs with your shell, so check that it is the test command you expect.";
+const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. Prism has not run this command in this folder on this machine before, and it cannot keep the agent's sandbox for it, so it asks you once. Whatever the command runs, runs with your shell outside any sandbox, so check that it is the test command you expect.";
 const APPROVAL_RECOMMENDATION = { option: ALLOW, reason: "Allow it when it is the test command you configured for this project; decline when you do not recognize it." };
 
 // The folder is the one the command runs in, project-relative, and a component folder that leads there through a link is named beside it, so the question holds no path of the user's machine.
@@ -242,7 +244,7 @@ export function reviewBrowserUnreachable(env = process.env) {
 // Only the review browser records gate answers, so an Allow choice on the server's own gate is the user's approval.
 // Where the person cannot open the browser, the agent records the person's chat answer instead, quoted in the approval and the gate's history.
 // An approval is keyed by the real working folder and the command text, so an approval given before components existed, keyed by the project root, still allows that command there.
-async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; chatApproval: any; dataDirectory: any }) {
+async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, reason, harness }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; chatApproval: any; dataDirectory: any; reason: SandboxReason; harness: string | null }) {
   const key = approvalKey(cwd, command);
   if (chatApproval && !reviewBrowserUnreachable()) throw fail("chat_approval_unavailable", "This session can open the review browser, so the user allows the test command there, not in chat. Call verify_slice without chatApproval.");
   return withApprovals(dataDirectory, async (store: any) => {
@@ -276,7 +278,7 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
         return { approved: false, key, status: "approval_needed", gateId: requested };
       }
     }
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: APPROVAL_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: `${APPROVAL_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification that uses this exact command in this folder." },
       { id: DECLINE, label: "Decline", consequence: "Prism does not run it, and the slice stays unverified until the command changes or you allow it." }
     ], recommended: APPROVAL_RECOMMENDATION }] });
@@ -310,14 +312,24 @@ function commandEnvironment() {
   return Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
 
-function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any }) {
-  return new Promise<any>((resolve) => {
+// A command that runs in Prism's sandbox is spawned inside it, and its fresh temporary folder is removed once it ended.
+async function spawnCommand(command: string, cwd: string, sandboxRoot: string | null) {
+  const options = { cwd, env: commandEnvironment(), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as any };
+  if (sandboxRoot !== null) return sandboxedSpawn(command, { root: sandboxRoot, ...options });
+  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {} };
+}
+
+async function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null, sandboxRoot = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any; sandboxRoot?: string | null }) {
+  const started = Date.now();
+  let spawned: Awaited<ReturnType<typeof spawnCommand>>;
+  try { spawned = await spawnCommand(command, cwd, sandboxRoot); }
+  catch (error) { return { exitCode: null, signal: null, timedOut: false, cancelled: false, output: `${error.message}\n`, failing: [], durationMs: Date.now() - started, logged: false }; }
+  const { child, cleanup } = spawned;
+  const outcome = await new Promise<any>((resolve) => {
     // The log receives every byte as it arrives, so it holds the whole output while memory keeps only the end.
     let log = logPath ? createWriteStream(logPath) : null;
     log?.on("error", () => { log = null; });
-    const started = Date.now();
     let output = "", timedOut = false, cancelled = false, forced: any = null;
-    const child = spawn(command, { cwd, env: commandEnvironment(), shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     // Only the end of the output is kept, so failing test names are read line by line as the output arrives, before it is cut.
     const failing = new Set();
     const scanners = new Map();
@@ -360,6 +372,8 @@ function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, 
     child.on("error", (error) => finish(null, null, error));
     child.on("close", (code, exitSignal) => finish(code, exitSignal));
   });
+  await cleanup();
+  return outcome;
 }
 
 /** A local path under the home folder written from ~, as a shared record names it, and any other path as it is. */
@@ -443,13 +457,13 @@ async function runFiles(root: string, design: any, tree: string) {
   return { files: files.slice(0, MAX_RUN_FILES), filesFrom: changed === null ? "frozen-tests" : "start-content", ...(files.length > MAX_RUN_FILES ? { filesTruncated: true } : {}) };
 }
 
-async function verificationRun({ root, initiative, slice, target, key, design, signal, onProgress, dataDirectory }: { root: string; initiative: string; slice: string; target: any; key: any; design: any; signal: any; onProgress: any; dataDirectory: any }) {
+async function verificationRun({ root, initiative, slice, target, key, design, sandbox, signal, onProgress, dataDirectory }: { root: string; initiative: string; slice: string; target: any; key: any; design: any; sandbox: any; signal: any; onProgress: any; dataDirectory: any }) {
   const { command, config } = target;
   const startedAt = new Date().toISOString();
   const id = `verification-${String(Date.now()).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
   const frozen = await checkFrozenTests(root, design.frozenTests);
   let log = null;
-  const base = { kind: "verification", startedAt, command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}), ...(target.testCommand ? { testCommand: target.testCommand } : {}), commandDigest: key, designAcceptedAt: design.acceptedAt, frozen };
+  const base = { kind: "verification", startedAt, command, folder: target.folder, ...(target.component ? { component: target.component.identity } : {}), ...(target.testCommand ? { testCommand: target.testCommand } : {}), sandbox, commandDigest: key, designAcceptedAt: design.acceptedAt, frozen };
   const stopped = { durationMs: 0, exitCode: null, signal: null, timedOut: false, passed: false, outputTail: "" };
   let entry: any;
   if (frozen.changed.length || frozen.missing.length) {
@@ -471,7 +485,7 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
     } else {
       const timeoutMs = Number(process.env.PRISM_VERIFY_TIMEOUT_MINUTES || DEFAULT_TIMEOUT_MINUTES) * 60000;
       const logPath = await logPathFor(dataDirectory, root, initiative, slice, id);
-      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath });
+      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath, sandboxRoot: sandbox.kept === "prism" ? root : null });
       if (outcome.logged) log = logPath;
       const after = await contentTree(root, config).catch(() => null);
       const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before ? "tracked_files_changed" : null;
@@ -551,7 +565,7 @@ function resultOf(run: any) {
 }
 
 /** Run the approved test command of a slice with an accepted design in its working folder, after checking its frozen tests and, for a slice with a component, its component boundary, and record the run. */
-export async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any }) {
+export async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity, harness = {} }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any; harness?: HarnessFacts }) {
   try { assertInput(VERIFY_SLICE_SCHEMA, { projectRoot, initiative, slice, ...(approvalGate ? { approvalGate } : {}), ...(chatApproval ? { chatApproval } : {}), ...(contractDefects ? { contractDefects } : {}), ...(dependents === undefined ? {} : { dependents }) }); }
   catch (error) { throw fail("validation_failed", `The verification arguments are invalid: ${describeErrors(error.errors)}`, { errors: error.errors }); }
   const root = await realpath(projectRoot);
@@ -569,16 +583,27 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
-  const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory });
-  if (!allowed.approved) {
-    if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user declined this test command, so it did not run." };
-    if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };
-    if (reviewBrowserUnreachable()) return { status: "approval_needed", gateId: allowed.gateId, ...names, chatApproval: true, message: `The user cannot open the review browser from this cloud session. Ask them in chat whether Prism may run this exact test command in ${where}: ${command}. When they allow it, call verify_slice again with approvalGate ${allowed.gateId} and chatApproval quoting their answer word for word.` };
-    return { status: "approval_needed", gateId: allowed.gateId, ...names, message: `The user must allow the test command in the review browser first. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with approvalGate ${allowed.gateId}.` };
+  // The command runs without a question where the harness runs its agent without a sandbox or the sandbox can be kept, and asks once for each command and folder otherwise.
+  const facts = await harnessSandbox({ root, facts: harness });
+  const keeping = await keptSandbox(facts, platformSandboxStarts);
+  const described = { state: facts.state, harness: facts.harness, source: facts.source };
+  let sandbox: any = { ...described, kept: keeping.kept };
+  let key = approvalKey(cwd, command);
+  if (keeping.kept === null) {
+    const asking = { ...described, kept: null, reason: keeping.reason };
+    const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, reason: keeping.reason, harness: facts.harness });
+    if (!allowed.approved) {
+      if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, sandbox: asking, note: allowed.note, message: "The user declined this test command, so it did not run." };
+      if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, sandbox: asking, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };
+      if (reviewBrowserUnreachable()) return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, chatApproval: true, message: `${sandboxReasonText(keeping.reason, facts.harness)} The user cannot open the review browser from this cloud session. Ask them in chat whether Prism may run this exact test command in ${where}: ${command}. When they allow it, call verify_slice again with approvalGate ${allowed.gateId} and chatApproval quoting their answer word for word.` };
+      return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, message: `${sandboxReasonText(keeping.reason, facts.harness)} The user must allow the test command in the review browser first. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with approvalGate ${allowed.gateId}.` };
+    }
+    key = allowed.key;
+    sandbox = { ...described, kept: "approved" };
   }
-  const waited = await awaitJob(`${root}\0${initiative}\0${slice}`, `${command}\0${cwd}`, (jobSignal: any, progress: any) => verificationRun({ root, initiative, slice, target, key: allowed.key, design, dataDirectory, signal: jobSignal, onProgress: progress })
+  const waited = await awaitJob(`${root}\0${initiative}\0${slice}`, `${command}\0${cwd}\0${sandbox.kept}`, (jobSignal: any, progress: any) => verificationRun({ root, initiative, slice, target, key, design, sandbox, dataDirectory, signal: jobSignal, onProgress: progress })
     .then((run) => completeSlice(root, initiative, slice, design, run)), { signal, onProgress, maxWaitMs });
-  if (waited.running) return { status: "running", ...names, startedAt: waited.startedAt, message: "The run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
+  if (waited.running) return { status: "running", ...names, sandbox, startedAt: waited.startedAt, message: "The run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled" } : resultOf(waited.finished);
 }
 
@@ -924,6 +949,7 @@ export function verificationBrief(value: any) {
     ...(value.component ? { component: value.component } : {}),
     ...(value.folder !== undefined ? { folder: value.folder } : {}),
     ...(value.testCommand ? { testCommand: value.testCommand } : {}),
+    ...(value.sandbox ? { sandbox: value.sandbox } : {}),
     ...(value.boundary ? { boundary: value.boundary } : {}),
     ...(failing.length ? { failing: failing.slice(0, MAX_FAILING_NAMES), failingCount } : {}),
     ...frozen,
