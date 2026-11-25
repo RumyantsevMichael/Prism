@@ -107,10 +107,10 @@ test("no credential and no session's agent host settings reach the app; a contex
   for (const name of [...Object.keys(signIn), ...AGENT_HOST_SETTINGS]) assert.equal(app[name], undefined, name);
   const fromServer = contextEnvironment(parseHello(hello()).context, "/state", { ...STARTER, ...signIn, ...settings });
   for (const name of [...Object.keys(signIn), ...AGENT_HOST_SETTINGS]) assert.equal(fromServer[name], undefined, name);
-  // Section 4 lets a hello carry CODEX_HOME and the CLAUDE_CODE_ switches, and no credential; CLAUDE_CONFIG_DIR is not among its names.
+  // Section 4 lets a hello carry CLAUDE_CONFIG_DIR, CODEX_HOME and the CLAUDE_CODE_ switches, and no credential.
   const own = { CODEX_HOME: "/own/codex", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: "/own/claude", ...signIn };
   const fromHello = contextEnvironment(parseHello(hello({ environment: own })).context, "/state", STARTER);
-  assert.deepEqual(agentHostSettings(fromHello), { CODEX_HOME: "/own/codex", CLAUDE_CODE_USE_BEDROCK: "1" });
+  assert.deepEqual(agentHostSettings(fromHello), { CLAUDE_CONFIG_DIR: "/own/claude", CODEX_HOME: "/own/codex", CLAUDE_CODE_USE_BEDROCK: "1" });
   for (const name of Object.keys(signIn)) assert.equal(fromHello[name], undefined, name);
 });
 

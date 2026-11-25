@@ -50,7 +50,7 @@ export function storeGitValue(env: NodeJS.ProcessEnv) {
  * The variables that Prism reads from a session, as one list: a relay's hello carries each of them that the relay has, apart from those
  * that helloVariable refuses, and a session's context takes them from its hello alone.
  */
-export const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
+export const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CLAUDE_CONFIG_DIR|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
 
 /**
  * A variable whose name says it holds a credential, in any letter case: a token, a key, a personal access token, a secret, a password,
