@@ -20,6 +20,9 @@
 <style>
 /* Mockup page only: it frames each scene and reads tokens alone. */
 html { background: var(--prism-color-bg); color: var(--prism-color-ink); }
+/* The shell stylesheet pins the app to one screen; this page of scenes scrolls instead. */
+html, body { height: auto; }
+body { overflow: visible; }
 body { margin: 0; background: var(--prism-color-bg); color: var(--prism-color-ink); font-family: var(--prism-font-ui); font-size: var(--prism-font-size-md); line-height: var(--prism-line-height); }
 .mock-intro { max-width: 960px; margin: 0 auto; padding: var(--prism-space-6) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); box-sizing: border-box; }
 .mock-intro h1 { margin: 0 0 var(--prism-space-2); font-size: var(--prism-font-size-xl, 1.4rem); font-weight: var(--prism-font-weight-semibold); }
