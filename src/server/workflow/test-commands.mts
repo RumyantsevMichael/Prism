@@ -218,9 +218,10 @@ async function askAgain(projectRoot: string, entry: any, identity: string, pendi
  * and Prism then closes the gate, while an answer with only a note keeps it pending with that note.
  * A gate that no longer shows what record_test_command asked, answered or not, decides nothing: Prism closes it and asks the entry's question again.
  * A gate that left the coordination state, or closed without a confirm or reject choice, cannot be answered any more, so Prism asks the entry's question again.
+ * With reask false, as when a new entry is about to supersede the pending one, Prism asks nothing again and only applies a faithful gate's answer.
  * Returns the record, written when it changed.
  */
-async function applyAnswers(projectRoot: string, declaration: ComponentDeclaration, component: Component, record: any) {
+async function applyAnswers(projectRoot: string, declaration: ComponentDeclaration, component: Component, record: any, reask = true) {
   const latest = record.entries.at(-1);
   if (!latest || latest.state !== "pending" || typeof latest.gate !== "string" || typeof latest.initiative !== "string") return { record, close: null };
   const state = await readCoordinationState({ projectRoot, initiative: latest.initiative }).then((read: any) => read.state, () => null);
@@ -233,10 +234,11 @@ async function applyAnswers(projectRoot: string, declaration: ComponentDeclarati
     // The gate left the state, or closed without the person's choice, so nothing can settle it: ask the entry's question again, keeping a note-only answer's note.
     const note = found?.gate.answer?.note;
     if (typeof note === "string" && shown(found!.gate) === shown(entryGate(latest, component.identity))) updated.note = note;
-    const gate = await askAgain(projectRoot, latest, component.identity, false);
+    const gate = reask ? await askAgain(projectRoot, latest, component.identity, false) : null;
     if (gate !== null) updated.gate = gate;
   } else if (shown(found.gate) !== shown(entryGate(latest, component.identity))) {
-    const gate = await askAgain(projectRoot, latest, component.identity, found.pending);
+    // A rewritten gate decides nothing; a superseding entry closes it, so it is asked again only when the entry stays latest.
+    const gate = reask ? await askAgain(projectRoot, latest, component.identity, found.pending) : null;
     if (gate !== null) Object.assign(updated, { gate, note: null });
   } else if (found.gate.answer) {
     const { choice, note } = found.gate.answer;
@@ -392,7 +394,8 @@ export async function recordTestCommand(input: any) {
   const autonomy = effectiveSettings((await readCoordinationState({ projectRoot, initiative })).state).autonomy;
   const key = recordKey(declaration, component);
   const { written, close, superseded } = await withRecordLock(projectRoot, key, async () => {
-    const answered = await applyAnswers(projectRoot, declaration, component, await readComponentRecord(projectRoot, declaration, component));
+    // The pending entry is superseded below, so its question is never asked again here.
+    const answered = await applyAnswers(projectRoot, declaration, component, await readComponentRecord(projectRoot, declaration, component), false);
     const current = answered.record;
     const earlier = current.entries.at(-1);
     const replaced = earlier?.state === "pending" && typeof earlier.gate === "string" && typeof earlier.initiative === "string" ? earlier : null;
