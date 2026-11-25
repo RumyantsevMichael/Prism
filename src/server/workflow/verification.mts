@@ -11,7 +11,7 @@ import { configuredCommand, findComponent, readComponents } from "./components.m
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
-import { changedPaths, contentTree, crossesComponent, setSliceRef, trackedTree, treeId, treeReadable } from "./slice-gate.mjs";
+import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, workTreeContent, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
@@ -316,7 +316,7 @@ function commandEnvironment() {
 async function spawnCommand(command: string, cwd: string, sandboxRoot: string | null) {
   const options = { cwd, env: commandEnvironment(), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as any };
   if (sandboxRoot !== null) return sandboxedSpawn(command, { root: sandboxRoot, ...options });
-  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {}, started: () => true, viewRoot: null as string | null };
+  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {}, started: () => true, viewRoot: null as string | null, viewTop: null as string | null, top: null as string | null };
 }
 
 /**
@@ -378,9 +378,11 @@ async function execute(command: string, cwd: string, { signal, timeoutMs, onProg
   });
   try {
     if (sandboxRoot !== null && !spawned.started()) return { ...outcome, sandboxFailed: true };
-    if (sandboxRoot !== null && spawned.viewRoot && config) {
-      const [project, copy] = await Promise.all([trackedTree(sandboxRoot, config), trackedTree(spawned.viewRoot, config)]);
-      // A copy whose tracked files Git cannot hash cannot show the command left them as they were, so it counts as changed.
+    if (sandboxRoot !== null && spawned.viewRoot && spawned.viewTop && spawned.top && config) {
+      // Only the files the project held count: a file the command created in its copy is discarded with it and changed nothing it tested.
+      const project = await workTreeContent(sandboxRoot, spawned.top, sandboxRoot, config);
+      const copy = project === null ? null : await workTreeContent(sandboxRoot, spawned.viewTop, spawned.viewRoot, config, project);
+      // A copy whose content Git cannot hash cannot show the command left it as it was, so it counts as changed.
       outcome.trackedChanged = project === null || copy === null || project !== copy;
     }
     return outcome;

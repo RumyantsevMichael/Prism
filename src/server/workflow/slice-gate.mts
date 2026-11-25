@@ -57,25 +57,31 @@ export async function contentTree(projectRoot: string, config: WorkflowConfig, {
 }
 
 /**
- * Hash the tracked files of a work tree as a git tree, leaving out what contentTree leaves out, so a disposable copy of the project
- * that a sandboxed command wrote shows whether the command changed a tracked file: the copy's tree differs from the project's exactly then.
+ * Hash a work tree's content as contentTree does, every file that is not ignored, leaving out what contentTree leaves out, with the project's
+ * own Git repository and index and none of the work tree's: workTree is the top folder of the work tree to hash, the project's own or a
+ * disposable copy of it, and folder the project root inside it. No Git configuration, hook, or monitor of the copy is ever read or run,
+ * and no system or global configuration either, so the project and its copy are hashed under the same rules and a copy that a sandboxed
+ * command wrote shows whether it changed the project's content. With base, the content tree of the project, only the paths that base holds
+ * are hashed again, so a file the command created in its copy, which no test read before the run, never counts, while a file of base
+ * that it changed or removed does: the tree then differs from base. It returns null when Git cannot hash it.
  */
-export async function trackedTree(folder: string, config: WorkflowConfig) {
-  const root = await realpath(folder);
+export async function workTreeContent(projectRoot: string, workTree: string, folder: string, config: WorkflowConfig, base: string | null = null) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "prism-tree-"));
   try {
+    const root = await realpath(projectRoot);
+    const gitDir = await git(root, ["rev-parse", "--absolute-git-dir"]);
+    const source = path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"]));
     const index = path.join(temporary, "index");
-    const env = { ...process.env, GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: "0" };
+    await copyFile(source, index).catch(() => {});
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+    const env = { ...inherited, GIT_DIR: gitDir, GIT_WORK_TREE: workTree, GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+    const safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devNull, "-c", "core.untrackedCache=false", "-c", "core.pager=cat"];
     const roadmap = roadmapPaths(config);
     const excluded = [RECORD_DIRECTORY, config.paths.plans, roadmap?.record, roadmap?.projection].filter(Boolean) as string[];
-    const source = path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"]));
-    await copyFile(source, index).then(async () => {
-      const { atime, mtime } = await stat(source);
-      await utimes(index, atime, mtime);
-    }).catch(() => {});
-    await git(root, ["add", "-u", "--", ".", ...excluded.map((excludedPath) => `:(exclude)${excludedPath}`)], env);
-    await git(root, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...excluded], env);
-    return await git(root, ["write-tree"], env);
+    if (base) await git(folder, [...safe, "read-tree", base], env);
+    await git(folder, [...safe, "add", base ? "-u" : "-A", "--", ".", ...excluded.map((excludedPath) => `:(exclude)${excludedPath}`)], env);
+    await git(folder, [...safe, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...excluded], env);
+    return await git(folder, [...safe, "write-tree"], env);
   } catch {
     return null;
   } finally {

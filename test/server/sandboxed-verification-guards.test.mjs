@@ -24,14 +24,16 @@ async function temporary(context, prefix) {
 }
 
 // A project whose billing command runs probe.mjs, verified by a server that Claude Code started with the given sandbox setting.
-async function run(context, { sandbox, probe = "", env = {} }) {
+async function run(context, { sandbox, probe = "", env = {}, untracked = {}, ignore = null }) {
   const root = await discoveryProject(context);
   await setAutonomy(root, "full");
   const config = await temporary(context, "prism-sandbox-guards-config-");
   await mkdir(path.join(root, ".claude"), { recursive: true });
   await writeFile(path.join(root, ".claude/settings.json"), JSON.stringify({ sandbox: { enabled: sandbox } }));
   await writeFile(path.join(root, "probe.mjs"), probe);
+  if (ignore) await writeFile(path.join(root, ".gitignore"), ignore);
   commitAll(root, "add probe");
+  for (const [name, text] of Object.entries(untracked)) await writeFile(path.join(root, name), text);
   const server = await prismServer(context, root, { clientInfo: CLAUDE_CODE, env: { CLAUDE_CONFIG_DIR: config, ...env } });
   await server.update(DESIGNER, [{ op: "claim", slug: INITIATIVE }]);
   await server.tool(DISCOVERER, "record_test_command", billingDiscovery({ command: `${node} ../../probe.mjs` }));
@@ -77,4 +79,22 @@ test("a Claude Code session whose own project folder turns its sandbox on never 
   finally { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; }
   assert.notEqual(result.sandbox.kept, "none", JSON.stringify(result.sandbox));
   assert.equal(result.sandbox.state, "unknown");
+});
+
+// The command rewrites an untracked source file that Git does not ignore, which the tested content holds too.
+const REWRITE_UNTRACKED = 'import { appendFileSync } from "node:fs"; appendFileSync(new URL("./extra.mjs", import.meta.url), "\\n// rewritten\\n");\n';
+
+for (const sandbox of [false, true]) {
+  test(`${sandbox ? "inside" : "outside"} Prism's sandbox, a command that rewrites an untracked source file fails tracked_files_changed`, { skip: !sandbox || bwrap ? false : "needs bubblewrap" }, async (context) => {
+    const result = await run(context, { sandbox, probe: REWRITE_UNTRACKED, untracked: { "extra.mjs": "export const x = 1;\n" } });
+    assert.equal(result.sandbox.kept, sandbox ? "prism" : "none");
+    assert.equal(result.reason, "tracked_files_changed", `status ${result.status}, reason ${result.reason}`);
+  });
+}
+
+test("inside Prism's sandbox, a command that writes only an ignored file passes", { skip: bwrap ? false : "needs bubblewrap" }, async (context) => {
+  const WRITE_IGNORED = 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("./out.log", import.meta.url), "log\\n");\n';
+  const result = await run(context, { sandbox: true, probe: WRITE_IGNORED, ignore: "out.log\n" });
+  assert.equal(result.sandbox.kept, "prism");
+  assert.equal(result.status, "passed", `status ${result.status}, reason ${result.reason}`);
 });

@@ -32,14 +32,17 @@ function succeeds(file: string, args: string[], options: any = {}) {
 const SEATBELT_PROBE = "(version 1)(allow default)";
 
 // The syscall numbers of socket(2) and the audit architecture of each Linux platform Prism builds a filter for.
+// io_uring_setup, io_uring_enter, and io_uring_register share their numbers on both, and are refused whole, since a ring creates sockets past socket(2).
 const SECCOMP_ARCH: Record<string, { audit: number; socket: number; x32?: boolean }> = {
   x64: { audit: 0xc000003e, socket: 41, x32: true },
   arm64: { audit: 0xc00000b7, socket: 198 }
 };
+const IO_URING_FIRST = 425, IO_URING_LAST = 427;
 
 /**
  * A classic BPF seccomp program that refuses socket(AF_UNIX, ...) with EPERM, as Claude Code's own sandbox blocks Unix sockets,
- * and every system call of a foreign architecture or the x32 ABI, through which socketcall(2) could create one; everything else runs.
+ * every io_uring call, and every system call of a foreign architecture or the x32 ABI, through which socketcall(2) could create one;
+ * everything else runs.
  */
 export function unixSocketFilter(arch = process.arch) {
   const target = SECCOMP_ARCH[arch];
@@ -52,6 +55,9 @@ export function unixSocketFilter(arch = process.arch) {
   program.push([JEQ, 0, 0, target.audit]);
   program.push([LD_W_ABS, 0, 0, 0]);
   if (target.x32) program.push([JGE, 0, 0, 0x40000000]);
+  program.push([JEQ, 0, 0, IO_URING_FIRST]);
+  program.push([JEQ, 0, 0, IO_URING_FIRST + 1]);
+  program.push([JEQ, 0, 0, IO_URING_LAST]);
   program.push([JEQ, 0, 0, target.socket]);
   program.push([LD_W_ABS, 0, 0, 16]);
   program.push([JEQ, 0, 0, 1]);
@@ -63,6 +69,7 @@ export function unixSocketFilter(arch = process.arch) {
   program[1] = [JEQ, 0, jump(1, refuse), target.audit];
   let at = 3;
   if (target.x32) { program[at] = [JGE, jump(at, refuse), 0, 0x40000000]; at += 1; }
+  for (const call of [IO_URING_FIRST, IO_URING_FIRST + 1, IO_URING_LAST]) { program[at] = [JEQ, jump(at, refuse), 0, call]; at += 1; }
   program[at] = [JEQ, 0, jump(at, allow), target.socket];
   program[at + 2] = [JEQ, jump(at + 2, refuse), jump(at + 2, allow), 1];
   const bytes = Buffer.alloc(program.length * 8);
@@ -89,7 +96,8 @@ async function withFilterFile<T>(run: (fd: number) => Promise<T>) {
   }
 }
 
-const BWRAP_ISOLATION = ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent"];
+// The command keeps no capability, so even a server running as root gives it no way to remount or leave the sandbox.
+const BWRAP_ISOLATION = ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", "--cap-drop", "ALL"];
 
 /** Whether this machine can start the platform sandbox with every limit Prism applies, probed once per server. */
 export function platformSandboxStarts() {
@@ -115,6 +123,9 @@ const SEATBELT_PROFILE = [
   "(allow network* (local ip \"localhost:*\"))",
   "(deny network* (remote unix-socket))",
   "(deny network-outbound (remote unix-socket))",
+  // Launch Services and launchctl start programs outside the sandbox on the command's behalf.
+  "(deny process-exec* (literal \"/bin/launchctl\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))",
+  "(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\") (global-name-regex #\"^com\\.apple\\.lsd\\.\"))",
   "(deny file-write*)",
   "(allow file-write* (subpath (param \"ROOT\")) (subpath (param \"TMP\")) (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\") (regex #\"^/dev/ttys\"))"
 ].join("\n");
@@ -145,8 +156,10 @@ export interface SandboxedRun {
   child: any;
   /** Whether the sandbox started the command, known once the child closed. */
   started: () => boolean;
-  /** The folder in the disposable copy that stands for the project root, for comparing its tracked files after the run. */
+  /** The folder in the disposable copy that stands for the project root, and the copy's and the project's work tree tops, for comparing their content after the run. */
   viewRoot: string;
+  viewTop: string;
+  top: string;
   cleanup: () => Promise<void>;
 }
 
@@ -177,7 +190,7 @@ export async function sandboxedSpawn(command: string, { root, cwd, env, stdio, d
     const child = spawn("/usr/bin/sandbox-exec", ["-p", SEATBELT_PROFILE, "-D", `ROOT=${view}`, "-D", `TMP=${temporary}`, "/bin/sh", "-c", command], { cwd: inside, env: environment, stdio, detached, windowsHide: true });
     let spawned = true;
     child.on("error", () => { spawned = false; });
-    return { child, started: () => spawned, viewRoot, cleanup };
+    return { child, started: () => spawned, viewRoot, viewTop: view, top, cleanup };
   }
   const filter = unixSocketFilter();
   if (!filter) { await cleanup(); throw new SandboxUnavailable(`Prism has no Unix socket filter for the ${process.arch} architecture.`); }
@@ -203,5 +216,5 @@ export async function sandboxedSpawn(command: string, { root, cwd, env, stdio, d
   // bubblewrap reports the command's process on its status descriptor once the sandbox is set up, so no report means it never started.
   let status = "";
   child.stdio[4]?.on("data", (chunk: Buffer) => { status += chunk.toString("utf8"); });
-  return { child, started: () => status.includes("child-pid"), viewRoot, cleanup };
+  return { child, started: () => status.includes("child-pid"), viewRoot, viewTop: view, top, cleanup };
 }
