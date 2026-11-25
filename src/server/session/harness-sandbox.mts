@@ -119,7 +119,7 @@ async function parentArguments(): Promise<string[] | null> {
   }
   if (process.platform === "darwin") {
     return new Promise((resolve) => {
-      execFile("ps", ["-o", "args=", "-p", String(parent)], { timeout: 5000 }, (error, stdout) => resolve(error ? null : stdout.trim().split(/\s+/)));
+      execFile("ps", ["-o", "args=", "-p", String(parent)], { timeout: 5000, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim().split(/\s+/)));
     });
   }
   return null;
