@@ -3101,7 +3101,7 @@ let recordStoreStatus: any = null;
 
 // The record store and its sync live in the status bar: where records live, and the sync state, which opens details with every saved conflict.
 function renderStoreSync(data: any) {
-  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync);
+  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync, data.storeFormat);
 }
 
 startSettings();

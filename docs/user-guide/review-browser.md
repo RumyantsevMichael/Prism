@@ -63,6 +63,7 @@ The catalog's own toolbar changes its theme, density, and width for that tab onl
 
 The top bar holds the Prism mark, the workspace switcher, the search button that opens the Jump palette, and the **Agents** button.
 The status bar at the bottom starts with **Settings**, then shows where the project's records live, naming a shared store, with their sync state, whose color the store icon takes, and ends with the repository index.
+A store that only a newer Prism may write reads `Read-only · needs Prism <release>` there instead of its sync state, as [When a newer Prism changed the store](shared-records.md#when-a-newer-prism-changed-the-store) describes.
 Times in words, such as when a question was asked, how long ago the records synced, or how long a claim has left, count on while the page is open, and hovering one shows the exact date and time.
 The rail at the left edge switches between five places, and the sidebar beside it shows only the current place, under its title and a line that says what it holds.
 **Attention** shows what waits on you, and the rail's Attention button carries the number of recorded questions that wait for an answer.
