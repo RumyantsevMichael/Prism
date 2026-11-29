@@ -3132,9 +3132,8 @@ async function showEntity(path: any, { check = false }: any = {}) {
   container.className = "structured-view";
   memory.stage.appendChild(container);
   await renderEntity(container, entity, { ...viewContext(path, state), renderMarkdown: (source: any, basePath = null) => renderText("document.md", source, markdownOptions(basePath)),
-    // The Code page turns a repository's code content on or off with the tab's write session, and then reads the page again.
+    // Whether the tab holds a write session, which the views that offer a change read; the Code page offers none, since Prism keeps every repository's code.
     canWrite: () => Boolean(writeSession()),
-    setCode: (repository: string, enabled: any) => setCodeContent(repository, enabled),
     // The Code page reads the narrowing the place shows, the person's quiet-branch preferences, the place's work and branches, and opens a file's address.
     codeNarrowing: () => codeNarrowed,
     codeQuery,
@@ -3304,15 +3303,6 @@ async function showArtifact(path: any, { check = false }: any = {}) {
     await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section);
   }
   endRebuild(memory);
-}
-
-// Turn a repository's code content on or off, answering { message } when the app refused it.
-async function setCodeContent(repository: string, enabled: any) {
-  if (!requireApp()) return null;
-  const response = await fetch(`./api/code/${encodeURIComponent(repository)}`, { method: "PUT", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify({ enabled }) });
-  const answer = await response.json().catch(() => ({ message: "The review app returned an unreadable answer." }));
-  if (!response.ok) return { message: answer.message ?? "The review app could not change the code content." };
-  return answer.code?.state === "unreachable" ? { message: answer.code.message } : null;
 }
 
 // A code file read from a repository's code clone names its path below the repository and its branch, so the page shows it as a read-only source file by its ref.
