@@ -5,7 +5,7 @@ import { access, mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFi
 import os from "node:os";
 import path from "node:path";
 import { FILES, entry, fakeRuntime, manifestPath, project, settled, workflow, oncePrepared } from "./fixtures/component-indexes.mjs";
-import { READY_WAIT_MS } from "./fixtures/wait.mjs";
+import { READY_WAIT_MS, settled as settledValue } from "./fixtures/wait.mjs";
 
 // Review findings of the component-index-preparation slice: searches beside a long build, a component that another session prepares,
 // superseded jobs, the scan without Git, the declaration check of retained baselines, and background preparation with components.
@@ -21,6 +21,19 @@ const { conservationStore } = await import("../../dist/server/conservation/conse
 const search = (root, runtime, input = {}, waitMs) => {
   const once = () => provider.searchRepositoryConcepts({ projectRoot: root, query: "retry the request", ...input }, { runtime, waitMs: waitMs ?? READY_WAIT_MS });
   return waitMs === undefined ? oncePrepared(once) : once();
+};
+// Repeats a search with a short wait of its own until every component but the held ones has stopped waiting and preparing,
+// since a slow runner can still be building the free components when one call's wait ends; returns the last answer and the longest call.
+const searchBeside = async (root, runtime, held) => {
+  let longest = 0;
+  const once = async () => {
+    const started = Date.now(), found = await search(root, runtime, {}, 3000);
+    longest = Math.max(longest, Date.now() - started);
+    return found;
+  };
+  const free = (found) => (found.components ?? []).every((item) => held.includes(item.component) || !["waiting", "preparing"].includes(item.status));
+  const found = await settledValue(once, free, { timeout: READY_WAIT_MS });
+  return { found, longest };
 };
 const NET = { name: "net", identity: "root/net", folder: "packages/net" };
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,9 +118,9 @@ test("CC-3: a component that another session holds is reported preparing and doe
   await mkdir(path.dirname(directory), { recursive: true });
   // The parent process stands for a live session that holds the component's storage lock.
   await writeFile(`${directory}.lock`, JSON.stringify({ pid: process.ppid, token: "other-session", renewable: true, at: new Date().toISOString() }));
-  const started = Date.now();
-  const found = await search(root, runtime, {}, 3000);
-  assert.ok(Date.now() - started < 10000);
+  const { found, longest } = await searchBeside(root, runtime, ["root/net"]);
+  // No call waits for the held lock beyond its own wait.
+  assert.ok(longest < 10000);
   assert.equal(found.status, "partial");
   assert.deepEqual(found.components.map((item) => [item.component, item.status, item.failure]), [["root/root", "included", null], ["root/net", "preparing", null], ["root/app", "included", null]]);
   assert.deepEqual(control.builds.map((build) => build.files[0]), ["packages/app/client.ts", ".prism/workflow.md"]);
@@ -171,7 +184,8 @@ test("CC-4: a component whose lock names a live process but is no longer renewed
   await writeFile(`${directory}.lock`, JSON.stringify({ pid: process.pid, token: "crashed", renewable: true, at: new Date(Date.now() - 600000).toISOString() }));
   const old = new Date(Date.now() - 600000);
   await utimes(`${directory}.lock`, old, old);
-  const found = await search(root, runtime, {}, 3000);
+  // The search repeats until every component has settled, since a slow runner can still be building root and app when one call's wait ends.
+  const found = await search(root, runtime);
   assert.equal(found.status, "partial");
   assert.deepEqual(found.components.map((item) => [item.component, item.status, item.failure?.code ?? null]), [["root/root", "included", null], ["root/net", "failed", "lock_timeout"], ["root/app", "included", null]]);
   assert.deepEqual(control.builds.map((build) => build.files[0]), ["packages/app/client.ts", ".prism/workflow.md"]);
