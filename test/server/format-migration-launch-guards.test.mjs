@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -25,6 +25,11 @@ const running = (call, run) => waitFor(async () => {
 }, { what: `the run ${run} to run` });
 const launchRecord = async (hosts, id) => JSON.parse(await readFile(path.join(hosts.app, "launches", id, "launch.json"), "utf8"));
 const PRISM_ROOT = await realpath(fileURLToPath(new URL("../..", import.meta.url)));
+const entryOf = async (call) => (await call("check_artifacts", {})).value.artifacts.find((artifact) => artifact.path === PATHS.requirements);
+const findRunFile = async (folder, id) => {
+  for (const entry of await readdir(folder, { withFileTypes: true, recursive: true })) if (entry.isFile() && entry.name === `${id}.json`) return path.join(entry.parentPath ?? entry.path, entry.name);
+  throw new Error(`no record file of ${id} under ${folder}`);
+};
 const RUN_TOOLS = ["get_migration_run", "get_artifact", "propose_migration", "finish_migration_run", "fail_migration_run"];
 
 test("a run's Claude Code session works in its own folder with no built-in tool and only the run's Prism tools, adds no folder, and denies the checkout", { skip: posixOnly }, async (context) => {
@@ -211,10 +216,26 @@ test("a newer nonconforming version of an artifact ends its open run and stops i
   const ended = await readRun(call, first);
   assert.equal(ended.status, "failed");
   assert.match(ended.failure.reason, /changed into a newer version that breaks its format/);
+  assert.ok(ended.failure.reason.endsWith(`The run ${second} migrates it now.`), "the ended run names the run that took over");
   await running(call, second);
   await waitFor(async () => (await launchRecord(hosts, before.launch.id)).runs.at(-1).endedAt ? true : null, { what: "the first run's session to stop", ms: 20000 });
   await call("check_artifacts", {});
   assert.equal(hosts.runs("claude").length, 2, "no third session starts");
+});
+
+test("a run at an earlier format version ends when the check holds its artifact to a newer one, so the new version's run can propose it", { skip: posixOnly }, async (context) => {
+  const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
+  const current = await runFor(call, PATHS.requirements);
+  // The run that an earlier Prism started for the format version below the current one asks its question, and the current version's run is not recorded yet.
+  const file = await findRunFile(path.join(root, ".prism"), current);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  const earlier = "run-00000000000000e1";
+  await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
+  await rm(file);
+  await waitFor(async () => (await entryOf(call))?.migration?.run === current || null, { what: "the current version's run" });
+  const ended = await readRun(call, earlier);
+  assert.equal(ended.status, "failed");
+  assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
 });
 
 test("a run whose session's supervisor is gone fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {

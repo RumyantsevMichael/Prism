@@ -123,6 +123,18 @@ test("a session that ends with a proposal for every artifact but never finished 
   assert.equal(ended.result, null, "nothing is applied before the person answers");
 });
 
+test("a session that ends without a proposal for every artifact after Prism refused one fails the run with that refusal", { skip: posixOnly }, async (context) => {
+  const { call } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 6000 }] } });
+  const run = await runFor(call, AUDIT);
+  // A proposal that settles none of its points is refused, and the stub's turn then ends without another call.
+  const refused = await call("propose_migration", auditProposal(run));
+  assert.equal(refused.value.code, "migration_unsettled");
+  const ended = await statusOf(call, run, ["asking", "failed"]);
+  assert.equal(ended.status, "failed");
+  assert.ok(ended.failure.reason.startsWith(`Prism refused the session's last proposal: ${refused.value.message.slice(0, 40)}`), ended.failure.reason);
+  assert.match(ended.failure.reason, /The run's session ended before the run finished: /, "the session's own end still follows");
+});
+
 test("clauses 7, 9: continueMigrationRun resumes the run's session with the same prompt, and no agent tool continues or launches a run", { skip: posixOnly }, async (context) => {
   const { root, call, hosts } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 4000 }, { hold: "forever" }] } });
   const run = await runFor(call, AUDIT);

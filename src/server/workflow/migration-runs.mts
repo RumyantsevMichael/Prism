@@ -162,6 +162,18 @@ export function setRunLauncher(value: any) {
 // ---- Launching ----
 
 const LAUNCH_ENDED = "The run's session ended before the run finished: ";
+const REFUSED = "Prism refused the session's last proposal: ";
+
+/** Keep a refusal of a proposal on its run while the run is open, as { code, message, at }, so the run's failure can name it when its session ends. */
+export async function recordRefusal(projectRoot: any, id: any, error: any) {
+  if (["migration_run_unknown", "migration_run_closed"].includes(error.code)) return;
+  const root = await realpath(projectRoot);
+  await withRunLock(root, id, async () => {
+    const record = await readRun(root, id);
+    if (!record || !OPEN_STATUSES.has(record.status)) return;
+    await writeRun(root, { ...record, refusal: { code: error.code, message: String(error.message), at: new Date().toISOString() } });
+  });
+}
 // The statuses from which a launch that started its host makes the run running.
 const LAUNCHED_FROM = new Set(["starting", "waiting-for-host"]);
 
@@ -248,6 +260,12 @@ async function failOpenRun(root: any, id: any, reason: any, { launch = null, end
         return finished;
       }
       reason = `${reason} Prism could not finish the run: ${finished.error?.message ?? finished.error}`;
+    } else if (finish && record.refusal?.message) {
+      // A session that ended without a proposal for every artifact most likely stopped at what Prism refused, so the refusal leads its reason,
+      // shortened so that the session's own end still fits.
+      const refusal = failureReason(record.refusal.message);
+      const room = Math.max(80, REASON_MAX - REFUSED.length - failureReason(reason).length - 1);
+      reason = `${REFUSED}${refusal.length <= room ? refusal : `${refusal.slice(0, room - 1)}…`} ${reason}`;
     }
     const now = new Date().toISOString();
     const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
@@ -305,7 +323,7 @@ export async function continueMigrationRun(projectRoot: any, id: any, { env = pr
   const record = await storeRefusing(() => withRunLock(root, id, async () => {
     const current = await storedRun(root, id);
     if (ENDED.has(current.status)) throw closed(current);
-    const next = { ...current, status: "continuing", reason: null, continuingAt: new Date().toISOString() };
+    const next = { ...current, status: "continuing", reason: null, refusal: null, continuingAt: new Date().toISOString() };
     await writeRun(root, next);
     return next;
   }));
@@ -445,7 +463,8 @@ async function startRuns(projectRoot: any, checked: any) {
   let superseded: any[] = [];
   const started = await withRecordLock(root, START_LOCK, async () => {
     let runs = await allRuns(root);
-    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version ends, so the new run of its set takes over.
+    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version, or is checked against a newer format version, ends,
+    // so the new run of its set takes over, and the ended run names that run.
     superseded = await supersedeRuns(root, runs, checked);
     const ended = new Set(superseded.map((run) => run.id));
     runs = (await failOrphanedRuns(root, runs.filter((run) => !ended.has(run.id)))).filter((run) => !ended.has(run.id));
@@ -470,6 +489,7 @@ async function startRuns(projectRoot: any, checked: any) {
 
 const LIVE_STATUSES = new Set(["starting", "running", "waiting-for-host", "asking", "continuing"]);
 const SUPERSEDED = "An artifact of the run changed into a newer version that breaks its format, so a new run migrates that version: ";
+const NEWER_FORMAT = "Prism's format for the run's artifacts moved on, so a new run migrates them to format version ";
 // A run that is starting gets this long to launch its session before Prism takes its starter for gone.
 const START_LEASE_MS = 5 * 60 * 1000;
 const STARTER_GONE = "The run's session never started: the process that started the run ended before it launched the session.";
@@ -488,19 +508,30 @@ async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES)
   });
 }
 
-// The live runs that hold an artifact whose current version is another one that breaks the format: each ends, naming the artifacts, and its session stops.
+// The live runs that hold an artifact whose current version is another one that breaks the format, or that the check now holds to a newer format version than the run's:
+// each ends, naming the artifacts and the run that now migrates them, and its session stops.
 async function supersedeRuns(root: any, runs: any, checked: any) {
   const current = new Map();
-  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.formatVersion, artifact.path, labelOf(artifact.scope)]), artifact.version);
-  const ended = [];
+  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
+  const ending = [];
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
-    const changed = run.set.artifacts.filter((artifact: any) => {
-      const version = current.get(JSON.stringify([run.set.type, run.set.formatVersion, artifact.path, labelOf(artifact.scope)]));
-      return version !== undefined && version !== artifact.version;
-    });
-    if (!changed.length) continue;
-    const record = await endRun(root, run.id, `${SUPERSEDED}${changed.map(artifactName).join(", ")}.`);
+    const newer = (artifact: any) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
+    const changed = run.set.artifacts.map((artifact: any) => current.get(JSON.stringify([run.set.type, artifact.path, labelOf(artifact.scope)])))
+      .filter((artifact: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== run.set.artifacts.find((held: any) => sameArtifact(held, artifact)).version));
+    if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
+  }
+  if (!ending.length) return [];
+  // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them.
+  const ids = new Set(ending.map(({ run }) => run.id));
+  const sets = findMigrationSets(runs.filter((run: any) => !ids.has(run.id)), checked);
+  const ended = [];
+  for (const { run, changed, format } of ending) {
+    const names = changed.map(artifactName).join(", ");
+    const next = sets.filter((set: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(runIdOf);
+    const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
+    const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
+    const record = await endRun(root, run.id, reason);
     if (record) ended.push(record);
   }
   return ended;

@@ -9,7 +9,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -503,6 +503,16 @@ function misplacedStatements(type: any, sourceText: any, content: any, statement
  * A proposal of a source replaces the run's earlier proposal of it. Returns { migration } as get_migration_run lists it.
  */
 export async function proposeMigration(input: any) {
+  try {
+    return await proposed(input);
+  } catch (error) {
+    // The run keeps its last refusal, so a session that ends without proposing every artifact fails with what Prism refused rather than with its exit alone.
+    if (typeof error?.code === "string" && typeof input?.run === "string") await recordRefusal(input.projectRoot, input.run, error).catch(() => {});
+    throw error;
+  }
+}
+
+async function proposed(input: any) {
   const given = proposalInput(input);
   const root = await realpath(input.projectRoot);
   // A session of the run that this process is launching starts before the run takes a proposal, as it would for the session's own call.
@@ -703,7 +713,7 @@ export async function proposeMigration(input: any) {
     };
     migration.digest = proposedDigest(migration);
     const migrations = earlier ? run.migrations.map((item: any) => item === earlier ? migration : item) : [...run.migrations, migration];
-    await writeRun(root, { ...run, migrations, nextPoint });
+    await writeRun(root, { ...run, migrations, nextPoint, refusal: null });
     return { migration: shownMigration(migration) };
   })));
 }
