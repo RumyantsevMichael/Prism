@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listComponents } from "../workflow/components.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { managedStoresDirectory, remoteLabel, storeIdentity } from "../workflow/remote-url.mjs";
-import { REPOSITORIES, REPOSITORY_NAME } from "../workflow/repository-names.mjs";
+import { REPOSITORIES, REPOSITORY_NAME, portableRepositoryName } from "../workflow/repository-names.mjs";
 import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.mjs";
+import { parseStoreJson } from "../workflow/store-json.mjs";
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { workspaceTitle } from "./workspace-identity.mjs";
 import { loadAttention } from "./workspace-model.mjs";
@@ -40,10 +41,36 @@ export async function storeFolder(identity: string, env = process.env) {
   return real(path.join(managedStoresDirectory(env), sha16(identity)));
 }
 
-// The repository names that the store registers, in name order, or none while it cannot be read.
+const REGISTRATION_MAX_BYTES = 64 * 1024;
+
+/**
+ * The registered remotes of each repository of a store folder that holds no removedAt, by name in name order: the remotes its registration lists, in order,
+ * or none when it lists none or cannot be read; a registration that gains removedAt leaves the store's repositories.
+ */
+export async function registeredRemotes(folder: string) {
+  const remotes = new Map<string, string[]>();
+  if (!folder) return remotes;
+  const names = await readdir(path.join(folder, REPOSITORIES)).catch((): string[] => []);
+  for (const file of names.filter((name) => name.endsWith(".json")).sort()) {
+    const name = file.slice(0, -".json".length);
+    if (!REPOSITORY_NAME.test(name)) continue;
+    let listed: string[] = [];
+    try {
+      const target = path.join(folder, REPOSITORIES, file);
+      if ((await stat(target)).size <= REGISTRATION_MAX_BYTES) {
+        const parsed = parseStoreJson(await readFile(target, "utf8"));
+        if (parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null) continue;
+        if (portableRepositoryName(name) && Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
+      }
+    } catch { /* An unreadable registration lists no remote. */ }
+    remotes.set(name, listed);
+  }
+  return remotes;
+}
+
+// The repository names that the store registers without removedAt, in name order, or none while it cannot be read.
 export async function registeredRepositories(folder: string) {
-  const names = await readdir(path.join(folder, REPOSITORIES)).catch(() => []);
-  return names.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).filter((name) => REPOSITORY_NAME.test(name));
+  return [...(await registeredRemotes(folder)).keys()];
 }
 
 // A checkout folder that is gone or records that cannot be read give an unknown count rather than a misleading zero.

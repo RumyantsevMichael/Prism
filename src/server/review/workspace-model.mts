@@ -2100,7 +2100,7 @@ export async function loadEntity(projectRoot: string, ref: any, options: any = {
   if (parsed.kind === "roadmap") return { ref, kind: "roadmap", data: await loadRoadmapView(projectRoot) };
   if (parsed.kind === "requirements" || parsed.kind === "decisions") return { ref, kind: parsed.kind, data: await loadLibrary(projectRoot, parsed.kind) };
   if (parsed.kind === "glossary") return { ref, kind: "glossary", data: await loadGlossary(projectRoot) };
-  // A workspace's page lists its code repositories itself; a checkout's own page has none.
+  // A workspace's page lists its code repositories itself, each with its code state, preparing, on, or unreachable, as its index's repositories[].code gives it; a checkout's own page has none.
   if (parsed.kind === "code") return { ref, kind: "code", data: { repositories: [] } };
   // The page reads its agents from api/agents itself and carries only the group its address shows, so a running time never redraws it.
   if (parsed.kind === "agents") return { ref, kind: "agents", data: { show: parsed.page ?? "all" } };

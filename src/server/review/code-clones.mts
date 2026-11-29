@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ComponentError, readComponents } from "../workflow/components.mjs";
@@ -7,19 +7,19 @@ import { ReadFailed, byteCache } from "./byte-cache.mjs";
 import { byCodePoint, createBranchReader, tipsKeyOf } from "./code-branches.mjs";
 import { runGit, runGitLines } from "../workflow/record-store-sync.mjs";
 import { storeIdentity } from "../workflow/remote-url.mjs";
-import { REPOSITORIES, portableRepositoryName } from "../workflow/repository-names.mjs";
-import { parseStoreJson } from "../workflow/store-json.mjs";
+import { portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
+import { registeredRemotes as storeRegistrations } from "./workspaces.mjs";
 import { gitReason } from "./workspace-sync.mjs";
 
-// Code content: a bare blobless clone of a code repository's remote that Prism keeps in the app folder's code/ while a person has it on,
+// Code content: a bare blobless clone of each code repository that a listed workspace's store registers, which Prism keeps in the app folder's code/ without anyone asking,
 // holding every branch of the remote as its own branch, so the app shows the files and component declarations of every pushed branch.
-// A clone holds commits and trees only, and fetches a file's contents when someone opens the file; turning code content off deletes the clone.
+// A clone holds commits and trees only, and fetches a file's contents when someone opens the file; a registration that leaves the store deletes its clone.
 
 const CODE = "code";
-const SAVED = "code-content.json";
-const REGISTRATION_MAX_BYTES = 64 * 1024;
+// The key that every change to the list of clones runs under, one change at a time.
+const LIST = "\0list";
 const BRANCHES = "refs/heads/";
 // How long a branches request waits for a fetch that a request started because none ran within the fetch interval, from the fetch's start.
 const FETCH_WAIT_MS = 3000;
@@ -42,24 +42,10 @@ export function codeFolder(value: any) {
   return trimmed.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ? null : trimmed;
 }
 
-/** The registered remotes of each repository of a store folder, by name: the remotes its registration lists, in order, or none when it lists none or cannot be read. */
+/** The registered remotes of each repository of a store folder whose registration holds no removedAt and whose name is portable, by name, as workspaces' registeredRemotes reads them. */
 export async function registeredRemotes(folder: string) {
-  const remotes = new Map();
-  if (!folder) return remotes;
-  const names = await readdir(path.join(folder, REPOSITORIES)).catch(() => []);
-  for (const file of names.filter((name) => name.endsWith(".json")).sort()) {
-    const name = file.slice(0, -".json".length);
-    if (!portableRepositoryName(name)) continue;
-    let listed = [];
-    try {
-      const target = path.join(folder, REPOSITORIES, file);
-      if ((await stat(target)).size <= REGISTRATION_MAX_BYTES) {
-        const parsed = parseStoreJson(await readFile(target, "utf8"));
-        if (Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
-      }
-    } catch { /* An unreadable registration lists no remote. */ }
-    remotes.set(name, listed);
-  }
+  const remotes = await storeRegistrations(folder);
+  for (const name of [...remotes.keys()]) if (!portableRepositoryName(name)) remotes.delete(name);
   return remotes;
 }
 
@@ -268,35 +254,23 @@ export function cloneContents(folder: string, repository: string, { run = litera
 }
 
 /**
- * The code content of one app folder: which repositories of which workspace have it on, each one's clone, and what the clones answer.
- * Every change and fetch of one clone runs one at a time, and the set of repositories with code content on is saved in the app folder after each change.
+ * The code content of one app folder: a clone of each repository that a listed workspace's store registers, and what the clones answer.
+ * sync gives a workspace's registrations, and every change and fetch of one clone runs one at a time, on its own, so a clone that waits on its remote holds no other.
+ * Prism keeps no saved choice: the list of clones is the registrations that sync last gave, and a restarted app finds its clones again in code/.
  * Whenever any fetch or clone, whether a workspace's fetch or one that a Code request started, changes a clone's branch tips or default branch,
- * onTipsMoved is called once for each workspace with code content on from that clone, after the fetch has ended.
+ * onTipsMoved is called once for each workspace with an entry for that clone, after the fetch has ended.
  */
 export async function createCodeClones({ directory, onTipsMoved = () => {} }: { directory: string; onTipsMoved?: (workspace: any) => void }) {
   const codeDirectory = path.join(directory, CODE);
-  const savedFile = path.join(directory, SAVED);
-  // Each entry is { workspace, repository, remote, clone, state, message, fetchedAt }, with clone the folder name below code/ and state on or unreachable.
+  // Each entry is { workspace, repository, remote, clone, state, message, fetchedAt }, with clone the folder name below code/, or null for a registration that lists no network remote,
+  // and state preparing until its first clone ends, on after a clone or fetch that succeeded, and unreachable with message after one that failed or without a network remote.
   let entries: any[] = [];
-  try {
-    const parsed = parseStoreJson(await readFile(savedFile, "utf8"));
-    if (Array.isArray(parsed?.repositories)) {
-      entries = parsed.repositories.filter((entry: any) => entry && typeof entry.workspace === "string" && typeof entry.repository === "string" && typeof entry.remote === "string" && /^[0-9a-f]{16}\.git$/.test(entry.clone ?? ""))
-        .map(({ workspace, repository, remote, clone, state, message, fetchedAt }: { workspace: any; repository: string; remote: any; clone: any; state: any; message: any; fetchedAt: any }) => ({ workspace, repository, remote, clone, state: state === "unreachable" ? "unreachable" : "on", message: typeof message === "string" ? message : null, fetchedAt: typeof fetchedAt === "string" ? fetchedAt : null }));
-    }
-  } catch { /* No saved code content yet. */ }
 
   const queues = new Map();
   const serial = (key: any, action: any) => {
     const run = (queues.get(key) ?? Promise.resolve()).then(action);
     queues.set(key, run.catch(() => {}));
     return run;
-  };
-  const save = async () => {
-    await mkdir(directory, { recursive: true });
-    const temporary = `${savedFile}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ schemaVersion: 1, repositories: entries }, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, savedFile);
   };
   // The commits that the branches of a clone hold, by clone folder and branch tips, so a page that asks about many commits lists the history once.
   const heldCommits = new Map();
@@ -312,6 +286,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   }
   const isCommit = (value: any) => typeof value === "string" && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(value);
   const entryOf = (workspace: any, repository: string) => entries.find((entry) => entry.workspace === workspace && entry.repository === repository) ?? null;
+  const noRemote = (repository: string) => `The store's registration of ${repository} lists no network remote, so Prism keeps no clone of its code.`;
   const folderOf = (entry: any) => path.join(codeDirectory, entry.clone);
   // Reads of the default branch's files, by clone folder and commit, so a link check lists a commit's tree once.
   const defaultFiles = new Map();
@@ -319,7 +294,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   const branchReaders = new Map<string, ReturnType<typeof createBranchReader>>();
   // The file reads of each clone, by clone folder, with the tree listings and declarations they keep.
   const fileReads = new Map<string, ReturnType<typeof cloneContents>>();
-  // When each entry's latest fetch started or ended, and the fetch that a Code request started because none ran within the fetch interval, kept apart from the saved entries.
+  // When each entry's latest fetch started or ended, and the fetch that a Code request started because none ran within the fetch interval, kept apart from the entries.
   const attempts = new WeakMap<any, number>();
   const demanded = new WeakMap<any, { done: Promise<void>; started: number }>();
   // How many fetches or clones of each clone folder are under way, whichever entry or request started them.
@@ -392,7 +367,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   // Bring one repository's clone up to date, cloning it when it is not there yet, and record whether its remote could be reached,
   // answering whether the fetch changed the clone's branch tips or default branch.
   function refresh(entry: any): Promise<boolean> {
-    if (closed) return Promise.resolve(false);
+    if (closed || !entry.clone) return Promise.resolve(false);
     attempts.set(entry, Date.now());
     const clone = entry.clone;
     fetching.set(clone, (fetching.get(clone) ?? 0) + 1);
@@ -408,7 +383,6 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       else Object.assign(entry, { state: "unreachable", message: cloned
         ? `Prism could not fetch the code of ${entry.repository}, so it shows what it fetched last: ${outcome.message}`
         : `Prism could not clone the code of ${entry.repository} and tries again at the next fetch: ${outcome.message}` });
-      await save();
       return moved;
     }).finally(() => {
       attempts.set(entry, Date.now());
@@ -427,11 +401,10 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     return run;
   }
 
-  // Drop a repository's entry, and its clone once no other entry uses the same remote.
+  // Drop a repository's entry, and its clone once no other entry, of this workspace or another listed one, uses the same remote.
   async function forget(entry: any) {
     entries = entries.filter((item) => item !== entry);
-    await save();
-    if (entries.some((item) => item.clone === entry.clone)) return;
+    if (!entry.clone || entries.some((item) => item.clone === entry.clone)) return;
     await serial(entry.clone, () => rm(folderOf(entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
     for (const key of defaultFiles.keys()) if (key.startsWith(`${folderOf(entry)}\0`)) defaultFiles.delete(key);
     heldCommits.delete(folderOf(entry));
@@ -440,18 +413,33 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     fileReads.delete(folderOf(entry));
   }
 
-  // A repository's code state: off, on with its branches, or unreachable with Git's reason and the branches of the clone it fetched last, none when it never cloned.
+  // A repository's code state: preparing until its first clone ends, which a registration that sync has not given yet is too,
+  // on with its branches, or unreachable with Git's reason or the no-remote message and the branches of the clone it fetched last, none when it never cloned.
   async function stateOf(entry: any) {
-    if (!entry) return { state: "off" };
+    if (!entry || entry.state === "preparing") return { state: "preparing" };
+    if (!entry.clone) return { state: "unreachable", message: entry.message, branches: [], fetchedAt: null };
     const branches = await exists(folderOf(entry)) ? await keptBranches(folderOf(entry)) : [];
     if (entry.state === "unreachable") return { state: "unreachable", message: entry.message, branches, fetchedAt: entry.fetchedAt };
     return { state: "on", branches, fetchedAt: entry.fetchedAt };
   }
 
-  // The folder of a repository's clone while its code content is on and the clone exists, else null.
+  // The folder of a repository's clone while the clone exists, else null.
   async function cloneOf(workspace: any, repository: string) {
     const entry = entryOf(workspace, repository);
-    return entry && await exists(folderOf(entry)) ? folderOf(entry) : null;
+    return entry?.clone && await exists(folderOf(entry)) ? folderOf(entry) : null;
+  }
+
+  // The entry of one registration: its first network remote's clone, or none without one.
+  async function entryFor(workspace: any, repository: string, remotes: string[]) {
+    for (const remote of remotes) {
+      const identity = await storeIdentity(remote).catch((): null => null);
+      if (!identity || identity.startsWith("file:")) continue;
+      const clone = `${sha16(identity)}.git`;
+      // A clone that a run before a restart left in code/ has ended its first clone, so it answers from that clone until its next fetch ends.
+      const state = await exists(path.join(codeDirectory, clone)) ? "on" : "preparing";
+      return { workspace, repository, remote, clone, state, message: null, fetchedAt: null };
+    }
+    return { workspace, repository, remote: null, clone: null, state: "unreachable", message: noRemote(repository), fetchedAt: null };
   }
 
   return {
@@ -466,37 +454,54 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       for (let left = mine(); left.length; left = mine()) await Promise.allSettled(left);
     },
 
-    /** Turn a repository's code content on with the remote its registration lists first, clone or fetch it, and answer its code state. */
-    async enable(workspace: any, repository: string, remote: any) {
-      const identity = await storeIdentity(remote);
-      if (!identity || identity.startsWith("file:")) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
-      const clone = `${sha16(identity)}.git`;
-      // The list of repositories changes one request at a time, so two requests never add one repository twice.
-      const entry = await serial(SAVED, async () => {
-        const found = entryOf(workspace, repository);
-        if (found?.clone === clone) return found;
-        if (found) await forget(found);
-        const added = { workspace, repository, remote, clone, state: "on", message: null, fetchedAt: null };
-        entries.push(added);
-        await save();
-        return added;
+    /**
+     * Follow a workspace's registrations, a Map of repository name to its registered remotes, each without removedAt: an entry for each,
+     * whose clone starts now in the background, from the first remote that is no local folder, so no caller waits on a remote;
+     * and the entry and clone of a repository that left them, or whose first network remote changed, go, unless another listed workspace's entry still names that clone.
+     */
+    async sync(workspace: any, registrations: Map<string, string[]>) {
+      const added = await serial(LIST, async () => {
+        const fresh: any[] = [];
+        for (const entry of entries.filter((item) => item.workspace === workspace)) {
+          if (!registrations.has(entry.repository)) await forget(entry);
+        }
+        for (const [repository, remotes] of registrations) {
+          const found = entryOf(workspace, repository);
+          const wanted = await entryFor(workspace, repository, remotes);
+          if (found && found.clone === wanted.clone) {
+            if (found.clone) found.remote = wanted.remote;
+            continue;
+          }
+          if (found) await forget(found);
+          entries.push(wanted);
+          fresh.push(wanted);
+        }
+        return fresh;
       });
+      for (const entry of added) void refresh(entry).catch(() => {});
+    },
+
+    /**
+     * Clone or fetch a repository's clone now and answer its code state, from the entry that sync gave it or, given remote, from that remote, as a registration that lists it first;
+     * refused with no_remote when the repository has no network remote to clone. Turning code content off has no counterpart: Prism keeps every registered repository's clone.
+     */
+    async enable(workspace: any, repository: string, remote: string | null = null) {
+      const entry = remote === null ? entryOf(workspace, repository) : await serial(LIST, async () => {
+        const found = entryOf(workspace, repository);
+        const wanted = await entryFor(workspace, repository, [remote]);
+        if (found && found.clone === wanted.clone) return found;
+        if (found) await forget(found);
+        entries.push(wanted);
+        return wanted;
+      });
+      if (!entry?.clone) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
       await refresh(entry);
       return stateOf(entry);
     },
 
-    /** Turn a repository's code content off and delete its clone, unless another workspace's repository still has the same remote's code on. */
-    async disable(workspace: any, repository: string) {
-      await serial(SAVED, async () => {
-        const entry = entryOf(workspace, repository);
-        if (entry) await forget(entry);
-      });
-      return { state: "off" };
-    },
-
-    /** Turn code content off for every repository of a workspace, as disable does for each. */
-    async disableWorkspace(workspace: any) {
-      await serial(SAVED, async () => {
+    /** Drop every entry of a workspace that leaves the list, deleting each clone that no other listed workspace's entry names. */
+    async dropWorkspace(workspace: any) {
+      await serial(LIST, async () => {
         for (const entry of entries.filter((item) => item.workspace === workspace)) await forget(entry);
       });
     },
@@ -504,9 +509,12 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     /** The code state of a repository of a workspace. */
     state: (workspace: any, repository: string) => stateOf(entryOf(workspace, repository)),
 
-    /** Fetch every repository of a workspace whose code content is on, answering whether any fetch changed a clone's branch tips or default branch. */
+    /**
+     * Fetch every clone of a workspace that no fetch or clone holds now, each on its own, so a clone that waits on its remote holds no other fetch and no fetch piles up behind it,
+     * answering once they ended whether any changed a clone's branch tips or default branch; each fetch's end also tells the workspace through onTipsMoved.
+     */
     async fetchAll(workspace: any) {
-      const changed = await Promise.all(entries.filter((entry) => entry.workspace === workspace).map((entry) => refresh(entry)));
+      const changed = await Promise.all(entries.filter((item) => item.workspace === workspace && item.clone && !fetching.has(item.clone)).map((entry) => refresh(entry)));
       return changed.some(Boolean);
     },
 
@@ -564,7 +572,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
      */
     async branches(workspace: any, repository: string, owned: Iterable<string> = [], { freshMs = null, waitMs = 0 }: { freshMs?: number | null; waitMs?: number } = {}) {
       const entry = entryOf(workspace, repository);
-      if (!entry) return null;
+      if (!entry?.clone) return null;
+      if (entry.state === "preparing") return { state: "preparing" };
       const folder = folderOf(entry);
       // A fetch waits while a read runs, since new tips would supersede it, and freshness counts from the end of the latest fetch, so a slow fetch is not followed by another at once.
       const fetchIfDue = () => {

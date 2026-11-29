@@ -1295,12 +1295,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
 
   // The Code place's state of the work in progress and the other branches, read from every repository's branch model at once,
   // since a repository whose fetch is due holds its read for up to the fetch's wait: { answer, models, owners, slice }, or null while every repository with a clone is still read.
+  // A repository that Prism is still cloning is preparing as one whose branches it still reads is, and one whose clone never succeeded has no model.
   async function codePlaceState(shown: { quietDays: number; showQuiet: boolean }) {
     const names = await storeRepositories();
     const owners = await branchOwners(projectRoot);
     const read = await Promise.all(names.map(async (name) => {
-      const code = workspace?.code ? await workspace.code.state(name) : { state: "off" };
-      const model = workspace?.code && code.state !== "off" ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
+      const code = await codeStateOf(name);
+      const model = code.state === "preparing" ? { state: "preparing" } : workspace?.code ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
       return { repository: { name, state: code.state, message: code.message ?? null }, model };
     }));
     const models = new Map<string, any>();
@@ -1365,6 +1366,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     }
   };
 
+  // The refusal of a Code request about a repository whose clone never succeeded, with the message of its code state.
+  const unreachable = (state: any, repository: string) => ({ status: 404, code: "code_unreachable", message: state.answer.repositories.find((each: any) => each.name === repository)?.message
+    ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
+
   // The Code place's files tree, a file's versions, and a version's difference, for the lines of work of the scope that a request names.
   async function serveCodeFiles(response: any, route: string, url: any, shown: { quietDays: number; showQuiet: boolean }) {
     const state = await codePlaceState(shown);
@@ -1380,7 +1385,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       if (!repository || !state.answer.repositories.some((each: any) => each.name === repository)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
       if (state.answer.preparing.includes(repository)) return sendJson(response, 202, { state: "preparing" });
       const contents = state.models.has(repository) ? await contentsOf(repository) : null;
-      if (!contents) return fail({ status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+      if (!contents) return fail(unreachable(state, repository));
       if (!file) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
       const answer: any = await fileDiff(state, repository, file, url.searchParams.get("branch") ?? "", contents).catch((error) => {
         if (error instanceof ReadFailed) return { error };
@@ -1413,7 +1418,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     if (!repository || !state.answer.repositories.some((each: any) => each.name === repository)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
     if (state.answer.preparing.includes(repository)) return sendJson(response, 202, { state: "preparing" });
     const contents = state.models.has(repository) ? await contentsOf(repository) : null;
-    if (!contents) return fail({ status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    if (!contents) return fail(unreachable(state, repository));
     if (!file) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
     // One read at a time for each file and key of what it reads, which a later request joins.
     // The verified marks are read for each request, so a run that a store sync brings shows on an answer kept for unchanged tips.
@@ -1448,12 +1453,17 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       sendJson(response, 404, { code: "repository_unknown", message: "The workspace has no repository of that name." });
       return;
     }
-    const off = () => sendJson(response, 404, { code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    // A repository without a clone answers 202 while Prism first clones it, and 404 code_unreachable with its state's message once that clone failed.
+    const off = async () => {
+      const code = await codeStateOf(repository);
+      if (code.state === "preparing") sendJson(response, 202, { state: "preparing" });
+      else sendJson(response, 404, { code: "code_unreachable", message: code.message ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
+    };
     if (route === "/api/code/branches") {
       const owners = await branchOwners(projectRoot);
       const owned = (branch: string) => owners.get(ownerKey(repository, branch)) ?? [];
       const model = await workspace.code.branches(repository, ownedIn(owners, repository));
-      if (model === null) off();
+      if (model === null) await off();
       else if (model.state === "preparing") sendJson(response, 202, { state: "preparing" });
       else {
         const now = Date.now();
@@ -1472,7 +1482,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         return;
       }
       const entries = await workspace.code.tree(repository, folder);
-      if (entries === null) off();
+      if (entries === null) await off();
       else sendJson(response, 200, { repository, folder, entries });
     } else if (route === "/api/code/file") {
       const read = await workspace.code.file(repository, { branch: url.searchParams.get("branch"), commit: url.searchParams.get("commit"), path: url.searchParams.get("path") });
@@ -1481,7 +1491,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       else sendJson(response, 404, { code: "file_unavailable", message: "The clone holds no such file to show: the branch or commit is unknown, the path is no file there, or the file is a secret, binary, or over 512 KiB." });
     } else {
       const components = await workspace.code.components(repository);
-      if (components === null) off();
+      if (components === null) await off();
       else sendJson(response, 200, { repository, ...components });
     }
   }
@@ -1567,21 +1577,27 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     return [...names].sort();
   }
 
+  // A repository's code state: the workspace's clones give it, and a checkout's own page, which keeps no clone, gives unreachable with why.
+  async function codeStateOf(repository: string) {
+    if (workspace?.code) return workspace.code.state(repository);
+    return { state: "unreachable", message: `This page shows one checkout, and Prism keeps clones of a repository's code only for a workspace's page, so it keeps none of ${repository}.`, branches: [], fetchedAt: null };
+  }
+
   // A workspace's code clones as a slice's files and presence read them, for the workspace's own repositories only, or null for a checkout's own page.
   async function sliceCode() {
     if (!workspace?.code) return null;
     const known = new Set(await storeRepositories());
     return {
-      state: async (repository: string) => known.has(repository) ? workspace.code.state(repository) : { state: "off" },
+      state: async (repository: string) => known.has(repository) ? workspace.code.state(repository) : { state: "unreachable", message: `The workspace has no repository ${repository}, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
       reachable: async (repository: string, commit: string) => known.has(repository) ? workspace.code.reachable(repository, commit) : null,
       branchesHolding: async (repository: string, commit: string) => known.has(repository) ? workspace.code.branchesHolding(repository, commit) : null,
       blobs: async (repository: string, commit: string, paths: string[]) => known.has(repository) ? workspace.code.blobs(repository, commit, paths) : null
     };
   }
 
-  // Each repository of the workspace with its code content state.
+  // Each repository of the workspace with its code state: preparing, on, or unreachable with why.
   async function codeRepositories() {
-    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: workspace?.code ? await workspace.code.state(name) : { state: "off" } })));
+    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: await codeStateOf(name) })));
   }
 
   // What resolves the links of a scope's artifacts: the configured artifact kinds of a registered checkout of its repository, of the checkout the page reads through for the workspace scope, or else Prism's default paths,

@@ -135,7 +135,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const added = await createAddedWorkspaces({ directory });
   // The repositories whose code content a person turned on, each with a blobless clone in the app folder's code/, which every workspace fetch also fetches.
   // Any fetch that moves a clone's branch tips, whether the workspace's own or one that a Code request started, changes the Code place's answers,
-  // so the open pages of each workspace with that clone's code content on hear of it and redraw.
+  // so the open pages of each workspace whose store registers that clone's repository hear of it and redraw.
   const code = await createCodeClones({ directory, onTipsMoved: (id: any) => workspaces.get(id)?.review?.notify("code", {}) });
   const addedUsage = new Map();
   let openGrantedAt = -Infinity;
@@ -291,6 +291,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
 
   function dropView(view: any) {
     view.review.closeViewers();
+    // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
+    void code.dropWorkspace(view.id).catch(() => {});
     void view.watch.stop();
     workspaces.delete(view.id);
     pendingNotices.delete(view.id);
@@ -308,8 +310,11 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   function makeView({ id, kind, identity, urls, root }: { id: string; kind: any; identity: string; urls: any; root: string }) {
     const view: any = { id, kind, identity, urls, usedAt: addedUsage.get(id) ?? 0, review: null, watch: null, storeRoot: null, get root() { return this.review!.projectRoot; } };
     view.watch = watchWorkspace({ base: () => syncedClone(view), label: () => remoteLabel(view.urls[0]) ?? view.identity, intervalMs: workspaceFetchMs, maxMs: workspaceFetchMaxMs, fetchCode: async () => {
-      // A fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
-      await code.fetchAll(view.id);
+      // Each fetch follows the store's registrations, after the store's own sync, and then fetches every clone that no fetch holds now, without waiting on a remote;
+      // a fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
+      // The workspace's fetch does not wait for the clones' fetches, so a remote that answers late holds no store sync and no other repository.
+      await followRegistrations(view, { now: true });
+      void code.fetchAll(view.id).catch(() => {});
     } });
     view.review = createProjectReview({ projectRoot: root, baseUrl: `http://127.0.0.1:${port}${viewerPrefix()}/w/${view.id}`, instance, appVersion: pluginVersion,
       onViewer: (sendNotice: any) => {
@@ -330,17 +335,20 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
           folder: codeFolder,
-          state: (repository: string) => code.state(view.id, repository),
-          tree: (repository: string, folder: string) => code.tree(view.id, repository, folder),
-          branches: (repository: string, owned: Iterable<string>, { waitMs = 0 }: { waitMs?: number } = {}) => code.branches(view.id, repository, owned, { freshMs: workspaceFetchMs, waitMs }),
-          file: (repository: string, at: any) => code.file(view.id, repository, at),
-          defaultFile: (repository: string, file: string) => code.defaultFile(view.id, repository, file),
-          defaultFiles: (repository: string) => code.defaultFiles(view.id, repository),
-          reachable: (repository: string, commit: string) => code.reachable(view.id, repository, commit),
-          branchesHolding: (repository: string, commit: string) => code.branchesHolding(view.id, repository, commit),
-          blobs: (repository: string, commit: string, paths: string[]) => code.blobs(view.id, repository, commit, paths),
-          components: (repository: string) => code.components(view.id, repository),
-          contents: (repository: string) => code.contents(view.id, repository)
+          // A repository that the store does not register has no clone, which its state says; every other read first follows the registrations when no fetch did within the fetch interval.
+          state: async (repository: string) => (await followRegistrations(view)).has(repository)
+            ? code.state(view.id, repository)
+            : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
+          tree: async (repository: string, folder: string) => { await followRegistrations(view); return code.tree(view.id, repository, folder); },
+          branches: async (repository: string, owned: Iterable<string>, { waitMs = 0 }: { waitMs?: number } = {}) => { await followRegistrations(view); return code.branches(view.id, repository, owned, { freshMs: workspaceFetchMs, waitMs }); },
+          file: async (repository: string, at: any) => { await followRegistrations(view); return code.file(view.id, repository, at); },
+          defaultFile: async (repository: string, file: string) => { await followRegistrations(view); return code.defaultFile(view.id, repository, file); },
+          defaultFiles: async (repository: string) => { await followRegistrations(view); return code.defaultFiles(view.id, repository); },
+          reachable: async (repository: string, commit: string) => { await followRegistrations(view); return code.reachable(view.id, repository, commit); },
+          branchesHolding: async (repository: string, commit: string) => { await followRegistrations(view); return code.branchesHolding(view.id, repository, commit); },
+          blobs: async (repository: string, commit: string, paths: string[]) => { await followRegistrations(view); return code.blobs(view.id, repository, commit, paths); },
+          components: async (repository: string) => { await followRegistrations(view); return code.components(view.id, repository); },
+          contents: async (repository: string) => { await followRegistrations(view); return code.contents(view.id, repository); }
         } } });
     workspaces.set(view.id, view);
     return view;
@@ -501,12 +509,33 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     await forgetAddedView(id);
     const removed = await added.remove(id, { checkoutsNaming });
     addedUsage.delete(id);
-    // A workspace that leaves the list has no page left to turn its code content off from, so its code content goes with it.
-    if (!(await workspaceList()).some((entry) => entry.id === id)) await code.disableWorkspace(id);
+      // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
+    if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
     sendJson(response, 200, { removed: true, clone: removed.clone, message: removed.message });
   }
 
   const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
+
+  // The registrations of a workspace's store that its clones follow: each registered repository without removedAt, by name, with its remotes, and none without a store.
+  const storeRegistrationsOf = async (view: any) => view.kind === "store" ? await registeredRemotes(await storeFolder(view.identity)) : new Map<string, string[]>();
+
+  /**
+   * Give a workspace's registrations to its clones, which starts the clone of each new one in the background and deletes the clone of one that left, answering the registrations:
+   * at each workspace fetch, with now, and at a Code request when none did within the fetch interval, so a workspace that no page has open still follows its store.
+   */
+  function followRegistrations(view: any, { now = false }: { now?: boolean } = {}): Promise<Map<string, string[]>> {
+    if (now || !view.registrations || Date.now() - view.registrationsAt > workspaceFetchMs) {
+      view.registrationsAt = Date.now();
+      const following = storeRegistrationsOf(view).then(async (registrations) => {
+        await code.sync(view.id, registrations);
+        return registrations;
+      });
+      // A read that failed is not kept, so the next request reads the registrations again.
+      following.catch(() => { if (view.registrations === following) view.registrations = null; });
+      view.registrations = following;
+    }
+    return view.registrations;
+  }
 
   // The remotes that the store of a workspace registers for each repository, with an empty list for a repository that only a registered checkout names.
   async function repositoryRemotes(view: any) {
@@ -515,7 +544,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     return remotes;
   }
 
-  // Turning a repository's code content on clones its first registered remote, and turning it off deletes the clone; both change only the app's own state on this machine.
+  // Prism keeps a clone of every registered repository, so turning a repository's code content on clones or fetches it now, and turning it off is refused and keeps the clone;
+  // both change only the app's own state on this machine.
   // The repository's name is decoded only after the origin and write-session checks, so a malformed escape never answers a request those checks refuse.
   async function setCode(request: any, response: any, view: any, encodedRepository: any) {
     if (refuseChange(request, response)) return;
@@ -537,7 +567,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       return;
     }
     if (!body.enabled) {
-      sendJson(response, 200, { repository, code: await code.disable(view.id, repository) });
+      sendJson(response, 409, { code: "code_always_on", message: `Prism keeps a clone of every repository that the workspace's store registers, so the code content of ${repository} cannot be turned off.` });
       return;
     }
     if (!remotes.length) {
@@ -545,7 +575,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       return;
     }
     try {
-      sendJson(response, 200, { repository, code: await code.enable(view.id, repository, remotes[0]) });
+      await followRegistrations(view);
+      sendJson(response, 200, { repository, code: await code.enable(view.id, repository) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
       sendJson(response, error.status, { code: error.code, message: error.message });
