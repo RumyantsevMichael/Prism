@@ -643,6 +643,29 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* About Prism's sessions on another release: a heading over a list of rows, each with its project folder above how to align it. */
+.about-releases {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  margin-bottom: var(--prism-space-4);
+}
+
+.about-releases[hidden] {
+  display: none;
+}
+
+.about-releases-heading {
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.about-release-folder {
+  color: var(--prism-color-ink-muted);
+  font-family: var(--prism-font-code);
+}
+
 .indexing {
   display: inline-flex;
   min-width: 0;

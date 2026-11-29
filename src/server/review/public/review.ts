@@ -1285,6 +1285,7 @@ function startSettings() {
     current = name;
     const ready = name === "prism-runs" ? showPrismRuns(() => { if (current === "prism-runs") showSection("prism-runs"); })
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
+      : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
@@ -1347,6 +1348,7 @@ function openSettings() {
   document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
   document!.getElementById("settings-store-open")!.hidden = store!.hidden;
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
+  if (settingsDialog!.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {});
   // On a phone Settings opens on its list of sections.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
   (settingsDialog! as any).show();
@@ -1430,6 +1432,44 @@ async function savePersonalSetting(name: string | undefined, value: any) {
 
 function openCatalog() {
   window.open(new URL("./kit/catalog", location.href).href, "_blank", "noopener");
+}
+
+// About Prism reads the personal server's release, who started it, and its sessions of another release each time the section opens,
+// and shows the section once the first read has answered, rather than a loading line; a failed read keeps what the section last showed.
+const STARTERS: Record<string, string> = { plugin: "Started by a Prism plugin", desktop: "Started by the Prism desktop app" };
+let releasesRead = false;
+let releaseReads = 0;
+function showReleases(shown: () => void) {
+  const read = ++releaseReads;
+  void fetchJson(`${appRoot}api/releases`).then((answer: any) => {
+    if (read === releaseReads) drawReleases(answer);
+  }, () => {}).finally(() => {
+    if (read !== releaseReads) return;
+    releasesRead = true;
+    shown();
+  });
+  return releasesRead;
+}
+
+function drawReleases(answer: any) {
+  if (typeof answer?.release === "string") showAboutVersion(answer.release);
+  const starter = document.getElementById("about-starter")!;
+  starter.textContent = STARTERS[answer?.startedBy] ?? "";
+  starter.hidden = !starter.textContent;
+  const holder = document.getElementById("about-releases")!;
+  const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
+  holder.hidden = sessions.length === 0;
+  holder.innerHTML = sessions.length === 0 ? "" : `<h4 id="about-releases-heading" class="about-releases-heading">Sessions on another release</h4><div class="prism-rows" role="list" aria-labelledby="about-releases-heading">${sessions.map(releaseSessionHtml).join("")}</div>`;
+}
+
+// One session of another release: its client, its project folder, its plugin release, and the sentence that says how to align it.
+function releaseSessionHtml(session: any) {
+  const client = typeof session?.client?.name === "string" ? [session.client.name, session.client.version].filter((part) => typeof part === "string" && part).join(" ") : "Unknown client";
+  const folder = typeof session?.projectDir === "string" && session.projectDir ? `<span class="about-release-folder">${escapeHtml(session.projectDir)}</span>` : `<span class="settings-hint">No project</span>`;
+  return `<prism-row icon="agent" tone="warning" wrap stack>${escapeHtml(client)}
+    <span slot="detail">${folder}<span>${escapeHtml(session?.alignment ?? "")}</span></span>
+    <prism-badge slot="kind" tone="warning">Plugin release ${escapeHtml(session?.release ?? "")}</prism-badge>
+  </prism-row>`;
 }
 
 function showAboutVersion(version: any) {
