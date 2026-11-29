@@ -74,17 +74,19 @@ test("clause 41: a repository whose registration lists no remote cannot take cod
   assert.equal(refused.json.code, "no_remote");
 });
 
-test("clause 42: turning code content off deletes the clone, and the choice survives a restart", async (context) => {
+test("clause 42 and settings clauses 1, 5, and 6: Prism clones every registered repository without a request, refuses to turn code content off, and keeps the clone across a restart", async (context) => {
   const { where, prism, id, clone } = await codeWorkspace(context);
-  assert.equal((await enable(prism, id, "api")).status, 200);
+  const state = async (app) => (await app.get(`/w/${id}/api/index`)).json?.repositories?.find((entry) => entry.name === "api")?.code?.state;
+  assert.equal(await eventually(async () => (await state(prism)) === "on", 20000, "api cloned without any request"), true);
+  assert.equal(await exists(clone), true);
   const disabled = await enable(prism, id, "api", false);
-  assert.deepEqual(disabled.json.code, { state: "off" });
-  assert.equal(await exists(clone), false);
-  assert.equal((await enable(prism, id, "api")).status, 200);
+  assert.deepEqual([disabled.status, disabled.json?.code], [409, "code_always_on"], disabled.body);
+  assert.equal(await exists(clone), true, "the clone stays");
+  assert.equal(await exists(path.join(where.app, "code-content.json")), false, "no saved choice of code content");
   await prism.app.close();
   const again = await startApp(context, where);
-  const index = (await again.get(`/w/${id}/api/index`)).json;
-  assert.equal(index.repositories.find((entry) => entry.name === "api").code.state, "on");
+  assert.equal(await eventually(async () => (await state(again)) === "on", 20000, "api still cloned after the restart"), true);
+  assert.equal(await exists(path.join(where.app, "code-content.json")), false);
 });
 
 test("clauses 43 and 49: each workspace fetch brings new branches and drops removed ones with their declarations", async (context) => {

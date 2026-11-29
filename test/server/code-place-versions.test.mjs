@@ -30,10 +30,11 @@ const files = (scope, folder, query = "") => get(`files?scope=${encodeURICompone
 const versions = (scope, repository, file, query = "") => get(`versions?scope=${encodeURIComponent(scope)}&repository=${repository}&path=${encodeURIComponent(file)}${query}`);
 const entry = (listing, file) => listing.entries.find((item) => item.path === file);
 
-test("clause 27: without a folder the tree's top level lists every repository with its state and root component", TIMEOUT, async () => {
-  const got = await files("all", null);
+test("clause 27 and settings clause 3: without a folder the tree's top level lists every repository with its state and root component, each one cloned", TIMEOUT, async () => {
+  // mobile has no code content switched on, and Prism clones it all the same, so its entry is on once the clone has ended.
+  const got = await eventually(async () => { const listing = await files("all", null); return entry(listing, "mobile")?.state === "on" ? listing : null; }, 30000, "mobile's clone");
   assert.equal(got.scope, "all");
-  assert.deepEqual(got.entries.map(({ path: name, type, state }) => [name, type, state]), [["api", "repository", "on"], ["infra", "repository", "on"], ["mobile", "repository", "off"], ["web", "repository", "on"]]);
+  assert.deepEqual(got.entries.map(({ path: name, type, state }) => [name, type, state]), [["api", "repository", "on"], ["infra", "repository", "on"], ["mobile", "repository", "on"], ["web", "repository", "on"]]);
   assert.deepEqual(entry(got, "infra").components, [{ name: "infra", branches: 1, declaredOn: [] }], "infra declares no component, so its root component is on its row");
   assert.deepEqual(entry(got, "web").components, [], "web declares its components on folders");
   assert.deepEqual(entry(got, "mobile").components, []);
@@ -223,7 +224,7 @@ test("clauses 14 and 26: an In progress work item that changes no code yet is a 
   assert.deepEqual(listed, { initiative: "waiting", title: "Wait for retry budgets", files: 0, slices: [], branches: [] }, "the place lists the work item with nothing changed");
   const top = await files("work:waiting", null);
   assert.equal(top.scope, "work:waiting");
-  assert.deepEqual(top.entries.map(({ path: name, type, state }) => [name, type, state]), [["api", "repository", "on"], ["infra", "repository", "on"], ["mobile", "repository", "off"], ["web", "repository", "on"]]);
+  assert.deepEqual(top.entries.map(({ path: name, type, state }) => [name, type, state]), [["api", "repository", "on"], ["infra", "repository", "on"], ["mobile", "repository", "on"], ["web", "repository", "on"]]);
   const src = await files("work:waiting", "api/src");
   assert.deepEqual(src.entries.map((item) => [item.path, item.touched]), [["api/src/http", false], ["api/src/retry", false]], "no folder holds a changed file");
   const retry = await files("work:waiting", "api/src/retry");
