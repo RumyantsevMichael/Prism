@@ -13,6 +13,7 @@ const REMEDY = "To make changes, run prism review in this project, or ask the ag
 const REASONS = {
   link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
   grant: "The link that Prism opened it with was already used or was more than two minutes old.",
+  unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
 const notice = (reason) => `${FIRST} ${REASONS[reason]} ${REMEDY}`;
@@ -28,13 +29,11 @@ async function project(context) {
 const dialog = (page) => page.getByRole("dialog", { name: "Settings" });
 const personal = (page) => dialog(page).getByRole("region", { name: "Personal settings" });
 
+// The read-only banner across the top of the page, as one line of text without its Dismiss button.
 async function personalNotice(page) {
-  if (!(await dialog(page).isVisible())) await page.locator("#statusbar").getByRole("button", { name: "Settings", exact: true }).click();
-  await dialog(page).getByRole("treeitem", { name: "Personal" }).click();
-  await personal(page).waitFor();
-  const shown = personal(page).getByRole("note").filter({ hasText: FIRST });
-  await shown.waitFor();
-  return (await shown.innerText()).replace(/\s+/g, " ").trim();
+  const banner = page.locator("#read-only");
+  await banner.waitFor({ state: "visible" });
+  return (await banner.innerText()).replace(/\s+/g, " ").replace(/ Dismiss$/, "").trim();
 }
 
 test("a tab opened from a review link says it was opened from a link", { skip, timeout: 60000 }, async (context) => {
@@ -59,6 +58,15 @@ test("a tab whose grant was already used says the link Prism opened it with no l
   assert.equal(await personalNotice(page), notice("grant"));
 });
 
+test("a tab whose grant exchange gets no answer says the review app did not answer, not that the link was used", { skip, timeout: 60000 }, async (context) => {
+  await useAppDirectory(context);
+  const url = await writableReviewUrl(context, await project(context), "attention");
+  const page = await openPage(await launch(context), "about:blank");
+  await page.route("**/api/write-session", (route) => route.abort("connectionreset"));
+  await page.goto(url);
+  assert.equal(await personalNotice(page), notice("unanswered"));
+});
+
 test("a tab whose write session the review app no longer accepts drops it and says it ended", { skip, timeout: 60000 }, async (context) => {
   await useAppDirectory(context);
   const { base } = await serveProject(context, await project(context));
@@ -71,7 +79,5 @@ test("a tab whose write session the review app no longer accepts drops it and sa
   await personal(page).getByRole("radiogroup", { name: "Open at session start", exact: true }).getByRole("radio", { name: "Off" }).click();
   assert.equal((await refused).status(), 403, "the review app refuses the old write session");
   assert.equal(await settled(() => page.evaluate(() => sessionStorage.getItem("prism-write-session")), null), null, "the tab drops the write session");
-  await page.keyboard.press("Escape");
-  await dialog(page).waitFor({ state: "hidden" });
-  assert.equal(await personalNotice(page), notice("ended"));
+  assert.equal(await settled(() => personalNotice(page), notice("ended")), notice("ended"));
 });

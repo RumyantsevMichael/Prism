@@ -159,6 +159,9 @@ async function shootApp(browser, project, { scene, width, theme }) {
     url.searchParams.set("artifact", SCENES[scene].ref);
     await page.goto(url.href);
     await page.waitForSelector('#artifact[aria-busy="false"]', { timeout: 15000 });
+    // The demo tab can only read, and the mockups show the page without notices, so the read-only banner is dismissed before the shot.
+    const readOnly = page.locator("#read-only:not([hidden])").getByRole("button", { name: "Dismiss" });
+    if (await readOnly.count()) await readOnly.click();
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(500);
   };

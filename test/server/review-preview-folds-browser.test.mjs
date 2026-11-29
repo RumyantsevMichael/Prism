@@ -52,7 +52,7 @@ test("a link preview switches to a neighboring link the pointer rests on", { ski
   const root = await demoProject(context);
   const { base } = await serveProject(context, root);
   const browser = await launch(context);
-  const page = await openPage(browser, reviewUrl(base, "requirements"), { viewport: { width: 1280, height: 800 } });
+  const page = await openPage(browser, reviewUrl(base, "requirements"), { viewport: { width: 1280, height: 1000 } });
   await waitForView(page);
   const chips = await page.evaluate(() => [...document.querySelectorAll("#workspace [data-artifact]")].filter((element) => element.dataset.artifact.startsWith("docs/")).slice(0, 2).map((element) => {
     const box = element.getBoundingClientRect();

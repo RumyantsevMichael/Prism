@@ -20,7 +20,7 @@ import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, noteReadOnlyReason, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -50,6 +50,15 @@ const appShell = document.getElementById("shell-body");
 const connectionBanner = document.getElementById("connection");
 const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
+// A tab that cannot write says so once, across the top of the page, with why; dismissing it keeps it hidden in this page until the reason changes.
+const readOnlyBanner = document.getElementById("read-only");
+let readOnlyShown = "";
+onReadOnly((text) => {
+  if (!readOnlyBanner || text === readOnlyShown) return;
+  readOnlyShown = text;
+  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner.hidden = false;
+});
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -526,9 +535,10 @@ async function takeWriteGrant() {
     const response = await appFetch("./api/write-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant }) });
     const answer = await response.json().catch(() => ({}));
     if (response.ok && typeof answer.token === "string") sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
-    else noteReadOnlyReason("grant");
+    // Only a refusal of the grant itself means it was used or expired; any other answer, or none in time, says the app did not take it.
+    else noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
   } catch {
-    noteReadOnlyReason("grant");
+    noteReadOnlyReason("unanswered");
   }
 }
 
@@ -1414,13 +1424,11 @@ function openSettings() {
   loadPersonalSettings();
 }
 
-// A tab without a write session shows the personal choices at their values but disabled, under the review app's read-only notice.
+// A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
 function showPersonalAccess() {
   const writable = Boolean(writeSession());
   for (const choice of settingsDialog!.querySelectorAll("prism-segmented[data-setting]")) choice.toggleAttribute("disabled", !writable);
-  const notice = document.getElementById("settings-personal-read-only")!;
-  if (!writable && !notice.firstElementChild) notice.innerHTML = readOnlyNotice();
-  notice.hidden = writable;
+  if (!writable) readOnlyNotice();
 }
 
 const PERSONAL_SETTINGS_ROUTE = "./api/personal-settings";
@@ -3624,6 +3632,7 @@ function watchDrawerWidth() {
 
 async function initialize() {
   await takeWriteGrant();
+  if (!writeSession()) readOnlyNotice();
   showLeftNotice();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
