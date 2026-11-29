@@ -318,6 +318,8 @@ test("clauses 37 and 44: a repository or file that Prism cannot read now shows a
     if (await tryAgain.count()) await tryAgain.click();
     await waitFor(async () => (await note.count()) === 0, 60000, "web's notice goes once web reads again");
     await expand(page, "web", "packages");
+    // A folder shows as open at once, with Loading… until its listing comes, so this waits for the listing, which a slow runner reads late.
+    await treeRow(page, "nav").waitFor({ timeout: 60000 });
     assert.equal(await treeRow(page, "nav").count(), 1, "web's tree opens with its new folder");
   } finally {
     await restore();
