@@ -101,6 +101,23 @@ test("a change whose programs end but leave a descendant holding their output an
   await assertDescendantsEnded(pids);
 });
 
+test("on Windows nothing is killed by the program's process id after it exited, while POSIX ends its group", { skip, timeout: 60000 }, async (context) => {
+  const { run } = await plugins();
+  const { machine, pids, env } = await stubMachine(context, "linger");
+  const claude = path.join(machine.parent, "bin", "claude");
+  for (const platform of ["win32", "linux"]) {
+    const kills = [];
+    const started = Date.now();
+    const result = await run(claude, ["plugin", "list", "--json"], { env, cwd: machine.parent, timeoutMs: 15000, platform, kill: (child, signal) => kills.push([child.pid, signal]) });
+    assert.deepEqual([result.code, result.timedOut, result.stdout], [0, false, "[]\n"], platform);
+    assert.ok(Date.now() - started < 5000, `${platform}: the call ended without waiting on the descendant`);
+    assert.equal(kills.length, platform === "win32" ? 0 : 1, `${platform}: ${JSON.stringify(kills)}`);
+  }
+  // The injected kill ended nothing, so the descendants are ended here.
+  for (const pid of pidsOf(pids)) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  await assertDescendantsEnded(pids);
+});
+
 test("the harness dialog shows a hidden character escaped and a double quote inside a quoted word unambiguously", async () => {
   const { commandLine, harnessChangeText } = await confirmation();
   assert.equal(commandLine(["claude", "a\" b", "", "plain", "C:\\Program Files\\x\\"]), "claude \"a\\\" b\" \"\" plain \"C:\\Program Files\\x\\\\\"");

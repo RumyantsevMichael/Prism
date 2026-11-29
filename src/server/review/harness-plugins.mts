@@ -148,9 +148,10 @@ const OUTPUT_WAIT_MS = 1000;
 /**
  * Runs one program in a process group of its own, so its descendants end with it: at the deadline the whole group is killed and the
  * call settles at once, and when the program exits while a descendant still holds its output open, the call settles after a short wait
- * and that group is killed too. The call never waits on a descendant.
+ * and on POSIX that group is killed too. Windows has no group to kill once the program has exited, and its process id may already
+ * name another process, so there nothing is killed after the exit. The call never waits on a descendant.
  */
-function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number }) {
+export function run(command: string, args: string[], { env, cwd, timeoutMs, platform = process.platform, kill = killGroup }: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number; platform?: NodeJS.Platform; kill?: (child: any, signal: NodeJS.Signals) => void }) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; error: string | null }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -158,7 +159,7 @@ function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: No
     let child: ReturnType<typeof spawn>;
     try {
       // On POSIX a detached child leads a new process group; Windows has none, and there killGroup ends the whole tree.
-      child = spawn(command, args, { cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+      child = spawn(command, args, { cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: platform !== "win32" });
     } catch (error) {
       resolve({ code: null, stdout, stderr, timedOut, error: String(error?.message ?? error) });
       return;
@@ -177,7 +178,7 @@ function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: No
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup(child, "SIGKILL");
+      kill(child, "SIGKILL");
       end(null);
     }, timeoutMs);
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => { if (stdout.length < OUTPUT_MAX) stdout += chunk; });
@@ -186,8 +187,8 @@ function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: No
     child.on("exit", (code) => {
       exitCode = code;
       outputTimer = setTimeout(() => {
-        // A descendant still holds the output open after the program ended, so it ends with the program's group.
-        killGroup(child, "SIGKILL");
+        // A descendant still holds the output open after the program ended, so on POSIX it ends with the program's group.
+        if (platform !== "win32") kill(child, "SIGKILL");
         end(exitCode);
       }, OUTPUT_WAIT_MS);
     });
