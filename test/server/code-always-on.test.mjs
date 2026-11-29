@@ -5,7 +5,7 @@ import test from "node:test";
 import { alias, bareRemote, eventually, exists, git, isolateGit, networkStore, place, pushToRemote, sha16, startApp, storeCheckout, workspaceId } from "./fixtures/workspace-view.mjs";
 
 // Requirements: docs/requirements/workspace-view.md §40, §41.
-// Contract: docs/plans/workspace-management/project-settings-screen/slice.md clauses 1 to 6; each test names the clauses it checks at the start of its title.
+// Contract: docs/plans/workspace-management/project-settings-screen/slice.md clauses 1 to 6, and code-always-on-browser.test.mjs checks clauses 1 and 7 in a browser; each test names the clauses it checks at the start of its title.
 // Prism keeps a blobless clone of every repository that a listed workspace's store registers, without anyone turning code content on.
 
 await isolateGit();
@@ -81,7 +81,9 @@ test("clause 2: a registration that gains removedAt deletes its clone", async (c
 });
 
 test("clauses 5 and 6: turning code content on fetches now, turning it off is refused, and the clone survives a restart without a saved choice", async (context) => {
-  const { where, prism, id, clone } = await workspace(context);
+  const { where, prism, id, clone, states } = await workspace(context);
+  // The first clone runs on its own, and a PUT during it may answer preparing, so the PUT comes once the clone ended.
+  await eventually(async () => (await states()).api?.state === "on", 30000, "api cloned");
   const fetched = await prism.put(`/w/${id}/api/code/api`, { enabled: true });
   assert.equal(fetched.status, 200, fetched.body);
   assert.equal(fetched.json.code.state, "on");

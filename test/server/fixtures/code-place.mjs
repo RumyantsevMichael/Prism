@@ -288,7 +288,7 @@ export const METRICS_STRATEGY = edited(STRATEGY, {
 export const TIDY_STRATEGY = edited(STRATEGY, { 9: "    return Math.min(2 ** attempt * 100, 5_000);" });
 
 /**
- * The workspace the Code place's tests share, shaped like the approved mockups: api, web, and infra with code content on and mobile off;
+ * The workspace the Code place's tests share, shaped like the approved mockups: api, web, infra, and mobile, which the tests read from Prism's clones;
  * on api, the initiative retries with the slices deadline and metrics, export with the scope download over two leaves on two branches, and tidy without child slices,
  * all verified on pushed branches, plus review/deadline, a colleague's branch that holds the deadline slice's strategy.ts, and the branches that API_OTHERS lists.
  */
