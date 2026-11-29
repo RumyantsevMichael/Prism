@@ -522,13 +522,15 @@ async function supersedeRuns(root: any, runs: any, checked: any) {
     if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
   }
   if (!ending.length) return [];
-  // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them.
+  // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them,
+  // and a run that stays open, such as one a newer Prism already recorded, names itself.
   const ids = new Set(ending.map(({ run }) => run.id));
-  const sets = findMigrationSets(runs.filter((run: any) => !ids.has(run.id)), checked);
+  const staying = runs.filter((run: any) => !ids.has(run.id));
+  const sets = [...findMigrationSets(staying, checked).map((set: any) => ({ set, id: runIdOf(set) })), ...staying.filter((run: any) => LIVE_STATUSES.has(run.status)).map((run: any) => ({ set: run.set, id: run.id }))];
   const ended = [];
   for (const { run, changed, format } of ending) {
     const names = changed.map(artifactName).join(", ");
-    const next = sets.filter((set: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(runIdOf);
+    const next = sets.filter(({ set }: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(({ id }: any) => id);
     const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
     const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
     const record = await endRun(root, run.id, reason);

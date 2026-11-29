@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { log } from "../log.mjs";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 
@@ -8,6 +9,9 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 const GRANT_MS = 120 * 1000;
 // The shared app keeps the digests of its newest write sessions, so a handoff successor accepts the tabs the person already has.
 const KEPT_TOKENS = 100;
+// Grants that were used or expired are remembered this long, and at most this many, so a refused grant can be logged with why it was refused.
+const SPENT_MS = 30 * 60 * 1000;
+const KEPT_SPENT = 200;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const WRITE_SESSIONS_FILE = "write-sessions.json";
 
@@ -21,6 +25,12 @@ const credential = () => randomBytes(32).toString("base64url");
  */
 export async function createWriteSessions({ directory = null, restore = false, now = Date.now }: any = {}) {
   const grants = new Map();
+  // Each grant digest that can no longer be exchanged, with when it was issued and whether it was used or expired.
+  const spent = new Map<string, { issuedAt: number; reason: string; at: number }>();
+  function spend(key: string, expiresAt: number, reason: string) {
+    spent.set(key, { issuedAt: expiresAt - GRANT_MS, reason, at: now() });
+    for (const [old, entry] of spent) if (spent.size > KEPT_SPENT || entry.at + SPENT_MS <= now()) spent.delete(old); else break;
+  }
   let tokens: any[] = [];
   const file = directory ? path.join(directory, WRITE_SESSIONS_FILE) : null;
   if (file && restore) {
@@ -38,7 +48,11 @@ export async function createWriteSessions({ directory = null, restore = false, n
 
   function sweep() {
     const at = now();
-    for (const [key, expiresAt] of grants) if (expiresAt <= at) grants.delete(key);
+    for (const [key, expiresAt] of grants) {
+      if (expiresAt > at) continue;
+      grants.delete(key);
+      spend(key, expiresAt, "expired");
+    }
   }
 
   return {
@@ -50,9 +64,18 @@ export async function createWriteSessions({ directory = null, restore = false, n
       return grant;
     },
     // Consumes a live grant and answers a new token, or null for a used, expired, or unknown grant.
+    // A refused grant is logged as write_grant_refused with why: used, expired, malformed, or unknown, which an app that restarted since issuing it also answers.
     async exchange(grant: any) {
       sweep();
-      if (typeof grant !== "string" || !TOKEN.test(grant) || !grants.delete(digest(grant))) return null;
+      const key = typeof grant === "string" && TOKEN.test(grant) ? digest(grant) : null;
+      const expiresAt = key ? grants.get(key) : undefined;
+      if (!key || expiresAt === undefined) {
+        const known = key ? spent.get(key) : undefined;
+        log.warn("write_grant_refused", known ? { reason: known.reason, ageMs: now() - known.issuedAt } : { reason: key ? "unknown" : "malformed" });
+        return null;
+      }
+      grants.delete(key);
+      spend(key, expiresAt, "used");
       const token = credential();
       tokens = [...tokens, digest(token)].slice(-KEPT_TOKENS);
       await save();

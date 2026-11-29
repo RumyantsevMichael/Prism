@@ -1618,7 +1618,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const held = new Set((stored?.entries ?? []).map((entry: any) => entry.location));
     const content = read.bytes.toString("utf8");
     // Only a Markdown artifact's text is rendered with links, as the page renders it.
-    const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), has: (candidate: any) => held.has(candidate) }) : [];
+    const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate: any) => held.has(candidate) }) : [];
     const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = read;
     const below = location.slice(scopePrefix(scope).length);
     const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, target: `artifact:${scope.label}:${below}` };

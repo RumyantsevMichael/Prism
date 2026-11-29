@@ -50,7 +50,7 @@ In a workspace whose store registers a repository, **Appearance** also offers **
 Each row shows the value Prism uses and where it comes from: **Your choice**, **Adopted from a repository's configuration**, **From this repository's configuration**, or **Default**.
 A choice saves at once on this machine, reaches no one else, and the row then says **Your choice**; agents see it the next time they read your settings.
 Settings reads your settings again each time it opens, so it shows a change an agent made meanwhile.
-Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled under the read-only notice.
+Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled, under the read-only banner at the top of the page.
 When Prism cannot read `personal-settings.json` in its application folder, the section warns that it uses the repository's values and its defaults, and it refuses every change until you fix or remove the file, so nothing in it is overwritten.
 **Record store** says where the project's records live and opens the store's details.
 **Prism's own runs** chooses, once for this computer, the host and model of the runs that Prism starts on its own, such as a run that moves records to a new format.
@@ -300,13 +300,15 @@ Only a tab that Prism opened for you can make changes.
 When Prism opens the browser, for a presentation, a session start, or `prism review`, the address it opens carries a one-time grant after `#write=`, which the tab exchanges for a write session as it loads and then removes from its address.
 The grant works once and only within two minutes, and the write session stays with that one browser tab, also across reloads and when you switch it to another checkout of the same review app.
 A review URL that an agent prints, or that a tool returns, carries no grant, so a tab opened from it, a second tab on the same address, or a bookmark can only read.
-A read-only tab says `This tab can only read.`, then why, then `To make changes, run prism review in this project, or ask the agent to present the review.`, and its controls are disabled.
+A read-only tab shows a banner at the top of the page that says `This tab can only read.`, then why, then `To make changes, run prism review in this project, or ask the agent to present the review.`, and its controls are disabled.
+You can dismiss the banner, and it shows again when the reason changes or the page loads again.
 The reason is one of these:
 
 | Reason the tab shows | What happened |
 |---|---|
 | `It was opened from a review link, and only a tab that Prism opens itself can make changes.` | The tab was opened from a review URL, a bookmark, history, or a copied address, which carry no grant. |
-| `The link that Prism opened it with was already used or was more than two minutes old.` | The tab loaded the address Prism opened, but the grant in it no longer worked. |
+| `The link that Prism opened it with was already used or was more than two minutes old.` | The tab loaded the address Prism opened, but the review app refused the grant in it, and the [Prism log](#logs) says why. |
+| `The review app did not answer when it took the link that Prism opened it with, so try again in a moment.` | The tab could not reach the review app, or the review app did not answer in time, while the tab exchanged its grant. |
 | `Its write session ended, because the review app restarted.` | The review app refused the tab's write session, so the tab dropped it. |
 
 To get a tab that can make changes, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
@@ -377,7 +379,7 @@ A change that needs your confirmation opens a dialog that says what it lets agen
 Every control works with Tab, Enter, and Space.
 When an agent or another tab changed the setting after the page showed it, the page refuses your change, shows the current value, and says `Someone changed this since you opened it; it now shows the current value.`
 The card checks for changes when the records change and at once when any tab applies an action, so it shows a value an agent set without a reload, and otherwise every 30 seconds, or every few seconds while the tab has lost its connection to the review app.
-In a tab that can only read, the card shows the read-only notice and its controls are disabled.
+In a tab that can only read, the card's controls are disabled under the read-only banner.
 A question's answer shows the situation the agent described, what each option does, and the option the agent recommends with its reason, when the agent gave them.
 
 Each component that `## Components` declares has its own index target, named `<repository>/<component>`, after the root component of the checkout.
@@ -505,7 +507,7 @@ A declared agent offers neither, because Prism does not install it; change it in
 An installed or declared agent that cannot run says why under its description, such as `Broken agent was not found: no executable file at /nowhere/broken-agent.`
 **Install** and **Update** wait for the confirmation outside the browser that [Install, update, or remove an agent](#install-update-or-remove-an-agent) describes, and the row says so meanwhile; a refused or declined one shows its message in the row.
 Below the list the section says when the registry was read, and while the registry cannot be read a warning names its reason, such as `it answered HTTP 503`, and the list keeps only the installed and declared agents.
-In a tab that can only read, the section shows the read-only notice and its buttons are disabled.
+In a tab that can only read, the section's buttons are disabled under the read-only banner.
 
 ### Install, update, or remove an agent
 
@@ -1151,6 +1153,7 @@ A tool call that Prism refuses with a reason you can act on, such as an invalid 
 Each record store sync that commits, merges, or pushes records is information named `store_synced`, a sync that fails is a warning named `store_sync_failed` with its reason, once until the reason changes, and a sync with nothing to share leaves no line.
 It also records each time a process stops answering for more than a second, with what it was doing at the time, such as the index phase of the component being built.
 Each browser opener that cannot start or exits with an error is a warning named `browser_open_failed` with the opener's command and reason.
+Each grant that the review app refuses is a warning named `write_grant_refused` with its reason: `used` or `expired` with the time since the grant was made, `unknown` for a grant this review app did not issue or no longer remembers, such as after a restart, or `malformed`.
 Past 5 MiB the file moves to `prism.log.1`, replacing the older one.
 Set `PRISM_LOG_LEVEL` to `debug`, `info` (the default), `warn`, `error`, or `off`, and set `PRISM_LOG_DIR` to write the log to another folder.
 An MCP server also writes its warnings and errors to its error output, which the agent host keeps with its own logs.
