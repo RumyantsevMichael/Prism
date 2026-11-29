@@ -544,6 +544,7 @@ async function proposed(input: any) {
     const run = await storedRun(root, known.id);
     requireOpen(run);
     settledSource(run, source);
+    if (separateSource) settledTarget(run, target);
     // Another open run's proposal of the target holds it, and so does another source's proposal of it in this run, since each proposal holds the whole target.
     const holds = (migration: any) => migration.target.path === target.path && sameScope(migration.target.scope, target.scope);
     const ownOther = run.migrations.find((migration: any) => holds(migration) && !(migration.source.path === source.path && sameScope(migration.source.scope, source.scope)));
@@ -726,6 +727,15 @@ function settledSource(run: any, source: any) {
   if (applied) throw fail("migration_applied", `The format migration ${applied.id} of ${label(source)} already applied in the run ${run.id}, so the run takes no further proposal of it.`, { id: applied.id, run: run.id });
   const failed = run.set.artifacts.find((artifact: any) => artifact.outcome?.status === "failed" && artifact.path === source.path && sameScope(artifact.scope, source.scope));
   if (failed) throw fail("migration_failed", `${label(source)} failed in the format migration run ${run.id}: ${failed.outcome.reason} The run takes no further proposal of it.`, { run: run.id, path: source.path });
+}
+
+// A separate target that is a set artifact with an outcome in the run, applied or failed, takes no migration of another source in that run,
+// so a file the run already settled is neither written again nor made to remove the source migrated into it.
+function settledTarget(run: any, target: any) {
+  const held = run.set.artifacts.find((artifact: any) => artifact.outcome && artifact.path === target.path && sameScope(artifact.scope, target.scope));
+  if (!held) return;
+  if (held.outcome.status === "applied") throw fail("migration_applied", `${label(target)} already applied in the format migration run ${run.id}${held.outcome.migration ? ` through the format migration ${held.outcome.migration}` : ""}, so no other source can be migrated into it in the run.`, { id: held.outcome.migration ?? null, run: run.id });
+  throw fail("migration_failed", `${label(target)} failed in the format migration run ${run.id}: ${held.outcome.reason} No other source can be migrated into it in the run.`, { run: run.id, path: target.path });
 }
 
 const storeKindOfPath = (config: any, file: any) => artifactAddress(artifactKinds(config), file)?.kind ?? null;

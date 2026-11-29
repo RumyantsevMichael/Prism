@@ -834,14 +834,15 @@ function withOutcome(record: any, migrations: any, outcome: any) {
 const appliedOutcome = (at: any) => ({ status: "applied", at });
 const failedOutcome = (reason: any, at: any) => ({ status: "failed", reason, at });
 
-// The record with each given set artifact failed: through its group when it has a proposal, and on its own, without a migration, when it has none.
+// The record with each given set artifact failed: with every group whose proposals write, remove, or take text from it, as their source, target, or separate source,
+// and the artifact itself, without a migration, when it has no proposal of its own.
 function failArtifacts(record: any, artifacts: any, reason: any, at: any) {
   let next = record;
   for (const artifact of artifacts) {
-    const migration = proposalOf(next, artifact);
-    if (migration && !migration.outcome) {
-      const group = runGroups(next.migrations).find((item: any) => item.migrations.some((member: any) => member.id === migration.id));
-      next = withOutcome(next, group.migrations.filter((member: any) => !member.outcome), failedOutcome(reason, at));
+    const key = JSON.stringify([labelOf(artifact.scope), artifact.path]);
+    for (const group of runGroups(next.migrations)) {
+      const open = group.migrations.filter((member: any) => !member.outcome);
+      if (open.some((member: any) => touched(member).includes(key))) next = withOutcome(next, open, failedOutcome(reason, at));
     }
     next = { ...next, set: { ...next.set, artifacts: next.set.artifacts.map((held: any) => sameArtifact(held, artifact) && !held.outcome ? { ...held, outcome: { status: "failed", migration: null, reason, at } } : held) } };
   }
