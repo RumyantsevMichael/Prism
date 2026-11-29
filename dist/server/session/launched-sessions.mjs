@@ -25,6 +25,7 @@ import {
   expired,
   GATE_ID_PATTERN,
   gateFacts,
+  confirmedLaunchRecord,
   lastRunStatus,
   launchCoordinator,
   launchFolder,
@@ -613,7 +614,9 @@ async function pageViewer(projectRoot, at) {
   const viewOf = async (folder, record) => {
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
-    return launchView(record, { now: at, gates: gateFacts(gates, await pending(record.initiative), noResultGates(results)), permission: (await launchRequests(folder, record, at))[0] ?? null, results });
+    const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
+    const permission = (await launchRequests(folder, record, at))[0] ?? null;
+    return launchView(await confirmedLaunchRecord(folder, record), { now: at, gates: facts, permission, results });
   };
   return { checkout, store, viewOf };
 }

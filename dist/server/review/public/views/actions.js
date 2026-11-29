@@ -6,11 +6,20 @@ const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism rev
 const READ_ONLY_REASONS = {
   link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
   grant: "The link that Prism opened it with was already used or was more than two minutes old.",
+  unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
 let readOnlyReason = "link";
+let readOnlyListener = null;
+function readOnlyText() {
+  return `${READ_ONLY_REASONS[readOnlyReason]} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+}
+function onReadOnly(listener) {
+  readOnlyListener = listener;
+}
 function noteReadOnlyReason(reason) {
   if (reason in READ_ONLY_REASONS) readOnlyReason = reason;
+  readOnlyListener?.(readOnlyText());
 }
 const STALE_MESSAGE = "Someone changed this since you opened it; it now shows the current value.";
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -95,9 +104,8 @@ function valueText(action, input = currentInput(action)) {
   return isRecord(action.value) ? Object.values(action.value).filter((item) => item !== null).join(", ") : String(action.value);
 }
 function readOnlyNotice() {
-  const [first, ...rest] = READ_ONLY_NOTICE.split(". ");
-  const text = `${first}. ${READ_ONLY_REASONS[readOnlyReason]} ${rest.join(". ")}`;
-  return `<p class="notice action-notice" role="note">${escapeHtml(text).replace("prism review", "<code>prism review</code>")}</p>`;
+  readOnlyListener?.(readOnlyText());
+  return "";
 }
 const keyOf = (target, action) => `${target}|${action.id}`;
 let sequence = 0;
@@ -792,7 +800,9 @@ export {
   currentInput,
   mountInitiativeSettings,
   noteReadOnlyReason,
+  onReadOnly,
   readOnlyNotice,
+  readOnlyText,
   requestInput,
   shownActionEntries,
   valueText

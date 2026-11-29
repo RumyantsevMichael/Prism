@@ -10,7 +10,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -423,6 +423,15 @@ function misplacedStatements(type, sourceText, content, statements, { named: nam
   return misplaced;
 }
 async function proposeMigration(input) {
+  try {
+    return await proposed(input);
+  } catch (error) {
+    if (typeof error?.code === "string" && typeof input?.run === "string") await recordRefusal(input.projectRoot, input.run, error).catch(() => {
+    });
+    throw error;
+  }
+}
+async function proposed(input) {
   const given = proposalInput(input);
   const root = await realpath(input.projectRoot);
   await settledRunLaunches(root);
@@ -612,7 +621,7 @@ async function proposeMigration(input) {
     };
     migration.digest = proposedDigest(migration);
     const migrations = earlier ? run2.migrations.map((item) => item === earlier ? migration : item) : [...run2.migrations, migration];
-    await writeRun(root, { ...run2, migrations, nextPoint });
+    await writeRun(root, { ...run2, migrations, nextPoint, refusal: null });
     return { migration: shownMigration(migration) };
   })));
 }

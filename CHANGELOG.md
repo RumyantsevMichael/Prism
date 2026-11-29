@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.2](https://github.com/RumyantsevMichael/Prism/compare/v0.36.1...v0.36.2) (2026-11-29)
+
+
+### Fixed
+
+* **initiative:** let approved requirements join planned work ([#504](https://github.com/RumyantsevMichael/Prism/issues/504)) ([0c4f054](https://github.com/RumyantsevMichael/Prism/commit/0c4f054c1d4816943dd68eb60670682d82651782)), closes [#503](https://github.com/RumyantsevMichael/Prism/issues/503)
+* **launch:** stop reading ended runs as lost, and name the open newer-format run ([#509](https://github.com/RumyantsevMichael/Prism/issues/509)) ([4d69c9d](https://github.com/RumyantsevMichael/Prism/commit/4d69c9dd37d79cda56a0a4cd69982c00009e725d)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **migrations:** end older-format runs and name refusals on failure ([#500](https://github.com/RumyantsevMichael/Prism/issues/500)) ([768263a](https://github.com/RumyantsevMichael/Prism/commit/768263a6a2028ee714363b243b10f9524b36930b)), closes [#59](https://github.com/RumyantsevMichael/Prism/issues/59)
+* **review:** show why a tab is read-only in a banner at the top ([#505](https://github.com/RumyantsevMichael/Prism/issues/505)) ([7a91366](https://github.com/RumyantsevMichael/Prism/commit/7a91366987d0efc2926fbee3b8fc720c60aa6d02))
+
 ## [0.36.1](https://github.com/RumyantsevMichael/Prism/compare/v0.36.0...v0.36.1) (2026-11-28)
 
 

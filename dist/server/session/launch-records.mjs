@@ -101,6 +101,13 @@ function voidToken(record, token) {
 }
 const ANSWERED_GATE_PATTERN = /^(gate|approval)-[0-9a-f]{8,32}$/;
 async function readLaunchRecord(folder) {
+  return confirmedLaunchRecord(folder, await readRecordFile(folder));
+}
+async function confirmedLaunchRecord(folder, record) {
+  if (!record || lastRunStatus(record) !== "lost") return record;
+  return await readRecordFile(folder) ?? record;
+}
+async function readRecordFile(folder) {
   try {
     const info = await lstat(path.join(folder, RECORD_FILE));
     if (!info.isFile()) return null;
@@ -408,6 +415,7 @@ export {
   SUPERVISION_LOST,
   archivedNow,
   asksToAllow,
+  confirmedLaunchRecord,
   createLaunchFolder,
   createLaunchWorkFolder,
   expired,
