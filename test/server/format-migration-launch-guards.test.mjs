@@ -238,6 +238,21 @@ test("a run at an earlier format version ends when the check holds its artifact 
   assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
 });
 
+test("a run at an earlier format version that ends beside the newer version's open run names that run", { skip: posixOnly }, async (context) => {
+  const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
+  const current = await runFor(call, PATHS.requirements);
+  // The current version's run is already open, as it is when a newer Prism recorded it before this check ends the earlier Prism's run.
+  const file = await findRunFile(path.join(root, ".prism"), current);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  const earlier = "run-00000000000000e2";
+  await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
+  await call("check_artifacts", {});
+  const ended = await readRun(call, earlier);
+  assert.equal(ended.status, "failed");
+  assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
+  assert.equal((await entryOf(call)).migration.run, current, "no other run starts");
+});
+
 test("a run whose session's supervisor is gone fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { plans: { claude: [{ hold: "forever" }] } });
   const run = await runFor(call, PATHS.requirements);
