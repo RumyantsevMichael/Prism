@@ -97,6 +97,29 @@ test("clause 8: get_coordination_state states each pending gate's kind, the reso
   assert.equal(read.resolutions[decision], undefined, "an open gate has no resolution yet");
 });
 
+test("clauses 6, 7, 8: a gate that a shaping record names reads as a work item, and every other gate keeps its own kind", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const question = await ask(server);
+  const proposal = await ask(server, { ...DECISION_ASK, question: "Split the export reports into two items?" });
+  const assistance = await ask(server, { op: "ask", kind: "assistance", question: "Install the signing key.", context: "Signing needs a key that only you can add.", artifacts: [] });
+  const design = await ask(server, { op: "ask", kind: "visual-review", question: "Does the diagram look right?", context: "Only the layout.", artifacts: [] });
+  const plain = await ask(server, { ...DECISION_ASK, question: "Keep the CSV export?" });
+  // The initiative's shaping record names one gate as a question's and another as its pending proposal's, as a work item's rounds and proposals do.
+  const shaping = {
+    inputs: [], findings: [], gaps: [], adrs: [], ready: null, origin: null, merges: [], splitInto: null, mergedInto: null, kill: null, changedAt: "2026-11-01T10:00:00.000Z",
+    questions: [{ id: "question-0000000a", round: 1, question: "Which formats matter?", recommended: null, settles: "Scope.", blocking: true, gate: question, askedAt: "2026-11-01T10:00:00.000Z", answer: null, withdrawn: false }],
+    proposal: { kind: "split", gate: proposal, parts: [] }
+  };
+  await writeFile(path.join(root, ".prism/initiatives", INITIATIVE, "work-item.json"), `${JSON.stringify(shaping, null, 2)}\n`);
+  const kinds = (await coordination(server)).gateKinds;
+  const onlyReviewApp = { kind: "work-item", accepts: ["review-app", "agent"], lowestStrength: "recorder-word" };
+  assert.deepEqual(kinds[question], onlyReviewApp, "a question's gate is a work item gate");
+  assert.deepEqual(kinds[proposal], onlyReviewApp, "a proposal's gate is a work item gate");
+  assert.deepEqual(kinds[assistance], { kind: "assistance", accepts: RESOLVERS, lowestStrength: "recorder-word" });
+  assert.deepEqual(kinds[design], { kind: "visual-review", accepts: RESOLVERS, lowestStrength: "recorder-word" });
+  assert.deepEqual(kinds[plain], { kind: "decision", accepts: RESOLVERS, lowestStrength: "recorder-word" }, "a gate no shaping record names keeps its own kind");
+});
+
 test("clause 10: an agent cannot record a review app answer or a proven resolution, and nothing changes", { skip: posixOnly }, async (t) => {
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
