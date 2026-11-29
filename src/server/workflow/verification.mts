@@ -271,7 +271,7 @@ function tail(value: any, limit: number) {
 }
 
 // Windows has no process groups and killing the shell leaves the command it started running, so there the whole tree is ended by taskkill.
-function killGroup(child: any, signal: any) {
+export function killGroup(child: any, signal: any) {
   if (process.platform === "win32") {
     if (!child.pid) return;
     const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { askerResumeOf, askerSubject, hostDefinition, type AskerResume } from "./launch-hosts.mjs";
-import { shownForm } from "./permission-requests.mjs";
+import { HIDDEN_CHARACTER, shownForm } from "./permission-requests.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { LaunchError, launchesDirectory, prepareLaunchesDirectory } from "./launch-records.mjs";
 
@@ -103,11 +103,17 @@ export function installText({ name, id, version, from = null, authors, license, 
   ].join("\n");
 }
 
-// A folder or command reaches the harness dialog whole, and one that holds a control or direction character shows it escaped.
-const shownWhole = (value: string) => (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(value) ? shownForm(value) : value);
+// A folder or command reaches the harness dialog whole, and one that holds a hidden character shows in its shown form.
+const shownWhole = (value: string) => (HIDDEN_CHARACTER.test(value) ? shownForm(value) : value);
 
-/** A command as the person reads it: its words joined by spaces, a word that is empty or holds white space or a double quote in double quotes. */
-export const commandLine = (words: string[]) => words.map((word) => (word === "" || /[\s"]/.test(word) ? `"${word}"` : word)).join(" ");
+// A quoted word escapes each double quote, and the backslashes before a double quote or the closing quote, so its end is unambiguous.
+const quoted = (word: string) => `"${word.replace(/(\\*)("|$)/g, (_match, slashes: string, quote: string) => `${slashes}${slashes}${quote ? '\\"' : ""}`)}"`;
+
+/**
+ * A command as the person reads it: its words joined by spaces, a word that is empty or holds white space or a double quote in double
+ * quotes, with each double quote inside it written as \" and each backslash before one doubled.
+ */
+export const commandLine = (words: string[]) => words.map((word) => (word === "" || /[\s"]/.test(word) ? quoted(word) : word)).join(" ");
 
 /**
  * The text of a harness change's dialog: the release, then per harness its name, its folder, and each command it runs as commandLine

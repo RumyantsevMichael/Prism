@@ -6,6 +6,7 @@ import { CREDENTIAL_VARIABLE } from "../machine-environment.mjs";
 import { commandLine } from "../session/launch-confirmation.mjs";
 import { resolveDefinition, strippedEnvironment } from "../session/launch-hosts.mjs";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
+import { killGroup } from "../workflow/verification.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // The harnesses that the Prism plugin installs into, how the personal server reads which Prism plugin each one has, and the exact
@@ -141,6 +142,14 @@ export function harnessFolder(harness: Harness, env: NodeJS.ProcessEnv = process
 export const catalogFolder = (directory: string, id: string) => path.join(directory, CATALOG_FOLDER, id);
 
 
+// After a program exits, its output is awaited this long at most, since a descendant may keep the pipes open.
+const OUTPUT_WAIT_MS = 1000;
+
+/**
+ * Runs one program in a process group of its own, so its descendants end with it: at the deadline the whole group is killed and the
+ * call settles at once, and when the program exits while a descendant still holds its output open, the call settles after a short wait
+ * and that group is killed too. The call never waits on a descendant.
+ */
 function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number }) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; error: string | null }>((resolve) => {
     let stdout = "";
@@ -148,26 +157,41 @@ function run(command: string, args: string[], { env, cwd, timeoutMs }: { env: No
     let timedOut = false;
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      // On POSIX a detached child leads a new process group; Windows has none, and there killGroup ends the whole tree.
+      child = spawn(command, args, { cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     } catch (error) {
       resolve({ code: null, stdout, stderr, timedOut, error: String(error?.message ?? error) });
       return;
     }
     let ended = false;
+    let exitCode: number | null = null;
+    let outputTimer: ReturnType<typeof setTimeout> | null = null;
     const end = (code: number | null, error: string | null = null) => {
       if (ended) return;
       ended = true;
       clearTimeout(timer);
+      if (outputTimer) clearTimeout(outputTimer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       resolve({ code, stdout, stderr, timedOut, error });
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      killGroup(child, "SIGKILL");
+      end(null);
     }, timeoutMs);
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => { if (stdout.length < OUTPUT_MAX) stdout += chunk; });
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { if (stderr.length < OUTPUT_MAX) stderr += chunk; });
     child.on("error", (error) => end(null, error.message));
-    child.on("close", (code) => end(code));
+    child.on("exit", (code) => {
+      exitCode = code;
+      outputTimer = setTimeout(() => {
+        // A descendant still holds the output open after the program ended, so it ends with the program's group.
+        killGroup(child, "SIGKILL");
+        end(exitCode);
+      }, OUTPUT_WAIT_MS);
+    });
+    child.on("close", (code) => end(code ?? exitCode));
   });
 }
 
@@ -184,17 +208,17 @@ function failure(words: Words, result: Awaited<ReturnType<typeof run>>, timedOut
   return `${commandLine(words)} failed: ${detail}`;
 }
 
-interface Context { release: string; directory: string; env?: NodeJS.ProcessEnv; installed?: Record<string, { folder: string }> }
+interface Context { release: string; directory: string; env?: NodeJS.ProcessEnv; installed?: Record<string, { folder: string }>; listMs?: number }
 
 /** Every harness in order as the listing of api/harnesses shows it, each with its resolved program for a change. */
-export async function listHarnesses({ release, directory, env = process.env, installed = {} }: Context) {
+export async function listHarnesses({ release, directory, env = process.env, installed = {}, listMs = LIST_MS }: Context) {
   const runEnv = harnessEnvironment(env);
   return Promise.all(HARNESSES.map(async (harness) => {
     const folder = harnessFolder(harness, env);
     const base = { id: harness.id, name: harness.name, folder, installedByPrism: installed[harness.id]?.folder === folder };
     const resolved = await resolveDefinition({ host: harness.id, label: harness.name, executable: harness.program }, runEnv);
     if (!resolved.available || !resolved.command) return { ...base, state: "unavailable", plugin: null, reason: resolved.reason, change: null, run: null };
-    const results = await Promise.all(harness.lists.map((args) => run(resolved.command!, [...resolved.prefix, ...args], { env: runEnv, cwd: directory, timeoutMs: LIST_MS })));
+    const results = await Promise.all(harness.lists.map((args) => run(resolved.command!, [...resolved.prefix, ...args], { env: runEnv, cwd: directory, timeoutMs: listMs })));
     let detail: string | null = null;
     for (const [index, result] of results.entries()) {
       detail ??= failure([harness.program, ...harness.lists[index]], result, "it did not answer within 15 seconds");
@@ -221,7 +245,7 @@ export const shownHarness = ({ run: _run, ...entry }: HarnessEntry) => entry;
  * step only after the one before it ended with exit code 0 within 5 minutes. Answers one { id, failure } per harness, failure null when
  * every step succeeded; a failed harness does not stop the next one.
  */
-export async function alignHarnesses({ entries, release, directory, env = process.env }: { entries: HarnessEntry[]; release: string; directory: string; env?: NodeJS.ProcessEnv }) {
+export async function alignHarnesses({ entries, release, directory, env = process.env, stepMs = STEP_MS }: { entries: HarnessEntry[]; release: string; directory: string; env?: NodeJS.ProcessEnv; stepMs?: number }) {
   const runEnv = harnessEnvironment(env);
   const outcomes: { id: string; failure: string | null }[] = [];
   for (const entry of entries) {
@@ -237,7 +261,7 @@ export async function alignHarnesses({ entries, release, directory, env = proces
     }
     for (const words of entry.change?.commands ?? []) {
       if (failed !== null || !entry.run) break;
-      const result = await run(entry.run.command, [...entry.run.prefix, ...words.slice(1)], { env: runEnv, cwd: directory, timeoutMs: STEP_MS });
+      const result = await run(entry.run.command, [...entry.run.prefix, ...words.slice(1)], { env: runEnv, cwd: directory, timeoutMs: stepMs });
       failed = failure(words, result, `${commandLine(words)} failed: it did not end within 5 minutes`);
     }
     outcomes.push({ id: harness.id, failure: failed });
