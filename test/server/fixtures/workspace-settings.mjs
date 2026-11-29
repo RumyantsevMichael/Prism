@@ -14,12 +14,13 @@ export const WEB_MARKDOWN = "# Workflow config\n\n## Workspace\n- Repository: we
 /**
  * The workspace: the store at https://example.invalid/<owner>/store.git, and for each of `repositories`, { name, files }, a code remote that
  * https://github.com/acme/<name>.git reaches and a registration of that name in the store, with a review app whose page's events stream is open.
- * It waits until every repository is cloned and returns { where, store, prism, id, remotes, settings(), repository(), list(), apply(), save(), check(), remoteFile(), protect(), moveOnPush() }.
+ * session(app) answers the write session's headers, the app's own grant unless a page takes it.
+ * It waits until every repository is cloned and returns { where, store, prism, id, headers, remotes, settings(), repository(), list(), apply(), save(), check(), remoteFile(), protect(), moveOnPush() }.
  */
 export async function settingsWorkspace(context, { repositories = [
   { name: "api", files: { ".prism/workflow.yaml": API_CONFIG, "packages/server/main.ts": "export const main = 1;\n", "packages/signing/sign.ts": "export const sign = 1;\n", "db/schema.sql": "create table t (id int);\n" } },
   { name: "web", files: { ".prism/workflow.md": WEB_MARKDOWN, "src/page.js": "export const page = 1;\n" } }
-], appOptions = {} } = {}) {
+], appOptions = {}, session = (app) => app.grant() } = {}) {
   const where = await place(context);
   const store = await networkStore(where);
   const remotes = {};
@@ -29,8 +30,8 @@ export async function settingsWorkspace(context, { repositories = [
     await storeCheckout(context, where, repository.name, store.url);
   }
   const prism = await startApp(context, where, { workspaceFetchMs: 300, ...appOptions });
-  await prism.grant();
-  const added = await prism.post("/api/workspaces", { url: store.url });
+  const headers = await session(prism);
+  const added = await prism.post("/api/workspaces", { url: store.url }, headers);
   assert.equal(added.status, 200, added.body);
   const id = workspaceId(store.identity);
   // An open page's events stream drives the workspace's fetches, as a person's open tab does.
@@ -48,7 +49,7 @@ export async function settingsWorkspace(context, { repositories = [
   };
   const apply = async (action, input, { target = "settings:workspace", confirmed = true, revision } = {}) => {
     const definition = (await list(target)).find((item) => item.id === action);
-    return prism.post(`/w/${id}/api/actions/apply`, { action, target, input, revision: revision ?? definition?.revision ?? "workspace", ...(confirmed ? { confirmed: true } : {}) });
+    return prism.post(`/w/${id}/api/actions/apply`, { action, target, input, revision: revision ?? definition?.revision ?? "workspace", ...(confirmed ? { confirmed: true } : {}) }, headers);
   };
   const save = (changes, options) => apply("settings.save", { changes: JSON.stringify(changes) }, options);
   const check = (changes, options) => apply("settings.check", { changes: JSON.stringify(changes) }, options);
@@ -63,7 +64,7 @@ export async function settingsWorkspace(context, { repositories = [
     const listed = answer.json.repositories;
     return repositories.every((item) => listed.some((entry) => entry.name === item.name && entry.state === "on"));
   }, 60000, "every repository cloned and read");
-  return { where, store, prism, id, remotes, settings, repository, list, apply, save, check, remoteFile, protect: (name) => protect(remotes[name]), moveOnPush: (name, times) => moveOnPush(remotes[name], times) };
+  return { where, store, prism, id, headers, remotes, settings, repository, list, apply, save, check, remoteFile, protect: (name) => protect(remotes[name]), moveOnPush: (name, times) => moveOnPush(remotes[name], times) };
 }
 
 /**

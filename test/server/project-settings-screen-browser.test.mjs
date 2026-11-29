@@ -1,231 +1,254 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import { escapes, launch, openPage, reviewUrl, settle, skip, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { escapes, skip } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
-import { git, isolateGit, ok, server, workspace } from "./fixtures/workspace-artifacts.mjs";
+import { git, isolateGit } from "./fixtures/workspace-view.mjs";
+import { API_CONFIG, teammatePush } from "./fixtures/workspace-settings.mjs";
+import { READ_ONLY, escaped, settingsPage, text } from "./fixtures/settings-window.mjs";
 
-// Requirements: docs/requirements/project-settings.md §5, §6, §13, §18.
-// Contract: docs/plans/workspace-management/slice.md clauses 45 to 49, 51, 52, and 55 to 57; each test names the clauses it checks at the start of its title.
+// Requirements: docs/requirements/project-settings.md §13, §20, §22, §24, §25, §26, §32.
+// Contract: docs/plans/workspace-management/project-settings-screen/slice.md clauses 30 to 47; each test names the clauses it checks at the start of its title.
 // The approved mockup is scripts/review-demo/mockups/workspace-management/mockup.html.
-// Settings keeps the person's own and the app's sections, and the context selector opens each workspace's configuration window,
-// whose every setting says where it is kept and whom a change reaches. These tests run a session server, whose context selector holds its one project.
+// The gear beside each workspace in the context selector opens that workspace's settings window, whose every field explains itself
+// and whose one Save writes the store and commits and pushes each repository's settings through Prism's own clone.
 
 await isolateGit();
 
-const READ_ONLY = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
-const STORE_NOTE = "These settings describe the whole project. A change here reaches everyone who shares the record store.";
-const NO_STORE_NOTE = "This workspace has no record store, so each repository keeps these settings in its own configuration.";
-const NOTICE = "Running sessions keep the settings they started with. Sessions started after this change use it.";
-const SETTINGS_SECTIONS = ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "About Prism"];
-const CONFIG = "schemaVersion: 1\nrepository: api\nstore: ../store\nstack:\n  testCommand: node check.mjs\ncomponents:\n  billing:\n    folder: packages/billing\n  shared:\n    folder: packages/shared\n";
-const NO_STORE = "schemaVersion: 1\nstack:\n  testCommand: node check.mjs\nproject:\n  tracker:\n    system: GitHub issues\n";
-const escaped = (value) => new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+const PROJECT_LEAD = "Shared with everyone in this workspace. Agents read these when they plan and commit.";
+const REPOSITORIES_LEAD = "The code this workspace works on. Agents plan and change code in these repositories.";
+const fitsWidth = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
-async function checkout(machine, content) {
-  const remote = path.join(machine.parent, "api-remote.git");
-  const root = path.join(machine.parent, "api");
-  git(machine.parent, "init", "-q", "--bare", "-b", "main", remote);
-  await mkdir(path.join(root, ".prism"), { recursive: true });
-  await writeFile(path.join(root, ".prism", "workflow.yaml"), content);
-  git(root, "init", "-q", "-b", "main");
-  git(root, "add", "-A");
-  git(root, "commit", "-q", "-m", "configure Prism");
-  git(root, "remote", "add", "origin", remote);
-  git(root, "push", "-q", "-u", "origin", "main");
-  git(root, "remote", "set-head", "origin", "main");
-  return realpath(root);
-}
-
-// A review page of a checkout, writable through the one-time grant Prism's own opening gives unless writable is false.
-async function fixture(context, { content = CONFIG, width = 1440, colorScheme = "light", writable = true } = {}) {
-  const app = await useAppDirectory(context);
-  const machine = { ...(await workspace(context)), app };
-  const root = await checkout(machine, content);
-  ok(await (await server(context, machine, root)).call("get_project_settings", {}));
-  const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
-  const opened = [];
-  const review = await startReviewServer({ projectRoot: root, openBrowser: async (url) => { opened.push(url); return true; } });
-  context.after(() => review.close());
-  await review.open([]);
-  const base = review.baseUrl.replace(/\/$/, "");
-  const grant = new URLSearchParams(new URL(opened.at(-1)).hash.slice(1)).get("write");
-  const browser = await launch(context);
-  const url = writable ? `${reviewUrl(base, "attention")}#write=${grant}` : reviewUrl(base, "attention");
-  const page = await openPage(browser, "about:blank", { viewport: { width, height: 900 }, colorScheme });
-  const exchanged = writable ? page.waitForResponse((response) => response.url().endsWith("/api/write-session")) : null;
-  await page.goto(url);
-  if (exchanged) assert.equal((await exchanged).status(), 200);
-  await settle(page);
-  return { machine, root, base, page };
-}
-
-const settings = (page) => page.getByRole("dialog", { name: "Settings" });
-const configuration = (page) => page.getByRole("dialog", { name: "Workspace configuration" });
-const region = (page, name) => configuration(page).getByRole("region", { name, exact: true });
-const text = async (locator) => (await locator.innerText()).replace(/\s+/g, " ");
-
-// The context selector's button is enabled once the page has read the workspaces it lists.
-async function openSelector(page) {
-  await page.waitForFunction(() => document.getElementById("project-button")?.hasAttribute("disabled") === false);
-  await page.locator("#project-button").click();
-}
-const configureButton = (page) => page.locator("#project-menu").getByRole("button", { name: /^Configure / });
-
-async function openConfiguration(page) {
-  await openSelector(page);
-  await configureButton(page).first().click();
-  await configuration(page).waitFor();
-}
-
-async function openSection(page, item, name) {
-  await openConfiguration(page);
-  await configuration(page).getByRole("treeitem", { name: item, exact: true }).click();
-  await region(page, name).waitFor();
-}
-
-test("clause 45: Settings lists only the person's own and the app's sections in their groups, and no workspace or repository section", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context);
+test("clause 30: Settings lists only its You, This computer, and Prism groups, and no record store section", { skip, timeout: 120000 }, async (context) => {
+  const { page } = await settingsPage(context);
   await page.locator("#statusbar").getByRole("button", { name: "Settings", exact: true }).click();
-  await settings(page).waitFor();
-  const sections = (await settings(page).getByRole("treeitem").allInnerTexts()).map((name) => name.trim());
-  assert.deepEqual(sections, SETTINGS_SECTIONS);
-  for (const group of ["You", "This workspace", "This computer", "Prism"]) assert.match(await text(settings(page)), new RegExp(group), `the ${group} group heading shows`);
-  assert.equal(await settings(page).getByRole("treeitem", { name: /^(Project|Repository )/ }).count(), 0);
-  const box = await settings(page).boundingBox();
-  assert.ok(box.width <= 801 && box.height <= 601, `the Settings frame is at most 800 by 600: ${JSON.stringify(box)}`);
-  assert.deepEqual(page.errors, []);
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.waitFor();
+  const items = await dialog.getByRole("treeitem").allInnerTexts();
+  assert.deepEqual(items.map((item) => item.trim()), ["Appearance", "Layout", "Personal", "Prism's own runs", "Coding agents", "About Prism"]);
+  const shown = await text(dialog);
+  for (const group of ["You", "This computer", "Prism"]) assert.match(shown, escaped(group));
+  assert.doesNotMatch(shown, /Record store/);
 });
 
-test("clauses 46, 47: the context selector's item has a Configure button at its end, which opens the window by click or by keyboard and leaves the page where it was", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context);
+test("clause 31: each workspace item carries its settings gear, which opens the window without leaving the page, and the arrow keys reach it", { skip, timeout: 120000 }, async (context) => {
+  const { page, openSelector, window } = await settingsPage(context);
   const address = page.url();
-  await openSelector(page);
-  const item = page.locator("#project-menu").getByRole("menuitemradio").first();
-  const name = (await item.innerText()).split("\n")[0].trim();
-  assert.equal(await configureButton(page).count(), 1);
-  assert.equal(await page.locator("#project-menu").getByRole("button", { name: `Configure ${name}`, exact: true }).count(), 1, "the button names the workspace");
+  await openSelector();
+  const menu = page.locator("#project-menu");
+  const gear = menu.getByRole("button", { name: "Settings of store", exact: true });
+  assert.equal(await gear.isVisible(), true, "the gear shows without hovering");
+  const item = menu.getByRole("menuitemradio", { name: /^store/ });
   await item.focus();
   await page.keyboard.press("ArrowRight");
-  assert.equal(await configureButton(page).evaluate((button) => button === document.activeElement || button.matches(":focus-within") || button.contains(document.activeElement)), true, "ArrowRight moves to the button");
+  assert.equal(await gear.evaluate((button) => button.matches(":focus-within") || button === document.activeElement), true);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await item.evaluate((element) => element === document.activeElement), true);
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Enter");
-  await configuration(page).waitFor();
-  assert.match(await text(configuration(page)), new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the window names the workspace");
-  assert.equal(page.url(), address, "configuring does not open another page");
+  await window().waitFor();
+  assert.equal(await settled(() => menu.evaluate((element) => element.isOpen), false), false, "the menu closes");
+  assert.equal(page.url(), address, "the page stays where it was");
+  assert.deepEqual(page.errors, []);
+});
+
+test("clauses 32, 33: the window is named Workspace settings, reads that workspace's base, and lists its sections and repositories", { skip, timeout: 120000 }, async (context) => {
+  const { page, id, openWindow, window } = await settingsPage(context);
+  const reads = [];
+  page.on("request", (request) => { if (request.url().includes("/api/project-settings")) reads.push(new URL(request.url()).pathname); });
+  await openWindow();
+  assert.match(await text(window()), /Workspace settings/);
+  assert.match(await text(window()), /store/, "the header names the workspace");
+  assert.deepEqual((await window().getByRole("tree", { name: "Sections", exact: true }).getByRole("treeitem").allInnerTexts()).map((item) => item.trim()), ["Project", "Repositories"]);
+  assert.deepEqual((await window().getByRole("tree", { name: "Repositories", exact: true }).getByRole("treeitem").allInnerTexts()).map((item) => item.trim()), ["api", "web"]);
+  assert.ok(reads.length > 0 && reads.every((route) => route === `/w/${id}/api/project-settings`), `the window reads its workspace's base: ${reads.join(", ")}`);
+});
+
+test("clause 34: the Project section shows the name, the address, and the project-wide settings with their labels, descriptions, and controls", { skip, timeout: 120000 }, async (context) => {
+  const { page, store, openSection } = await settingsPage(context);
+  const project = await openSection("Project");
+  const shown = await text(project);
+  for (const line of [PROJECT_LEAD, "How this workspace is named in the context selector and on every page.", "The repository where Prism keeps this workspace's plans and records. Paste it into Add workspace on another computer to connect it."]) assert.match(shown, escaped(line));
+  const order = ["Product", "Issues", "Commits", "Rules for agents"].map((group) => shown.indexOf(group));
+  assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `the groups in order: ${order}`);
+  for (const description of ["The name agents use for what you are building, in plans and in documentation.", "Labels agents put on the issues they file. Press Enter to add one.", "Rules every agent must keep, one per line. They apply to every repository of the workspace."]) assert.match(shown, escaped(description));
+  const address = project.getByRole("textbox", { name: "Workspace address", exact: true });
+  assert.equal(await address.inputValue(), store.url);
+  assert.equal(await address.isEditable(), false);
+  assert.equal(await project.getByRole("button", { name: "Copy", exact: true }).count(), 1);
+  await project.getByRole("combobox", { name: "Issue tracker" }).click();
+  assert.deepEqual((await page.getByRole("option").allInnerTexts()).map((option) => option.trim()), ["GitHub Issues", "GitLab Issues", "Jira", "Linear", "Other"]);
   await page.keyboard.press("Escape");
-  await configuration(page).waitFor({ state: "hidden" });
-  await openSelector(page);
-  await configureButton(page).click();
-  await configuration(page).waitFor();
-  assert.equal(page.url(), address);
-  assert.deepEqual(page.errors, []);
+  assert.equal(await project.getByRole("textbox", { name: "Project address", exact: true }).count(), 1);
+  for (const list of ["Issue labels", "Commit scopes"]) assert.equal(await project.locator(`prism-chip-list[label="${list}"]`).count(), 1, `${list} is a chip list`);
+  const statistics = project.getByRole("radiogroup", { name: "Run statistics" });
+  assert.deepEqual((await statistics.getByRole("radio").allInnerTexts()).map((option) => option.trim()), ["On", "Off"]);
 });
 
-test("clauses 48, 49: the window lists Project and then the repository, and Project shows the workspace name and each project-wide setting as kept for everyone who shares the store", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context);
-  await openSection(page, "Project", "Project settings");
-  const sections = (await configuration(page).getByRole("treeitem").allInnerTexts()).map((name) => name.trim());
-  assert.deepEqual(sections, ["Project", "Repository api"]);
-  const project = region(page, "Project settings");
-  assert.match(await text(project.getByRole("status").first()), escaped(STORE_NOTE));
-  for (const label of ["Workspace name", "Product name", "One-line description", "Tracker", "Tracker labels", "Commit scopes", "Commit notes", "Constraints", "Run statistics"]) {
-    assert.equal(await project.getByLabel(label, { exact: true }).count(), 1, `${label} has one control`);
-  }
-  assert.equal((await text(project)).match(/Everyone who shares the store/g)?.length, 9, "every row says whom a change reaches");
-  assert.deepEqual(page.errors, []);
+test("clauses 35, 36: the Repositories section lists each repository, and a repository's section shows its components, languages, and check", { skip, timeout: 120000 }, async (context) => {
+  const { openSection, region } = await settingsPage(context);
+  const repositories = await openSection("Repositories");
+  const shown = await text(repositories);
+  assert.match(shown, escaped(REPOSITORIES_LEAD));
+  assert.match(shown, /api github\.com\/acme\/api · main · 2 components/);
+  assert.match(shown, /web github\.com\/acme\/web · main · 0 components/);
+  await repositories.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await region("api").waitFor();
+  const api = await text(region("api"));
+  assert.match(api, escaped("Saved in this repository and committed to main, so every branch made from main gets it."));
+  assert.match(api, /server packages\/server · uses signing/);
+  assert.match(api, /signing packages\/signing/);
+  assert.match(api, escaped("The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component."));
+  assert.deepEqual((await region("api").locator("prism-chip").allInnerTexts()).map((chip) => chip.trim()), ["TypeScript", "SQL"]);
+  assert.match(await region("api").getByRole("textbox", { name: "How to check a change" }).inputValue(), /Run the exporter against the fixtures\./);
+  assert.doesNotMatch(api, /store\.git|Plans folder|Record store|Test command/);
 });
 
-test("clauses 49, 52: changing a project-wide setting in the window saves it to the store, and every agent reads it", { skip, timeout: 90000 }, async (context) => {
-  const { page, machine, root } = await fixture(context);
-  await openSection(page, "Project", "Project settings");
-  const field = region(page, "Project settings").getByLabel("Tracker", { exact: true });
-  await field.fill("GitHub issues");
-  await field.press("Enter");
-  const prism = await server(context, machine, root);
-  const read = async () => ok(await prism.call("get_project_settings", {})).settings.find((setting) => setting.key === "project.tracker.system").value;
-  assert.equal(await settled(read, "GitHub issues"), "GitHub issues");
+test("clause 35: a workspace without repositories shows the empty state", { skip, timeout: 120000 }, async (context) => {
+  const { openSection, window } = await settingsPage(context, { repositories: [] });
+  const repositories = await openSection("Repositories");
+  assert.match(await text(repositories), /No repositories yet/);
+  assert.equal(await window().getByRole("tree", { name: "Repositories", exact: true }).count(), 0);
 });
 
-test("clauses 51, 52: a repository's section shows its code-bound settings as kept on its branch, and a value that breaks a rule is marked beside its field", { skip, timeout: 90000 }, async (context) => {
-  const { page, root } = await fixture(context);
-  await openSection(page, "Repository api", "Repository api");
-  const section = region(page, "Repository api");
-  assert.match(await text(section), /api on main/);
-  const field = section.getByLabel("Plans", { exact: true });
-  await field.fill("/srv/plans");
-  await field.press("Enter");
-  assert.equal(await settled(() => field.getAttribute("aria-invalid"), "true"), "true");
-  assert.match(await text(section), /relative to the project root|absolute/i, "the rule shows beside the field");
-  assert.equal(await readFile(path.join(root, ".prism", "workflow.yaml"), "utf8"), CONFIG, "nothing is written");
-  assert.equal(await section.getByLabel("Test command", { exact: true }).inputValue(), "node check.mjs", "the other rows keep their values");
+test("clauses 37, 38, 40: a Markdown repository's fields wait for Update format, which counts as a change and Save converts", { skip, timeout: 120000 }, async (context) => {
+  const { openSection, window, note, remoteFile } = await settingsPage(context);
+  const web = await openSection("web");
+  assert.match(await text(web), /These settings use an older format/);
+  assert.match(await text(web), escaped("Update them to change them here. Shared settings move to Project, and Save commits the new file to main."));
+  assert.equal(await web.getByRole("textbox", { name: "How to check a change" }).isDisabled(), true);
+  assert.equal(await note(), "No unsaved changes");
+  assert.equal(await window().getByRole("button", { name: "Save", exact: true }).isDisabled(), true);
+  assert.equal(await window().getByRole("button", { name: "Close", exact: true }).count() >= 1, true);
+  await web.getByRole("button", { name: "Update format", exact: true }).click();
+  assert.equal(await settled(() => note(), (value) => value === "1 unsaved change"), "1 unsaved change");
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal(await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 }), "All changes saved");
+  assert.match(remoteFile("web"), /^repository: web$/m, "Save committed the converted file");
+  assert.equal(await window().isVisible(), true, "the window stays open");
 });
 
-test("clauses 49, 51: without a store the project-wide settings are kept in the repository and labelled with its branch, and the name is the folder's", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context, { content: NO_STORE });
-  await openSection(page, "Project", "Project settings");
-  const project = region(page, "Project settings");
-  assert.match(await text(project), escaped(NO_STORE_NOTE));
-  assert.match(await text(project), /This workspace has no record store, so its name is its folder's\./);
-  assert.equal(await project.getByRole("textbox", { name: "Workspace name", exact: true }).count(), 0, "the name cannot be changed without a store");
-  await configuration(page).getByRole("treeitem", { name: /^Repository / }).first().click();
-  const section = configuration(page).getByRole("region", { name: /^Repository / });
-  await section.waitFor();
-  assert.equal(await section.getByLabel("Tracker", { exact: true }).inputValue(), "GitHub issues");
-  assert.match(await text(section), / on main/);
+test("clauses 38, 39, 40: the footer counts changes, a bad value is marked on blur and blocks Save, and Save reports what it saved", { skip, timeout: 120000 }, async (context) => {
+  const { page, openSection, window, note, settings, remotes } = await settingsPage(context);
+  const project = await openSection("Project");
+  await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports");
+  assert.equal(await settled(() => note(), (value) => value.startsWith("1 unsaved change")), "1 unsaved change");
+  assert.equal(await window().getByRole("button", { name: "Cancel", exact: true }).count(), 1);
+  await project.getByRole("combobox", { name: "Issue tracker" }).click();
+  await page.getByRole("option", { name: "GitHub Issues", exact: true }).click();
+  const address = project.getByRole("textbox", { name: "Project address", exact: true });
+  await address.fill("https://github.com/acme");
+  await address.blur();
+  await settled(() => address.getAttribute("aria-invalid"), (value) => value === "true");
+  assert.equal(await window().getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "Save waits until the value passes");
+  assert.equal(await project.getByRole("textbox", { name: "Workspace name", exact: true }).inputValue(), "Exports", "the other fields stay as they are");
+  await address.fill("https://github.com/acme/exports/issues");
+  await address.blur();
+  await settled(() => address.getAttribute("aria-invalid"), (value) => value !== "true");
+  assert.equal(await note(), "3 unsaved changes");
+  const api = await openSection("api");
+  await api.getByRole("textbox", { name: "How to check a change" }).fill("Run the exporter twice.");
+  assert.equal(await note(), "4 unsaved changes");
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal(await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 }), "All changes saved");
+  const after = await settings();
+  assert.equal(after.workspace.name, "Exports");
+  assert.equal(after.project.settings.find((setting) => setting.key === "project.tracker.kind").value, "github");
+  assert.match(git(remotes.api, "show", "main:.prism/workflow.yaml"), /Run the exporter twice\./);
+  assert.equal(await window().getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "saved values are the window's new read values");
 });
 
-test("clause 55: the window keeps a slot for the repositories and each repository's components, and offers no control to add or remove either", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context);
-  await openSection(page, "Project", "Project settings");
-  assert.match(await text(region(page, "Project settings")), /Repositories: 1 in this workspace\. You add and remove them on the workspace page\./);
-  await configuration(page).getByRole("treeitem", { name: "Repository api", exact: true }).click();
-  const section = region(page, "Repository api");
-  await section.waitFor();
-  assert.match(await text(section), /Components: 2 declared\. You list and change them on the workspace page\./);
-  assert.equal(await configuration(page).getByRole("button", { name: /add|remove/i }).count(), 0);
+test("clause 41: a repository changed since the window opened shows what is saved now and keeps the person's value", { skip, timeout: 120000 }, async (context) => {
+  const { where, remotes, openSection, window, note } = await settingsPage(context);
+  const api = await openSection("api");
+  await teammatePush(where, remotes.api, { ".prism/workflow.yaml": API_CONFIG.replace("Run the exporter against the fixtures.", "Run the exporter twice.") });
+  await api.getByRole("textbox", { name: "How to check a change" }).fill("Mine.");
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  await settled(() => text(api), (value) => value.includes("api's settings changed since this window opened"), { timeout: 60000 });
+  assert.match(await text(api), /Saved now: Run the exporter twice\./);
+  assert.equal(await api.getByRole("textbox", { name: "How to check a change" }).inputValue(), "Mine.");
+  assert.match(await note(), /api not saved yet/);
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal(await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 }), "All changes saved", "saving again sends the current revision");
+  assert.match(git(remotes.api, "show", "main:.prism/workflow.yaml"), /Mine\./);
 });
 
-test("clause 56: a tab without a write session shows every value with its controls disabled and the read-only notice, and no text names a host", { skip, timeout: 90000 }, async (context) => {
-  const { page } = await fixture(context, { writable: false });
-  await openSection(page, "Repository api", "Repository api");
-  const section = region(page, "Repository api");
-  const field = section.getByLabel("Test command", { exact: true });
-  assert.equal(await field.inputValue(), "node check.mjs");
-  assert.equal(await field.isDisabled(), true);
-  assert.match(await text(section), escaped(READ_ONLY));
-  await configuration(page).getByRole("treeitem", { name: "Project", exact: true }).click();
-  const project = region(page, "Project settings");
-  await project.waitFor();
-  assert.equal(await project.getByLabel("Tracker", { exact: true }).isDisabled(), true);
-  assert.doesNotMatch(await text(configuration(page)), /Claude|Codex/);
-  assert.equal(NOTICE.includes("Claude") || NOTICE.includes("Codex"), false);
+test("clauses 42, 43: a refused push keeps the change, shows Git's message, and goes to a new branch with its pull request", { skip, timeout: 120000 }, async (context) => {
+  const { remotes, protect, openSection, window, page } = await settingsPage(context);
+  await protect("api");
+  const api = await openSection("api");
+  await api.getByRole("textbox", { name: "How to check a change" }).fill("Checked by a reviewer.");
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  await settled(() => text(api), (value) => value.includes("main did not accept the change"), { timeout: 60000 });
+  assert.match(await text(api), escaped("Your change to api is kept but not saved yet. Prism can put it on its own branch, and you open a pull request from there."));
+  await api.getByRole("button", { name: "Show Git's message", exact: true }).click();
+  assert.match(await text(window()), /GH006: Protected branch update failed/);
+  await api.getByRole("button", { name: "Push to a new branch", exact: true }).click();
+  await settled(() => text(api), (value) => value.includes("Pushed to prism/settings-api"), { timeout: 60000 });
+  assert.match(await text(api), escaped("Open the pull request and merge it to make the change take effect on main."));
+  assert.match(git(remotes.api, "show", "prism/settings-api:.prism/workflow.yaml"), /Checked by a reviewer\./);
+  const popup = page.waitForEvent("popup");
+  await api.getByRole("button", { name: "Open pull request", exact: true }).click();
+  assert.equal((await popup).url(), "https://github.com/acme/api/pull/new/prism/settings-api");
+  assert.equal(await window().getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "the repository holds no unsaved change");
 });
 
-test("clause 57: Settings and the window keep a fixed frame inside the page at each width, and a phone shows the section list then one section", { skip, timeout: 240000 }, async (context) => {
+test("clause 45: closing with changes asks first, Keep editing keeps every change, and Discard closes", { skip, timeout: 120000 }, async (context) => {
+  const { openSection, openWindow, window, page } = await settingsPage(context);
+  const project = await openSection("Project");
+  await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports");
+  const labels = project.getByRole("textbox", { name: "Issue labels" });
+  await labels.fill("type:bug");
+  await labels.press("Enter");
+  await window().getByRole("button", { name: "Cancel", exact: true }).click();
+  const ask = page.getByRole("alertdialog", { name: "Discard 2 unsaved changes?" });
+  await ask.waitFor();
+  assert.match(await text(ask), /The workspace name and the issue labels go back to their saved values\./);
+  assert.equal(await ask.getByRole("button", { name: "Keep editing", exact: true }).evaluate((button) => button === document.activeElement || button.matches(":focus-within")), true);
+  await page.keyboard.press("Escape");
+  await ask.waitFor({ state: "hidden" });
+  assert.equal(await project.getByRole("textbox", { name: "Workspace name", exact: true }).inputValue(), "Exports");
+  await page.keyboard.press("Escape");
+  await ask.waitFor();
+  await ask.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await window().getByRole("button", { name: "Cancel", exact: true }).click();
+  await ask.getByRole("button", { name: "Discard", exact: true }).click();
+  await window().waitFor({ state: "hidden" });
+  await openWindow();
+  assert.notEqual(await window().getByRole("textbox", { name: "Workspace name", exact: true }).inputValue(), "Exports", "discarded changes are gone");
+});
+
+test("clause 46: a tab without a write session shows every value disabled with the read-only notice, and names no coding agent's host", { skip, timeout: 120000 }, async (context) => {
+  const { openSection, window } = await settingsPage(context, { writable: false });
+  const project = await openSection("Project");
+  assert.equal(await project.getByRole("textbox", { name: "Workspace name", exact: true }).isDisabled(), true);
+  assert.match(await text(window()), escaped(READ_ONLY));
+  const api = await openSection("api");
+  const check = api.getByRole("textbox", { name: "How to check a change" });
+  assert.match(await check.inputValue(), /Run the exporter/);
+  assert.equal(await check.isDisabled(), true);
+  assert.doesNotMatch(await text(window()), /Claude|Codex/);
+});
+
+test("clause 47: Settings and the window stay inside the page at each width and theme, and a phone shows the sections and then one section", { skip, timeout: 600000 }, async (context) => {
   for (const width of [390, 820, 1440]) {
     for (const colorScheme of ["light", "dark"]) {
-      const { page } = await fixture(context, { width, colorScheme });
-      await openConfiguration(page);
-      const boxes = [];
-      for (const [item, name] of [["Project", "Project settings"], ["Repository api", "Repository api"]]) {
-        if (width === 390 && !(await configuration(page).getByRole("treeitem", { name: item, exact: true }).isVisible())) await configuration(page).getByRole("button", { name: "All sections", exact: true }).click();
-        await configuration(page).getByRole("treeitem", { name: item, exact: true }).click();
-        await region(page, name).waitFor();
-        if (width === 390) assert.equal(await configuration(page).getByRole("treeitem", { name: item, exact: true }).isVisible(), false, "a phone shows one section at a time");
-        assert.deepEqual(await escapes(page, "prism-dialog"), [], `${name} at ${width} ${colorScheme}`);
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no sideways scroll at ${width}`);
-        boxes.push(await configuration(page).boundingBox());
-      }
-      if (width >= 820) {
-        assert.ok(boxes.every((box) => box.width <= 801 && box.height <= 601), `the window's frame is at most 800 by 600 at ${width}: ${JSON.stringify(boxes)}`);
-        assert.deepEqual(boxes.map((box) => [Math.round(box.width), Math.round(box.height)]), [boxes[0], boxes[0]].map((box) => [Math.round(box.width), Math.round(box.height)]), "the frame keeps its size from section to section");
+      const { page, openWindow, openSection, window: dialog } = await settingsPage(context, { width, colorScheme });
+      await openWindow();
+      for (const item of ["Project", "Repositories", "api"]) {
+        const section = await openSection(item);
+        if (width === 390) {
+          assert.equal(await dialog().getByRole("tree", { name: "Sections", exact: true }).isVisible(), false, "a phone shows one section alone");
+          assert.equal(await dialog().getByRole("button", { name: "All sections", exact: true }).isVisible(), true);
+        }
+        assert.equal(await section.isVisible(), true);
+        assert.deepEqual(await escapes(page, "prism-dialog"), [], `${item} at ${width} ${colorScheme}`);
+        assert.equal(await fitsWidth(page), true, `no sideways scroll at ${width}`);
       }
       await page.keyboard.press("Escape");
       await page.locator("#statusbar").getByRole("button", { name: "Settings", exact: true }).click();
-      await settings(page).waitFor();
+      await page.getByRole("dialog", { name: "Settings" }).waitFor();
       assert.deepEqual(await escapes(page, "prism-dialog"), [], `Settings at ${width} ${colorScheme}`);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no sideways scroll in Settings at ${width}`);
+      assert.equal(await fitsWidth(page), true, `no sideways scroll in Settings at ${width}`);
       assert.deepEqual(page.errors, []);
       await page.close();
     }
