@@ -948,6 +948,11 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
         await exchangeWriteGrant(request, response, writeSessions);
         return;
       }
+      // About Prism reads the server's release and starter and the sessions of another release, from any page of the app.
+      if (route === "/api/releases" && request.method === "GET") {
+        send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
+        return;
+      }
       // The page without a workspace reads only that it has none, and the page's own files, which every page shares.
       if (route === "/api/index" && request.method === "GET") {
         send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");

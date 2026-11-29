@@ -7,7 +7,7 @@ import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
-import { releaseNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
+import { alignmentSentence, releaseNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -372,6 +372,15 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     return { sessions: [...sessions.values()].map((session) => ({ session: session.id, hostSession: session.hostSession, release: session.release, client: session.client, projectDir: session.projectDir, live: true })) };
   }
 
+  // The server's release and starter, and each open session of another release with how the person aligns it, in the order the sessions opened.
+  function releases() {
+    const others = [...sessions.values()].flatMap((session) => {
+      const releases = releasesOf(session.hello);
+      return releases ? [{ client: session.client, projectDir: session.projectDir, release: session.release, alignment: alignmentSentence(releases) }] : [];
+    });
+    return { release, startedBy, sessions: others };
+  }
+
   // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
   function hook(body: any) {
     if (closing) return Promise.reject(stopping());
@@ -477,5 +486,5 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
   }
 
-  return { answer, close, count: () => sessions.size };
+  return { answer, close, releases, count: () => sessions.size };
 }
