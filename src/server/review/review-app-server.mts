@@ -133,7 +133,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const stores = new Map();
   // The workspaces a person added from a store URL, which stay listed until the person removes them, and when each one's own page was last opened.
   const added = await createAddedWorkspaces({ directory });
-  // The repositories whose code content a person turned on, each with a blobless clone in the app folder's code/, which every workspace fetch also fetches.
+  // A blobless clone of each repository that a listed workspace's store registers, in the app folder's code/, which every workspace fetch also fetches.
   // Any fetch that moves a clone's branch tips, whether the workspace's own or one that a Code request started, changes the Code place's answers,
   // so the open pages of each workspace whose store registers that clone's repository hear of it and redraw.
   const code = await createCodeClones({ directory, onTipsMoved: (id: any) => workspaces.get(id)?.review?.notify("code", {}) });
@@ -312,9 +312,9 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     view.watch = watchWorkspace({ base: () => syncedClone(view), label: () => remoteLabel(view.urls[0]) ?? view.identity, intervalMs: workspaceFetchMs, maxMs: workspaceFetchMaxMs, fetchCode: async () => {
       // Each fetch follows the store's registrations, after the store's own sync, and then fetches every clone that no fetch holds now, without waiting on a remote;
       // a fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
-      // The workspace's fetch does not wait for the clones' fetches, so a remote that answers late holds no store sync and no other repository.
+      // A first clone runs on its own from the registrations, and the fetch leaves out a clone that a fetch or clone holds now, so a remote that answers late holds no other repository.
       await followRegistrations(view, { now: true });
-      void code.fetchAll(view.id).catch(() => {});
+      await code.fetchAll(view.id);
     } });
     view.review = createProjectReview({ projectRoot: root, baseUrl: `http://127.0.0.1:${port}${viewerPrefix()}/w/${view.id}`, instance, appVersion: pluginVersion,
       onViewer: (sendNotice: any) => {
@@ -520,8 +520,16 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
 
   const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
 
-  // The registrations of a workspace's store that its clones follow: each registered repository without removedAt, by name, with its remotes, and none without a store.
-  const storeRegistrationsOf = async (view: any) => view.kind === "store" ? await registeredRemotes(await storeFolder(view.identity)) : new Map<string, string[]>();
+  // The registrations of a workspace's store that its clones follow: each registered repository without removedAt, by name, with its remotes, and none without a store;
+  // null while the store's folder in this app's folder is not there, so a store that this machine has not cloned yet deletes no clone. The folder is this app's own,
+  // whatever the environment names later, so a second app in the same process never makes this one read another app's stores.
+  const ownStoreFolder = (view: any) => storeFolder(view.identity, { ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  async function storeRegistrationsOf(view: any): Promise<Map<string, string[]> | null> {
+    if (view.kind !== "store") return new Map();
+    const folder = await ownStoreFolder(view);
+    if (!(await stat(folder).then((info) => info.isDirectory(), () => false))) return null;
+    return registeredRemotes(folder);
+  }
 
   /**
    * Give a workspace's registrations to its clones, which starts the clone of each new one in the background and deletes the clone of one that left, answering the registrations:
@@ -530,7 +538,9 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   function followRegistrations(view: any, { now = false }: { now?: boolean } = {}): Promise<Map<string, string[]>> {
     if (now || !view.registrations || Date.now() - view.registrationsAt > workspaceFetchMs) {
       view.registrationsAt = Date.now();
+      const kept = view.registrations;
       const following = storeRegistrationsOf(view).then(async (registrations) => {
+        if (registrations === null) return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
         // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
         if (workspaces.get(view.id) === view) await code.sync(view.id, registrations);
         return registrations;
@@ -544,7 +554,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
 
   // The remotes that the store of a workspace registers for each repository, with an empty list for a repository that only a registered checkout names.
   async function repositoryRemotes(view: any) {
-    const remotes = view.kind === "store" ? await registeredRemotes(await storeFolder(view.identity)) : new Map();
+    const remotes = view.kind === "store" ? await registeredRemotes(await ownStoreFolder(view)) : new Map();
     for (const member of membersOf(view)) if (member.repository && !remotes.has(member.repository)) remotes.set(member.repository, []);
     return remotes;
   }

@@ -170,11 +170,12 @@ async function componentsOf(contents: Contents, repository: string, shown: { nam
     if (!names.has(name)) names.set(name, []);
     if (!names.get(name)!.includes(branch)) names.get(name)!.push(branch);
   };
+  // A repository with no Prism configuration on any shown branch has no component, and otherwise a branch that declares none holds the repository's root component.
+  const configured = declared.some((declaration) => declaration?.file);
   shown.forEach((branch, at) => {
     const declaration = declared[at];
     if (!declaration) return;
-    // A configuration that declares no component makes the repository one root component, and a branch without a configuration declares none.
-    if (!declaration.declared.length && declaration.file) put("", repository, branch.name);
+    if (!declaration.declared.length && configured) put("", repository, branch.name);
     for (const component of declaration.declared) put(component.folder.replace(/^\/+|\/+$/g, ""), component.name, branch.name);
   });
   const answer = new Map<string, { name: string; branches: number; declaredOn: string[] }[]>();
