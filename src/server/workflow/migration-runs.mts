@@ -523,8 +523,9 @@ async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES)
   });
 }
 
-// The live runs that hold an artifact whose current version is another one that breaks the format, or that the check now holds to a newer format version than the run's:
+// The live runs that hold an artifact without an outcome whose current version is another one that breaks the format, or that the check now holds to a newer format version than the run's:
 // each ends, naming the artifacts and the run that now migrates them, and its session stops.
+// An artifact that already applied or failed in the run is settled there, so its newer version neither ends the run nor fails the run's other files.
 async function supersedeRuns(root: any, runs: any, checked: any) {
   const current = new Map();
   for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
@@ -532,8 +533,10 @@ async function supersedeRuns(root: any, runs: any, checked: any) {
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
     const newer = (artifact: any) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
-    const changed = run.set.artifacts.map((artifact: any) => current.get(JSON.stringify([run.set.type, artifact.path, labelOf(artifact.scope)])))
-      .filter((artifact: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== run.set.artifacts.find((held: any) => sameArtifact(held, artifact)).version));
+    const changed = run.set.artifacts.filter((held: any) => !held.outcome)
+      .map((held: any) => ({ held, artifact: current.get(JSON.stringify([run.set.type, held.path, labelOf(held.scope)])) }))
+      .filter(({ held, artifact }: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version))
+      .map(({ artifact }: any) => artifact);
     if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
   }
   if (!ending.length) return [];
