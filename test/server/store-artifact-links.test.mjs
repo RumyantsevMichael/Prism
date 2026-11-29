@@ -111,3 +111,25 @@ test("the palette lists each store artifact once, follows the scope filter, and 
   assert.deepEqual(await rows(null), ["api", "web"], "each scope's shared.md is one row that names its scope");
   assert.deepEqual(await rows("web"), ["web"], "the scope filter narrows every palette entry");
 });
+
+test("a link of a workspace artifact names the artifact that one repository scope holds, a component's link finds its repository's artifact, and several holders render as ambiguous", () => {
+  const kinds = artifactKinds(parseWorkflowConfig(""));
+  const held = new Set(["repositories/api/adrs/billing.md", "repositories/api/requirements/shared.md", "repositories/web/requirements/shared.md", "repositories/api/requirements/billing.md"]);
+  const has = (location) => held.has(location);
+  const scopes = [{ kind: "workspace", label: "workspace" }, { kind: "repository", repository: "api", label: "api" }, { kind: "repository", repository: "web", label: "web" }];
+  const plan = "[decision](../../ADRs/billing.md) and [shared](../../requirements/shared.md#2) and [gone](../../requirements/gone.md)\n";
+  const links = resolveLinks({ content: plan, location: "plans/billing/slice.md", kinds, has, scopes });
+  assert.deepEqual(links.map((link) => [link.target, link.resolved, link.reason ?? null]), [
+    ["store:repositories/api/adrs/billing.md", true, null],
+    [null, false, "ambiguous"],
+    [null, false, null]
+  ]);
+  assert.deepEqual(links[1].candidates, ["repositories/api/requirements/shared.md", "repositories/web/requirements/shared.md"]);
+  assert.equal(resolveLinks({ content: plan, location: "plans/billing/slice.md", kinds, has })[0].resolved, false, "without the store's scopes a workspace link looks only in the workspace scope");
+  const component = resolveLinks({ content: "[billing](billing.md)\n", location: "repositories/api/components/pay/requirements/totals.md", kinds, has, scopes });
+  assert.equal(component[0].target, "store:repositories/api/requirements/billing.md", "a component's link finds its repository's artifact before any other scope");
+  const html = renderText("store:plans/billing/slice.md", plan, { links: linkTargets(links), isKnown: () => false });
+  assert.equal((html.match(/data-link="ambiguous"/g) ?? []).length, 1);
+  assert.match(html, /names an artifact that several scopes hold: repositories\/api\/requirements\/shared\.md, repositories\/web\/requirements\/shared\.md/);
+  assert.equal((html.match(/data-link="unresolved"/g) ?? []).length, 1);
+});
