@@ -521,7 +521,7 @@ export async function artifactLinks(seen: any, scope: any, location: string, con
   // A code file is looked up in this checkout only when the artifact's scope is this checkout's repository, the one whose files it can see.
   const local = repository !== null && repository === seen.repository && typeof seen.root === "string";
   const found = async (file: string) => (await lstat(path.join(seen.root, ...file.split("/"))).catch(() => null)) !== null;
-  return Promise.all(resolveLinks({ content, location, kinds: seen.kinds, has: (candidate: string) => held.has(candidate), scopes: seen.all, repository }).map(async (link: any) => {
+  return Promise.all(resolveLinks({ content, location, kinds: seen.kinds, has: (candidate: string) => held.has(candidate), scopes: seen.all, repository, files: true }).map(async (link: any) => {
     if (link.resolved === true && link.target.startsWith("store:")) {
       const entry = held.get(link.target.slice("store:".length));
       return { line: link.line, href: link.href, location: entry.location, scope: entry.scope.label, path: checkoutPath(seen.kinds, entry) };

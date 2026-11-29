@@ -70,11 +70,13 @@ export function parseCodeRef(ref: any) {
  * and cloned the files that the repository's code clone holds at the remote's default branch, without secrets, or null while its code content is off or it has no clone.
  * A link resolves against the location first, and then through the artifact's checkout path, to a location of the artifact's own scope or the nearest scope above it,
  * else to the one other scope that holds it, while one that several other scopes hold is unresolved with reason ambiguous and candidates listing their locations,
- * or, for a path the kinds give no artifact kind, to a code file, which also carries file, its path in the repository: resolved when a checkout lists it or the clone holds it,
+ * or, for a path the kinds give no artifact kind, to a code file, which with files true also carries file, its path in the repository: resolved when a checkout lists it or the clone holds it,
  * and otherwise resolved null with reason code_not_available when no checkout of the repository is registered;
- * a path under an artifact kind's folder that no scope holds resolves to the code file only when a checkout lists it or the clone holds it, and is otherwise unresolved with file set.
+ * a path under an artifact kind's folder that no scope holds resolves to the code file only when a checkout lists it or the clone holds it,  and is otherwise unresolved, with file when files is true.
  */
-export function resolveLinks({ content, location, kinds, has, scopes = null, repository = null, sources = null, cloned = null }: { content: any; location: any; kinds: any; has: any; scopes?: readonly Scope[] | null; repository?: string | null; sources?: any; cloned?: any }) {
+export function resolveLinks({ content, location, kinds, has, scopes = null, repository = null, sources = null, cloned = null, files = false }: { content: any; location: any; kinds: any; has: any; scopes?: readonly Scope[] | null; repository?: string | null; sources?: any; cloned?: any; files?: boolean }) {
+  // A code file's path in its repository is named only for a reader that follows it itself, and the page's answer keeps its own shape.
+  const named = (file: string) => files ? { file } : {};
   const artifact = locationArtifact(location);
   const own = artifact ? checkoutPathOf(kinds, artifact) : null;
   return markdownLinks(content).map(({ line, href }) => {
@@ -82,12 +84,12 @@ export function resolveLinks({ content, location, kinds, has, scopes = null, rep
     if (found?.store) return { line, href, target: found.store, resolved: true };
     if (found?.ambiguous) return { line, href, target: null, resolved: false, reason: "ambiguous", candidates: found.ambiguous };
     if (found?.checkout) {
-      if (repository !== null && (sources?.has(found.checkout) || cloned?.has(found.checkout))) return { line, href, target: codeRefOf(repository, found.checkout), file: found.checkout, resolved: true };
-      return { line, href, target: null, file: found.checkout, resolved: false };
+      if (repository !== null && (sources?.has(found.checkout) || cloned?.has(found.checkout))) return { line, href, target: codeRefOf(repository, found.checkout), ...named(found.checkout), resolved: true };
+      return { line, href, target: null, ...named(found.checkout), resolved: false };
     }
     if (found?.code) {
-      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), file: found.code, resolved: true };
-      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), file: found.code, resolved: null, reason: "code_not_available" };
+      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), ...named(found.code), resolved: true };
+      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), ...named(found.code), resolved: null, reason: "code_not_available" };
     }
     return { line, href, target: null, resolved: false };
   });
