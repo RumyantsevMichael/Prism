@@ -315,7 +315,7 @@ test("a group an agent opened shows the claim that agent held, or its harness an
   await useAppDirectory(context);
   const root = await demoProject(context);
   if (!process.env.PLUGIN_DATA) process.env.PLUGIN_DATA = path.join(path.dirname(root), "data");
-  await writeClaim(root, "retry-hardening", "timeout-retries", { label: "Dana on studio", host: "Some Harness", model: "a-model", holder: "session-1111111111111111", minutesLeft: 24 });
+  await writeClaim(root, "retry-hardening", "timeout-retries", { label: "Dana on studio", host: "Codex", model: "a-model", holder: "session-1111111111111111", minutesLeft: 24 });
   const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
   const review = await startReviewServer({ projectRoot: root, openBrowser: async () => false });
   context.after(() => review.close());
@@ -334,7 +334,7 @@ test("a group an agent opened shows the claim that agent held, or its harness an
     return { tag: claim.tagName, live: claim.querySelector("prism-avatar").hasAttribute("live"), inLead: lead.left <= avatar.left && avatar.right <= lead.right, beforeName: avatar.right <= host.shadowRoot.querySelector(".name").getBoundingClientRect().left, label: host.shadowRoot.querySelector(".head").getAttribute("aria-label") };
   });
   assert.deepEqual(shown, { tag: "PRISM-CLAIM", live: true, inLead: true, beforeName: true, label: "Retry requests, group of 2 tabs, opened by Some Harness · a-model, implementing Retry timed-out requests until a total deadline" });
-  assert.match(await head("Retry requests").locator("prism-claim").getAttribute("tip"), /Dana on studio · Some Harness · a-model · implementation · 2\d min left/);
+  assert.match(await head("Retry requests").locator("prism-claim").getAttribute("tip"), /Dana on studio · Codex · a-model · implementation · 2\d min left/);
   const other = await head("Unclaimed").evaluate((host) => {
     const avatar = host.querySelector('[slot="opener"]');
     return { tag: avatar.tagName, kind: avatar.getAttribute("kind"), tip: avatar.getAttribute("tip") };

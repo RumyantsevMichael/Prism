@@ -12,7 +12,9 @@ import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, restoreMigrationReports, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callIsMainAgent, callSessionId, claimHolder, claimHost, configureClaims, harnessName, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
+import { launchHost } from "./session/launched-sessions.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
 import { REPOSITORY_CONTEXT_INPUT_LIMITS, planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
 import {
@@ -61,7 +63,7 @@ import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedPro
 import { ARTIFACT_TYPES } from "./workflow/artifact-formats.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, MAX_WAIT_GATES, HOOK_WAIT_MINUTES, MAX_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
-import { callAgent, callAgentRole, currentCallAgent, withCallAgent } from "./workflow/call-agent.mjs";
+import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
 import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
 import { ACP_HOST_PATTERN } from "./session/acp-agents.mjs";
@@ -236,14 +238,27 @@ function requestedTabs(argumentsValue: any) {
 }
 
 // An agent may name the tab group its presented tabs join, such as the piece of work they belong to.
-// A named group also names the presenting agent, so the review app shows who opened it: the holder finds the agent's claim, and the model is
+// A named group also names the presenting agent, so the review app shows who opened it: the holder finds the agent's claim, the host is the label
+// of the harness that the call's checked facts name, where a launch of any initiative of the checkout's store counts, and the model is
 // recorded only when the call is positively the session's main agent's, as a claim records it.
-async function requestedGroup(argumentsValue: any) {
+async function requestedGroup(argumentsValue: any, projectRoot: string) {
   if (!Object.hasOwn(argumentsValue, "group")) return {};
   if (argumentsValue.group === null || argumentsValue.group === undefined) return { group: argumentsValue.group };
   const holder = claimHolder();
   const model = callIsMainAgent() ? await readAgentModel(holder).catch(() => null) : null;
-  return { group: argumentsValue.group, by: { holder, ...(claimHost() ? { host: claimHost() } : {}), ...(model ? { model } : {}) } };
+  const host = harnessLabel(await callHarness(projectRoot, null));
+  return { group: argumentsValue.group, by: { holder, ...(host ? { host } : {}), ...(model ? { model } : {}) } };
+}
+
+/**
+ * The checked facts of one tool call, run inside the call's session: Prism's Claude Code hook recorded its tool use, Prism's session-facts hook
+ * saw the Codex session its metadata names, and the launch that PRISM_LAUNCH names; harness gives the one harness they agree on, or null.
+ */
+async function callFacts(meta: any) {
+  const claudeCode = (await toolUseRecorded(meta).catch(() => false)) ? "claude-code" : null;
+  const session = callSessionId(meta);
+  const codex = session && (await codexSessionSeen(holderOf(session)).catch(() => false)) ? "codex" : null;
+  return { harness: async (root: string, initiative: string | null) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
 }
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
@@ -2039,7 +2054,7 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     return { content: [{ type: "text", text: reviewContent(url, review) }], structuredContent: { url, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
   if (name === "present_review") {
-    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue));
+    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue, review.projectRoot));
     return { content: [{ type: "text", text: `${reviewContent(opened.url, review)}${opened.openFailed ? `\n${OPEN_FAILED_TEXT}` : ""}` }], structuredContent: { ...opened, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
   if (name === "list_reviewable_artifacts") {
@@ -2084,9 +2099,9 @@ input.on("line", async (line) => {
     if (request.method === "initialize") {
       clientName = typeof request.params?.clientInfo?.name === "string" ? request.params.clientInfo.name : null;
       clientVersion = typeof request.params?.clientInfo?.version === "string" ? request.params.clientInfo.version : null;
-      // The harness the client names itself is what each claim this server takes records as its host.
+      // Gate askers name the asking session by the name the client gives itself; a claim records that name apart, as written, and never as its harness.
       clientHarness = harnessName(request.params?.clientInfo);
-      configureClaims({ host: clientHarness });
+      configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
@@ -2109,7 +2124,8 @@ input.on("line", async (line) => {
         const agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
-        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))));
+        const facts = await callFacts(meta);
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
