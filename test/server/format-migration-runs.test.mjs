@@ -74,7 +74,7 @@ test("clauses 9, 14, 15, 16, 17, 20: a proposal that keeps every statement in co
   assert.equal(await readFile(path.join(root, PATHS.requirements), "utf8"), REQUIREMENT);
   assert.equal(status(root).trim(), `M ${PATHS.requirements}`, "the migration is left in the working tree, uncommitted");
   assert.equal(record.result.length, 1);
-  assert.deepEqual(Object.keys(record.result[0]).sort(), ["answered", "diff", "migration", "settled", "source", "summary", "target"]);
+  assert.deepEqual(Object.keys(record.result[0]).sort(), ["answered", "at", "diff", "migration", "settled", "source", "summary", "target"]);
   assert.equal(record.result[0].migration, migration.id);
   assert.equal(record.result[0].summary, "Adds the anchor of section 2.");
   const entry = await entryFor(call, PATHS.requirements);

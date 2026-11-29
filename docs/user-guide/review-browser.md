@@ -243,7 +243,7 @@ Nothing starts until you confirm the launch, resume, or wake outside the browser
 Answering a question starts no session by itself, here or when an answer arrives from another machine through the shared records.
 Continue is unavailable while a session waits on the question or the asking session is open, since that session reads your answer itself, and for a session that Prism launched, which resumes from its launched session.
 An answered requirement or ADR approval whose asking session Prism recorded stays under Answered with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
-Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
+Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
 Attention also lists blocked slices, open findings, failed verifications, and active work.
 In a window as narrow as a phone, Attention opens on its list, and picking an item shows its card in place of the list, with **All items** to go back.
 A slice that is not done is a failed verification while its latest verification run failed, with the reason in words, such as `The tests failed, 2 tests failed`, until a later run passes or the slice is done.
@@ -269,6 +269,7 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 A [format migration run](workflow.md#format-migrations) that waits for your answers is a question on Attention, which counts its asked points.
 A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
+A run that applied some of its files and not the others is partly applied, and lists as a failed run does, with only the files that did not apply and a card that says how many applied, such as `Prism applied 1 of the run's 2 files. Its 1 other file still breaks the format.`
 Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
 The page is titled `Format migration` with the kind of file, and for a record store scope its scope label, and shows the run's status, why Prism started it, when, and each file of the run with its path and scope.
 For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
@@ -276,12 +277,14 @@ Text that an agent wrote, such as a summary, a recommendation, or a path inside 
 
 While the run asks, the page is its one question.
 It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press **Send answers** once for the whole run.
-Prism then applies every file of the run together, or none of them.
+Each answer already holds that recommendation, so you change only what you disagree with and press **Send answers** once for the rest of the run.
+Prism then applies each file once its answers are in, and a file that fails holds back only itself.
+The files that Prism already applied, because none of their points asked you, are listed under **1 file already applied**, or the number of files.
 A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
 When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.
 After the run applied, the page shows each statement map, each point Prism settled with its reason, and each point you answered with your answer and who answered when.
 After the run failed, the page shows the reason and offers **Run again**, which starts a new run of the files that still break their format.
+After the run partly applied, the page says `Partly applied` with how many of its files now keep the format and why the others did not, shows each applied file as an applied run shows it, lists each file that did not apply with its own reason, and offers **Run again**, which starts a new run of only the files that did not apply and still break their format.
 A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date and a link to the run's page.
 
 ## Changes you make in the page

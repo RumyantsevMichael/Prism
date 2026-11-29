@@ -155,9 +155,11 @@ Whenever Prism checks a project's artifacts, through `check_artifacts`, Attentio
 A set is the requirement files, ADRs, or glossaries of one type in one scope that break the current version of their format and that no earlier run holds at their current version.
 Checking again starts no second run of a set, while an artifact that changes is held by no run at its new version, so the next check starts a run for it.
 `check_artifacts` lists, for each artifact, `migration`: the run that holds it at its current version, with its status and its failure or waiting reason, or null.
-A run's status is `starting`, `running`, `waiting-for-host`, `asking`, `continuing`, `applied`, or `failed`, and only `applied` and `failed` end it.
+An artifact that failed in its run is listed with the status `failed` and its own reason, whatever the run's status.
+A run's status is `starting`, `running`, `waiting-for-host`, `asking`, `continuing`, `applied`, `failed`, or `partly-applied`, and only `applied`, `failed`, and `partly-applied` end it.
 A run's `cause` is `format-update` when every artifact of its set conforms to an earlier version of its format, and `findings` otherwise.
-Read a run with `get_migration_run`, which lists its set with each artifact's current findings, its format migrations, its question, the person's answers, its result, and its failure.
+Read a run with `get_migration_run`, which lists its set with each artifact's current findings and outcome, its format migrations with each one's group and outcome, its question, the person's answers, its result, and its failure.
+An outcome is null until the migration or artifact applied or failed, then `applied` with its time, or `failed` with its reason and time.
 A run is never a roadmap entry, an initiative, a slice, a claim, or a gate.
 
 Prism launches each new run's session on this computer at once, without asking, as a [launched session](review-browser.md#launched-sessions) of the checkout whose check found the set.
@@ -170,17 +172,18 @@ When the chosen host is not found or the choice cannot be read, the run starts o
 The session's only prompt is `/prism:migrate-artifact <run id>` for Claude Code, or `$prism:migrate-artifact <run id>` for Codex, so no artifact text reaches its command line or prompt.
 Once the host started, the run is `running` and `get_migration_run` names the session as `launch` with its id and host, and no second session of the run starts while it runs.
 When no host is available, the run waits as `waiting-for-host` with the reason `No host is available on this machine:` and each host's reason, and the next check of the project on a computer where a host is available launches it.
-When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, and it has proposed a format migration of every artifact of the set, Prism finishes the run itself, as `finish_migration_run` would, so the run asks you its question or applies.
-When such a session ends before it proposed a migration of every artifact, the run fails with `The run's session ended before the run finished:` and the session's last reason, and applies nothing.
-When Prism refused the session's last proposal, that reason starts with `Prism refused the session's last proposal:` and the refusal, so you see what stopped the session rather than only how it ended.
+When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, each artifact of the set that has no proposal fails with `The run's session ended before the run finished:` and the session's last reason.
+Prism then finishes the run itself, as `finish_migration_run` would, so each proposed file that is ready applies and the run asks you about the rest, or ends.
+When Prism refused the session's last proposal, the reason of those artifacts starts with `Prism refused the session's last proposal:` and the refusal, so you see what stopped the session rather than only how it ended.
 A session that ends after its run asked its question leaves the run `asking`.
 Once you answer a run's question, the run is `continuing`: Prism resumes its session with the same prompt, or launches a new one on an available host when it cannot be resumed, and the run waits as `waiting-for-host` when none is available.
-Your answer and the move to `continuing` are one write, so a continuation that cannot start fails the run with `The run could not continue after the answer:` and why, and you can run it again, while your answers stay recorded.
-Running a failed run again from its page in the review browser starts a new run with the cause `rerun` that holds the artifacts of the failed run's set that still break their format, and a run that is not failed, or that a later run of its set follows, cannot run again.
-An artifact has at most one open run: when it changes into a newer version that still breaks its format, its open run fails with a reason that names it, Prism stops that run's session on this computer, and a new run migrates the new version.
+Your answer and the move to `continuing` are one write, so a continuation that cannot start fails what the run has not applied with `The run could not continue after the answer:` and why, and you can run it again, while your answers stay recorded.
+Running a failed or partly applied run again from its page in the review browser starts a new run with the cause `rerun` that holds the artifacts of the run's set that still break their format, so the files that applied are not run again, and a run that neither failed nor partly applied, or that a later run of its set follows, cannot run again.
+An artifact has at most one open run: when it changes into a newer version that still breaks its format, its open run fails everything that has not applied with a reason that names it, Prism stops that run's session on this computer, and a new run migrates the new version.
 The same happens when Prism's format for its type moves to a newer format version, such as after you update Prism: an open run at the earlier format version, also one that asks you a question, fails with `Prism's format for the run's artifacts moved on`, and the run of the newer format version takes over the artifact.
 Each such reason ends by naming the run that now migrates the artifact.
-A run whose session's supervision was lost, or whose session ended without reporting it, fails with that reason at the next check on the computer that ran it, and a run that never launched its session within 5 minutes fails with `The run's session never started:` and why.
+A run whose session's supervision was lost, or whose session ended without reporting it, fails what it has not applied with that reason at the next check on the computer that ran it, and a run that never launched its session within 5 minutes fails with `The run's session never started:` and why.
+A file that applied before such an end stays applied, so the run ends `partly-applied` when some of its files applied.
 A run's session reads only, because it reads artifact text that others wrote.
 It works in an empty folder of its own outside the checkout and reads no file of the checkout, so it cannot copy a file such as `.env` or `.git/config` into the record store.
 It takes the target format's reference from the run, as the Prism that checks its proposals holds it, so it reads the same format wherever its host keeps the plugin.
@@ -209,25 +212,29 @@ The proposal settles a leftover or such an entry under `settled`, with the reaso
 A point that is neither settled nor asked refuses the proposal with `migration_unsettled`, which lists the points, after every other check.
 An `unknown` point says whether the target may keep the value unknown, which only a Draft requirement file or a Proposed ADR may.
 
-Once every artifact of the set has a proposal, the session calls `finish_migration_run`.
-When nothing was asked, Prism applies the run without a person.
-Otherwise it asks the person once, with every asked point of the run and each recommendation, and the run waits as `asking` until you answer it on the run's page in the review browser, as [Format migration runs](review-browser.md#format-migration-runs) describes.
-A run that asked once and still holds an unanswered point when it finishes again fails with `The run asked again after the person answered.`
-A run that cannot migrate its set is failed with `fail_migration_run` and a reason.
+Once every artifact of the set has a proposal or has failed, the session calls `finish_migration_run` while the run is still `starting`, `running`, or `continuing`, and otherwise reports the status that `fail_migration_run` returned, since a `fail_migration_run` with `artifacts` finishes the run itself once every other file has a proposal or has failed.
+A run applies file by file: each format migration forms a group with every other migration of the run that writes, removes, or takes text from an artifact it writes, removes, or takes text from, and today each group holds one format migration, since a run refuses proposals that would link two.
+Prism applies each group on its own, without a person, as soon as every asked point of it has an answer or none was asked.
+When groups still wait for answers, Prism first applies the ready ones, then asks the person once, with only the asked points of the waiting files and each recommendation, and the run waits as `asking` until you answer it on the run's page in the review browser, as [Format migration runs](review-browser.md#format-migration-runs) describes.
+A file that the run asked about once and that still holds an unanswered point when the run finishes again fails with `The run asked again after the person answered.`, and the other files still apply.
+The session fails a file that it cannot migrate with `fail_migration_run`, a reason, and that file under `artifacts`, and goes on with the others; `fail_migration_run` without `artifacts` fails every file that has not applied.
+A file that applied or failed takes no further proposal, refused with `migration_applied` or `migration_failed`, and no other source can be migrated into it, refused the same way.
+Once every file of the set has an outcome, the run ends `applied` when every file applied, `failed` when none did, and `partly-applied` otherwise.
+The failure of a failed or partly applied run is the one reason of its failed files, or each failed file's name and reason in turn when they differ.
 
-A run applies all its format migrations or none.
+A group applies all its changes or none of them, and once applied it stays applied whatever happens to the run later.
 It writes each migration's content with the person's chosen values and entries and with the migration's id after each glossary `Source: migration`, so the term's source is the run's format migration, and removes a separate source, since the answer gives every leftover a home before the source goes.
-A source or target that changed since its proposal, a target that the write check refuses, or a target that cannot be written fails the run with that reason and changes nothing, so a failed run applies nothing, and a checkout file the run wrote before a later step failed is put back.
+A source or target that changed since its proposal, a target that the write check refuses, or a target that cannot be written fails only its group with that reason and changes nothing of it, and a checkout file the group wrote before a later step failed is put back.
 The write check of a run is strict: `unknown` stays only in a target that will be a Draft requirement file or a Proposed ADR.
-A run's record that changed after its proposals were checked, or whose paths leave the project, is refused with `record_invalid` or `invalid_input` and applies nothing.
+A run's record that changed after its proposals were checked, or whose paths leave the project, is refused with `record_invalid` or `invalid_input` and applies nothing more.
 A checkout file that a run writes or removes is left uncommitted in the working tree, for you to commit.
-Applying drops the reported findings of each artifact the run wrote.
+Applying a group drops the reported findings of each artifact it wrote or removed.
 
 In a project whose `.prism/workflow.md` names a record store, a requirement, ADR, or glossary target is a store artifact, and a source under a store artifact path is one too, while feature files and every other file stay in the checkout.
 A store target's `Status:` line must equal the status Prism recorded for it, or for a new one the recorded status of a store source of the same type, else `Draft` for a requirement and `Proposed` for an ADR.
-A run writes every store target and removes every store source it removes in one checked store update, so their comments, recorded statuses, and identities stay as `update_artifact` keeps them.
+Each group writes its store targets and removes the store sources it removes in one checked store update, so their comments, recorded statuses, and identities stay as `update_artifact` keeps them.
 An Approved or Accepted store artifact keeps its status, and its migrated bytes become its accepted version, which `get_artifact` attributes to the run as `acceptedFrom`.
-In a store that is a Git checkout, the run's store change is a commit of its own, `prism: format migration <run id>`, made without a person after the store's earlier changes; with store sync on, the sync pushes it.
+In a store that is a Git checkout, each group's store change is a commit of its own, `prism: format migration <run id>`, that holds only that group's files, made without a person when the group applies and after the store's earlier changes, so a run makes one such commit per group; with store sync on, the sync pushes it.
 With store sync on, a new run is confirmed with the store's remote, so a run of the same set that another machine recorded first is the one that stands, and an unreachable remote starts no run until the next check.
 Prism keeps each run under `format-migrations/`, in the store when one is configured, where its sync shares it, and under `.prism/format-migrations/` otherwise, where it stays on this machine and Git ignores it.
 
