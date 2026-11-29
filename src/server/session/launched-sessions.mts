@@ -25,6 +25,7 @@ import {
   expired,
   GATE_ID_PATTERN,
   gateFacts,
+  confirmedLaunchRecord,
   lastRunStatus,
   launchCoordinator,
   launchFolder,
@@ -769,7 +770,10 @@ async function pageViewer(projectRoot: string, at: number) {
     // The gate record is read before the result marks, which settleRunResult writes first, so a marked no-result gate always has its mark here.
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
-    return launchView(record, { now: at, gates: gateFacts(gates, await pending(record.initiative), noResultGates(results)), permission: (await launchRequests(folder, record, at))[0] ?? null, results });
+    const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
+    const permission = (await launchRequests(folder, record, at))[0] ?? null;
+    // The record was read before these reads, so a run whose supervisor recorded its end and exited meanwhile is read again rather than shown as lost.
+    return launchView(await confirmedLaunchRecord(folder, record), { now: at, gates: facts, permission, results });
   };
   return { checkout, store, viewOf };
 }
