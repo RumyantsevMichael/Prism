@@ -351,6 +351,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
           contents: async (repository: string) => { await followRegistrations(view); return code.contents(view.id, repository); }
         } } });
     workspaces.set(view.id, view);
+    // A workspace that is listed follows its store's registrations at once, so each registered repository's clone starts without any page or request.
+    void followRegistrations(view, { now: true }).catch(() => {});
     return view;
   }
 
@@ -487,6 +489,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       addedUsage.set(id, ++sequence);
       const view = await addedView(added.list().find((entry: any) => entry.id === id)).catch(() => workspaces.get(id) ?? null);
       if (view) view.usedAt = addedUsage.get(id);
+      // Adding fetched the store, so the workspace's clones follow the registrations it holds now.
+      if (view) void followRegistrations(view, { now: true }).catch(() => {});
       const workspace = (await workspaceList()).find((entry) => entry.id === id);
       sendJson(response, 200, { workspace, merged });
     } catch (error) {
@@ -509,7 +513,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     await forgetAddedView(id);
     const removed = await added.remove(id, { checkoutsNaming });
     addedUsage.delete(id);
-      // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
+    // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
     if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
     sendJson(response, 200, { removed: true, clone: removed.clone, message: removed.message });
   }
@@ -527,7 +531,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     if (now || !view.registrations || Date.now() - view.registrationsAt > workspaceFetchMs) {
       view.registrationsAt = Date.now();
       const following = storeRegistrationsOf(view).then(async (registrations) => {
-        await code.sync(view.id, registrations);
+        // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
+        if (workspaces.get(view.id) === view) await code.sync(view.id, registrations);
         return registrations;
       });
       // A read that failed is not kept, so the next request reads the registrations again.
