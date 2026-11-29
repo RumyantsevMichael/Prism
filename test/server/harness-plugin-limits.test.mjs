@@ -118,6 +118,25 @@ test("on Windows nothing is killed by the program's process id after it exited, 
   await assertDescendantsEnded(pids);
 });
 
+test("a program that exits just before its deadline while a descendant holds its output is not timed out or killed by the deadline", { skip, timeout: 60000 }, async (context) => {
+  const { run } = await plugins();
+  const machine = await harnessMachine(context, { harnesses: [] });
+  const pids = path.join(machine.parent, "late.txt");
+  defer(context, () => { for (const pid of pidsOf(pids)) { try { process.kill(pid, "SIGKILL"); } catch {} } });
+  // It leaves a descendant with its output, then ends with exit code 0 700 ms into a 1000 ms limit.
+  const late = path.join(machine.parent, "late");
+  await writeFile(late, `#!${process.execPath}\nconst child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "inherit", "inherit"] });\nrequire("node:fs").appendFileSync(${JSON.stringify(pids)}, child.pid + "\\n");\nsetTimeout(() => process.exit(0), 700);\n`);
+  chmodSync(late, 0o755);
+  for (const platform of ["win32", "linux"]) {
+    const kills = [];
+    const result = await run(late, [], { env: machine.env, cwd: machine.parent, timeoutMs: 1000, platform, kill: (child, signal) => kills.push([child.pid, signal]) });
+    assert.deepEqual([result.timedOut, result.code], [false, 0], platform);
+    assert.equal(kills.length, platform === "win32" ? 0 : 1, `${platform}: ${JSON.stringify(kills)}`);
+  }
+  for (const pid of pidsOf(pids)) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  assert.deepEqual(await settled(() => pidsOf(pids).filter(alive), []), []);
+});
+
 test("the harness dialog shows a hidden character escaped and a double quote inside a quoted word unambiguously", async () => {
   const { commandLine, harnessChangeText } = await confirmation();
   assert.equal(commandLine(["claude", "a\" b", "", "plain", "C:\\Program Files\\x\\"]), "claude \"a\\\" b\" \"\" plain \"C:\\Program Files\\x\\\\\"");

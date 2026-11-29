@@ -185,6 +185,8 @@ export function run(command: string, args: string[], { env, cwd, timeoutMs, plat
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { if (stderr.length < OUTPUT_MAX) stderr += chunk; });
     child.on("error", (error) => end(null, error.message));
     child.on("exit", (code) => {
+      // The program ended before its deadline, so its exit code stands and only the wait for its output governs what is left.
+      clearTimeout(timer);
       exitCode = code;
       outputTimer = setTimeout(() => {
         // A descendant still holds the output open after the program ended, so on POSIX it ends with the program's group.
