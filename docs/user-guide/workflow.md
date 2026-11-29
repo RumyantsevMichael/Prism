@@ -38,6 +38,12 @@ Design splits a scope only with evidence Prism can check: a contract too large f
 Each part of a split is designed only when the parts it depends on are done.
 A long initiative therefore never freezes a contract for work that is weeks away.
 
+When you approve new or amended requirements for an initiative that is already planned, add them to its roadmap entry first, and a design revision brings them into the slices.
+Inside `propose_design`, `set_requirements` `{ slug, requirements }` moves requirements among the scope and its slices that have not started, and a `split` may add a part to a slice that is already split, even beside done parts.
+Each split slice above the scope then takes the requirements its parts cover, so the initiative's root follows, and Prism still checks that each split's parts cover it exactly.
+A slice with an accepted design whose requirements change takes its design again in the same proposal, and done and started slices keep the requirements, designs, runs, and reviews they have.
+Prism refuses with `roadmap_requirements` a proposal whose root would gain a requirement that the roadmap entry does not hold, or drop one it still holds, and accepting a scope's proposal replaces the pending proposals of the slices inside it.
+
 A fitted slice has a contract that fixes everything a user or caller observes, a list of assumptions about the system that design either probed or made fail safe, and acceptance tests that fail until the behavior exists.
 The design also lists the files it expects to change, with the functions or types involved.
 You approve the design in the review browser, unless the autonomy setting accepts it for you, and the slice's [design view](review-browser.md) shows its acceptance tests as plain-language examples under the contract clauses they check.
