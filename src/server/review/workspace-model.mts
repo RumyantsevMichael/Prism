@@ -9,7 +9,8 @@ import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
 import { isLive, parseClaim } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { DISPLAY_BANDS, readRoadmap } from "../workflow/roadmap.mjs";
+import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
+import { getWorkItem } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
@@ -18,7 +19,7 @@ import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
-import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
+import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -377,10 +378,12 @@ async function computeRoadmapView(projectRoot: string) {
   } catch (error) {
     return { config: { paths: config.paths, diagnostics: config.diagnostics }, error: error.message, bands: DISPLAY_BANDS, items: [], unlisted: await initiativeFolders(projectRoot) };
   }
-  const { resolved, loaded, derived } = roadmap;
+  const { resolved, loaded } = roadmap;
   const record = loaded.record;
   const items = [];
   if (loaded.valid && record) {
+    // Each entry is a work item: its stage and unmet readiness conditions come as get_roadmap derives them, with an emerging entry's state emerging.
+    const derived = await withWorkItems(resolved.root, resolved.config, record.initiatives, roadmap.derived);
     for (const [index, item] of record.initiatives.entries()) {
       const facts = derived[index];
       items.push({
@@ -400,6 +403,7 @@ async function computeRoadmapView(projectRoot: string) {
         requiredBy: record.initiatives.filter((other: any) => other.requires.includes(item.id)).map((other: any) => other.id),
         rationale: item.rationale ?? null,
         decision: item.decision,
+        workItem: facts.workItem ?? null,
         findings: await initiativeFindings(projectRoot, config, item.id),
         ...sliceFacts(await claimedSlices(projectRoot, item.id))
       });
@@ -539,6 +543,9 @@ async function computeInitiativeView(projectRoot: string, id: string) {
     relatedTitles: relatedTitles(roadmap, id),
     // A superseded initiative's page names the initiative that superseded it by its title.
     supersededBy: supersedingItem(roadmap, id),
+    workItem: await initiativeWorkItem(projectRoot, roadmap, id),
+    // A merged or split item's page names the items it went into by their titles.
+    closedInto: closedInto(roadmap, id),
     exists: loaded.exists,
     valid: loaded.valid,
     errors: loaded.errors,
@@ -550,6 +557,28 @@ async function computeInitiativeView(projectRoot: string, id: string) {
     slices,
     config: { paths: config.paths }
   };
+}
+
+// The roadmap entry's work item as get_work_item reads it, for the page's shaping record, cited artifacts, and unmet readiness conditions,
+// or null when the initiative has no roadmap entry; an unreadable record is reported on the page with its problem.
+async function initiativeWorkItem(projectRoot: string, roadmap: any, id: string) {
+  if (!roadmap.items.some((item: any) => item.id === id)) return null;
+  try {
+    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItem({ projectRoot, item: id });
+    // The titles of the other items that cite its artifacts, so the page names them rather than their ids.
+    const citing = new Set(cited.flatMap((entry: any) => entry.citedBy));
+    const titles = Object.fromEntries(roadmap.items.filter((other: any) => citing.has(other.id)).map((other: any) => [other.id, other.title]));
+    return { stage, unmet, revision, record, requirements, cited, proposal, titles };
+  } catch (error) {
+    return { stage: null, unmet: [], revision: null, record: null, requirements: [], cited: [], proposal: null, titles: {}, problem: { code: error?.code ?? "work_item_unreadable", message: error?.message ?? String(error) } };
+  }
+}
+
+function closedInto(roadmap: any, id: string) {
+  const decision = roadmap.items.find((item: any) => item.id === id)?.decision;
+  if (decision?.kind !== "merged" && decision?.kind !== "split") return [];
+  const ids = decision.kind === "merged" ? [decision.into] : Array.isArray(decision.into) ? decision.into : [];
+  return ids.filter((other: any) => typeof other === "string").map((other: string) => ({ id: other, title: roadmap.items.find((item: any) => item.id === other)?.title ?? other }));
 }
 
 function supersedingItem(roadmap: any, id: string) {
@@ -1146,7 +1175,8 @@ const headerStatus = (text: any) => typeof text === "string" ? /^Status:\s*(\S.*
 async function loadFormats(projectRoot: string) {
   let artifacts: any[] = [];
   try {
-    artifacts = (await checkArtifacts({ projectRoot })).artifacts;
+    // The check reads every artifact, so it is reused as the views are; a changed artifact or a run's record changes the version and checks again.
+    artifacts = await remember(projectRoot, `format-check:${projectRoot}`, async () => (await checkArtifacts({ projectRoot })).artifacts);
     // The lists of the same request mark artifacts from this check rather than checking them again.
     await prime(projectRoot, marksKey(projectRoot), markLookup(artifacts));
   } catch {
@@ -1309,7 +1339,7 @@ async function approvalGates(projectRoot: string) {
   const workItem = servedWorkItems(projectRoot);
   return Promise.all(gates.map(async (gate: any) => ({
     type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
-    askedAt: gate.askedAt, answer: null, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope }, changed: gate.changed,
+    askedAt: gate.askedAt, answer: null, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null }, changed: gate.changed,
     workItem: await workItem(servedWorkItem(gate)),
     ...(holders.get(gate.id) > 1 ? { ambiguous: true } : {})
   })));
@@ -1330,7 +1360,7 @@ async function answeredApprovals(projectRoot: string) {
     if (!(await readGateAsker(projectRoot, { gate: gate.id })).known) return null;
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
-      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope },
+      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
       workItem: await workItem(servedWorkItem(gate))
     };
   }));
@@ -1460,7 +1490,10 @@ async function describeRecord(projectRoot: string, config: any, artifactPath: st
   }
   for (const [kind, directory] of [["decision", config.paths.adrs], ["requirements", config.paths.requirements]]) {
     if (!directory || !artifactPath.startsWith(`${directory}/`)) continue;
-    const entry = (await loadLibrary(projectRoot, kind === "decision" ? "decisions" : "requirements")).entries.find((item: any) => item.path === artifactPath);
+    // In a workspace with a record store the library names a stored file by its store:<location> ref, not by the path the gate names it by.
+    const stored = await storeArtifactLocation(projectRoot, artifactPath).catch(() => null);
+    const ref = stored ? `store:${stored.location}` : null;
+    const entry = (await loadLibrary(projectRoot, kind === "decision" ? "decisions" : "requirements")).entries.find((item: any) => item.path === artifactPath || (ref !== null && item.path === ref));
     if (entry) return { kind, title: entry.title, status: entry.status ?? null };
   }
   return null;
@@ -1728,10 +1761,7 @@ async function computeNavigation(projectRoot: string) {
   const roadmap = await loadRoadmapView(projectRoot);
   const glossary = await loadGlossary(projectRoot);
   const attention = await loadAttention(projectRoot);
-  const placed = await Promise.all([
-    ...roadmap.items.map((item: any) => ({ id: item.id, title: item.title, band: item.band, state: item.state })),
-    ...roadmap.unlisted.map((id: string) => ({ id, title: id, band: null, state: "unlisted" }))
-  ].map(async (item) => ({ ...item, place: await initiativePlace(projectRoot, item.id) })));
+  const placed = await placedInitiatives(projectRoot, roadmap);
   const listedInitiatives = await Promise.all(placed.map(withSliceTree(projectRoot)));
   // The libraries and diagrams are read once for their counts, the search index, and Changed this week; a library that cannot be read still fails the search index.
   const settled = (promise: any) => promise.then((value: any) => ({ value }), (error: any) => ({ error }));
@@ -1763,9 +1793,13 @@ async function computeNavigation(projectRoot: string) {
   };
 }
 
-// History's entries: every initiative with a shipped or superseded decision, newest decision first, with what superseded it when the decision names it.
+// The decisions that settle a roadmap entry, which History lists: shipped and superseded initiatives, and killed, merged, and split work items.
+const SETTLED_DECISIONS = new Set(["shipped", "superseded", "killed", "merged", "split"]);
+
+// History's entries: every entry with a settled decision, newest decision first, with what superseded it or what it merged into as by,
+// a killed item's reason, and a split item's parts as into.
 function historyEntries(roadmap: any) {
-  const settled = (roadmap.items ?? []).filter((item: any) => item.decision?.kind === "shipped" || item.decision?.kind === "superseded");
+  const settled = (roadmap.items ?? []).filter((item: any) => SETTLED_DECISIONS.has(item.decision?.kind));
   const time = (item: any) => {
     const value = Date.parse(item.decision.at ?? "");
     return Number.isFinite(value) ? value : -Infinity;
@@ -1773,7 +1807,15 @@ function historyEntries(roadmap: any) {
   return settled
     .map((item: any, order: any) => ({ item, order }))
     .sort((left: any, right: any) => time(right.item) - time(left.item) || left.order - right.order)
-    .map(({ item }: { item: any }) => ({ id: item.id, title: item.title, decision: item.decision.kind, at: item.decision.at ?? null, by: item.decision.kind === "superseded" ? item.decision.by ?? null : null }));
+    .map(({ item }: { item: any }) => {
+      const { kind } = item.decision;
+      const by = kind === "superseded" ? item.decision.by ?? null : kind === "merged" ? item.decision.into ?? null : null;
+      return {
+        id: item.id, title: item.title, decision: kind, at: item.decision.at ?? null, by,
+        ...(kind === "killed" ? { reason: item.decision.reason ?? null } : {}),
+        ...(kind === "split" ? { into: Array.isArray(item.decision.into) ? [...item.decision.into] : [] } : {})
+      };
+    });
 }
 
 // Work's groups in their order, each initiative once and an empty group left out: work not on the roadmap, then blocked work that nobody is
@@ -1786,7 +1828,17 @@ const WORK_GROUPS = Object.freeze([
   { key: "unlisted", label: "Not on the roadmap" }
 ]);
 
-async function workGroups(projectRoot: string, initiatives: any) {
+/** Every initiative of the roadmap and every initiative record it does not list, as { id, title, band, state, place }, with the place its pages belong to. */
+export async function placedInitiatives(projectRoot: string, roadmap: any = null) {
+  const read = roadmap ?? await loadRoadmapView(projectRoot);
+  return Promise.all([
+    ...read.items.map((item: any) => ({ id: item.id, title: item.title, band: item.band, state: item.state })),
+    ...read.unlisted.map((id: string) => ({ id, title: id, band: null, state: "unlisted" }))
+  ].map(async (item) => ({ ...item, place: await initiativePlace(projectRoot, item.id) })));
+}
+
+/** Work's groups of the initiatives that placedInitiatives lists: { groups: [{ key, label, initiatives: [{ id, title }] }] } in Work's order. */
+export async function workGroups(projectRoot: string, initiatives: any) {
   const live = new Set((await loadClaims(projectRoot).catch(() => ({ claims: [] }))).claims.filter((claim: any) => !claim.expired).map((claim: any) => claim.ref));
   const members = new Map<any, any[]>(WORK_GROUPS.map((group) => [group.key, []]));
   for (const item of initiatives) {
@@ -1808,7 +1860,7 @@ async function initiativePlace(projectRoot: string, id: string) {
   const view = await loadInitiativeView(projectRoot, id).catch(() => null);
   const roadmap = view ? null : await loadRoadmapView(projectRoot);
   const decision = (view?.roadmapItem ?? roadmap?.items.find((item: any) => item.id === id))?.decision?.kind;
-  if (decision === "shipped" || decision === "superseded") return "history";
+  if (SETTLED_DECISIONS.has(decision)) return "history";
   return view?.exists ? "work" : "roadmap";
 }
 
@@ -1832,11 +1884,14 @@ async function initiativeTree(projectRoot: string, id: string) {
   const title = view.roadmapItem?.title ?? view.record?.slices?.[view.derived?.root]?.title ?? id;
   const scope = { kind: "initiative", id, title, state: view.roadmapItem?.state ?? (view.exists ? "unlisted" : "envisioned"), valid: view.valid, tree: [] as any[] };
   if (!view.derived) return { scope, view };
+  // A slice waits on the person while a user gate of its own is asked and nobody answered it, which the Code place's sidebar flags.
+  const pending = await readCoordinationState({ projectRoot, initiative: id }).then((read: any) => read?.state?.pending ?? []).catch((): any[] => []);
+  const waiting = new Set(pending.filter((gate: any) => gate && typeof gate === "object" && typeof gate.slice === "string" && !gate.answer).map((gate: any) => gate.slice));
   const visit = (slug: string, depth: number) => {
     const slice = view.record.slices[slug];
     const children = view.derived.children[slug] ?? [];
     const review = view.slices[slug]?.review;
-    scope.tree.push({ slug, title: slice.title, status: slice.status, depth, parent: slice.parent, hasChildren: children.length > 0, complete: Boolean(view.derived.complete[slug]), blocking: review && !review.invalid ? review.blocking : 0, ...slicePhase(slice) });
+    scope.tree.push({ slug, title: slice.title, status: slice.status, depth, parent: slice.parent, hasChildren: children.length > 0, complete: Boolean(view.derived.complete[slug]), blocking: review && !review.invalid ? review.blocking : 0, ...(waiting.has(slug) ? { waits: true } : {}), ...slicePhase(slice) });
     for (const child of children) visit(child, depth + 1);
   };
   visit(view.derived.root, 0);
@@ -1856,7 +1911,7 @@ async function libraryScope(projectRoot: string, section: string) {
   return { kind: "library", section, entries: library.entries.map((entry: any) => ({ path: entry.path, title: entry.title, status: entry.status, topic: entry.topic, ...(entry.scope ? { scope: entry.scope } : {}) })) };
 }
 
-const PLACE_LABELS: Readonly<Record<string, any>> = Object.freeze({ attention: "Attention", work: "Work", roadmap: "Roadmap", knowledge: "Knowledge", history: "History" });
+const PLACE_LABELS: Readonly<Record<string, any>> = Object.freeze({ attention: "Attention", work: "Work", roadmap: "Roadmap", knowledge: "Knowledge", code: "Code", history: "History" });
 // The pages of Attention's and Knowledge's own addresses, by the part after their place's prefix.
 const PLACE_PAGE_LABELS: Readonly<Record<string, any>> = Object.freeze({
   attention: { questions: "Questions", findings: "Review findings", failed: "Failed verifications", blocked: "Blocked work", ready: "Ready to ship", problems: "Problems", formats: "Format findings", answered: "Answered in the last 7 days", "roadmap-questions": "Roadmap questions" },
@@ -1910,8 +1965,9 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (ref === "attention" || ref === "roadmap") return { trail: [placeCrumb(ref, ref)], scope: { kind: "global" }, place: ref };
   if (parsed?.kind === "requirements" || parsed?.kind === "decisions") return { trail: [placeCrumb("knowledge"), { ref, label: SECTION_LABELS[parsed.kind] }], scope: await libraryScope(projectRoot, parsed.kind), place: "knowledge" };
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
-  // A workspace's code content belongs with its records in Knowledge.
-  if (parsed?.kind === "code") return { trail: [placeCrumb("knowledge"), { ref, label: "Code" }], scope: { kind: "global" }, place: "knowledge" };
+  // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
+  if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
@@ -1967,14 +2023,30 @@ function relatedTitles(roadmap: any, id: string) {
 
 function bandRank(roadmap: any, id: string) {
   const item = roadmap.items.find((entry: any) => entry.id === id);
-  if (!item || item.state === "shipped" || item.state === "superseded") return null;
-  const rank = roadmap.items.filter((entry: any) => entry.band === item.band && entry.state !== "shipped" && entry.state !== "superseded").findIndex((entry: any) => entry.id === id);
+  if (!item || SETTLED_DECISIONS.has(item.state)) return null;
+  const rank = roadmap.items.filter((entry: any) => entry.band === item.band && !SETTLED_DECISIONS.has(entry.state)).findIndex((entry: any) => entry.id === id);
   return rank < 0 ? null : rank + 1;
+}
+
+// A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
+const CODE_FILE_REF = /^code:[^:/]+:./;
+
+// The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
+async function codeNarrowingLabel(projectRoot: string, parsed: any) {
+  if (parsed.branch) return `${parsed.branch.repository} · ${parsed.branch.branch}`;
+  const { scope } = await initiativeTree(projectRoot, parsed.work.initiative).catch(() => ({ scope: null as any }));
+  if (!parsed.work.slice) return scope?.title ?? parsed.work.initiative;
+  return scope?.tree?.find((node: any) => node.slug === parsed.work.slice)?.title ?? parsed.work.slice;
 }
 
 // Entity tabs name Prism concepts rather than files, so they never collide with artifact paths, which always carry an extension.
 export function parseEntityRef(ref: any): any {
   if (SECTION_REFS.includes(ref)) return { kind: ref };
+  // The Code place's narrowing addresses: a work item, a slice, or a line of work, whose branch may hold `/`; a code file, code:<repository>:<path>, is no entity.
+  let code = /^code:work\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?$/.exec(ref ?? "");
+  if (code) return { kind: "code", work: { initiative: code[1], slice: code[2] ?? null } };
+  code = /^code:branch\/([^/:\s]+)\/(\S+)$/.exec(ref ?? "");
+  if (code) return { kind: "code", branch: { repository: code[1], branch: code[2] } };
   // The Launched sessions address, as a restored tab or an old link, opens the Agents page that replaced it.
   if (ref === "launches") return { kind: "agents" };
   // The Agents page with one Show choice made.

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { watch } from "node:fs";
+import { EventEmitter } from "node:events";
+import { lstatSync, readdirSync, watch } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -47,7 +48,10 @@ function reasonOf(type: string | true, target: string): UnwatchedReason {
   return "network";
 }
 
-const skipped = (relative: string) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment));
+// Prism's transient lock and write files, which a write creates and removes around the record it changes, as the store's .gitignore names them.
+// No view reads them, and the record's own rename shows the change, so they never change a version: a lock that a view's build takes would otherwise start the next build.
+export const transient = (name: string) => name.endsWith(".lock") || (name.startsWith(".") && name.endsWith(".tmp"));
+const skipped = (relative: string) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
 
 const gitHead = (root: string) => new Promise<string>((resolve) => {
   execFile("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout.trim()));
@@ -63,7 +67,7 @@ async function listing(folder: string, lines: string[], relative = "") {
   }
   entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   for (const entry of entries) {
-    if (SKIPPED.has(entry.name)) continue;
+    if (SKIPPED.has(entry.name) || (!entry.isDirectory() && transient(entry.name))) continue;
     const child = relative ? `${relative}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       lines.push(`${folder}\0${child}\0d`);
@@ -75,24 +79,39 @@ async function listing(folder: string, lines: string[], relative = "") {
   }
 }
 
-// One line per folder below a folder with its modification time, which changes when a file in it is added, removed, or renamed,
+// One line per folder below a folder. A folder's modification time changes when a file in it is added, removed, or renamed,
 // as every write Prism and Git make is, since both write a new file and rename it into place; an edit in place leaves it unchanged.
-async function folderListing(folder: string, lines: string[], relative = "") {
-  const info = await lstat(path.join(folder, relative)).catch(() => null);
-  lines.push(`${folder}\0${relative}\0${info ? info.mtimeMs : "gone"}`);
+// A folder whose time changed is read again, its own files without the transient ones, so a lock taken and released leaves its line as it was;
+// details keeps each folder's time and line, so a folder whose time holds costs one look.
+async function folderListing(folder: string, lines: string[], details: Map<string, { mtime: number; line: string }>, relative = "") {
+  const absolute = path.join(folder, relative);
+  const info = await lstat(absolute).catch(() => null);
+  if (!info) { lines.push(`${folder}\0${relative}\0gone`); details.delete(absolute); return; }
   let entries;
-  try { entries = await readdir(path.join(folder, relative), { withFileTypes: true }); }
-  catch { return; }
-  entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
-  for (const entry of entries) {
-    if (entry.isDirectory() && !SKIPPED.has(entry.name)) await folderListing(folder, lines, relative ? `${relative}/${entry.name}` : entry.name);
+  try { entries = await readdir(absolute, { withFileTypes: true }); }
+  catch { lines.push(`${folder}\0${relative}\0unreadable`); return; }
+  const kept = details.get(absolute);
+  if (kept && kept.mtime === info.mtimeMs) lines.push(kept.line);
+  else {
+    const own: string[] = [];
+    for (const entry of entries) {
+      if (SKIPPED.has(entry.name) || entry.isDirectory() || transient(entry.name)) continue;
+      const file = await lstat(path.join(absolute, entry.name)).catch(() => null);
+      own.push(`${entry.name}\0${file ? `${file.size}\0${file.mtimeMs}` : "gone"}`);
+    }
+    const line = `${folder}\0${relative}\0${createHash("sha256").update(own.sort().join("\n")).digest("hex")}`;
+    details.set(absolute, { mtime: info.mtimeMs, line });
+    lines.push(line);
   }
+  const folders = entries.filter((entry) => entry.isDirectory() && !SKIPPED.has(entry.name)).map((entry) => entry.name).sort();
+  lines.push(`${folder}\0${relative}\0folders\0${folders.join("\0")}`);
+  for (const name of folders) await folderListing(folder, lines, details, relative ? `${relative}/${name}` : name);
 }
 
 // The folders of the targets and the target files, read where no watcher runs at every version read between full listings, so a write by another process shows at once.
-async function quickSignatureOf(targets: Targets) {
+async function quickSignatureOf(targets: Targets, details: Map<string, { mtime: number; line: string }> = new Map()) {
   const lines: string[] = [];
-  for (const folder of targets.folders) await folderListing(folder, lines);
+  for (const folder of targets.folders) await folderListing(folder, lines, details);
   for (const file of targets.files) {
     const info = await lstat(file).catch(() => null);
     lines.push(`file\0${file}\0${info ? `${info.size}\0${info.mtimeMs}` : "gone"}`);
@@ -127,7 +146,89 @@ export type Targets = { folders: string[]; files: string[]; gitRoots: string[] }
  */
 // On Windows a watcher holds its folder open, so neither this process nor another, such as the review app replacing a store's clone or removing a workspace,
 // could delete or rename the folder while it is watched; there the listings alone notice changes: its folders at every read, and every file at the short interval.
-const defaultWatch: typeof watch = process.platform === "win32" ? (() => { throw new Error("Folders are not watched on Windows."); }) as any : watch;
+const defaultWatch: typeof watch = process.platform === "win32" ? (() => { throw new Error("Folders are not watched on Windows."); }) as any
+  : process.platform === "linux" ? ((target: string, options: any, listener: any) => (options?.recursive ? watchFolderTree(target, listener) : watch(target, options, listener))) as any
+    : watch;
+
+// Node's recursive watcher on Linux watches each file on its own and reports a folder's events only as names it has not seen, so once a write replaced a file
+// by a rename, as every write Prism and Git make does, later replacements of that file report nothing and a view shows the change only at the next full listing.
+// There every folder of the tree gets its own watcher instead, which reports each name added, removed, renamed over, or written in it.
+// A folder that shows later gets its watchers as its name is reported, and every name found below it is reported too, so a file written there first is counted.
+// Git's data and the store's sync state, which no view reads, get no watcher.
+function watchFolderTree(root: string, listener: (event: string, name: string | null) => void) {
+  const tree = new EventEmitter() as EventEmitter & { close: () => void; unref: () => void; ref: () => void };
+  const watchers = new Map<string, ReturnType<typeof watch>>();
+  let closed = false;
+  let started = false;
+  const fail = (error: unknown) => {
+    if (!started) throw error;
+    tree.emit("error", error);
+  };
+  const forget = (relative: string) => {
+    for (const [folder, watcher] of watchers) {
+      if (folder !== relative && !folder.startsWith(`${relative}${path.sep}`)) continue;
+      try { watcher.close(); } catch {}
+      watchers.delete(folder);
+    }
+  };
+  // Watches a folder of the tree and every folder below it; with report, also reports each name found, for a folder that showed after the watcher started.
+  const add = (relative: string, report: boolean) => {
+    if (closed || watchers.has(relative) || (relative && skipped(relative))) return;
+    const folder = path.join(root, relative);
+    let watcher;
+    try {
+      watcher = watch(folder, { persistent: false }, (event, name) => {
+        if (closed) return;
+        const child = name === null || name === undefined ? null : relative ? path.join(relative, String(name)) : String(name);
+        listener(event, child);
+        if (child !== null && event === "rename") settle(child);
+      });
+    } catch (error: any) {
+      // A folder removed before its watcher started needs none; any other refusal, such as the system's watch limit, leaves the tree to the listings.
+      if (relative && (error?.code === "ENOENT" || error?.code === "ENOTDIR")) return;
+      fail(error);
+      return;
+    }
+    watcher.on("error", (error) => {
+      if (relative) forget(relative);
+      else tree.emit("error", error);
+    });
+    watchers.set(relative, watcher);
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); }
+    catch { return; }
+    for (const entry of entries) {
+      const child = relative ? path.join(relative, entry.name) : entry.name;
+      if (report && !skipped(child)) listener("rename", child);
+      if (entry.isDirectory()) add(child, report);
+    }
+  };
+  // A name that a folder's watcher reported added, removed, or renamed: a folder there gets watchers, and a name gone takes its folders' watchers away.
+  const settle = (relative: string) => {
+    let info;
+    try { info = lstatSync(path.join(root, relative)); }
+    catch {
+      forget(relative);
+      return;
+    }
+    if (info.isDirectory()) add(relative, true);
+    else forget(relative);
+  };
+  tree.close = () => {
+    closed = true;
+    for (const watcher of watchers.values()) { try { watcher.close(); } catch {} }
+    watchers.clear();
+  };
+  try { add("", false); }
+  catch (error) {
+    tree.close();
+    throw error;
+  }
+  started = true;
+  tree.unref = () => {};
+  tree.ref = () => {};
+  return tree;
+}
 
 // The nearest folder above a missing target that exists, and the name in it that leads to the target, or null when none can be found.
 async function nearestExisting(target: string) {
@@ -234,7 +335,7 @@ export function createViewVersions({ targetsOf, verifyMs = VERIFY_MS, watchedVer
     state.targets = targets;
     const unwatched = anyUnwatched(state) ? unwatchedOf(state) : none();
     state.partialSignature = await signatureOf(unwatched);
-    state.quickSignature = await quickSignatureOf(unwatched);
+    state.quickSignature = await quickSignatureOf(unwatched, state.folderDetails);
     state.checkedAt = now();
     state.partialAt = state.checkedAt;
   }
@@ -247,11 +348,11 @@ export function createViewVersions({ targetsOf, verifyMs = VERIFY_MS, watchedVer
       const signature = await signatureOf(unwatched);
       if (state.partialSignature !== null && signature !== state.partialSignature) state.version += 1;
       state.partialSignature = signature;
-      state.quickSignature = await quickSignatureOf(unwatched);
+      state.quickSignature = await quickSignatureOf(unwatched, state.folderDetails);
       state.partialAt = now();
       return;
     }
-    const signature = await quickSignatureOf(unwatched);
+    const signature = await quickSignatureOf(unwatched, state.folderDetails);
     if (state.quickSignature !== null && signature !== state.quickSignature) state.version += 1;
     state.quickSignature = signature;
   }
@@ -260,7 +361,7 @@ export function createViewVersions({ targetsOf, verifyMs = VERIFY_MS, watchedVer
   async function current(root: string) {
     let state = roots.get(root);
     if (!state) {
-      state = { version: 0, watchers: [], watched: new Set(), reasons: new Map(), targetsKey: null, targets: null, signature: null, partialSignature: null, quickSignature: null, checkedAt: -Infinity, partialAt: -Infinity, checking: null, targetsOf: () => targetsOf(root) };
+      state = { version: 0, watchers: [], watched: new Set(), reasons: new Map(), folderDetails: new Map(), targetsKey: null, targets: null, signature: null, partialSignature: null, quickSignature: null, checkedAt: -Infinity, partialAt: -Infinity, checking: null, targetsOf: () => targetsOf(root) };
       roots.set(root, state);
     }
     if (now() - state.checkedAt >= watchedVerifyMs || !state.targets) {

@@ -7,7 +7,7 @@ Each slice is designed when it is next, implemented in fresh agent sessions agai
 
 | Stage | Skill | Result |
 |---|---|---|
-| Shape | `prism:ideate` | Approved EARS requirement files and a roadmap entry, or a decision to stop |
+| Shape | `prism:ideate` | A roadmap entry shaped through your answers into Approved EARS requirement files and Draft ADRs, then confirmed ready, or merged, split, or killed |
 | Triage a bug | `prism:triage` | A reproduction and the Approved requirements it breaks, with a defect on the done slice of an unshipped initiative or a roadmap entry, or a hand-off to ideate |
 | Run an initiative | `prism:orchestrate` | One root slice, then each slice in turn |
 | Design | `prism:design` | A frozen contract, probed assumptions, and failing acceptance tests, or a split into child slices |
@@ -20,6 +20,18 @@ Each slice is designed when it is next, implemented in fresh agent sessions agai
 
 The roadmap owns each initiative's name, intent, priority, and Approved requirement links.
 When those inputs are missing, orchestration runs `ideate` first.
+
+## Shaping
+
+`prism:ideate` starts with a roadmap entry, which stays an emerging work item until it cites Approved requirements and you confirm it ready.
+Before it writes any requirement, ideation asks you a round of at most five questions, each with a recommended answer, what the answer settles, and whether the item can become ready without it.
+You answer each question in the conversation or on the review app's Attention page.
+Inside an orchestration, ideation returns an unanswered round to the orchestrator, which waits for your answers before it runs ideation again.
+Ideation records the links you give it, each research finding with its source, and research it could not do, and it records each architecture choice as a Draft ADR with at least two options, your preferred solution being one of them with your reason.
+When the requirements are Approved, ideation asks you to confirm the item ready, and when two items are one, an item holds independent parts, or an item is no longer wanted, it asks you to merge, split, or kill it.
+Design starts only on a ready item, and it decides each Draft ADR the item cites by choosing one of its options before it proposes a design.
+Ideation runs in one agent session and starts no other agent to check its work.
+[Work items and their shaping records](shared-records.md#work-items-and-their-shaping-records) describes each of these gates.
 Design explores documents and focused code paths, then proposes `FIT`, one contract with a plan of slices, or `SPLIT`, parts with their order and the interfaces between them, or returns `BLOCKED`.
 Prism checks a proposal as soon as design makes it and keeps it pending until the design gate accepts it.
 Design splits a scope only with evidence Prism can check: a contract too large for one implementer to read, an unprobed assumption that one part settles, or your own request at the design gate.
@@ -152,17 +164,21 @@ When the chosen host is not found or the choice cannot be read, the run starts o
 The session's only prompt is `/prism:migrate-artifact <run id>` for Claude Code, or `$prism:migrate-artifact <run id>` for Codex, so no artifact text reaches its command line or prompt.
 Once the host started, the run is `running` and `get_migration_run` names the session as `launch` with its id and host, and no second session of the run starts while it runs.
 When no host is available, the run waits as `waiting-for-host` with the reason `No host is available on this machine:` and each host's reason, and the next check of the project on a computer where a host is available launches it.
-When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, the run fails with `The run's session ended before the run finished:` and the session's last reason, and applies nothing.
+When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, and it has proposed a format migration of every artifact of the set, Prism finishes the run itself, as `finish_migration_run` would, so the run asks you its question or applies.
+When such a session ends before it proposed a migration of every artifact, the run fails with `The run's session ended before the run finished:` and the session's last reason, and applies nothing.
+When Prism refused the session's last proposal, that reason starts with `Prism refused the session's last proposal:` and the refusal, so you see what stopped the session rather than only how it ended.
 A session that ends after its run asked its question leaves the run `asking`.
 Once you answer a run's question, the run is `continuing`: Prism resumes its session with the same prompt, or launches a new one on an available host when it cannot be resumed, and the run waits as `waiting-for-host` when none is available.
 Your answer and the move to `continuing` are one write, so a continuation that cannot start fails the run with `The run could not continue after the answer:` and why, and you can run it again, while your answers stay recorded.
 Running a failed run again from its page in the review browser starts a new run with the cause `rerun` that holds the artifacts of the failed run's set that still break their format, and a run that is not failed, or that a later run of its set follows, cannot run again.
 An artifact has at most one open run: when it changes into a newer version that still breaks its format, its open run fails with a reason that names it, Prism stops that run's session on this computer, and a new run migrates the new version.
+The same happens when Prism's format for its type moves to a newer format version, such as after you update Prism: an open run at the earlier format version, also one that asks you a question, fails with `Prism's format for the run's artifacts moved on`, and the run of the newer format version takes over the artifact.
+Each such reason ends by naming the run that now migrates the artifact.
 A run whose session's supervision was lost, or whose session ended without reporting it, fails with that reason at the next check on the computer that ran it, and a run that never launched its session within 5 minutes fails with `The run's session never started:` and why.
 A run's session reads only, because it reads artifact text that others wrote.
 It works in an empty folder of its own outside the checkout and reads no file of the checkout, so it cannot copy a file such as `.env` or `.git/config` into the record store.
 It takes the target format's reference from the run, as the Prism that checks its proposals holds it, so it reads the same format wherever its host keeps the plugin.
-Claude Code gets no built-in tool, so it reads no file, and only Prism's scoped server, with no other MCP server or claude.ai connector, and runs no shell command, and Codex runs under a read-only permission profile of its own, which reads beside its own folder only in Prism's own folder, Codex's plugin cache and install folder, and the platform's minimal ones, writes nowhere, has no network, and never asks to run a command outside it.
+Claude Code gets no built-in tool, so it reads no file, and only Prism's scoped server, with no other MCP server or claude.ai connector, and runs no shell command, and Codex runs under a read-only permission profile of its own, which reads beside its own folder only in Prism's own folder, Codex's plugin cache, the folder of each link on the way from the Codex that Prism started to its real program, that program's own folder, and the platform's minimal ones, writes nowhere, has no network, and never asks to run a command outside it.
 Of Prism's tools, the session can call only the run's own: reading the run, with the project's configured paths and each source's Git history, reading the run's artifacts and other files of their type under the same configured path, never a dot-file or a dot-folder, in the record store or the checkout, proposing the run's format migrations, and finishing or failing the run.
 Prism refuses every other tool, such as changing an artifact, the roadmap, an initiative, or a review, to that session, so nothing written into an artifact can make the session change them.
 No Prism tool that an agent calls starts, continues, or runs again a run's session.

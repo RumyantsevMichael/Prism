@@ -11,9 +11,11 @@ import { isStoreWithoutCheckout, recordStoreOf } from "./record-store.mjs";
 import { runGit } from "./record-store-sync.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readRoadmap } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
@@ -153,9 +155,16 @@ export async function listActionTargets({ projectRoot, kind, checkouts = null }:
   return { targets: (await indexComponents(projectRoot, checkouts)).map((component) => `index:${component.identity}`) };
 }
 
+/**
+ * Reads that a caller who lists actions again and again may answer from its own cache of the project's records: { roadmap, pendingApprovalGates, answeredApprovalGates },
+ * each taking the project root and answering as the function of the same name does; a listing without them, and every applied action, reads the records afresh.
+ */
+const listingReads = new AsyncLocalStorage<any>();
+const readsOf = () => listingReads.getStore() ?? {};
+
 async function initiativeExists(projectRoot: string, initiative: string, record: any) {
   if (record) return true;
-  const roadmap = await readRoadmap(projectRoot).catch(() => null);
+  const roadmap = await (readsOf().roadmap ?? readRoadmap)(projectRoot).catch(() => null);
   return Boolean(roadmap?.loaded?.record?.initiatives?.some((item: any) => item.id === initiative));
 }
 
@@ -168,7 +177,7 @@ const storeRefused = (error: any) => error?.name === "ArtifactError" && typeof e
 async function pendingApprovals(projectRoot: string, id: string) {
   const config = await readWorkflowConfig(projectRoot);
   if ((config.workspace?.store ?? null) === null) return [];
-  const gates = await pendingApprovalGates(projectRoot).catch((error) => {
+  const gates = await (readsOf().pendingApprovalGates ?? pendingApprovalGates)(projectRoot).catch((error: any) => {
     if (error?.code === "store_not_configured") return [];
     throw storeRefused(error) ? storeRefusal(error) : error;
   });
@@ -290,7 +299,7 @@ async function askerOf(projectRoot: string, key: { initiative?: string; gate: st
 async function answeredApprovals(projectRoot: string, id: string) {
   const config = await readWorkflowConfig(projectRoot);
   if ((config.workspace?.store ?? null) === null) return [];
-  const gates = await answeredApprovalGates(projectRoot).catch((error) => {
+  const gates = await (readsOf().answeredApprovalGates ?? answeredApprovalGates)(projectRoot).catch((error: any) => {
     if (error?.code === "store_not_configured") return [];
     throw storeRefused(error) ? storeRefusal(error) : error;
   });
@@ -1562,11 +1571,11 @@ export const prismIndexer = Object.freeze({
 
 // ---- Listing ----
 
-/** The actions that apply to a target: { target, actions }, available or not. */
-export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
+/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names. */
+export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any }) {
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
-  const context = await readTarget(projectRoot, parsed, indexer, undefined, env, checkouts);
+  const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
   return { target, actions: definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context)) };
 }
 
@@ -1819,14 +1828,21 @@ export async function applyAction({ projectRoot, target, action, input, revision
     }
   } else {
     // The checks repeat under the state lock on the state it holds, so a change that lands between the read above and the write is never overwritten.
-    const written = await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination: any) => {
+    // guard, which a work item's kill passes, refuses an answer under the state's lock before anything is recorded.
+    const record = async (guard?: (after: any, coordination: any) => Promise<void>) => (await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination: any) => {
       const context = await readTarget(projectRoot, parsed, indexer, coordination, env, checkouts, readOptions);
       const checked = await check(definition, context, request);
       if (!checked) return null;
+      if (guard) await guard(checked.after, coordination);
       const entry = await entryOf(checked, context);
       return { entry, ...definition.change(context, checked.after) };
-    } });
-    applied = written.entry;
+    } })).entry;
+    // An answer to a work item's question is recorded on the question in the same action, so the shaping record holds what the person said,
+    // and an answer to a work item's ready, merge, split, or kill gate applies its proposal in the same action, so no agent applies a choice the person did not make;
+    // an answer to a kill's gates that withdraws or declines an artifact still in use, or kills before every artifact is answered or without a reason, is refused and records nothing.
+    applied = parsed.kind === "gate" && definition.id === "gate.answer"
+      ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record })
+      : await record();
   }
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
   if (parsed.kind === "approval") return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope } };

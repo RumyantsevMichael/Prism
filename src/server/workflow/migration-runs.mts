@@ -162,6 +162,18 @@ export function setRunLauncher(value: any) {
 // ---- Launching ----
 
 const LAUNCH_ENDED = "The run's session ended before the run finished: ";
+const REFUSED = "Prism refused the session's last proposal: ";
+
+/** Keep a refusal of a proposal on its run while the run is open, as { code, message, at }, so the run's failure can name it when its session ends. */
+export async function recordRefusal(projectRoot: any, id: any, error: any) {
+  if (["migration_run_unknown", "migration_run_closed"].includes(error.code)) return;
+  const root = await realpath(projectRoot);
+  await withRunLock(root, id, async () => {
+    const record = await readRun(root, id);
+    if (!record || !OPEN_STATUSES.has(record.status)) return;
+    await writeRun(root, { ...record, refusal: { code: error.code, message: String(error.message), at: new Date().toISOString() } });
+  });
+}
 // The statuses from which a launch that started its host makes the run running.
 const LAUNCHED_FROM = new Set(["starting", "waiting-for-host"]);
 
@@ -232,13 +244,29 @@ async function recordLaunch(root: any, id: any, { launch, status = null, reason 
 }
 
 // Fail an open run, applying nothing, unless a later session of the run took over from the one that names launch.
-async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null }: any = {}) {
+// With finish, a run whose set has a proposal for every artifact is finished as finish_migration_run finishes it, in place of failing.
+async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
     if (launch !== null && record.launch?.id && record.launch.id !== launch) return record;
     // A session that ended before the run continued is not the session the continuation runs, so its late report fails nothing.
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
+    if (finish && proposedAll(record)) {
+      // A store that refuses the write leaves the run failed with that refusal, as any other end of its session would.
+      const finished = await finishedRecord(root, record).catch((error: any) => ({ error }));
+      if (!("error" in finished)) {
+        await writeRun(root, finished);
+        return finished;
+      }
+      reason = `${reason} Prism could not finish the run: ${finished.error?.message ?? finished.error}`;
+    } else if (finish && record.refusal?.message) {
+      // A session that ended without a proposal for every artifact most likely stopped at what Prism refused, so the refusal leads its reason,
+      // shortened so that the session's own end still fits.
+      const refusal = failureReason(record.refusal.message);
+      const room = Math.max(80, REASON_MAX - REFUSED.length - failureReason(reason).length - 1);
+      reason = `${REFUSED}${refusal.length <= room ? refusal : `${refusal.slice(0, room - 1)}…`} ${reason}`;
+    }
     const now = new Date().toISOString();
     const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
     await writeRun(root, next);
@@ -275,12 +303,13 @@ export async function launchMigrationRun(projectRoot: any, id: any, { env = proc
 export const launchRunSession = ({ projectRoot, run }: any) => launchMigrationRun(projectRoot, run.id);
 
 /**
- * The end of a run's session, by its exit, a host error, or a stop: a run that is still starting, running, or continuing fails with the session's last reason,
- * applying nothing, while a run that asks, waits, or ended keeps its status, and so does a run that continued after the session's endedAt.
+ * The end of a run's session, by its exit, a host error, or a stop: a run that is still starting, running, or continuing and has a proposal for every artifact
+ * of its set is finished as finish_migration_run finishes it, so it asks the person or applies, while one that lacks a proposal fails with the session's last reason,
+ * applying nothing; a run that asks, waits, or ended keeps its status, and so does a run that continued after the session's endedAt.
  */
 export async function sessionEnded(projectRoot: any, id: any, { launch = null, reason, endedAt = null }: any) {
   const root = await realpath(projectRoot);
-  return failOpenRun(root, id, `${LAUNCH_ENDED}${reason}`, { launch, endedAt });
+  return failOpenRun(root, id, `${LAUNCH_ENDED}${reason}`, { launch, endedAt, finish: true });
 }
 
 /**
@@ -294,7 +323,7 @@ export async function continueMigrationRun(projectRoot: any, id: any, { env = pr
   const record = await storeRefusing(() => withRunLock(root, id, async () => {
     const current = await storedRun(root, id);
     if (ENDED.has(current.status)) throw closed(current);
-    const next = { ...current, status: "continuing", reason: null, continuingAt: new Date().toISOString() };
+    const next = { ...current, status: "continuing", reason: null, refusal: null, continuingAt: new Date().toISOString() };
     await writeRun(root, next);
     return next;
   }));
@@ -434,7 +463,8 @@ async function startRuns(projectRoot: any, checked: any) {
   let superseded: any[] = [];
   const started = await withRecordLock(root, START_LOCK, async () => {
     let runs = await allRuns(root);
-    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version ends, so the new run of its set takes over.
+    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version, or is checked against a newer format version, ends,
+    // so the new run of its set takes over, and the ended run names that run.
     superseded = await supersedeRuns(root, runs, checked);
     const ended = new Set(superseded.map((run) => run.id));
     runs = (await failOrphanedRuns(root, runs.filter((run) => !ended.has(run.id)))).filter((run) => !ended.has(run.id));
@@ -459,6 +489,7 @@ async function startRuns(projectRoot: any, checked: any) {
 
 const LIVE_STATUSES = new Set(["starting", "running", "waiting-for-host", "asking", "continuing"]);
 const SUPERSEDED = "An artifact of the run changed into a newer version that breaks its format, so a new run migrates that version: ";
+const NEWER_FORMAT = "Prism's format for the run's artifacts moved on, so a new run migrates them to format version ";
 // A run that is starting gets this long to launch its session before Prism takes its starter for gone.
 const START_LEASE_MS = 5 * 60 * 1000;
 const STARTER_GONE = "The run's session never started: the process that started the run ended before it launched the session.";
@@ -477,19 +508,30 @@ async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES)
   });
 }
 
-// The live runs that hold an artifact whose current version is another one that breaks the format: each ends, naming the artifacts, and its session stops.
+// The live runs that hold an artifact whose current version is another one that breaks the format, or that the check now holds to a newer format version than the run's:
+// each ends, naming the artifacts and the run that now migrates them, and its session stops.
 async function supersedeRuns(root: any, runs: any, checked: any) {
   const current = new Map();
-  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.formatVersion, artifact.path, labelOf(artifact.scope)]), artifact.version);
-  const ended = [];
+  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
+  const ending = [];
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
-    const changed = run.set.artifacts.filter((artifact: any) => {
-      const version = current.get(JSON.stringify([run.set.type, run.set.formatVersion, artifact.path, labelOf(artifact.scope)]));
-      return version !== undefined && version !== artifact.version;
-    });
-    if (!changed.length) continue;
-    const record = await endRun(root, run.id, `${SUPERSEDED}${changed.map(artifactName).join(", ")}.`);
+    const newer = (artifact: any) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
+    const changed = run.set.artifacts.map((artifact: any) => current.get(JSON.stringify([run.set.type, artifact.path, labelOf(artifact.scope)])))
+      .filter((artifact: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== run.set.artifacts.find((held: any) => sameArtifact(held, artifact)).version));
+    if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
+  }
+  if (!ending.length) return [];
+  // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them.
+  const ids = new Set(ending.map(({ run }) => run.id));
+  const sets = findMigrationSets(runs.filter((run: any) => !ids.has(run.id)), checked);
+  const ended = [];
+  for (const { run, changed, format } of ending) {
+    const names = changed.map(artifactName).join(", ");
+    const next = sets.filter((set: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(runIdOf);
+    const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
+    const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
+    const record = await endRun(root, run.id, reason);
     if (record) ended.push(record);
   }
   return ended;
@@ -715,6 +757,38 @@ export function requireOpen(record: any) {
 
 // ---- Finishing ----
 
+// A run whose set has a proposal for every artifact, finished: applied when every asked point has an answer or none was asked,
+// asking the person once about every asked point when no question was asked yet, and failed when it asked once and still holds an unanswered point,
+// or when the write check refuses what it would write.
+async function finishedRecord(root: any, current: any) {
+  const asked = current.migrations.flatMap((migration: any) => migration.points.filter((point: any) => point.asked !== null).map((point: any) => ({ migration, point })));
+  const answers = current.answers ?? {};
+  const unanswered = asked.filter(({ point }: any) => !isRecord(answers[point.id]));
+  const now = new Date().toISOString();
+  let next;
+  if (!unanswered.length) {
+    const { applyRun } = await import("./format-migrations.mjs");
+    try {
+      const result = await applyRun(root, current, now);
+      next = { ...current, status: "applied", result, endedAt: now, reason: null };
+    } catch (error) {
+      if (!runFailure(error)) throw error;
+      next = { ...current, status: "failed", failure: { reason: failureReason(error.message), at: now }, endedAt: now, reason: null };
+    }
+  } else if (current.question === null || current.question === undefined) {
+    const points = asked.map(({ migration, point }: any) => {
+      const { id, kind, settled, asked: question, ...detail } = point;
+      return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
+    });
+    next = { ...current, status: "asking", question: { points, askedAt: now }, reason: null };
+  } else {
+    next = { ...current, status: "failed", failure: { reason: ASKED_AGAIN, at: now }, endedAt: now, reason: null };
+  }
+  return next;
+}
+
+const proposedAll = (record: any) => record.set.artifacts.every((artifact: any) => record.migrations.some((migration: any) => sameArtifact(migration.source, artifact)));
+
 /**
  * Finish a run: once every artifact of its set has a proposal, apply all its migrations when every asked point has an answer or none was asked,
  * ask the person once about every asked point when no question was asked yet, and fail the run when it asked once and still holds an unanswered point.
@@ -732,29 +806,7 @@ export async function finishMigrationRun(input: any) {
     if (missing.length) {
       throw fail("migration_run_incomplete", `The format migration run ${current.id} has no proposal yet for ${missing.map(artifactName).join(", ")}: propose a format migration of each artifact of its set before finishing it.`, { run: current.id, artifacts: missing.map(({ path: file, scope }: any) => ({ path: file, scope })) });
     }
-    const asked = current.migrations.flatMap((migration: any) => migration.points.filter((point: any) => point.asked !== null).map((point: any) => ({ migration, point })));
-    const answers = current.answers ?? {};
-    const unanswered = asked.filter(({ point }: any) => !isRecord(answers[point.id]));
-    const now = new Date().toISOString();
-    let next;
-    if (!unanswered.length) {
-      const { applyRun } = await import("./format-migrations.mjs");
-      try {
-        const result = await applyRun(root, current, now);
-        next = { ...current, status: "applied", result, endedAt: now, reason: null };
-      } catch (error) {
-        if (!runFailure(error)) throw error;
-        next = { ...current, status: "failed", failure: { reason: failureReason(error.message), at: now }, endedAt: now, reason: null };
-      }
-    } else if (current.question === null || current.question === undefined) {
-      const points = asked.map(({ migration, point }: any) => {
-        const { id, kind, settled, asked: question, ...detail } = point;
-        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
-      });
-      next = { ...current, status: "asking", question: { points, askedAt: now }, reason: null };
-    } else {
-      next = { ...current, status: "failed", failure: { reason: ASKED_AGAIN, at: now }, endedAt: now, reason: null };
-    }
+    const next = await finishedRecord(root, current);
     await writeRun(root, next);
     return next;
   }));
