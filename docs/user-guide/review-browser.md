@@ -1085,15 +1085,17 @@ An app folder that is a link, belongs to another user, or that others can write 
 When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
 A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
 A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
-Every other call, `verify_slice` included, gets up to 30 seconds to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
-A hook in progress also gets up to 30 seconds.
-A call that the stopping app refused, that reached an ended session, or whose connection was refused before it was sent never ran, so the plugin's MCP server sends it once more to the next app, which it waits up to 45 seconds for while an app is stopping, and starts when none runs.
+Every other call, `verify_slice` included, gets up to your drain time to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
+A hook in progress also gets up to your drain time, and one still running after it ends as if its connection broke.
+Your drain time is 2 minutes unless `drainSeconds` under `server` in `personal-settings.json` in the app's state folder names a whole number of seconds from 5 to 3600, as in `"server": { "drainSeconds": 300 }`, and any other value counts as 2 minutes.
+No tool or Settings control changes it, so edit the file by hand, and the app reads it each time it starts to stop.
+A call that the stopping app refused, that reached an ended session, or whose connection was refused before it was sent never ran, so the plugin's MCP server sends it once more to the next app, which it waits up to your drain time and 15 seconds more for while an app is stopping, and starts when none runs.
 A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
 An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
 
 Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated the plugin, since a newer plugin alone never replaces a running app of the same protocol.
 Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
-It stops the running app as described above, waits up to 45 seconds for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
 It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
 For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.
