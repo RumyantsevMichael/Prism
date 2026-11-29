@@ -1117,6 +1117,39 @@ When `prism review` serves a review itself, its page shows a banner with the rea
 It opens the system browser only when no review tab that can make changes is open, and such a tab shows the project or a notice with a link to it instead.
 When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review` serves the review itself until you stop it with `Ctrl-C`.
 
+## The Prism plugin of each harness
+
+Your personal Prism server knows two harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, and Codex, run as `codex`, each found on the server's `PATH` as a launch finds its host.
+It sets up only each harness's default folder in your home, `~/.claude` and `~/.codex`, because the server keeps no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of the session that started it; a session that runs Claude Code or Codex with another folder keeps its own plugin until you update that folder yourself.
+The **Harnesses** section of Settings that shows these harnesses and offers their changes is Planned.
+
+`GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
+It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
+A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
+A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
+
+`POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
+It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs with `harness_change_running`.
+Then it asks you in a dialog outside the browser, as an agent install does, that names the release, each harness with its folder, and every command it will run, with **Cancel** as its default and **Set up** to go ahead.
+A cancelled or unanswered dialog, or a computer that cannot show one, changes nothing.
+After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code` and `harness-catalog/codex`, pinned to the tag `prism--v<release>`, and points each harness's `prism` marketplace at it:
+
+| Harness | Commands, in order |
+|---|---|
+| Claude Code | `claude plugin marketplace add <catalog> --json`, `claude plugin marketplace update prism --json`, then `claude plugin update prism@prism --scope user --json`, or `claude plugin install prism@prism --scope user --json` when the plugin is not installed |
+| Codex | `codex plugin marketplace remove prism` only when a `prism` marketplace of another source is added, then `codex plugin marketplace add <catalog> --json` and `codex plugin add prism@prism --json` |
+
+Each command runs without a shell, with no input, for at most 5 minutes, and only after the one before it succeeded, in the server's environment without host session variables or any variable whose name says it holds a credential.
+Prism never removes Claude Code's `prism` marketplace, because that removal uninstalls the plugin and deletes its data folder, and it writes nothing in a harness's own folder, uninstalls nothing, and trusts no Codex hook.
+The answer gives each harness's outcome, `aligned` once the harness reports the server's release, or `failed` with the command that failed and the harness's own last error line, and a failed harness does not stop the next one.
+Start a new session of the harness to use the plugin, and in Codex trust Prism's hooks again through `/hooks` first.
+Afterwards each changed harness takes its Prism plugin from Prism's catalog, so `/plugin marketplace update prism` in Claude Code brings it to the release that Prism last set up, and only another change here, or adding the GitHub marketplace again, moves it to another release.
+In Codex, `codex plugin marketplace upgrade prism` then fails with `marketplace prism is not configured as a Git marketplace`, so align Codex here instead.
+
+The server keeps `harness-setup.json` in its state folder, private to you, with the release it last started at, the release it was updated from when it first started at a newer one, the release whose offer you dismissed, and each harness it aligned with its folder, release, and time.
+`GET api/harnesses` answers `updatedFrom` from it, and `offer` true while some harness has a plugin of another release and you have not dismissed the offer for the server's release.
+`POST api/harnesses/dismiss` with `{ "release": "<server release>" }` dismisses that offer until the server starts at a newer release, and changes no harness.
+
 ## Logs
 
 Every Prism process writes to one log file, `logs/prism.log` in the state directory above, so the review app, each session's MCP server, and their index builds leave one record.

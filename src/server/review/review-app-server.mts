@@ -47,6 +47,10 @@ import { createPersonalSessions } from "./personal-sessions.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
 import { checkSuccessor, successorRefusal } from "./successor.mjs";
+import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from "./harness-plugins.mjs";
+import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
+import { confirmHarnessChange, harnessChangeText } from "../session/launch-confirmation.mjs";
+import { LaunchError } from "../session/launch-records.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -486,6 +490,95 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       return true;
     }
     return false;
+  }
+
+  // The Prism plugin of each harness: the listing reads it with the page's write session, and a change or a dismissal comes from the
+  // review page with it, as a change to the app's workspaces does. A change runs only after the person confirms it outside the browser.
+  const serverRelease = () => String(pluginVersion ?? "unknown");
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  let harnessChange = false;
+
+  async function harnessListing() {
+    const release = serverRelease();
+    const setup = await settledHarnessSetup(directory);
+    const entries = await listHarnesses({ release, directory, env: harnessEnv(), installed: setup.installed });
+    const offer = setup.dismissed !== release && entries.some((entry) => entry.state === "other-release" && entry.change !== null);
+    return { entries, answer: { release, updatedFrom: setup.updatedFrom, offer, harnesses: entries.map(shownHarness) } };
+  }
+
+  async function listHarnessPlugins(request: any, response: any) {
+    await readBody(request);
+    if (!writeSessions?.valid(request.headers["x-prism-write"])) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    sendJson(response, 200, (await harnessListing()).answer);
+  }
+
+  // The body of a change or a dismissal, or null after answering its refusal: a JSON object whose release is the server's.
+  async function harnessBody(request: any, response: any, valid: (body: any) => boolean, shape: string) {
+    if (refuseChange(request, response)) return null;
+    let body;
+    try { body = await readJson(request); } catch { body = undefined; }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !valid(body)) {
+      sendJson(response, 400, { code: "invalid_request", message: shape });
+      return null;
+    }
+    if (body.release !== serverRelease()) {
+      sendJson(response, 409, { code: "release_changed", message: `This Prism runs release ${serverRelease()}, not release ${body.release}; read the harnesses again.` });
+      return null;
+    }
+    return body;
+  }
+
+  async function alignHarnessPlugins(request: any, response: any) {
+    const body = await harnessBody(request, response, (value) => Array.isArray(value.harnesses) && value.harnesses.length > 0 && value.harnesses.every((id: unknown) => typeof id === "string") && typeof value.release === "string", "The request must be a JSON object of harnesses, a list of harness ids, and release.");
+    if (!body) return;
+    const ids: string[] = [...new Set<string>(body.harnesses)];
+    const unknown = ids.find((id) => !harnessOf(id));
+    if (unknown !== undefined) {
+      sendJson(response, 400, { code: "unknown_harness", message: `Prism knows no harness ${unknown}.` });
+      return;
+    }
+    const { entries } = await harnessListing();
+    const chosen = ids.map((id) => entries.find((entry) => entry.id === id)!);
+    const unchanged = chosen.find((entry) => entry.change === null);
+    if (unchanged) {
+      sendJson(response, 409, { code: "harness_unchanged", message: `Prism offers no change for ${unchanged.name} now.` });
+      return;
+    }
+    // Checked and taken with no await between, so two requests never both change harnesses.
+    if (harnessChange) {
+      sendJson(response, 409, { code: "harness_change_running", message: "Prism is already changing a harness; wait until that change ends." });
+      return;
+    }
+    harnessChange = true;
+    try {
+      const release = serverRelease();
+      try {
+        await confirmHarnessChange({ text: harnessChangeText({ release, harnesses: chosen.map(({ id, name, folder, change }) => ({ id, name, folder, commands: change!.commands })) }), env: harnessEnv() });
+      } catch (error) {
+        if (!(error instanceof LaunchError)) throw error;
+        sendJson(response, 409, { code: error.code, message: error.message });
+        return;
+      }
+      const outcomes = await alignHarnesses({ entries: chosen, release, directory, env: harnessEnv() });
+      const after = await listHarnesses({ release, directory, env: harnessEnv() });
+      const results = outcomes.map((outcome) => resultOf(outcome, after.find((entry) => entry.id === outcome.id), release));
+      for (const result of results) {
+        if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id)!.folder, release).catch(() => null);
+      }
+      sendJson(response, 200, { results, listing: (await harnessListing()).answer });
+    } finally {
+      harnessChange = false;
+    }
+  }
+
+  async function dismissHarnessOffer(request: any, response: any) {
+    const body = await harnessBody(request, response, (value) => typeof value.release === "string", "The request must be a JSON object of release.");
+    if (!body) return;
+    await recordDismissed(directory, body.release);
+    sendJson(response, 200, { offer: false });
   }
 
   async function addWorkspace(request: any, response: any) {
@@ -948,6 +1041,18 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
         await exchangeWriteGrant(request, response, writeSessions);
         return;
       }
+      if (route === "/api/harnesses" && request.method === "GET") {
+        await listHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/align" && request.method === "POST") {
+        await alignHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/dismiss" && request.method === "POST") {
+        await dismissHarnessOffer(request, response);
+        return;
+      }
       // About Prism reads the server's release and starter and the sessions of another release, from any page of the app.
       if (route === "/api/releases" && request.method === "GET") {
         send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
@@ -1034,6 +1139,9 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   sequence = restored.length;
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);
+
+  // The record of harness setup notes the release of this start, and the release it was updated from, before any page reads it.
+  if (typeof pluginVersion === "string") await noteStart(directory, pluginVersion).catch((error) => log.warn("harness_setup_unwritten", errorFields(error)));
 
   published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedBy, startedAt: new Date().toISOString() };
   await writeDiscovery(directory, published);
