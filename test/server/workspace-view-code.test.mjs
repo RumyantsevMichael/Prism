@@ -234,9 +234,8 @@ async function linkedWorkspace(context, { head = "main" } = {}) {
 const available = (file) => ({ line: 9, target: `code:api:${file}`, resolved: true });
 const unavailable = (file) => ({ line: 9, target: `code:api:${file}`, resolved: null, reason: "code_not_available" });
 
-test("clause 50: with code content on and no checkout, a link to a code file resolves from the clone's default branch", async (context) => {
+test("clause 50 and settings clauses 1, 5, and 7: with no checkout, a link to a code file resolves from the clone's default branch, and turning code content off keeps it", async (context) => {
   const { code, prism, id, links, open } = await linkedWorkspace(context);
-  assert.deepEqual((await links())["packages/billing/total.js"], unavailable("packages/billing/total.js"), "code content is still off");
   assert.equal((await enable(prism, id, "api")).status, 200);
   const on = await links();
   assert.deepEqual(on["packages/billing/total.js"], available("packages/billing/total.js"));
@@ -251,9 +250,12 @@ test("clause 50: with code content on and no checkout, a link to a code file res
   assert.deepEqual(file.json, { ref: "code:api:packages/billing/total.js", repository: "api", branch: "main", commit: git(code, "rev-parse", "main"), path: "packages/billing/total.js", blob: blobOf(TOTAL), bytes: Buffer.byteLength(TOTAL), content: TOTAL });
   assert.equal((await open("packages/web/page.js")).status, 404);
   assert.equal((await open("none.js")).status, 404);
-  assert.equal((await enable(prism, id, "api", false)).status, 200);
-  assert.deepEqual((await links())["packages/billing/total.js"], unavailable("packages/billing/total.js"), "code content is off again");
-  assert.equal((await open("packages/billing/total.js")).status, 404);
+  const disabled = await enable(prism, id, "api", false);
+  assert.deepEqual([disabled.status, disabled.json?.code], [409, "code_always_on"], disabled.body);
+  assert.deepEqual((await links())["packages/billing/total.js"], available("packages/billing/total.js"), "the clone stays");
+  const kept = await open("packages/billing/total.js");
+  assert.equal(kept.status, 200, kept.body);
+  assert.equal(kept.json.content, TOTAL, "the file still opens from the clone");
 });
 
 test("clause 50: a file opened through a link from the clone keeps clause 47's secret, binary, and size checks", async (context) => {
