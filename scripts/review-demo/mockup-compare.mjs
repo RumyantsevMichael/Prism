@@ -3,8 +3,8 @@ import "../hostless-path.mjs";
 // Compare the demo review app with the approved UI kit mockup, scene by scene, as side-by-side screenshots.
 // Each mockup scene is put into the same state in the app: the same kind of page, the same menu, popover, palette query, or side panel, at the same window size, theme, and density.
 // Usage: node scripts/review-demo/mockup-compare.mjs --out <directory> [--scenes attention,roadmap,topbar,slice,palette,drawer,agents,archived] [--widths 1440,820,390] [--themes light,dark] [--densities compact,comfortable] [--mockup <file>]
-// The roadmap scene compares the agents menu, the agents scene the Agents page, and the archived scene its Archived choice, with the approved pictures of their mockups, which exist at 1440 pixels in both themes
-// and at 390 pixels in the light theme; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
+// The roadmap scene compares the agents menu and the archived scene the Agents page's Archived choice with the approved pictures of their mockups, which exist at 1440 pixels in both themes
+// and at 390 pixels in the light theme; the agents scene compares the Agents page with its pictures at 1440 and 390 pixels in both themes; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
 // A run of any of these seeds the demo with agents at work, which the other scenes then show too.
 // The output folder holds one `<scene>-<width>-<theme>-<density>.png` per combination, the mockup on the left and the app on the right, and an index.html that shows them in pairs.
 // Playwright is not a dependency of this repository; the comparison uses an installed copy, local or global.
@@ -96,8 +96,9 @@ const SCENES = {
   agents: {
     caption: "The Agents page with every group",
     ref: "agents",
-    // The approved mockup of this page is a set of pictures, taken at twice the pixel density, rather than a frame of the kit mockup.
-    picture: (width, theme) => archivePicture(`archive-page-${width}-${theme}.png`),
+    // The approved mockup of this page is a set of pictures, taken at twice the pixel density, rather than a frame of the kit mockup:
+    // the agent-facts pictures, which name each agent by its own name and link its work item, at 1440 and 390 pixels in both themes.
+    picture: (width, theme) => agentPicture(`agents-proposed-${width}-${theme}.png`, "agent-facts"),
     open: (page) => page.locator("#artifact [data-agent]").first().waitFor({ timeout: 10000 })
   },
   archived: {
