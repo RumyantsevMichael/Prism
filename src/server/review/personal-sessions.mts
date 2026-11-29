@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
+import { readServerSettings } from "../workflow/personal-settings.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
 import { alignmentSentence, releaseNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
@@ -20,8 +21,6 @@ const NOTIFICATION_WAIT_MS = 25 * 1000;
 const NOTIFICATION_LIMIT = 1000;
 const SWEEP_MS = 10 * 1000;
 const CHILD_STOP_MS = 10 * 1000;
-// A stopping server gives each call and hook in progress this long to end with its own answer.
-export const DRAIN_MS = 30 * 1000;
 // The one call that a stop ends at once: a gate wait applies nothing, and would otherwise hold the restart for as long as nobody answers.
 const ENDED_AT_STOP = new Set(["wait_for_user_gate"]);
 // The longest time a host gives a Prism hook, the Stop hook's hour in which it waits for a gate's answer, so a relayed hook keeps it too.
@@ -450,10 +449,11 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   // A stop is a restart for every open session: from here on the server takes no new work, each gate wait in progress ends at once as
-  // not applied, and every other call and hook gets DRAIN_MS to end with its own answer; a call still running then answers that the
-  // connection was lost, as a crash would, because what it already wrote cannot be told, and its context ends with the sessions.
+  // not applied, and every other call and hook gets the person's drain time, read as the stop begins, to end with its own answer; a call
+  // still running then answers that the connection was lost, as a crash would, because what it already wrote cannot be told, and its
+  // context ends with the sessions.
   // Settles once every context's process has exited, with the server's listener still open for the answers.
-  async function close({ drainMs = DRAIN_MS }: { drainMs?: number } = {}) {
+  async function close({ drainMs = null }: { drainMs?: number | null } = {}) {
     closing = true;
     clearInterval(sweep);
     const calls = () => [...sessions.values()].flatMap((session) => [...session.calls.values()]);
@@ -471,8 +471,10 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
         call.resolve(restarted(call.id));
       }
     }
+    // The drain time is read once the gate waits have ended, so they never wait for the person's settings file.
+    const drainFor = drainMs ?? (await readServerSettings({ directory })).drainSeconds * 1000;
     let drained: () => void = () => {};
-    const timer = setTimeout(() => drained(), drainMs);
+    const timer = setTimeout(() => drained(), drainFor);
     await Promise.race([
       Promise.allSettled([...calls().map((call) => call.answered), ...hooks.keys()]),
       new Promise<void>((resolve) => { drained = resolve; })

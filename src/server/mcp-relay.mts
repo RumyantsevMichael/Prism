@@ -9,6 +9,7 @@ import { appAlive, readDiscovery, reviewAppDirectory } from "./review/review-app
 import { controlRequest } from "./review/review-app-client.mjs";
 import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
 import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
+import { DEFAULT_DRAIN_SECONDS, readServerSettings } from "./workflow/personal-settings.mjs";
 
 // The plugin's MCP server as a relay: it answers initialize and tools/list itself, with its own release and its own release's tools, and
 // sends every other message of its host to the person's personal server, which runs it in this session's context with the server's
@@ -22,8 +23,9 @@ const SESSION_TIMEOUT_MS = 10 * 1000;
 const NOTIFICATION_TIMEOUT_MS = 40 * 1000;
 const RENEW_MS = 60 * 1000;
 const CLOSE_MS = 2000;
-// A stopping server ends its calls in progress for up to 30 seconds before the next one can start, so a relay that saw it stopping waits this long for the next.
-const STOPPING_MS = 45 * 1000;
+// A stopping server ends its calls in progress for up to the person's drain time, and their contexts take a little more, before the next
+// one can start, so a relay that saw it stopping waits the drain time and this much more for the next.
+const STOPPING_MARGIN_MS = 15 * 1000;
 // A relay whose session ended or whose server is gone opens a session on a server that answers at most this often, starting none.
 const BACKGROUND_MS = 5 * 1000;
 const REFUSED_POLL_MS = 250;
@@ -90,11 +92,18 @@ async function openSession(discovery: any, until: () => number): Promise<Session
 }
 
 // Until this time, a server was seen stopping, so the relay waits for the next server rather than giving up after REACH_MS.
-// The wait counts from the first refusal, so the 503s that the same stop answers meanwhile do not move it.
+// The wait counts from the first refusal, so the 503s that the same stop answers meanwhile do not move it. It starts at the default drain
+// time and becomes the drain time of this relay's state folder once that is read, still counted from the first refusal.
 let stoppingUntil = 0;
+const stoppingFor = (drainSeconds: number) => drainSeconds * 1000 + STOPPING_MARGIN_MS;
 const sawStopping = () => {
   const now = Date.now();
-  if (now >= stoppingUntil) stoppingUntil = now + STOPPING_MS;
+  if (now < stoppingUntil) return;
+  const until = now + stoppingFor(DEFAULT_DRAIN_SECONDS);
+  stoppingUntil = until;
+  void readServerSettings({ directory }).then(({ drainSeconds }) => {
+    if (stoppingUntil === until) stoppingUntil = now + stoppingFor(drainSeconds);
+  }, () => {});
 };
 const refusedByStopping = (error: any) => error?.reachable === true && error.status === 503;
 
