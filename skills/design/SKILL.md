@@ -115,7 +115,6 @@ A done scope, which holds reported defects, is designed as one fix slice whose o
 1. Read the initiative's revision with `get_initiative`, and call `update_initiative` with one `propose_design` operation for the scope:
    - `FIT`: a `split` of the scope into its planned slices, their `set_dependencies` operations, and an `accept_design` operation per slice with its frozen tests, review recommendation, and `component`, which a repository without declared components leaves out; for a one-slice plan, only `accept_design` on the scope.
    - `SPLIT`: a `split` into the parts with the evidence, and their `set_dependencies` operations.
-   - Newly approved requirements for a planned scope: `set_requirements` on the scope and on each not-started slice whose assignment changes, a `split` adding a part for requirements no unstarted slice takes, and `accept_design` again for each designed slice whose requirements change; done and started slices keep theirs.
    - A done scope: one `add_fix` naming the scope with the defect ids it fixes and the fix slice's slug, title, outcome, and requirements, the fix slug's `set_dependencies` and `update_slice` when needed, and one `accept_design` of the fix slug.
 2. When Prism refuses the proposal, fix the design and propose again; on `revision_conflict`, read the revision again, and on a refusal of the components declaration, such as `component_invalid`, or on `roadmap_requirements`, return `BLOCKED` with its message.
 3. Return `PROPOSED` with the scope's `slice.md` path, the failing test result from step 7 of section 3, and open questions, or `BLOCKED`, each question written as a [blocker](../workflow/SKILL.md#common-terms).
@@ -124,7 +123,7 @@ A done scope, which holds reported defects, is designed as one fix slice whose o
 
 - When orchestration returns a design question, a failed design gate, an implementer's contract defect, or changed dependencies:
   1. Read the feedback, the current contract, and the frozen tests that orchestration put back in the work tree.
-  2. Repeat the affected parts of sections 3 and 4 for the slices that have not finished, keeping the planned slices and their slugs, and adding slices only for newly approved requirements; when the revision needs slices outside the scope, return `BLOCKED` with the slices it needs.
+  2. Repeat the affected parts of sections 3 and 4 for the slices that have not finished, keeping the planned slices and their slugs; for newly approved requirements, add `set_requirements` on the scope and each not-started slice whose assignment changes, a `split` adding a part for requirements no unstarted slice takes, and `accept_design` again for each designed slice whose requirements change, and when the revision needs slices outside the scope, return `BLOCKED` with the slices it needs.
   3. Propose the result through section 6 with every unfinished slice of the scope.
 
 A frozen test changes only through a revised design that orchestration accepts again, or through a fix slice whose **Changes** names it.
