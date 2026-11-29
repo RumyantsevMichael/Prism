@@ -206,13 +206,13 @@ The proposal settles a leftover or such an entry under `settled`, with the reaso
 A point that is neither settled nor asked refuses the proposal with `migration_unsettled`, which lists the points, after every other check.
 An `unknown` point says whether the target may keep the value unknown, which only a Draft requirement file or a Proposed ADR may.
 
-Once every artifact of the set has a proposal or has failed, the session calls `finish_migration_run`.
+Once every artifact of the set has a proposal or has failed, the session calls `finish_migration_run` while the run is still `starting`, `running`, or `continuing`, and otherwise reports the status that `fail_migration_run` returned, since a `fail_migration_run` with `artifacts` finishes the run itself once every other file has a proposal or has failed.
 A run applies file by file: each format migration forms a group with every other migration of the run that writes, removes, or takes text from an artifact it writes, removes, or takes text from, and today each group holds one format migration, since a run refuses proposals that would link two.
 Prism applies each group on its own, without a person, as soon as every asked point of it has an answer or none was asked.
 When groups still wait for answers, Prism first applies the ready ones, then asks the person once, with only the asked points of the waiting files and each recommendation, and the run waits as `asking` until you answer it on the run's page in the review browser, as [Format migration runs](review-browser.md#format-migration-runs) describes.
 A file that the run asked about once and that still holds an unanswered point when the run finishes again fails with `The run asked again after the person answered.`, and the other files still apply.
 The session fails a file that it cannot migrate with `fail_migration_run`, a reason, and that file under `artifacts`, and goes on with the others; `fail_migration_run` without `artifacts` fails every file that has not applied.
-A file that applied or failed takes no further proposal, refused with `migration_applied` or `migration_failed`.
+A file that applied or failed takes no further proposal, refused with `migration_applied` or `migration_failed`, and no other source can be migrated into it, refused the same way.
 Once every file of the set has an outcome, the run ends `applied` when every file applied, `failed` when none did, and `partly-applied` otherwise.
 The failure of a failed or partly applied run is the one reason of its failed files, or each failed file's name and reason in turn when they differ.
 

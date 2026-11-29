@@ -54,7 +54,7 @@ It is not the move of a checkout's files into the store.
 
 1. When the run holds answers, apply each one: place each answered leftover in the section that its answer names, and propose that artifact again with the same points, while Prism itself writes each answered value and conflict choice.
 2. When an artifact cannot be migrated without losing or inventing a statement, call `fail_migration_run` with the reason in plain language and that artifact under `artifacts`, and go on with the other artifacts.
-3. Once every artifact of the set has a proposal or has failed, call `finish_migration_run`.
+3. Once every artifact of the set has a proposal or has failed, call `finish_migration_run` only while the run that `fail_migration_run` or the last proposal returned is still `starting`, `running`, or `continuing`, and otherwise report the status that `fail_migration_run` returned, since it already finished the run.
 4. When it refuses with `migration_run_incomplete`, propose each artifact it lists, then finish again.
 5. When `propose_migration` refuses with `migration_applied` or `migration_failed`, leave that artifact as the run holds it and go on with the others.
 6. Return the run id, its status, and each leftover with its home.
