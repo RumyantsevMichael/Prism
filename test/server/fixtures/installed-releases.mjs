@@ -44,21 +44,25 @@ export async function harnessHome(context, harness) {
   const folder = path.join(home, harness === "codex" ? ".codex" : ".claude");
   const cache = path.join(folder, "plugins", "cache", "prism", "prism");
   await mkdir(cache, { recursive: true, mode: 0o755 });
+  // Codex keeps its plugin settings in config.toml beside its cache, as a Codex home always has once a plugin is added.
+  if (harness === "codex") await writeFile(path.join(folder, "config.toml"), '[plugins."prism@prism"]\nenabled = true\n');
   const record = path.join(folder, "plugins", "installed_plugins.json");
   const env = harness === "codex" ? { HOME: home, CODEX_HOME: folder, CLAUDE_CONFIG_DIR: undefined } : { HOME: home, CLAUDE_CONFIG_DIR: folder, CODEX_HOME: undefined };
   const logOf = (release) => path.join(home, `stub-${release}.jsonl`);
 
   /**
    * Installs `release` as the harness does: a copy of the built plugin, or with `stub` a copy whose MCP server is the stand-in, in the
-   * cache folder `folderName` (the release by default). Claude Code's record then names it for `scope`, with `projectPath` for a project
-   * scope, and `recordVersion` in place of the release when given; Codex, as it does, removes every other release folder unless `keep`.
+   * cache folder `folderName` (the release by default); `hooks` adds hook commands by name, and `failingServer` makes its personal server
+   * exit with code 4 at once. Claude Code's record then names it for `scope`, with `projectPath` for a project scope, and `recordVersion`
+   * in place of the release when given; Codex, as it does, removes every other release folder unless `keep`.
    */
-  async function install(release, { stub = false, exitAtStart = false, scope = "user", projectPath = null, folderName = release, recordVersion = release, keep = false } = {}) {
-    const copy = await pluginCopy(context, release);
+  async function install(release, { stub = false, exitAtStart = false, failingServer = false, hooks = {}, scope = "user", projectPath = null, folderName = release, recordVersion = release, keep = false } = {}) {
+    const copy = await pluginCopy(context, release, { hooks });
     const root = path.join(cache, folderName);
     await rm(root, { recursive: true, force: true });
     await rename(copy, root);
     if (stub) await writeFile(path.join(root, "dist", "server", "mcp.mjs"), stubSource({ release, tools: STUB_TOOLS, log: logOf(release), exitAtStart }));
+    if (failingServer) await writeFile(path.join(root, "dist", "server", "review-app.mjs"), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(logOf(`${release}-server`))}, JSON.stringify({ event: "start" }) + "\\n");\nprocess.exit(4);\n`);
     if (harness === "codex") {
       if (!keep) for (const name of await readdir(cache)) if (name !== folderName) await rm(path.join(cache, name), { recursive: true, force: true });
       return root;
@@ -72,8 +76,8 @@ export async function harnessHome(context, harness) {
     return root;
   }
 
-  /** What reached the stand-in of `release`: one entry per start, message, and end, oldest first. */
-  const stubLog = async (release) => (await readFile(logOf(release), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  /** What reached the stand-in of `release`, or with `server` its failing personal server: one entry per start, message, and end, oldest first. */
+  const stubLog = async (release, { server = false } = {}) => (await readFile(logOf(server ? `${release}-server` : release), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
 
   return { home, folder, cache, env, install, stubLog };
 }
