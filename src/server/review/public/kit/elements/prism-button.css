@@ -342,7 +342,8 @@ button:disabled[aria-pressed="true"],
   padding: 0;
 }
 
-:host([shape="square"]) ::slotted(prism-icon) {
+:host([shape="square"]) ::slotted(prism-icon),
+:host([shape="square"]) .lead {
   margin-inline-end: 0;
 }
 

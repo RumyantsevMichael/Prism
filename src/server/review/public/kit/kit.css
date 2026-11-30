@@ -217,6 +217,26 @@ prism-doc-tabs[dragging] {
   cursor: grabbing;
 }
 
+/* While the tabs do not fit, the arrows stand at the strip's end on the strip's own ground, and the tabs scroll under them. */
+.prism-doc-tabs-arrows {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: var(--prism-layer-raised);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-1);
+  margin-inline-start: auto;
+  padding: 0 var(--prism-space-2);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+  box-shadow: inset 0 calc(-1 * var(--prism-stroke)) 0 var(--prism-color-line);
+}
+
+.prism-doc-tabs-arrows[hidden] {
+  display: none;
+}
+
 prism-doc-tabs[fade-start] {
   mask-image: linear-gradient(to right, transparent, var(--prism-color-ink) var(--prism-space-7));
 }
@@ -958,6 +978,11 @@ prism-tree-item[selected] > .prism-tree-row {
   box-shadow: var(--prism-shadow-lift);
 }
 
+/* An item's focus ring is drawn inside its own box, so a tree in a scrolling column, such as the Settings section list, never cuts it at the sides or at its first and last item. */
+prism-tree-item:focus-visible {
+  outline-offset: calc(-1 * var(--prism-stroke-strong));
+}
+
 /* An expanded item holds its children, so its focus ring goes around its row alone. */
 prism-tree-item[aria-expanded="true"]:focus-visible {
   outline: none;
@@ -965,7 +990,7 @@ prism-tree-item[aria-expanded="true"]:focus-visible {
 
 prism-tree-item[aria-expanded="true"]:focus-visible > .prism-tree-row {
   outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
-  outline-offset: var(--prism-stroke);
+  outline-offset: calc(-1 * var(--prism-stroke-strong));
 }
 
 .prism-tree-twisty {
@@ -1056,6 +1081,14 @@ prism-tree[rail] .prism-tree-meta {
 }
 
 /* ---------- Kit classes around a tree: a group heading with its count, and a closing note ---------- */
+
+/* A column of group headings and their trees keeps one distance between a heading and its rows wherever it stands, such as a place's sidebar or the Settings section list. */
+.prism-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
 
 /* A group's heading is a level 3 heading that reads as a quiet caption above its rows, in the tree's own size and weight, with its count at the end.
    Its letters are drawn as capitals by small caps rather than by a text transform, so the heading's text stays as written for every reader and copy;
@@ -3885,6 +3918,18 @@ prism-inbox-item[selected] {
   border-color: var(--prism-color-line);
   background: var(--prism-color-surface);
   box-shadow: var(--prism-shadow-lift);
+}
+
+/* A fresh item has just changed state, such as a question the person answered a moment ago: it glows in the success tone and settles back. */
+prism-inbox-item[fresh] {
+  animation: prism-inbox-fresh var(--prism-duration-pulse) var(--prism-easing-exit) both;
+}
+
+@keyframes prism-inbox-fresh {
+  from {
+    border-color: var(--prism-color-success);
+    background: var(--prism-color-success-soft);
+  }
 }
 
 /* The list takes focus as a whole, so the keyboard ring sits on the picked item. */

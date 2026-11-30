@@ -25,6 +25,7 @@ import { PrismSegmented } from "./elements/prism-segmented.js";
 import { PrismStat } from "./elements/prism-stat.js";
 import { PrismMeter } from "./elements/prism-meter.js";
 import { PrismSpinner } from "./elements/prism-spinner.js";
+import { PrismLoader } from "./elements/prism-loader.js";
 import { PrismAvatar } from "./elements/prism-avatar.js";
 import { PrismPanel } from "./elements/prism-panel.js";
 import { PrismTree } from "./elements/prism-tree.js";
@@ -86,6 +87,7 @@ export const KIT_ELEMENTS = [
   PrismStat,
   PrismMeter,
   PrismSpinner,
+  PrismLoader,
   PrismAvatar,
   PrismTabs,
   PrismDocTab,
