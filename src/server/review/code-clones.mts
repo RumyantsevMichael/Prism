@@ -66,8 +66,14 @@ export async function readRegistrations(folder: string) {
 // so no Git command of a code clone ever asks for a password: an empty GIT_ASKPASS ends Git's search for a prompt program before core.askPass and SSH_ASKPASS,
 // with terminal prompts already off, SSH never asks, and Git Credential Manager runs without its dialogs; a credential helper that answers without asking still works.
 // Git passes the -c settings and the environment on to the fetch that a blobless clone starts when a file is opened.
-const NO_PROMPT_ENV = { GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never", GCM_INTERACTIVE: "never" };
+// Git starts only the transports a network remote uses, and file for a person's own insteadOf that points a remote at a local mirror,
+// so no remote a teammate registers, and no redirect, ever starts a remote helper such as git-remote-ext, git-remote-fd, or git-remote-ftp on this computer.
+const NO_PROMPT_ENV = { GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never", GCM_INTERACTIVE: "never", GIT_ALLOW_PROTOCOL: "https:http:ssh:git:file" };
 const NO_PROMPT_CONFIG = ["-c", "core.askPass=", "-c", "credential.interactive=false"];
+
+// Git reads any value with <scheme>:// as a URL of that transport and starts git-remote-<scheme> for a scheme it does not know,
+// so a network remote of a code clone is an https, http, ssh, or git URL, or the scp form [user@]host:path, which storeIdentity reads as one.
+const networkRemote = (remote: unknown) => typeof remote === "string" && (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || /^(?:https?|ssh|git):\/\//i.test(remote));
 
 // Every Git command of a clone that has not ended yet, with the folder it runs in, so an app that closes waits for those in its own code folder,
 // since Windows refuses to remove or rename a folder or a file that a running Git process holds.
@@ -494,6 +500,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   // The entry of one registration: its first network remote's clone, or none without one.
   async function entryFor(workspace: any, repository: string, remotes: string[]) {
     for (const remote of remotes) {
+      if (!networkRemote(remote)) continue;
       const identity = await storeIdentity(remote).catch((): null => null);
       if (!identity || identity.startsWith("file:")) continue;
       const clone = `${sha16(identity)}.git`;
