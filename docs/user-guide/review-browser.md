@@ -1084,13 +1084,17 @@ An app folder that is a link, belongs to another user, or that others can write 
 
 A session apart moves to a newer Prism release that its harness installs while it runs, between two tool calls, so an update reaches its tool calls without a new session.
 The plugin's MCP server looks for one when a tool call arrives while no call of the session runs, and a call that arrives while another runs goes to the release that answers now.
+A call that the host cancelled still counts as running until the release that runs it answers it or exits, and since Prism answers no cancelled call, a session that cancelled a call moves no more until its Prism process ends.
 It finds the harness from the plugin's own folder: a plugin in `<harness folder>/plugins/cache/<marketplace>/<plugin>/<release>` belongs to that harness, and a plugin anywhere else, such as a checkout or a `--plugin-dir` folder, never moves.
 In Claude Code the newer release is the one that `plugins/installed_plugins.json` in the harness folder names for the session's project, or else for the user, and in Codex it is any other release folder beside the plugin's own.
 It must be of the form `<major>.<minor>.<patch>`, newer than the release that answers, and named by its own `.claude-plugin/plugin.json`; any other install counts for nothing, and the session hears nothing of it.
-Before it runs that release, Prism checks its folder as `prism restart-server` checks the plugin it starts: the folder and every folder and file of its `dist` tree must be yours, reached through no link, and writable by no other user, and it must hold `dist/server/review-app.mjs` and `dist/server/mcp.mjs`.
+Before it runs that release, Prism checks its folder as `prism restart-server` checks the plugin it starts, but more widely: the folder and every folder and file in it must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, and it must hold `dist/server/review-app.mjs` and `dist/server/mcp.mjs`.
+Every folder from the harness's `plugins/cache` folder down to the release must be yours and writable by no other user too, and Prism checks again right before it starts the release.
 To move, Prism holds the call, lets the old release's process end, for at most 10 seconds, starts the newer release's process, which gets the session's own handshake, and sends it the call, so two processes never serve one session at once.
 The call's result then ends with a note that names both releases and says that the skills and hooks the session loaded at its start stay of the old release, with the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
-After a move, the newer release lists its own tools, and a call for a tool that it lacks fails with the code `tool_unavailable` and says to start a new session to use its tools.
+After a move, the newer release lists its own tools when the agent's host asks for them again, which the host is told to do.
+Once the host has done so, a call for a tool that the newer release lacks fails with the code `tool_unavailable` and says to start a new session to use its tools.
+Before that, such a call reaches the newer release, which answers it with its own `Unknown tool` error and no code.
 A newer release whose folder fails the check is not run, and the next result says so once, with the reason, such as that other users can write to the folder.
 A newer release that exits before it answers, or does not answer within 30 seconds, is not tried again in that session: the old release answers again, and the next result says why the move failed.
 When the old release cannot start again either, for example because Codex removed its folder when it installed the newer one, each tool call of the session fails with the code `release_unavailable` and says to start a new session.
