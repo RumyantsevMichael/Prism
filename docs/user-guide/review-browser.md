@@ -1112,9 +1112,11 @@ With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app'
 No tool or Settings control changes it, so edit the file by hand.
 Every session's process ends before the old server releases its lock, so two servers never write a store clone at once.
 The old server records the move in `release-move.json` in its state folder, readable only by you, then starts the newer release's server and waits up to 30 seconds for it to answer.
+The move counts as made only once a server of the newer release answers, and a server that it started and that still runs without an answer after 30 seconds is stopped.
 Each session of another plugin release that connects to the newer server within a minute of its start gets a note as the last of its first tool result, after the note of the releases, that names the release the server moved from and the one it moved to, says that the skills the session loaded at its start stay of its plugin's release, and gives the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
 When the newer server exits before it answers, or does not answer within 30 seconds, the old server records why and starts its own release again, which never moves to that release in its process, and each session that connects to it within a minute of its start hears why, once, in its first tool result.
-A newer release whose folder fails the check is not run, and each session hears so once, with the reason, such as that other users can write to the folder, in its next tool result.
+A failed move holds only a server older than the newer release that starts within 90 seconds of the move, so a later start, such as after the server stopped for being idle, tries that release again, and a server of that release or a newer one says nothing of the failed move.
+A newer release whose folder fails the check is not run, and each session hears so once, with the reason, such as that other users can write to the folder, in its next tool result, until a later look no longer finds that release.
 With `when-idle`, a gate wait that nobody answers keeps the server on its release, and `prism restart-server` from the newer plugin still moves it.
 
 When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
