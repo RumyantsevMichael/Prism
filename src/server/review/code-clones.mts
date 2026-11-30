@@ -326,6 +326,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   const folderOf = (entry: any) => path.join(codeDirectory, entry.clone);
   // Reads of the default branch's files, by clone folder and commit, so a link check lists a commit's tree once.
   const defaultFiles = new Map();
+  // The branch readers that have given an answer, which a running fetch then answers from rather than starting a read.
+  const answeredReaders = new WeakSet<object>();
   // The branch reader of each clone, by clone folder, which reads one set of tips at a time in the background and keeps its answer.
   const branchReaders = new Map<string, ReturnType<typeof createBranchReader>>();
   // The file reads of each clone, by clone folder, with the tree listings and declarations they keep.
@@ -677,8 +679,9 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       const tipsKey = tipsKeyOf(head.ok ? head.text.trim() : "", branches);
       if (!branchReaders.has(folder)) branchReaders.set(folder, createBranchReader(branchGit(folder)));
       const reader = branchReaders.get(folder)!;
-      // A running fetch may be moving the tips one branch at a time, so while it runs only an answer already read goes out, and no read starts for tips it may still move.
-      if (fetching.has(entry.clone)) return reader.ready(tipsKey, owned) ?? { state: "preparing" };
+      // A running fetch may be moving the tips one branch at a time, so while it runs only an answer already read goes out, and no read starts for tips it may still move,
+      // unless the reader has given no answer yet, as for a clone whose branches nobody asked for before this fetch, which reads the tips Git holds now rather than answering preparing until the fetch ends.
+      if (fetching.has(entry.clone) && answeredReaders.has(reader)) return reader.ready(tipsKey, owned) ?? { state: "preparing" };
       let model = reader.answer(tipsKey, owned);
       if (model === undefined && waitMs > 0) {
         let timer: NodeJS.Timeout | undefined;
@@ -688,7 +691,10 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
         model = reader.ready(tipsKey, owned);
       }
       // A read that ended while this request waited held back a fetch that may be due now, which starts while the ready answer goes out.
-      if (model !== undefined) fetchIfDue();
+      if (model !== undefined) {
+        answeredReaders.add(reader);
+        fetchIfDue();
+      }
       return model ?? { state: "preparing" };
     },
 
