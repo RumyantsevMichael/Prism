@@ -8,7 +8,8 @@ import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/workspace-view.md §40, §41.
 // Contract: docs/plans/workspace-management/project-settings-screen/slice.md clauses 2, 3, and 5; each test names the clauses it checks at the start of its title.
-// A regular registration file larger than the store reader's 64 KiB limit is a registration Prism cannot read, never one that lists no network remote:
+// A registration that the store's own reader cannot read, such as a regular file larger than its 64 KiB limit or one whose JSON holds no remotes array,
+// is a registration Prism cannot read here too, never one that lists no network remote or that is removed:
 // a repository that has an entry keeps it, its state, and its clone, and no sweep deletes the clone while the registration stays that way.
 
 await isolateGit();
@@ -22,6 +23,8 @@ const oversized = (name, remotes) => {
   assert.ok(Buffer.byteLength(text) > LIMIT + 1024, "the registration is larger than the size limit");
   return text;
 };
+// A registration whose JSON parses but holds remotes as a string rather than an array, which the store's reader sets aside as malformed; with removed, it also holds removedAt.
+const malformed = (name, remotes, { removed = false } = {}) => `${JSON.stringify({ schemaVersion: 1, name, remotes: remotes[0], root: null, registeredAt: new Date().toISOString(), ...(removed ? { removedAt: new Date().toISOString() } : {}) }, null, 2)}\n`;
 const unreadableMessage = (name) => `Prism cannot read the store's registration of ${name} in repositories/${name}.json, so it keeps no clone of its code.`;
 
 // A code remote that holds main, reached by https://github.com/acme/<name>.git, and the clone folder Prism would keep of it.
@@ -51,10 +54,10 @@ async function open(context, where, store, { add = false } = {}) {
   return { prism, id, states, follow };
 }
 
-// A store workspace that registers lib and api, both cloned on this machine, whose registration of api the test then pads past the size limit and follows.
+// A store workspace that registers lib and api, both cloned on this machine, whose registration of api the test then replaces with replacement(api's remotes), by default one padded past the size limit, and follows.
 // The store's sync refuses to take a file above its size limit from the remote's branch, so such a registration reaches only the app's own store clone on this machine, or a folder store,
 // and the test writes it into the store clone, as code-always-on-registration-reads.test.mjs does for a link or a folder.
-async function padded(context) {
+async function padded(context, replacement = oversized) {
   const where = await place(context);
   const store = await networkStore(where);
   const lib = await codeRemote(where, "lib");
@@ -65,7 +68,7 @@ async function padded(context) {
   assert.equal(await exists(api.clone), true, "api's clone is in the app folder's code folder");
   const { storeFolder } = await import("../../dist/server/review/workspaces.mjs");
   const storeClone = await storeFolder(store.identity, { ...process.env, PRISM_REVIEW_APP_DIR: where.app });
-  await writeFile(path.join(storeClone, "repositories", "api.json"), oversized("api", [api.url]));
+  await writeFile(path.join(storeClone, "repositories", "api.json"), replacement("api", [api.url]));
   const followed = await app.follow();
   assert.equal(followed.status, 200, followed.body);
   return { where, store, api, storeClone, ...app };
@@ -100,4 +103,36 @@ test("clauses 2, 3, and 5: after a restart, a registration larger than the size 
   const turnedOn = await again.prism.put(`/w/${again.id}/api/code/api`, { enabled: true });
   assert.deepEqual([turnedOn.status, turnedOn.json?.code, turnedOn.json?.message], [409, "registration_unreadable", unreadableMessage("api")], turnedOn.body);
   assert.equal(await exists(api.clone), true, "api's clone stays after the refusal");
+});
+
+test("clauses 2, 3, and 5: a registration whose JSON holds no remotes array and whose repository has a clone keeps its entry, state, and clone across the next follow, and turning its code content on does not answer no_remote", async (context) => {
+  const { prism, id, states, api } = await padded(context, malformed);
+  const now = await states();
+  assert.equal(now.api?.state, "on", `api keeps its state, never unreachable for listing no network remote: ${JSON.stringify(now.api)}`);
+  assert.equal(await exists(api.clone), true, "api's clone is not deleted");
+  const tree = await prism.get(`/w/${id}/api/code/tree?repository=api&folder=src`);
+  assert.equal(tree.status, 200, `api's clone still answers: ${tree.body}`);
+  const turnedOn = await prism.put(`/w/${id}/api/code/api`, { enabled: true });
+  assert.notEqual(turnedOn.json?.code, "no_remote", turnedOn.body);
+  assert.deepEqual([turnedOn.status, turnedOn.json?.code?.state], [200, "on"], `api's kept clone is fetched: ${turnedOn.body}`);
+});
+
+test("clauses 2 and 3: a registration that holds removedAt but no remotes array cannot be read, so its repository keeps its entry, state, and clone rather than being removed", async (context) => {
+  const { states, api } = await padded(context, (name, remotes) => malformed(name, remotes, { removed: true }));
+  const now = await states();
+  assert.equal(now.api?.state, "on", `api keeps its entry and state: ${JSON.stringify(now)}`);
+  assert.equal(await exists(api.clone), true, "api's clone is not deleted");
+});
+
+test("clauses 2, 3, and 5: after a restart, a registration whose JSON holds no remotes array makes its repository unreachable with the cannot-read message while its earlier clone stays, and turning its code content on answers registration_unreadable", async (context) => {
+  const { where, store, api, prism } = await padded(context, malformed);
+  await prism.app.close();
+  const again = await open(context, where, store);
+  assert.equal(await settled(async () => (await again.states()).lib?.state, "on", { timeout: 30000 }), "on", "the restarted app follows the registrations");
+  const followed = await again.follow();
+  assert.equal(followed.status, 200, followed.body);
+  assert.deepEqual((await again.states()).api, { state: "unreachable", message: unreadableMessage("api") }, "api's registration cannot be read, never one that lists no network remote");
+  assert.equal(await exists(api.clone), true, "no sweep deletes api's clone while its registration cannot be read");
+  const turnedOn = await again.prism.put(`/w/${again.id}/api/code/api`, { enabled: true });
+  assert.deepEqual([turnedOn.status, turnedOn.json?.code, turnedOn.json?.message], [409, "registration_unreadable", unreadableMessage("api")], turnedOn.body);
 });
