@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
 import { browserRequest, eventually, isolateGit } from "./fixtures/workspace-artifacts.mjs";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLOUD_ASKER_ENV } from "./fixtures/gate-askers.mjs";
 import { answeredApproval } from "./fixtures/approval-askers.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §14, §15, §23, §24.
@@ -14,7 +14,7 @@ const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
 test("clauses 13, 22: an answered approval gate of a cloud session wakes it", { skip: posixOnly }, async (t) => {
-  const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION } });
+  const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: CLOUD_ASKER_ENV });
   const continuation = await eventually(async () => {
     const data = (await browserRequest(review, "/api/entity?ref=attention")).body.data;
     return [...data.needsYou, ...data.answered].find((item) => item.id === gate)?.continuation;

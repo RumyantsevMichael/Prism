@@ -1360,7 +1360,7 @@ async function approvalGates(projectRoot: string) {
 }
 
 /**
- * The answered approval gates whose asker Prism recorded, as Attention items of kind approval with their answer { choice, note, answeredAt },
+ * The answered approval gates whose asker Prism recorded or whose answer Prism continued, as Attention items of kind approval with their answer { choice, note, answeredAt },
  * kept until a newer approval of the same artifact is asked or 7 days after the answer, so the person can continue the work from the card.
  */
 async function answeredApprovals(projectRoot: string) {
@@ -1369,9 +1369,10 @@ async function answeredApprovals(projectRoot: string) {
   const gates = await answeredApprovalGates(projectRoot).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
   const workItem = servedWorkItems(projectRoot);
   const items = await Promise.all(gates.map(async (gate: any) => {
-    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known) return null;
+    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known && (await readContinuation(projectRoot, { gate: gate.id })) === null) return null;
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
       askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },

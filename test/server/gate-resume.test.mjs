@@ -3,7 +3,7 @@ import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ASKER_ENV, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §9, §12, §13, §23, §24, §25, §26.
@@ -39,7 +39,7 @@ test("clause 19: an asker on another machine, in the cloud, of another harness, 
   const elsewhere = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-other-machine-")));
   const other = await answered(t, { app: elsewhere, state: "unknown" });
   assert.deepEqual([other.continuation.state, other.continuation.reason], ["pending", `Waiting for ${MACHINE} to resume the session that asked.`]);
-  const cloud = await answered(t, { env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION }, state: "unknown" });
+  const cloud = await answered(t, { env: CLOUD_ASKER_ENV, state: "unknown" });
   assert.equal(cloud.continuation.kind, "wake");
   const gemini = await answered(t, { client: { name: "gemini-cli", title: "Gemini CLI", version: "1.0.0" }, env: {}, state: "unknown" });
   assert.equal(gemini.continuation.kind, "new-session");

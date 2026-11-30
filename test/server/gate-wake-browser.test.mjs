@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, INITIATIVE, askGate, askerFixture, askerServer, answer, card } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLOUD_ASKER_ENV, INITIATIVE, askGate, askerFixture, askerServer, answer, card } from "./fixtures/gate-askers.mjs";
 import { contrastFailures, escapes, launch, openPage, reviewUrl, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
@@ -11,7 +11,8 @@ import { settled } from "./fixtures/wait.mjs";
 // escaping its card.
 
 const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
-const CLOUD_ENV = { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION };
+// A cloud session of the Claude account that this machine's Claude Code is signed in to, so its wake applies here.
+const CLOUD_ENV = CLOUD_ASKER_ENV;
 const REFUSAL = "Error: session cse_01LateGateCloudSession7 belongs to another account";
 
 async function woken(t, plan) {

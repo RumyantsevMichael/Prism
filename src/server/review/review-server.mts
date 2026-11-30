@@ -1876,6 +1876,11 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/session" && request.method === "GET") {
       send(response, 200, JSON.stringify(await inSessionOrder(currentSession)), "application/json; charset=utf-8");
     } else if (route === "/api/session" && request.method === "PUT") {
+      // The open tabs are a write like any other, so a request that is not the review page's own changes nothing.
+      if (!fromPage(request)) {
+        sendJson(response, 403, { code: "origin_refused", message: "A session change must come from the review page as JSON." });
+        return;
+      }
       const body = await readJson(request);
       send(response, 200, JSON.stringify(await inSessionOrder(() => updateSession(body))), "application/json; charset=utf-8");
     } else if (route === "/api/actions" && request.method === "GET") {

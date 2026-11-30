@@ -5,7 +5,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
-import { readRecord, removeRecord, writeRecord } from "./record-store.mjs";
+import { readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // The continuation of an answered gate: a shared record of its own beside the gate, which says which computer continues the work with
@@ -89,6 +89,24 @@ export async function readContinuation(projectRoot: string, key: GateTarget): Pr
   }
 }
 
+// The continuations that this process runs, by gate target, each after the one before it.
+const serialized = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs an answer or a continuation of one gate after every other that this computer's review app runs for it, so a double press,
+ * a second tab, or Continue pressed while the answer's own continuation runs reads the record that the earlier one left.
+ */
+export function serializeContinuation<T>(target: string, run: () => Promise<T>): Promise<T> {
+  const before = serialized.get(target) ?? Promise.resolve();
+  const result = before.then(run, run);
+  const settled = result.then(() => {}, () => {});
+  serialized.set(target, settled);
+  settled.then(() => {
+    if (serialized.get(target) === settled) serialized.delete(target);
+  });
+  return result;
+}
+
 /** Whether a record is a claim that another computer may not take over yet. */
 export const liveClaim = (record: ContinuationRecord | null, now = Date.now()) => record?.state === "claimed" && Date.parse(record.at) + CLAIM_LIVE_MS > now;
 
@@ -116,10 +134,16 @@ export function finishContinuation(projectRoot: string, key: GateTarget, claimed
   return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? new Date().toISOString() });
 }
 
-/** Puts the record that a claim replaced back, or removes the claim when it replaced none, as a refused answer must leave it. */
-export async function restoreContinuation(projectRoot: string, key: GateTarget, previous: ContinuationRecord | null) {
-  if (previous) await write(projectRoot, key, previous);
-  else await removeRecord(projectRoot, recordKey(key));
+/**
+ * Puts the record that a claim replaced back, or removes the claim when it replaced none, as a refused answer must leave it; a record
+ * that no longer holds the claim's nonce was written by another answer or continuation since, so it stays as it is.
+ */
+export async function restoreContinuation(projectRoot: string, key: GateTarget, claimed: ContinuationRecord, previous: ContinuationRecord | null) {
+  await withRecordLock(projectRoot, recordKey(key), async () => {
+    if ((await readContinuation(projectRoot, key))?.nonce !== claimed.nonce) return;
+    if (previous) await write(projectRoot, key, previous);
+    else await removeRecord(projectRoot, recordKey(key));
+  });
 }
 
 /** A record as Attention's card reads it: { kind, state, reason, at, machine, thisMachine }, or null without one. */

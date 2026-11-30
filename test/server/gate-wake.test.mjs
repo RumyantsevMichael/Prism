@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ASKER_ENV, CLOUD_SESSION, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §9, §14, §16, §17, §18, §24, §26.
@@ -13,7 +13,8 @@ const target = (id) => `gate:${INITIATIVE}/${id}`;
 const continueAction = async (review, id) => actionOf(await listing(review.base, target(id), review.headers), "gate.continue");
 const retry = async (review, id) => apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision: (await continueAction(review, id)).revision }, review.headers);
 const pointer = (id) => `Prism: question ${id} of the initiative ${INITIATIVE} has an answer in the review app. Read it from Prism's records before you continue.`;
-const CLOUD_ENV = { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION };
+// A cloud session of the Claude account that this machine's Claude Code is signed in to, so its wake applies here.
+const CLOUD_ENV = CLOUD_ASKER_ENV;
 
 async function answered(t, { env = CLOUD_ENV, dialog = { code: 0 }, hosts, pageEnv = {}, wake = { code: 0 } } = {}) {
   const s = await askerFixture(t, { dialog, ...(hosts ? { hosts } : {}) });

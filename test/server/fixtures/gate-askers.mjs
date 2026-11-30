@@ -24,6 +24,22 @@ export const CODEX_SESSION = "01a1c2bc-3a0f-7690-9e2f-4d3f9be316a4";
 export const CLOUD_SESSION = "cse_01LateGateCloudSession7";
 export const MACHINE = os.hostname().split(".")[0] || "an unnamed host";
 export const CLAUDE_CLIENT = { name: "claude-code", version: "2.1.330" };
+// The Claude account that started the cloud sessions of these tests, which this machine's Claude Code is signed in to unless a test says otherwise;
+// the answer-continues fixture names the same account as ACCOUNT.
+export const CLOUD_ACCOUNT = "4f1c2a9e-0b7d-4c3e-9a51-6d2e8f0b1c34";
+// A cloud session's environment as its Prism server sees it, with the Claude account that started it.
+export const CLOUD_ASKER_ENV = { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION, CLAUDE_CODE_ACCOUNT_UUID: CLOUD_ACCOUNT };
+
+/**
+ * Signs a Claude Code config folder below folder in to account, as Claude Code records it in `.claude.json`, or to no account when
+ * account is null, and returns the folder to give a review page as CLAUDE_CONFIG_DIR, so no test reads the developer's own config.
+ */
+export async function signedInClaude(folder, account = CLOUD_ACCOUNT) {
+  const dir = path.join(folder, "claude-config");
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, ".claude.json"), `${JSON.stringify(account === null ? {} : { oauthAccount: { accountUuid: account } }, null, 2)}\n`);
+  return dir;
+}
 export const CODEX_CLIENT = { name: "codex-mcp-client", version: "0.155.1" };
 
 // The claude wrapper: `agents` prints the agents plan's stdout and stderr and exits with its code, a `--cloud` run is logged as a
@@ -75,7 +91,9 @@ export async function askerFixture(context, { hosts = ["claude", "codex"], dialo
   const wakeFile = path.join(scratch, "wake-plan.json");
   const codexHome = path.join(scratch, "codex-home");
   await mkdir(codexHome, { recursive: true });
-  Object.assign(fixture.env, { PRISM_STUB_ASKER_LOG: askerLog, PRISM_STUB_AGENTS: agentsFile, PRISM_STUB_WAKE: wakeFile, PRISM_STUB_DIALOG_LOG: path.join(scratch, "dialogs.jsonl"), CODEX_HOME: codexHome });
+  Object.assign(fixture.env, { PRISM_STUB_ASKER_LOG: askerLog, PRISM_STUB_AGENTS: agentsFile, PRISM_STUB_WAKE: wakeFile, PRISM_STUB_DIALOG_LOG: path.join(scratch, "dialogs.jsonl"), CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: await signedInClaude(scratch) });
+  // The review page is not a cloud session, so it holds no Claude account of one.
+  delete fixture.env.CLAUDE_CODE_ACCOUNT_UUID;
   // The review page of these tests runs on a person's own computer, never in a cloud session, unless a test says so.
   for (const name of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CODEX_THREAD_ID"]) delete fixture.env[name];
   /** What `claude agents --json` answers: { stdout, stderr, code }. */
@@ -112,7 +130,7 @@ export async function askerFixture(context, { hosts = ["claude", "codex"], dialo
 export async function askerServer(context, fixture, { client = CLAUDE_CLIENT, env = {}, meta = undefined, app = fixture.app } = {}) {
   const environment = isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: app, PRISM_NATIVE_ASSET_MANIFEST: NO_NATIVE_ASSETS, PATH: fixture.env.PATH, CODEX_HOME: fixture.codexHome, PRISM_GATE_WAIT_HEARTBEAT_MS: "200", CLAUDE_PROJECT_DIR: fixture.root, ...env });
   for (const name of ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "PRISM_LAUNCH"]) if (!(name in env)) delete environment[name];
-  for (const name of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CODEX_THREAD_ID"]) if (!(name in env)) delete environment[name];
+  for (const name of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CODEX_THREAD_ID", "CLAUDE_CODE_ACCOUNT_UUID"]) if (!(name in env)) delete environment[name];
   const child = spawn(process.execPath, [SERVER_PATH], { cwd: fixture.root, env: environment, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8");
