@@ -4,6 +4,7 @@ import test from "node:test";
 import { answerGate, browserRequest, eventually, isolateGit } from "./fixtures/workspace-artifacts.mjs";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION } from "./fixtures/gate-askers.mjs";
 import { answeredApproval } from "./fixtures/approval-askers.mjs";
+import { ACCOUNT } from "./fixtures/answer-continues.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §24, §25, §26, §28.
 // Contract: docs/plans/answer-continues-work/slice.md clauses 1, 2, 3, 6, 8, 9, and 11.
@@ -46,7 +47,7 @@ test("clauses 8, 11: a continued approval lists under Answered with what continu
 });
 
 test("clauses 3, 8: an approval asked from a cloud session, answered from a review app in a cloud session, waits for another computer", { skip: posixOnly }, async (t) => {
-  const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION }, answer: false });
+  const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION, CLAUDE_CODE_ACCOUNT_UUID: ACCOUNT }, answer: false });
   process.env.CLAUDE_CODE_REMOTE = "true";
   t.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
   const answered = await answer(review, gate);

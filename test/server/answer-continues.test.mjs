@@ -3,11 +3,12 @@ import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_SESSION, CLOUD_ENV, CLOUD_SESSION, CONTINUE_EFFECT, DEFER_WAKE, INITIATIVE, IN_CLOUD, MACHINE, answerNow, askedGate, card, continueAction, continueNow, continuationRecord, deferResume, groupOf, pointer, posixOnly, target } from "./fixtures/answer-continues.mjs";
+import { readFileSync } from "node:fs";
+import { ACCOUNT, CLAUDE_SESSION, CLOUD_ENV, CLOUD_SESSION, CONTINUE_EFFECT, DEFER_OTHER_ACCOUNT, DEFER_WAKE, OTHER_ACCOUNT, INITIATIVE, IN_CLOUD, MACHINE, answerNow, askedGate, card, continueAction, continueNow, continuationRecord, deferResume, groupOf, pointer, posixOnly, target } from "./fixtures/answer-continues.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §24, §25, §26, §27, §28, §32, §33.
-// Contract: docs/plans/answer-continues-work/slice.md clauses 1 to 14.
+// Contract: docs/plans/answer-continues-work/slice.md clauses 1 to 14 and 22.
 // One press answers a gate and continues its work on this computer, a wake before a resume before a new session, with no
 // confirmation outside the page; the card then moves to Answered with what continued it, or stays with why and Try again.
 
@@ -91,6 +92,47 @@ test("clauses 3, 8: answering a cloud session's gate from a review app in a clou
   assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state, answered.json.continuation.reason], [null, "pending", DEFER_WAKE]);
   await pause(500, "a deferred answer must start nothing here, which no event signals");
   assert.deepEqual([s.runs(), s.wakes()], [[], []], "no new session starts in place of the wake");
+});
+
+// The shared asker record of an initiative's gate in a project without a store, which every computer that shares the records reads.
+const askerRecord = (root, id) => JSON.parse(readFileSync(path.join(root, ".prism", "initiatives", INITIATIVE, "askers", `${id}.json`), "utf8"));
+
+test("clauses 2, 3, 22: an asker record of another Claude account spawns no claude --cloud, also when the person presses Continue", { skip: posixOnly }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: { ...CLOUD_ENV, CLAUDE_CODE_ACCOUNT_UUID: OTHER_ACCOUNT } });
+  assert.deepEqual(askerRecord(s.root, id).cloud, { kind: "claude-code-web", id: CLOUD_SESSION, account: OTHER_ACCOUNT });
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state, answered.json.continuation.reason], [null, "pending", DEFER_OTHER_ACCOUNT]);
+  const shown = (await card(review, id)).continuation;
+  assert.deepEqual([shown.state, shown.reason], ["pending", DEFER_OTHER_ACCOUNT]);
+  await pause(500, "an answer whose wake this computer must not send must start nothing here, which no event signals");
+  assert.deepEqual([s.wakes(), s.runs()], [[], []], "no wake of another account's cloud session, and no new session in its place");
+  // Continue runs without the deferral, so it may start a new session here, but it never wakes the other account's session.
+  const pressed = await continueNow(review, id);
+  assert.equal(pressed.status, 200, pressed.text);
+  assert.notEqual(pressed.json.continuation.kind, "wake");
+  await pause(500, "a wake that must not be sent leaves no event to wait for");
+  assert.deepEqual(s.wakes(), []);
+});
+
+test("clauses 2, 9, 22: a cloud asker record that names no Claude account is woken from no computer, so a new session continues it", { skip: posixOnly }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: { ...CLOUD_ENV, CLAUDE_CODE_ACCOUNT_UUID: "" } });
+  assert.deepEqual(askerRecord(s.root, id).cloud, { kind: "claude-code-web", id: CLOUD_SESSION, account: null });
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["new-session", "started"]);
+  await settled(() => s.runs("claude"), (runs) => runs.length === 1);
+  assert.deepEqual(s.wakes(), []);
+});
+
+test("clauses 2, 3: a computer whose Claude Code is signed in to no account sends no wake and leaves it to another computer", { skip: posixOnly }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: CLOUD_ENV, account: null });
+  assert.equal(askerRecord(s.root, id).cloud.account, ACCOUNT);
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state, answered.json.continuation.reason], [null, "pending", DEFER_WAKE]);
+  await pause(500, "a deferred answer must start nothing here, which no event signals");
+  assert.deepEqual([s.wakes(), s.runs()], [[], []]);
 });
 
 test("clause 3: answering a gate of a session that ran on another computer leaves its resume to that computer", { skip: posixOnly }, async (t) => {

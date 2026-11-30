@@ -6,7 +6,7 @@ import test from "node:test";
 import { browserRequest, checkout, eventually, isolateGit, ok, remoteFile, reviewBrowser, server, syncedWorkspace } from "./fixtures/workspace-artifacts.mjs";
 import { otherComputer } from "./fixtures/other-computer.mjs";
 import { controlledPath } from "./fixtures/launched-sessions.mjs";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, IN_CLOUD } from "./fixtures/answer-continues.mjs";
+import { ACCOUNT, CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, IN_CLOUD, claudeConfig } from "./fixtures/answer-continues.mjs";
 import { pause } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §30.
@@ -34,12 +34,14 @@ async function shared(t) {
   const apiA = await checkout(machines.a, "api");
   const apiB = await checkout({ ...machines.b, parent: path.join(machines.parent, "b"), storeSetting: "../../store-b" }, "api");
   const stub = await stubClaude(machines.parent);
-  const saved = { PATH: process.env.PATH, PRISM_REVIEW_APP_DIR: process.env.PRISM_REVIEW_APP_DIR };
+  const saved = { PATH: process.env.PATH, PRISM_REVIEW_APP_DIR: process.env.PRISM_REVIEW_APP_DIR, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
   process.env.PATH = controlledPath(stub.bin, process.env.PATH);
   process.env.PRISM_REVIEW_APP_DIR = machines.a.app;
+  // This computer's Claude Code is signed in to the account that started the asking cloud session.
+  process.env.CLAUDE_CONFIG_DIR = await claudeConfig(machines.parent, ACCOUNT);
   for (const name of ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]) delete process.env[name];
   t.after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
-  const asker = await server(t, machines.a, apiA, { client: CLAUDE_CLIENT, env: { PATH: process.env.PATH, CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION } });
+  const asker = await server(t, machines.a, apiA, { client: CLAUDE_CLIENT, env: { PATH: process.env.PATH, CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION, CLAUDE_CODE_ACCOUNT_UUID: ACCOUNT } });
   const asked = ok(await asker.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: null, changes: { gateOperations: [
     { op: "ask", kind: "decision", question: "Keep the old export layout?", context: "Two scripts read it.", artifacts: [], options: [{ id: "keep", label: "Keep", consequence: "Both layouts." }, { id: "drop", label: "Drop", consequence: "New layout only." }], recommended: { option: "keep", reason: "Both scripts read it." } }
   ] } }));
