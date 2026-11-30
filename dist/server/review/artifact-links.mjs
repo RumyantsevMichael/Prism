@@ -1,6 +1,6 @@
 // Generated from src/server/review/artifact-links.mts by scripts/native-build/compile.mjs.
 import path from "node:path";
-import { artifactAddress, artifactLocation, artifactPathOf, locationArtifact, WORKSPACE_SCOPE } from "../workflow/artifact-paths.mjs";
+import { artifactAddress, artifactLocation, artifactPathOf, kindInScope, locationArtifact, repositoryScope, WORKSPACE_SCOPE } from "../workflow/artifact-paths.mjs";
 const LINK = /(!?)\[([^\]]+)\]\(([^)\s]+)\)/g;
 const FENCE = /^(`{3,}|~{3,})/;
 const NOT_RELATIVE = /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i;
@@ -44,20 +44,31 @@ function parseCodeRef(ref) {
   const match = /^code:([^:/]+):(.+)$/.exec(typeof ref === "string" ? ref : "");
   return match ? { repository: match[1], path: match[2] } : null;
 }
-function resolveLinks({ content, location, kinds, has, repository = null, sources = null, cloned = null }) {
+function resolveLinks({ content, location, kinds, has, scopes = null, repository = null, sources = null, cloned = null, files = false }) {
+  const named = (file) => files ? { file } : {};
   const artifact = locationArtifact(location);
   const own = artifact ? checkoutPathOf(kinds, artifact) : null;
   return markdownLinks(content).map(({ line, href }) => {
-    const found = resolveLink(href, { location, artifact, own, kinds, has });
+    const found = resolveLink(href, { location, artifact, own, kinds, has, scopes });
     if (found?.store) return { line, href, target: found.store, resolved: true };
+    if (found?.ambiguous) return { line, href, target: null, resolved: false, reason: "ambiguous", candidates: found.ambiguous };
+    if (found?.checkout) {
+      if (repository !== null && (sources?.has(found.checkout) || cloned?.has(found.checkout))) return { line, href, target: codeRefOf(repository, found.checkout), ...named(found.checkout), resolved: true };
+      return { line, href, target: null, ...named(found.checkout), resolved: false };
+    }
     if (found?.code) {
-      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), resolved: true };
-      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), resolved: null, reason: "code_not_available" };
+      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), ...named(found.code), resolved: true };
+      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), ...named(found.code), resolved: null, reason: "code_not_available" };
     }
     return { line, href, target: null, resolved: false };
   });
 }
-function resolveLink(href, { location, artifact, own, kinds, has }) {
+function nearestScopes(scope) {
+  if (scope.kind === "workspace") return [WORKSPACE_SCOPE];
+  if (scope.kind === "component") return [scope, repositoryScope(scope.repository), WORKSPACE_SCOPE];
+  return [scope, WORKSPACE_SCOPE];
+}
+function resolveLink(href, { location, artifact, own, kinds, has, scopes }) {
   const wanted = linkPath(href);
   if (wanted === null) return null;
   const direct = joined(path.posix.dirname(location), wanted);
@@ -68,11 +79,16 @@ function resolveLink(href, { location, artifact, own, kinds, has }) {
   const address = artifactAddress(kinds, file);
   if (!address) return { code: file };
   if (address.rest === "") return null;
-  for (const scope of artifact.scope.kind === "workspace" ? [WORKSPACE_SCOPE] : [artifact.scope, WORKSPACE_SCOPE]) {
+  const near = nearestScopes(artifact.scope);
+  for (const scope of near) {
     const candidate = artifactLocation(scope, address);
     if (has(candidate)) return { store: `store:${candidate}` };
   }
-  return null;
+  const tried = new Set(near.map((scope) => artifactLocation(scope, address)));
+  const others = [...new Set((scopes ?? []).filter((scope) => kindInScope(address.kind, scope)).map((scope) => artifactLocation(scope, address)))].filter((candidate) => !tried.has(candidate) && has(candidate));
+  if (others.length === 1) return { store: `store:${others[0]}` };
+  if (others.length > 1) return { ambiguous: others.sort() };
+  return { checkout: file };
 }
 function relativeLinkTargets(source, documentPath) {
   const targets = [];

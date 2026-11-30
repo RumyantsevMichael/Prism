@@ -690,10 +690,13 @@ function runEntry(item, ctx) {
   }
   const title = escapeHtml(`${runTitle(item)} failed`);
   const files = item.artifacts ?? [];
-  const rows = `<div class="prism-rows" role="list" aria-label="Files in the run">${files.map((file) => `<prism-row icon="document" tone="neutral">${runCode(file.path)}</prism-row>`).join("")}</div>`;
+  const partly = Number.isInteger(item.applied) && item.applied > 0;
+  const rows = `<div class="prism-rows" role="list" aria-label="${partly ? "Files that did not apply" : "Files in the run"}">${files.map((file) => `<prism-row icon="document" tone="neutral">${runCode(file.path)}</prism-row>`).join("")}</div>`;
+  const breaks = files.length === 1 ? "breaks" : "break";
+  const outcome = partly ? `Prism applied ${item.applied} of the run's ${plural(item.files, "file")}. Its ${plural(files.length, "other file")} still ${breaks} the format.` : `Nothing of the run was applied. Its ${plural(files.length, "file")} still ${breaks} the format.`;
   return {
     row: { icon: "warning", tone: "danger", unread: true, title, meta: escapeHtml(`${item.reason ?? "The run failed"} \xB7 Failed`), end: shortTime(item.at) },
-    detail: detailSheet({ className: "note-migration-failed", head: `${badge("Format migration failed", "danger")}${where2}${when(item.at, "attention-time gate-time")}`, title, body: `<p class="attention-note run-reason">${escapeHtml(item.reason ?? "The run failed without a reason.")}</p><p class="muted">Nothing of the run was applied. Its ${plural(files.length, "file")} still ${files.length === 1 ? "breaks" : "break"} the format.</p>${rows}<div class="gate-actions">${openRun(item, "Open the run")}<prism-button variant="primary" data-migration-rerun="${escapeHtml(item.run)}">Run again</prism-button></div>` })
+    detail: detailSheet({ className: "note-migration-failed", head: `${badge(partly ? "Format migration partly applied" : "Format migration failed", partly ? "warning" : "danger")}${where2}${when(item.at, "attention-time gate-time")}`, title, body: `<p class="attention-note run-reason">${escapeHtml(item.reason ?? "The run failed without a reason.")}</p><p class="muted">${escapeHtml(outcome)}</p>${rows}<div class="gate-actions">${openRun(item, "Open the run")}<prism-button variant="primary" data-migration-rerun="${escapeHtml(item.run)}">Run again</prism-button></div>` })
   };
 }
 function waitingRunEntry(item) {

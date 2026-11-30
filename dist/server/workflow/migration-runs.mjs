@@ -8,9 +8,10 @@ import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 const RUN_ID = /^run-[0-9a-f]{16}$/;
-const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed"]);
+const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed", "partly-applied"]);
 const OPEN_STATUSES = /* @__PURE__ */ new Set(["starting", "running", "continuing"]);
-const ENDED = /* @__PURE__ */ new Set(["applied", "failed"]);
+const ENDED_STATUSES = /* @__PURE__ */ new Set(["applied", "failed", "partly-applied"]);
+const ENDED = ENDED_STATUSES;
 const REASON_MAX = 500;
 const MIGRATED_TYPES = /* @__PURE__ */ new Set(["requirements", "adr", "glossary"]);
 const ASKED_AGAIN = "The run asked again after the person answered.";
@@ -173,20 +174,28 @@ async function failOpenRun(root, id, reason, { launch = null, endedAt = null, fi
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
     if (launch !== null && record.launch?.id && record.launch.id !== launch) return record;
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
-    if (finish && proposedAll(record)) {
-      const finished = await finishedRecord(root, record).catch((error) => ({ error }));
-      if (!("error" in finished)) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (finish) {
+      const unproposed = record.set.artifacts.filter((artifact) => !artifact.outcome && !proposalOf(record, artifact));
+      let own = reason;
+      if (unproposed.length && record.refusal?.message) {
+        const refusal = failureReason(record.refusal.message);
+        const room = Math.max(80, REASON_MAX - REFUSED.length - failureReason(reason).length - 1);
+        own = `${REFUSED}${refusal.length <= room ? refusal : `${refusal.slice(0, room - 1)}\u2026`} ${reason}`;
+      }
+      const failed = failArtifacts(record, unproposed, failureReason(own), now);
+      try {
+        const finished = await finishedRecord(root, failed);
         await writeRun(root, finished);
         return finished;
+      } catch (error) {
+        const progress = await readRun(root, id) ?? failed;
+        const next2 = concluded(failUnsettled(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now), now);
+        await writeRun(root, next2);
+        return next2;
       }
-      reason = `${reason} Prism could not finish the run: ${finished.error?.message ?? finished.error}`;
-    } else if (finish && record.refusal?.message) {
-      const refusal = failureReason(record.refusal.message);
-      const room = Math.max(80, REASON_MAX - REFUSED.length - failureReason(reason).length - 1);
-      reason = `${REFUSED}${refusal.length <= room ? refusal : `${refusal.slice(0, room - 1)}\u2026`} ${reason}`;
     }
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
+    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
@@ -243,8 +252,9 @@ async function rerunMigration(projectRoot, id, by = null, { env = process.env } 
   const record = await storeRefusing(() => withRecordLock(root, START_LOCK, async () => {
     const failed = await storedRun(root, id);
     const followed = (await allRuns(root)).some((run) => run.rerunOf === id);
-    if (failed.status !== "failed" || followed) {
-      throw fail("run_not_failed", `The format migration run ${id} ${failed.status !== "failed" ? `is ${failed.status}, and only a failed run runs again` : "already runs again in a later run"}.`, { run: id, status: failed.status });
+    const rerunnable = RERUNNABLE.has(failed.status);
+    if (!rerunnable || followed) {
+      throw fail("run_not_failed", `The format migration run ${id} ${!rerunnable ? `is ${failed.status}, and only a failed or partly applied run runs again` : "already runs again in a later run"}.`, { run: id, status: failed.status });
     }
     const artifacts = [];
     let formatVersion = failed.set.formatVersion;
@@ -288,6 +298,7 @@ async function rerunMigration(projectRoot, id, by = null, { env = process.env } 
   });
   return { run: await storeRefusing(() => shownRun(root, record)) };
 }
+const RERUNNABLE = /* @__PURE__ */ new Set(["failed", "partly-applied"]);
 const followedRun = (runs, record) => followingRun(runs, record) !== null;
 function followingRun(runs, record) {
   return runs.find((run) => run.id !== record.id && (run.rerunOf === record.id || run.set.type === record.set.type && String(run.startedAt) > String(record.startedAt) && run.set.artifacts.some((artifact) => record.set.artifacts.some((held) => sameArtifact(artifact, held))))) ?? null;
@@ -376,7 +387,7 @@ async function endRun(root, id, reason, statuses = LIVE_STATUSES) {
     const record = await readRun(root, id);
     if (!record || !statuses.has(record.status)) return null;
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
+    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
@@ -388,7 +399,7 @@ async function supersedeRuns(root, runs, checked) {
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
     const newer = (artifact) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
-    const changed = run.set.artifacts.map((artifact) => current.get(JSON.stringify([run.set.type, artifact.path, labelOf(artifact.scope)]))).filter((artifact) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== run.set.artifacts.find((held) => sameArtifact(held, artifact)).version));
+    const changed = run.set.artifacts.filter((held) => !held.outcome).map((held) => ({ held, artifact: current.get(JSON.stringify([run.set.type, held.path, labelOf(held.scope)])) })).filter(({ held, artifact }) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version)).map(({ artifact }) => artifact);
     if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
   }
   if (!ending.length) return [];
@@ -484,6 +495,8 @@ function migrationStates(runs, checked) {
     const holding = runs.filter((run) => run.set.type === artifact.type && run.set.formatVersion === artifact.formatVersion && run.set.artifacts.some((entry) => sameArtifact(entry, artifact) && entry.version === artifact.version));
     const latest = holding.at(-1);
     if (!latest) return null;
+    const own = latest.set.artifacts.find((entry) => sameArtifact(entry, artifact) && entry.version === artifact.version)?.outcome;
+    if (own?.status === "failed") return { run: latest.id, status: "failed", reason: typeof own.reason === "string" ? own.reason : null };
     return { run: latest.id, status: latest.status, reason: latest.failure?.reason ?? (typeof latest.reason === "string" ? latest.reason : null) };
   });
 }
@@ -503,8 +516,9 @@ async function shownRun(root, record) {
     } catch (error) {
       if (!["artifact_missing", "artifact_ambiguous", "artifact_type_unknown"].includes(error?.code)) throw error;
     }
-    artifacts.push({ ...artifact, findings });
+    artifacts.push({ ...artifact, outcome: artifact.outcome ?? null, findings });
   }
+  const groups = groupIds(record.migrations);
   return {
     id: record.id,
     set: { ...record.set, artifacts },
@@ -514,7 +528,7 @@ async function shownRun(root, record) {
     startedAt: record.startedAt,
     endedAt: record.endedAt ?? null,
     launch: record.launch ?? null,
-    migrations: record.migrations.map(shownMigration),
+    migrations: record.migrations.map((migration) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, outcome: migration.outcome ?? null })),
     question: record.question ?? null,
     answers: record.answers ?? null,
     result: record.result ?? null,
@@ -583,33 +597,112 @@ const closed = (record) => fail("migration_run_closed", `The format migration ru
 function requireOpen(record) {
   if (!OPEN_STATUSES.has(record.status)) throw closed(record);
 }
-async function finishedRecord(root, current) {
-  const asked = current.migrations.flatMap((migration) => migration.points.filter((point) => point.asked !== null).map((point) => ({ migration, point })));
-  const answers = current.answers ?? {};
-  const unanswered = asked.filter(({ point }) => !isRecord(answers[point.id]));
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  let next;
-  if (!unanswered.length) {
-    const { applyRun } = await import("./format-migrations.mjs");
-    try {
-      const result = await applyRun(root, current, now);
-      next = { ...current, status: "applied", result, endedAt: now, reason: null };
-    } catch (error) {
-      if (!runFailure(error)) throw error;
-      next = { ...current, status: "failed", failure: { reason: failureReason(error.message), at: now }, endedAt: now, reason: null };
+const touched = (migration) => [migration.source, migration.target].map((artifact) => JSON.stringify([labelOf(artifact.scope), artifact.path]));
+const proposalOrder = (left, right) => String(left.proposedAt).localeCompare(String(right.proposedAt)) || String(left.id).localeCompare(String(right.id));
+function runGroups(migrations) {
+  const ordered = [...migrations].sort(proposalOrder);
+  const parent = ordered.map((_, index) => index);
+  const find = (index) => parent[index] === index ? index : parent[index] = find(parent[index]);
+  const owner = /* @__PURE__ */ new Map();
+  for (const [index, migration] of ordered.entries()) {
+    for (const key of touched(migration)) {
+      if (owner.has(key)) {
+        const [left, right] = [find(owner.get(key)), find(index)];
+        if (left !== right) parent[Math.max(left, right)] = Math.min(left, right);
+      } else owner.set(key, index);
     }
-  } else if (current.question === null || current.question === void 0) {
-    const points = asked.map(({ migration, point }) => {
-      const { id, kind, settled, asked: question, ...detail } = point;
-      return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
-    });
-    next = { ...current, status: "asking", question: { points, askedAt: now }, reason: null };
-  } else {
-    next = { ...current, status: "failed", failure: { reason: ASKED_AGAIN, at: now }, endedAt: now, reason: null };
+  }
+  const groups = /* @__PURE__ */ new Map();
+  for (const [index, migration] of ordered.entries()) {
+    const root = find(index);
+    if (!groups.has(root)) groups.set(root, { id: ordered[root].id, migrations: [] });
+    groups.get(root).migrations.push(migration);
+  }
+  return [...groups.values()];
+}
+const groupIds = (migrations) => new Map(runGroups(migrations).flatMap((group) => group.migrations.map((migration) => [migration.id, group.id])));
+const proposalOf = (record, artifact) => record.migrations.find((migration) => sameArtifact(migration.source, artifact)) ?? null;
+function withOutcome(record, migrations, outcome) {
+  if (!migrations.length) return record;
+  const ids = new Set(migrations.map((migration) => migration.id));
+  return {
+    ...record,
+    result: record.result ?? [],
+    migrations: record.migrations.map((migration) => ids.has(migration.id) ? { ...migration, outcome } : migration),
+    set: {
+      ...record.set,
+      artifacts: record.set.artifacts.map((artifact) => {
+        const migration = migrations.find((item) => sameArtifact(item.source, artifact));
+        return migration && !artifact.outcome ? { ...artifact, outcome: { status: outcome.status, migration: migration.id, reason: outcome.reason ?? null, at: outcome.at } } : artifact;
+      })
+    }
+  };
+}
+const appliedOutcome = (at) => ({ status: "applied", at });
+const failedOutcome = (reason, at) => ({ status: "failed", reason, at });
+function failArtifacts(record, artifacts, reason, at) {
+  let next = record;
+  for (const artifact of artifacts) {
+    const key = JSON.stringify([labelOf(artifact.scope), artifact.path]);
+    for (const group of runGroups(next.migrations)) {
+      const open = group.migrations.filter((member) => !member.outcome);
+      if (open.some((member) => touched(member).includes(key))) next = withOutcome(next, open, failedOutcome(reason, at));
+    }
+    next = { ...next, set: { ...next.set, artifacts: next.set.artifacts.map((held) => sameArtifact(held, artifact) && !held.outcome ? { ...held, outcome: { status: "failed", migration: null, reason, at } } : held) } };
   }
   return next;
 }
-const proposedAll = (record) => record.set.artifacts.every((artifact) => record.migrations.some((migration) => sameArtifact(migration.source, artifact)));
+function failUnsettled(record, reason, at) {
+  const failed = withOutcome(record, record.migrations.filter((migration) => !migration.outcome), failedOutcome(reason, at));
+  return failArtifacts(failed, failed.set.artifacts.filter((artifact) => !artifact.outcome), reason, at);
+}
+function concluded(record, at) {
+  const artifacts = record.set.artifacts;
+  if (!artifacts.every((artifact) => artifact.outcome)) return record;
+  const failed = artifacts.filter((artifact) => artifact.outcome.status === "failed");
+  const status = !failed.length ? "applied" : failed.length === artifacts.length ? "failed" : "partly-applied";
+  const reasons = new Set(failed.map((artifact) => artifact.outcome.reason));
+  const reason = reasons.size === 1 ? failed[0].outcome.reason : failed.map((artifact) => `${artifactName(artifact)}: ${artifact.outcome.reason}`).join(" ");
+  return { ...record, status, failure: failed.length ? { reason: failureReason(reason), at } : null, endedAt: at, reason: null };
+}
+async function finishedRecord(root, current) {
+  let record = current;
+  const answers = record.answers ?? {};
+  const pending = runGroups(record.migrations).map((group) => ({ ...group, migrations: group.migrations.filter((migration) => !migration.outcome) })).filter((group) => group.migrations.length);
+  const askedOf = (group) => group.migrations.flatMap((migration) => migration.points.filter((point) => point.asked !== null).map((point) => ({ migration, point })));
+  const waiting = pending.filter((group) => askedOf(group).some(({ point }) => !isRecord(answers[point.id])));
+  const ready = pending.filter((group) => !waiting.includes(group));
+  const { applyGroup, checkGroupRecords } = await import("./format-migrations.mjs");
+  await checkGroupRecords(root, record, ready.flatMap((group) => group.migrations));
+  const applied = new Set(record.migrations.filter((migration) => migration.outcome?.status === "applied").map((migration) => migration.id));
+  for (const group of ready) {
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    try {
+      const entries = await applyGroup(root, record, group.migrations, at, applied);
+      const applying = withOutcome(record, group.migrations, appliedOutcome(at));
+      record = { ...applying, result: [...applying.result, ...entries] };
+      for (const migration of group.migrations) applied.add(migration.id);
+    } catch (error) {
+      if (!runFailure(error)) throw error;
+      record = withOutcome(record, group.migrations, failedOutcome(failureReason(error.message), at));
+    }
+    await writeRun(root, record);
+  }
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  if (waiting.length) {
+    if (record.question === null || record.question === void 0) {
+      const points = waiting.flatMap(askedOf).map(({ migration, point }) => {
+        const { id, kind, settled, asked: question, ...detail } = point;
+        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
+      });
+      record = { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
+    } else {
+      for (const group of waiting) record = withOutcome(record, group.migrations, failedOutcome(ASKED_AGAIN, now));
+    }
+  }
+  return concluded(record, now);
+}
+const unsettledArtifacts = (record) => record.set.artifacts.filter((artifact) => !artifact.outcome && !proposalOf(record, artifact));
 async function finishMigrationRun(input) {
   runInput(input, "finish_migration_run", ["run"]);
   const root = await realpath(input.projectRoot);
@@ -618,7 +711,7 @@ async function finishMigrationRun(input) {
   const record = await storeRefusing(() => withRunLock(root, input.run, async () => {
     const current = await storedRun(root, input.run);
     requireOpen(current);
-    const missing = current.set.artifacts.filter((artifact) => !current.migrations.some((migration) => sameArtifact(migration.source, artifact)));
+    const missing = unsettledArtifacts(current);
     if (missing.length) {
       throw fail("migration_run_incomplete", `The format migration run ${current.id} has no proposal yet for ${missing.map(artifactName).join(", ")}: propose a format migration of each artifact of its set before finishing it.`, { run: current.id, artifacts: missing.map(({ path: file, scope }) => ({ path: file, scope })) });
     }
@@ -634,8 +727,25 @@ const failureReason = (message) => {
   const text = String(message ?? "").replace(/\s+/g, " ").trim();
   return text.length <= REASON_MAX ? text : `${text.slice(0, REASON_MAX - 1)}\u2026`;
 };
+const FAILED_MAX = 200;
+function namedArtifacts(record, entries) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > FAILED_MAX) throw fail("invalid_input", `artifacts must be a list of 1 to ${FAILED_MAX} artifacts of the run's set, each a project-relative path or { path, scope, component }.`);
+  const found = [];
+  for (const [index, entry] of entries.entries()) {
+    const given = typeof entry === "string" ? { path: entry } : entry;
+    if (!isRecord(given) || typeof given.path !== "string" || !given.path || Object.keys(given).some((key) => !["path", "scope", "component"].includes(key)) || given.scope !== void 0 && typeof given.scope !== "string" || given.component !== void 0 && typeof given.component !== "string") {
+      throw fail("invalid_input", `artifacts[${index}] must be a project-relative path or { path, scope, component }.`);
+    }
+    const file = path.posix.normalize(given.path.replaceAll("\\", "/"));
+    const artifact = record.set.artifacts.find((held) => held.path === file && (given.scope === void 0 || (held.scope?.kind ?? null) === given.scope) && (given.component === void 0 || held.scope?.component === given.component));
+    if (!artifact) throw fail("invalid_input", `artifacts[${index}] ${given.path} is no artifact of the format migration run ${record.id}, whose set holds ${record.set.artifacts.map(artifactName).join(", ")}.`, { path: given.path });
+    if (artifact.outcome) throw fail("invalid_input", `artifacts[${index}] ${artifactName(artifact)} already ${artifact.outcome.status === "applied" ? "applied" : "failed"} in the format migration run ${record.id}.`, { path: given.path });
+    if (!found.includes(artifact)) found.push(artifact);
+  }
+  return found;
+}
 async function failMigrationRun(input) {
-  runInput(input, "fail_migration_run", ["run", "reason"]);
+  runInput(input, "fail_migration_run", ["run", "reason", "artifacts"]);
   if (typeof input.reason !== "string" || input.reason.trim().length < 1 || input.reason.length > REASON_MAX) throw fail("invalid_input", `reason must be plain text of 1 to ${REASON_MAX} characters on why the run fails.`);
   const root = await realpath(input.projectRoot);
   await settledRunLaunches(root);
@@ -644,7 +754,12 @@ async function failMigrationRun(input) {
     const current = await storedRun(root, input.run);
     if (ENDED.has(current.status)) throw closed(current);
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = { ...current, status: "failed", failure: { reason: input.reason, at: now }, endedAt: now, reason: null };
+    let next;
+    if (input.artifacts === void 0) next = concluded(failUnsettled(current, input.reason, now), now);
+    else {
+      const failed = failArtifacts(current, namedArtifacts(current, input.artifacts), input.reason, now);
+      next = OPEN_STATUSES.has(failed.status) && !unsettledArtifacts(failed).length ? await finishedRecord(root, failed) : concluded(failed, now);
+    }
     await writeRun(root, next);
     return next;
   }));
@@ -661,8 +776,10 @@ async function appliedMigrationIds(projectRoot) {
     }
     if (!isRecord(record)) continue;
     if (RUN_ID.test(id)) {
-      if (record.status === "applied" && Array.isArray(record.migrations)) {
-        for (const migration of record.migrations) if (typeof migration?.id === "string") ids.add(migration.id);
+      if (!Array.isArray(record.migrations)) continue;
+      for (const migration of record.migrations) {
+        if (typeof migration?.id !== "string") continue;
+        if (isRecord(migration.outcome) ? migration.outcome.status === "applied" : record.status === "applied") ids.add(migration.id);
       }
     } else if (typeof record.id === "string" && typeof record.appliedAt === "string") ids.add(record.id);
   }
@@ -672,8 +789,10 @@ export {
   CLAUDE_SMALL_MODEL,
   CODEX_SMALL_ENDINGS,
   DEFAULT_CODEX_MODEL,
+  ENDED_STATUSES,
   MigrationRunError,
   OPEN_STATUSES,
+  RERUNNABLE,
   RUN_ID,
   RUN_STATUSES,
   allRuns,
@@ -696,6 +815,7 @@ export {
   recordRefusal,
   requireOpen,
   rerunMigration,
+  runGroups,
   scopeInputOf,
   sessionEnded,
   setRunLauncher,

@@ -1336,7 +1336,7 @@ function createProjectReview({
     const stored = await workspaceStoreArtifacts(projectRoot);
     const held = new Set((stored?.entries ?? []).map((entry) => entry.location));
     const content = read.bytes.toString("utf8");
-    const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), has: (candidate) => held.has(candidate) }) : [];
+    const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate) => held.has(candidate) }) : [];
     const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = read;
     const below = location.slice(scopePrefix(scope).length);
     const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, target: `artifact:${scope.label}:${below}` };

@@ -24,7 +24,9 @@ function migrationSentence(artifact) {
       return `Its format migration ${migration.run} waits for your answers on Attention.`;
     case "waiting-for-host":
       return `Its format migration ${migration.run} waits for an available host.`;
+    // An artifact that failed in a partly applied run reports failed with its own reason, as check_artifacts does.
     case "failed":
+    case "partly-applied":
       return `Its format migration ${migration.run} failed: ${migration.reason ?? "no reason was recorded."} Run it again from Attention.`;
     default:
       return `Prism is migrating it into its format in the run ${migration.run}.`;

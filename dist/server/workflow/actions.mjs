@@ -18,7 +18,7 @@ import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-hi
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
-import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
+import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
@@ -148,7 +148,7 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
       throw typeof error?.code === "string" ? storeRefusal(error) : error;
     });
     if (!record2) throw unknownTarget(parsed.reference);
-    const followed = record2.status === "failed" ? followedRun(await allRuns(root).catch(() => []), record2) : false;
+    const followed = RERUNNABLE.has(record2.status) ? followedRun(await allRuns(root).catch(() => []), record2) : false;
     return { ...parsed, runRecord: record2, followed };
   }
   if (parsed.kind === "artifact") {
@@ -829,7 +829,7 @@ const MIGRATION_RUN_ANSWER = {
   kinds: ["migration-run"],
   label: "Send answers",
   group: "Format migration",
-  effect: "Records your answers, and Prism continues the run with them; it then applies every file of the run together, or none of them.",
+  effect: "Records your answers, and Prism continues the run with them; it then applies each file whose answers are in, and a file that fails holds back only itself.",
   target: (context) => context.reference,
   fields: (context) => answeredPoints(context).map((point) => pointField(context, point)),
   value: (context) => Object.fromEntries(answeredPoints(context).map((point) => [point.id, pointDefault(point)])),
@@ -837,7 +837,7 @@ const MIGRATION_RUN_ANSWER = {
   stored: () => null,
   context: () => null,
   recommended: () => null,
-  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies every file of the run together, or none of them. You cannot change the answers afterwards." }),
+  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies each file whose answers are in; a file that fails holds back only itself. You cannot change the answers afterwards." }),
   revision: (context) => context.runRecord.question?.askedAt ?? context.runRecord.status,
   unavailable: (context) => answerRefusal(context.runRecord),
   unavailableCode: (context) => context.runRecord.answers !== null && context.runRecord.answers !== void 0 ? "already_answered" : "run_not_asking",
@@ -865,7 +865,7 @@ const MIGRATION_RUN_ANSWER = {
     return answers;
   }
 };
-const runNotFailed = (context) => context.runRecord.status !== "failed" ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
+const runNotFailed = (context) => !RERUNNABLE.has(context.runRecord.status) ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed or partly applied run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
 const MIGRATION_RUN_RERUN = {
   id: "migration-run.rerun",
   kinds: ["migration-run"],

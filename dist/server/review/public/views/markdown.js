@@ -36,13 +36,17 @@ function storeLink(label, href, options) {
   if (found.resolved === null) {
     return `<span class="doc-link-unresolved" data-link="unavailable">${label}<prism-chip tip="${escapeHtml(decode(href))} names a code file that no checkout of its repository on this machine holds">not available on this machine</prism-chip></span>`;
   }
+  if (found.reason === "ambiguous") {
+    const places = (found.candidates ?? []).join(", ");
+    return `<span class="doc-link-unresolved" data-link="ambiguous">${label}<prism-chip tone="warning" tip="${escapeHtml(decode(href))} names an artifact that several scopes hold: ${escapeHtml(places)}">link names several</prism-chip></span>`;
+  }
   if (!found.resolved || !found.target) {
     return `<span class="doc-link-unresolved" data-link="unresolved">${label}<prism-chip tone="warning" tip="${escapeHtml(decode(href))} names no artifact in the record store and no file">link not found</prism-chip></span>`;
   }
   return `<a href="./review?artifact=${encodeURIComponent(found.target)}" data-doc-link="${escapeHtml(found.target)}"${anchor ? ` data-doc-anchor="${escapeHtml(anchor)}"` : ""}>${label}</a>`;
 }
 function linkTargets(links) {
-  return Array.isArray(links) ? new Map(links.map((item) => [item.href, { target: item.target ?? null, resolved: item.resolved === void 0 ? false : item.resolved }])) : null;
+  return Array.isArray(links) ? new Map(links.map((item) => [item.href, { target: item.target ?? null, resolved: item.resolved === void 0 ? false : item.resolved, reason: item.reason ?? null, candidates: item.candidates ?? null }])) : null;
 }
 function link(label, href, options) {
   if (/^https?:/i.test(href)) return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
