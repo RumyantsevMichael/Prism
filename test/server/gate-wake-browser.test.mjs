@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, INITIATIVE, askGate, askerFixture, askerServer, answer, card } from "./fixtures/gate-askers.mjs";
 import { contrastFailures, escapes, launch, openPage, reviewUrl, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
-// The gate card names the latest wake that this computer sent to the cloud session that asked: when it was sent, or why Claude Code
-// did not deliver it, in both themes and without escaping its card.
+// The gate card of an answer without a continuation record, as an earlier release recorded it, names the latest wake that this
+// computer sent to the cloud session that asked: when it was sent, or why Claude Code did not deliver it, in both themes and without
+// escaping its card.
 
 const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const CLOUD_ENV = { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION };
@@ -18,13 +20,11 @@ async function woken(t, plan) {
   const id = await askGate(server);
   const review = await s.page();
   await settled(async () => (await card(review, id))?.asker, Boolean);
-  assert.equal((await answer(review, id, "drop")).status, 200);
   await s.setWake(plan);
-  const target = `gate:${INITIATIVE}/${id}`;
-  const action = actionOf(await listing(review.base, target, review.headers), "gate.continue");
-  const sent = await apply(review.base, { action: "gate.continue", target, input: { continuation: "wake" }, revision: action.revision }, review.headers);
-  assert.equal(sent.status, 200, sent.text);
-  await settled(async () => (await card(review, id))?.asker?.wake, Boolean);
+  assert.equal((await answer(review, id, "drop")).status, 200);
+  // Without its continuation record the card falls back to the latest wake that this computer kept.
+  await rm(path.join(s.root, ".prism", "initiatives", INITIATIVE, "continuations", `${id}.json`), { force: true });
+  await settled(async () => (await card(review, id))?.continuation === null && (await card(review, id))?.asker?.wake, Boolean);
   return { review };
 }
 

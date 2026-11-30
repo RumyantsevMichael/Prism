@@ -850,10 +850,13 @@ function sendActionError(response: any, error: any) {
   sendJson(response, status, { code: error.code, message: error.message, ...Object.fromEntries(ACTION_FIELDS.filter((key) => error[key] !== undefined).map((key) => [key, error[key]])) });
 }
 
-// A write comes from the review page itself: JSON, and an Origin, when the browser sends one, of the same host.
+// A write comes from the review page itself: JSON, an Origin, when the browser sends one, of the same host, and a Sec-Fetch-Site,
+// when the browser sends one, of same-origin or none, so a page on another port of the same host is refused too.
 export function fromPage(request: any) {
   const origin = request.headers.origin;
   if (String(request.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return false;
+  const site = request.headers["sec-fetch-site"];
+  if (site !== undefined && !["same-origin", "none"].includes(String(site).trim().toLowerCase())) return false;
   if (!origin) return true;
   try {
     return new URL(origin).host === request.headers.host;
@@ -1935,8 +1938,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
         // A wake changes what the page shows even when its history entry could not be recorded.
         if (result.applied || result.wake !== undefined) forgetWorkspace();
-        // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or comment's artifact stays in the event alone.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}) });
+        // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
+        // and an answer or Continue with how the work continued; an approval's or comment's artifact stays in the event alone.
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           // An approval or a comment belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.

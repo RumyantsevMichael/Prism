@@ -179,6 +179,31 @@ function wakeLine(wake: any) {
   return `<p class="gate-asker-note" data-wake="not-delivered"><prism-icon name="warning" size="xs" tone="danger"></prism-icon><span>${escapeHtml(`Wake not delivered: ${wake.reason ?? "Claude Code gave no reason."}`)}</span></p>`;
 }
 
+// What continued the work with the answer, as the gate's shared continuation record says: what continued it, when, and on which computer,
+// why it did not continue, which computer continues it, or what it waits for; it stands in place of the latest wake.
+const CONTINUED: Record<string, string> = { wake: "Woke the cloud session that asked", resume: "Resumed the session that asked", "new-session": "Started a new orchestration session" };
+const CONTINUATION_LOOK: Record<string, { icon: string; tone: string }> = {
+  delivered: { icon: "check-circle", tone: "ok" },
+  started: { icon: "check-circle", tone: "ok" },
+  failed: { icon: "warning", tone: "danger" },
+  claimed: { icon: "clock", tone: "neutral" },
+  pending: { icon: "clock", tone: "neutral" },
+  none: { icon: "info", tone: "neutral" }
+};
+
+function continuationLine(continuation: any) {
+  const look = CONTINUATION_LOOK[continuation.state];
+  if (!look) return "";
+  const machine = continuation.machine ?? "another computer";
+  const words = continuation.state === "delivered" || continuation.state === "started"
+    ? `Continued ${liveTime(continuation.at)}: ${escapeHtml(`${CONTINUED[continuation.kind] ?? "Continued the work"} on ${machine}`)}`
+    : escapeHtml(continuation.state === "failed" ? `The work did not continue: ${continuation.reason ?? "Prism gave no reason."}`
+      : continuation.state === "claimed" ? `${machine} is continuing the work.`
+      : continuation.state === "pending" ? continuation.reason ?? `Waiting for ${machine} to continue the work.`
+      : `Nothing continues the work: ${continuation.reason ?? "no way to continue applies."}`);
+  return `<p class="gate-asker-note gate-continuation" data-continuation="${escapeHtml(continuation.state)}"><prism-icon name="${look.icon}" size="xs" tone="${look.tone}"></prism-icon><span>${words}</span></p>`;
+}
+
 // Who asked the question, where, and whether that session waits, is open, is not running, or is in a state Prism cannot tell, with how to reach an open one,
 // at the top of the answer, since the asker is who receives it.
 function gateAsker(item: any) {
@@ -187,7 +212,7 @@ function gateAsker(item: any) {
   const where = asker.known ? `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " · cloud session" : ""}` : "";
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
   const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(look.label)}" tip="${escapeHtml(look.tip(asker))}" tabindex="0"></prism-icon>`;
-  const wake = asker.wake ? wakeLine(asker.wake) : "";
+  const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
   return `<section class="gate-asker" aria-label="Asked by">
     <p class="label-caps">Asked by</p>
     <div class="gate-asker-line"><prism-avatar kind="agent" size="sm" name="${escapeHtml(askerName(asker))}"${asker.state === "waiting" ? " live" : ""}></prism-avatar><div class="gate-asker-text"><p class="gate-asker-who"><strong>${escapeHtml(askerName(asker))}</strong>${state}</p>${where ? `<p class="gate-asker-where">${escapeHtml(where)}</p>` : ""}</div></div>
@@ -465,6 +490,16 @@ function detailSheet({ head = "", title, body = "", className = "" }: { head?: s
   </article>`;
 }
 
+// Where an answered question stands, as its row in Answered says it.
+function answeredState(item: any) {
+  const state = item.continuation?.state;
+  if (state === "delivered" || state === "started") return "the work continued";
+  if (state === "claimed" || state === "pending") return "waiting for another computer";
+  if (state === "none") return "nothing continues the work";
+  if (state === "failed") return "the work did not continue";
+  return "waiting for the agent";
+}
+
 function answeredDetail(item: any, ctx: any) {
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
@@ -474,31 +509,25 @@ function answeredDetail(item: any, ctx: any) {
   });
 }
 
-// An answered question whose asker cannot read the answer offers to continue the work; the shared action renderer draws its gate.continue
-// listing into this place, with each way that applies and why the others do not.
+// An answered question whose asker cannot read the answer offers to continue the work on this computer, or to try again after a failed
+// continuation; the shared action renderer draws its gate.continue listing into this place, which stays hidden while Continue is unavailable.
 function gateContinue(item: any) {
   const asker = item.asker;
   if (!asker || item.unavailable || asker.state === "waiting" || asker.state === "open" || asker.launched) return "";
   return `<div class="gate-continue" data-gate="${escapeHtml(item.id)}" data-continue-target="${escapeHtml(answerTarget(item))}"></div>`;
 }
 
-// A continuation confirmed in a native dialog can wait on the person for a while, so its apply gets the dialog's time, and a wake
-// its 120 seconds after it.
-const CONTINUE_DEADLINE_MS = 330000;
-
-const CONTINUE_HINT = "Nothing starts until you confirm outside the browser.";
-const CONTINUE_PICK = "Pick a way to continue.";
+// A wake may take its 120 seconds, so a continuation's apply gets that time and a little more.
+const CONTINUE_DEADLINE_MS = 150000;
 
 /** The form options of Withdraw for the shared action renderer: what it does beside its button. */
 export const withdrawFormOptions = {
   wording: (action: any, form: any) => ({ submit: { label: action.label, variant: "ghost" }, hint: form.ready ? action.effect : form.hint, ready: false })
 };
 
-/** The form options of Continue for the shared action renderer: its ways as cards, and, when none applies, why each does not. */
+/** The form options of Continue for the shared action renderer: one button, Continue or Try again, beside what it does. */
 export const continueFormOptions = {
-  heading: "Continue the work",
-  wording: (_action: any, form: any) => ({ submit: { label: "Continue", variant: "primary" }, hint: form.ready ? CONTINUE_HINT : form.hint && CONTINUE_PICK, ready: form.ready }),
-  unavailable: (action: any) => (action.fields?.[0]?.options ?? []).filter((option: any) => option.reason).map((option: any) => `<p class="action-reason">${escapeHtml(`${option.label}: ${option.reason}`)}</p>`).join("")
+  wording: (action: any) => ({ submit: { label: action.label, variant: "primary" }, hint: action.effect, ready: true })
 };
 
 // A closed question shows the browser answer, the person's withdrawal, or the reason the agent gave when it resolved the question without one.
@@ -542,8 +571,8 @@ function mountAnswers(container: any, ctx: any, gates: any) {
       actions: ["gate.answer"],
       emptyText: "This question takes no answer here.",
       form: answerFormOptions(item),
-      onApplied: () => {
-        ctx.showToast(item.launch ? "Answer recorded. The launched session resumes with it." : "Answer recorded. An agent that is waiting resumes on its own; any other agent sees it with your next message.");
+      onApplied: (_action: any, _input: any, result: any) => {
+        ctx.showToast(item.launch ? "Answer recorded. The launched session resumes with it." : result?.continuation ? `Answer recorded. ${continuedToast(result.continuation)}` : "Answer recorded. An agent that is waiting resumes on its own; any other agent sees it with your next message.");
         ctx.rerender();
       },
       // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
@@ -596,22 +625,35 @@ function mountGateActions(container: any, ctx: any) {
       onRefused: refused("The question was not withdrawn.")
     });
   }
-  // A continuation waits on the person's confirmation outside the browser, so its apply gets the dialog's time; the page keeps one such API,
-  // so a redrawn Continue starts from its last listing rather than showing again only once its listing is read.
+  // A wake may take its 120 seconds, so a continuation's apply gets that time; the page keeps one such API, so a redrawn Continue starts
+  // from its last listing rather than showing again only once its listing is read. Continue shows only while it is available, since the
+  // continuation line already says why the work does not continue.
   const api = continueApi(ctx.actionApi);
   for (const slot of container.querySelectorAll(".gate-continue[data-continue-target]")) {
     mount(slot, slot.dataset.continueTarget, "gate.continue", {
       api,
       form: continueFormOptions,
+      onRender: () => {
+        slot.hidden = !slot.querySelector("[data-action-key] [data-apply]");
+      },
       onApplied: (_action: any, _input: any, result: any) => {
-        const wake = result?.wake;
-        ctx.showToast(wake ? (wake.delivered ? "The wake was sent. The cloud session reads your answer from Prism's records." : `The wake was not delivered: ${wake.reason ?? "Claude Code gave no reason."}`) : "The work continues. The new session acts first on your answer.");
+        ctx.showToast(continuedToast(result?.continuation));
         ctx.rerender();
       },
       onRefused: refused("Nothing started.")
     });
   }
   return lists;
+}
+
+/** What a toast says after an answer or Continue: what continued the work, or why it did not. */
+export function continuedToast(continuation: any) {
+  if (!continuation) return "The work continues.";
+  if (continuation.state === "delivered") return "The cloud session that asked was woken. It reads your answer from Prism's records.";
+  if (continuation.state === "started") return continuation.kind === "resume" ? "The session that asked resumes with your answer." : "A new orchestration session acts first on your answer.";
+  if (continuation.state === "failed") return `The work did not continue: ${continuation.reason ?? "Prism gave no reason."}`;
+  if (continuation.state === "pending") return continuation.reason ?? "Another of your computers continues the work.";
+  return `Nothing continues the work: ${continuation.reason ?? "no way to continue applies."}`;
 }
 
 const continueApis = new WeakMap();
@@ -1126,7 +1168,8 @@ export function render(container: any, entity: any, ctx: any) {
     ...timed.map(({ item, index }: any) => item.type !== "gate" ? { key: `note:${index}`, ...noteEntry(item, ctx) } : {
       key: `gate:${item.id}`,
       row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" · ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
-      detail: gateDetail(item, ctx)
+      // An answered question waits here again only while its continuation failed, so it shows its answer with why and Try again.
+      detail: item.answer ? answeredDetail(item, ctx) : gateDetail(item, ctx)
     }),
     ...notes.map((item: any) => ({ key: `note:${data.needsYou.indexOf(item)}`, ...noteEntry(item, ctx) }))
   ];
@@ -1138,7 +1181,7 @@ export function render(container: any, entity: any, ctx: any) {
   }));
   const waiting = answered.map((item: any) => ({
     key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · waiting for the agent`), end: shortTime(item.answer.answeredAt) },
+    row: { icon: "check", tone: "success", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · ${answeredState(item)}`), end: shortTime(item.answer.answeredAt) },
     detail: answeredDetail(item, ctx)
   }));
   const watch = [

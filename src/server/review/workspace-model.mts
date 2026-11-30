@@ -1002,8 +1002,11 @@ export async function loadAttention(projectRoot: string) {
   // A run's question waits on the person as a gate does, so it counts among the questions that the rail and a background tab's notification count.
   const questions = runs.needsYou.filter((item: any) => item.type === "migration-question").length;
   // Who asked each gate, and in what state that session is, is read again at each request, since a hold lapses and a session opens or ends at any time.
-  const [launched, answered] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((listed) => withAskers(projectRoot, listed)), withAskers(projectRoot, attention.answered)]);
-  return { ...attention, needsYou: [...runs.needsYou, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + questions + permissions.length };
+  const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
+  // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions.
+  const failed = listed.filter((item: any) => item?.type === "gate" && item.continuation?.state === "failed");
+  const answered = listed.filter((item: any) => !failed.includes(item));
+  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
 }
 
 /**
@@ -1029,27 +1032,31 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 
 /**
  * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake },
- * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id.
+ * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id;
+ * and its continuation: { kind, state, reason, at, machine, thisMachine } from its shared continuation record, or null without one.
  */
 async function withAskers(projectRoot: string, items: any[]) {
   if (!items.some((item) => item?.type === "gate")) return items;
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
+  const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
+  const machine = await thisMachine().then((own) => own.id, () => null);
   // The latest wake that this machine sent for each gate, which only this machine's review app folder holds.
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
     const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return item;
+    if (!key) return { ...item, continuation: null };
     const target = key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine = read.known && own !== null;
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
     const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
-    return { ...item, asker };
+    const continuation = continuationView(await readContinuation(projectRoot, key as any), machine);
+    return { ...item, asker, continuation };
   }));
 }
 

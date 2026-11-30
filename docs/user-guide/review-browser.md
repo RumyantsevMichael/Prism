@@ -225,23 +225,26 @@ Withdraw closes the question without an answer and removes it from Attention, re
 It is unavailable while a session waits on the question, while the asking session is open, and once the question has an answer.
 Withdrawing a requirement's or ADR's approval leaves the file's recorded status and accepted version as they were.
 A session that later waits on a withdrawn question learns at once that you withdrew it, and does not act on it as answered.
-An answered question whose answer cannot reach its asking session, because no wait holds it and that session is not open, has **Continue the work** on its card.
-It lists the ways to continue, and names why each one that does not apply cannot, such as a question that names no initiative or an initiative that the roadmap does not list, was superseded, or shipped.
-**New orchestration session** is the default: it launches the question's initiative as **Launch** does, with the initiative's host and models, and its start names the answered question, so the new session acts on your answer first.
-**Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
-It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there, and never to a cloud session.
-The confirmation names the session's host, the question, and the checkout, and shares the 30-minute window of **Launch**.
-The resumed session then shows under the agents as a launched session, which **Stop** and **Resume** act on as on any other.
-**Wake the cloud session that asked** posts one turn into the Claude Code on the web session that asked, from your own computer, through `claude -p <pointer> --cloud <session>` run in this checkout.
-The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
-It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
-Claude Code delivers the wake only when it is signed in to the account that started the cloud session.
-The confirmation names the cloud session's link, the question, and the initiative, says that Prism sends only a pointer, and shares the 30-minute window of **Launch**.
-Under the asking line the card then shows the latest wake that this computer sent, as `Wake sent <time>` when Claude Code delivered it within 120 seconds, or `Wake not delivered: <reason>` with the last line Claude Code printed, such as a session of another account, or the reason it timed out.
-You can wake the session again from the same card, and the latest wake stays only in this computer's review app folder.
-Nothing starts until you confirm the launch, resume, or wake outside the browser, and a declined confirmation starts or sends nothing.
-Answering a question starts no session by itself, here or when an answer arrives from another machine through the shared records.
-Continue is unavailable while a session waits on the question or the asking session is open, since that session reads your answer itself, and for a session that Prism launched, which resumes from its launched session.
+When no wait holds a question, its asking session is not open, and Prism did not launch that session, your answer also continues its work, in the same press and on this computer.
+Prism takes the first of three ways that applies here:
+
+1. **Wake the cloud session that asked** posts one turn into the Claude Code on the web session that asked, from your own computer, through `claude -p <pointer> --cloud <session>` run in this checkout.
+   The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
+   It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
+   Claude Code delivers the wake only when it is signed in to the account that started the cloud session, and Prism waits for it for at most 120 seconds.
+2. **Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
+   It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there.
+   The resumed session then shows under the agents as a launched session, which **Stop** and **Resume** act on as on any other.
+3. **New orchestration session** launches the question's initiative as **Launch** does, with the initiative's host and models and its one-session rule, and its start names the answered question, so the new session acts on your answer first.
+   It applies only to a question of an initiative that the roadmap lists and that has neither shipped nor been superseded.
+
+None of the three asks you outside the browser: the write session of the review page that Prism opened for you, which [Which tabs can make changes](#which-tabs-can-make-changes) describes, is the only guard, while **Launch** and **Resume** of a launched session still ask.
+When the session that asked is a cloud session, or a Claude Code or Codex session of another of your computers, and neither a wake nor a resume applies here, the answer starts nothing here and waits for one of your computers, and the card says `Waiting for one of your computers to wake the cloud session that asked.` or `Waiting for <computer> to resume the session that asked.`.
+The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
+A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**.
+**Continue**, or **Try again** after a failure, continues the work again on this computer by the first way that applies here, also when the answer left the work to another computer.
+It is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, once the work continued, while another computer continues it, and when no way applies on this computer, each with why.
+Which computer continued an answer, how, and how far it got is a shared record beside the question that holds no session id, launch, or answer, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
 An answered requirement or ADR approval whose asking session Prism recorded stays under Answered with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
 Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
 Attention also lists blocked slices, open findings, failed verifications, and active work.
@@ -303,6 +306,7 @@ Only a tab that Prism opened for you can make changes.
 When Prism opens the browser, for a presentation, a session start, or `prism review`, the address it opens carries a one-time grant after `#write=`, which the tab exchanges for a write session as it loads and then removes from its address.
 The grant works once and only within two minutes, and the write session stays with that one browser tab, also across reloads and when you switch it to another checkout of the same review app.
 A review URL that an agent prints, or that a tool returns, carries no grant, so a tab opened from it, a second tab on the same address, or a bookmark can only read.
+A change must also come from the review page itself: the review app refuses a request that is not sent as JSON, that names another host as its origin, or that the browser marks as sent from another site, such as a page on another port of this computer, with `origin_refused`, and one without the tab's write session with `write_forbidden`, before any record changes.
 A read-only tab shows a banner at the top of the page that says `This tab can only read.`, then why, then `To make changes, run prism review in this project, or ask the agent to present the review.`, and its controls are disabled.
 You can dismiss the banner, and it shows again when the reason changes or the page loads again.
 The reason is one of these:

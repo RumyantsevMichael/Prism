@@ -53,5 +53,3 @@ export async function approvalContinue(review, gate) {
   await eventually(async () => (action = (await browserRequest(review, `/api/actions?target=${encodeURIComponent(`approval:${gate}`)}`)).body.actions?.find((item) => item.id === "gate.continue")) !== undefined, 30000, "the approval lists Continue");
   return action;
 }
-
-export const optionOf = (action, value) => action.fields[0].options.find((item) => item.value === value);
