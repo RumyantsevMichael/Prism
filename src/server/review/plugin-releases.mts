@@ -63,3 +63,44 @@ export function withNotice(result: any, notice: string) {
   if (!structured || typeof structured !== "object" || Array.isArray(structured)) return { ...result, content };
   return { ...result, content, structuredContent: { ...structured, notes: [...(Array.isArray(structured.notes) ? structured.notes : []), notice] } };
 }
+
+// A session served apart moves between calls to a newer release that its harness installs, while the skills and hooks it loaded stay of
+// the release its plugin is. Each sentence below reaches the session once, as the notice above does.
+
+/** The sentence of a move of a session apart from its plugin's release `plugin` to `release` in `folder`. */
+export const movedNotice = ({ plugin, release, folder }: { plugin: string; release: string; folder: string }) =>
+  `Prism moved this session from release ${plugin} to release ${release}, which answers its tool calls from now on, while the skills and hooks this session loaded at its start stay of release ${plugin}. Before you follow a skill of this session, read its newer text in ${path.join(folder, "skills", "<skill>", "SKILL.md")}, and if a tool that the newer text names is not among this session's tools, start a new session to use it.`;
+
+/** The sentence of a newer installed release whose folder Prism does not run code from, while release `answering` answers. */
+export const notRunNotice = ({ release, folder, reason, answering }: { release: string; folder: string; reason: string; answering: string }) =>
+  `Prism found release ${release} of its plugin installed in ${folder} but does not run it, because ${reason}, so release ${answering} still answers this session's tool calls.`;
+
+/** The sentence of a move that failed because the newer release did not start, while release `answering` answers. */
+export const notMovedNotice = ({ release, reason, answering }: { release: string; reason: string; answering: string }) =>
+  `Prism could not move this session to release ${release}, because ${reason}, so release ${answering} still answers this session's tool calls.`;
+
+/** The refusal of every call once neither the newer release nor the one that answered before it starts. */
+export function releaseUnavailable(id: unknown, { plugin, release, reason, answering, folder }: { plugin: string; release: string; reason: string; answering: string; folder: string }) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32603,
+      message: `Prism cannot answer this session's tool calls: it could not move this session to release ${release}, because ${reason}, and release ${answering} no longer starts from ${folder}. Start a new session.`,
+      data: { code: "release_unavailable", pluginRelease: plugin, release }
+    }
+  };
+}
+
+/** The refusal of a call, after a move, for a tool that the release that answers does not list. */
+export function movedToolUnavailable(id: unknown, tool: string, { plugin, server }: { plugin: string; server: string }) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32603,
+      message: `This session's Prism plugin is release ${plugin}, and release ${server} of Prism, which answers this session's tool calls, has no tool ${tool}. Start a new session to use the tools of release ${server}.`,
+      data: { code: "tool_unavailable", tool, pluginRelease: plugin, serverRelease: server }
+    }
+  };
+}

@@ -18,7 +18,7 @@ const DIST_FOLDER_LIMIT = 5000;
 const DIST_ENTRY_LIMIT = 20000;
 
 /** The successor's entry point, or the reason the folder is not one Prism starts code from. */
-export type SuccessorCheck = { entry: string; reason?: undefined } | { entry?: undefined; reason: string };
+export type SuccessorCheck = { entry: string; reason?: undefined; finding?: undefined } | { entry?: undefined; reason: string; finding: string };
 
 let privateGroup: boolean | null = null;
 
@@ -95,27 +95,37 @@ function distProblem(dist: string): string | null {
   return null;
 }
 
-/** Checks a successor folder: absolute, reached through no link, a Prism plugin, and changeable by this user alone. */
-export function checkSuccessor(folder: unknown): SuccessorCheck {
-  if (typeof folder !== "string") return { reason: "The successor is not a string." };
-  if (!path.isAbsolute(folder)) return { reason: `${folder} is a relative path.` };
+// A finding as the sentence of a refusal, and as the clause that a sentence of the caller's own carries.
+const failed = (finding: string): SuccessorCheck => ({ reason: `${finding[0].toUpperCase()}${finding.slice(1)}.`, finding });
+
+/**
+ * Checks a successor folder: absolute, reached through no link, a Prism plugin that holds each of `entries`, and changeable by this user
+ * alone; `entry` is the first entry's file, and `finding` the reason as a clause.
+ */
+export function checkSuccessor(folder: unknown, entries: string[][] = [ENTRY]): SuccessorCheck {
+  if (typeof folder !== "string") return failed("the successor is not a string");
+  if (!path.isAbsolute(folder)) return failed(`${folder} is a relative path`);
   const root = path.resolve(folder);
   let real: string;
   try {
     real = realpathSync.native(root);
   } catch {
-    return { reason: `${root} does not exist.` };
+    return failed(`${root} does not exist`);
   }
-  if (!samePath(real, root)) return { reason: `${root} is reached through a link, to ${real}.` };
-  let current = root;
-  let problem = check(current, "directory");
-  for (const [index, part] of ENTRY.entries()) {
-    if (problem) break;
-    current = path.join(current, part);
-    problem = check(current, index === ENTRY.length - 1 ? "file" : "directory");
+  if (!samePath(real, root)) return failed(`${root} is reached through a link, to ${real}`);
+  let problem = check(root, "directory");
+  const files: string[] = [];
+  for (const entry of entries) {
+    let current = root;
+    for (const [index, part] of entry.entries()) {
+      if (problem) break;
+      current = path.join(current, part);
+      problem = check(current, index === entry.length - 1 ? "file" : "directory");
+    }
+    files.push(current);
   }
   problem ??= distProblem(path.join(root, "dist"));
-  return problem ? { reason: `${problem[0].toUpperCase()}${problem.slice(1)}.` } : { entry: current };
+  return problem ? failed(problem) : { entry: files[0] };
 }
 
 /** The successor's server entry point, or null when `folder` is not one Prism starts code from. */
