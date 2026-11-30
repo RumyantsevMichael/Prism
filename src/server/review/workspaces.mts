@@ -42,6 +42,9 @@ export async function storeFolder(identity: string, env = process.env) {
 }
 
 const REGISTRATION_MAX_BYTES = 64 * 1024;
+// The registrations read last, by file path, with the version of the file they were read from, so a request reads again only a registration that changed.
+const REGISTRATIONS_KEPT = 1024;
+const keptRegistrations = new Map<string, { version: string; removed: boolean; remotes: string[] }>();
 
 /**
  * The registered remotes of each repository of a store folder that holds no removedAt, by name in name order: the remotes its registration lists, in order,
@@ -51,20 +54,33 @@ export async function registeredRemotes(folder: string) {
   const remotes = new Map<string, string[]>();
   if (!folder) return remotes;
   const names = await readdir(path.join(folder, REPOSITORIES)).catch((): string[] => []);
-  for (const file of names.filter((name) => name.endsWith(".json")).sort()) {
+  // The registrations are read at once rather than one after another, since every Code request reads them and a busy machine makes each file read wait.
+  const read = await Promise.all(names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort().map(async (file) => {
     const name = file.slice(0, -".json".length);
-    if (!REPOSITORY_NAME.test(name)) continue;
     let listed: string[] = [];
+    const target = path.join(folder, REPOSITORIES, file);
     try {
-      const target = path.join(folder, REPOSITORIES, file);
-      if ((await stat(target)).size <= REGISTRATION_MAX_BYTES) {
+      const info = await stat(target, { bigint: true });
+      if (info.size <= BigInt(REGISTRATION_MAX_BYTES)) {
+        // A file whose identity, size, and change times are the ones read before holds the same registration, so it is not read again.
+        const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+        const kept = keptRegistrations.get(target);
+        if (kept?.version === version) {
+          if (kept.removed) return null;
+          return [name, [...kept.remotes]] as [string, string[]];
+        }
         const parsed = parseStoreJson(await readFile(target, "utf8"));
-        if (parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null) continue;
-        if (portableRepositoryName(name) && Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
+        const removed = Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null);
+        if (!removed && portableRepositoryName(name) && Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
+        keptRegistrations.delete(target);
+        keptRegistrations.set(target, { version, removed, remotes: listed });
+        while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
+        if (removed) return null;
       }
     } catch { /* An unreadable registration lists no remote. */ }
-    remotes.set(name, listed);
-  }
+    return [name, listed] as [string, string[]];
+  }));
+  for (const item of read) if (item) remotes.set(item[0], item[1]);
   return remotes;
 }
 
