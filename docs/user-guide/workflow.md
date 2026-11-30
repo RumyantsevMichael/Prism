@@ -521,6 +521,20 @@ Each question that waits on you is recorded, and the review browser's Attention 
 You can answer there instead of in the conversation.
 See [Review browser](review-browser.md#attention) for how the agent receives the answer.
 
+### How a question ends
+
+A question ends in one of four ways, and Prism records which one beside the question, once, in a record that no later change rewrites.
+When you answer or withdraw it in the review app, Prism records that the review app took your answer, with its history entry, your name and checkout, and the machine it ran on.
+When an agent closes it without your answer, Prism records the agent's closing with its reason, the harness, the checkout, and the machine.
+When the initiative's autonomy decides a step by itself, Prism records that autonomy settled it, with the autonomy value.
+A question that an earlier release closed reads the same way from what that release kept: your browser answer or withdrawal, a decision under full autonomy, an answer the agent took from the conversation, or an agent's closing.
+Reading these questions, a shipped initiative's included, writes nothing.
+Each record names who recorded it and says how strongly it is proven: every record that Prism writes today rests on the word of the review app or agent that recorded it, on the machine it names, and no sign-in proves it yet.
+The agent reads each question's record with the coordination state, and its wait for your answer reports who resolved the question in a `Resolved by:` line.
+An agent cannot claim that you answered in the review app or that a sign-in proved an answer: Prism refuses such a change and records nothing.
+When two machines that share the record store each recorded how one question ended, the store sync keeps the earlier record.
+Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
+
 ## Autonomy
 
 `orchestrate` stores decision autonomy per initiative.
