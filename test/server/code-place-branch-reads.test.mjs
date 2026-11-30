@@ -213,10 +213,10 @@ test("a read that fails after its facts were read keeps them, so the next reques
   const { run: raw } = countingGit(folder);
   let failing = true;
   let listings = 0;
-  const run = async (args) => {
+  const run = async (args, options) => {
     if (args[0] === "for-each-ref" && args.some((arg) => arg.includes("committerdate"))) listings += 1;
-    if (failing && args[0] === "merge-base") throw new Error("merge-base failed");
-    return raw(args);
+    if (failing && args[0] === "diff-tree") throw new Error("diff-tree failed");
+    return raw(args, options);
   };
   const reader = createBranchReader(run);
   assert.equal(reader.answer(key, []), undefined);
@@ -324,7 +324,8 @@ test("the commits that main lacks are listed once for every branch, so no first-
   assert.equal(walks.length, 1, "one listing against main for all branches, never one for each branch");
   assert.ok(walks[0].args.includes("--stdin") && walks[0].input.split("\n").filter((line) => line && !line.startsWith("^")).length === links.length + 2,
     "the listing is handed every tip that the facts listed, and excludes main, so no commit that main holds is read");
-  assert.equal(walks[0].taken, links.length + 3000, "each commit that main lacks is read once");
+  // The listing gives each commit a line of itself and its parents and a line of its author.
+  assert.equal(walks[0].taken, 2 * (links.length + 3000), "each commit that main lacks is read once");
 });
 
 test("two sets of owners that share a clone's reader each keep a ready answer, and a change of owners does not stop the running read", async () => {
