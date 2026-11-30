@@ -40,13 +40,14 @@ function readJson(file: string): any {
 }
 
 // Claude Code's record names an entry per scope: the entry of the session's project when one names it, and otherwise the user's. The
-// entry is chosen before it is read, so a malformed entry for the project gives no candidate rather than the user's.
-function claudeCandidates(record: any, key: string, projectDir: string): Candidate[] {
+// entry is chosen before it is read, so a malformed entry for the project gives no candidate rather than the user's. A personal server
+// serves no one project, so with no project only the user's entry counts.
+function claudeCandidates(record: any, key: string, projectDir: string | null): Candidate[] {
   const entries = record?.plugins?.[key];
   if (!Array.isArray(entries)) return [];
   const objects = entries.filter((entry: any) => entry && typeof entry === "object");
-  const project = path.resolve(projectDir);
-  const chosen = objects.find((entry: any) => typeof entry.projectPath === "string" && samePath(path.resolve(entry.projectPath), project))
+  const project = projectDir === null ? null : path.resolve(projectDir);
+  const chosen = (project === null ? undefined : objects.find((entry: any) => typeof entry.projectPath === "string" && samePath(path.resolve(entry.projectPath), project)))
     ?? objects.find((entry: any) => entry.scope === "user");
   if (!chosen || typeof chosen.installPath !== "string" || !path.isAbsolute(chosen.installPath) || typeof chosen.version !== "string") return [];
   return [{ folder: path.resolve(chosen.installPath), release: chosen.version }];
@@ -66,9 +67,10 @@ function codexCandidates(pluginFolder: string, answering: string): Candidate[] {
 
 /**
  * The newest release that the harness of the plugin at the real path `root` installed and that is newer than `answering`, the release
- * whose folder answers the session now; `skip` holds `<folder>\0<release>` keys that are never taken again.
+ * whose folder answers the session now; `skip` holds `<folder>\0<release>` keys that are never taken again, and a `projectDir` of null,
+ * a personal server's, counts only Claude Code's user entry.
  */
-export function newerInstalledRelease({ root, answering, projectDir, skip = new Set() }: { root: string; answering: Candidate; projectDir: string; skip?: Set<string> }): NewerRelease | null {
+export function newerInstalledRelease({ root, answering, projectDir, skip = new Set() }: { root: string; answering: Candidate; projectDir: string | null; skip?: Set<string> }): NewerRelease | null {
   const harness = harnessOf(root);
   if (!harness) return null;
   const record = path.join(harness.home, "plugins", "installed_plugins.json");
