@@ -34,6 +34,7 @@ import { AUTOMATIC, AUTOMATIC_LABEL, PrismRunsError, readPrismRunsChoice, writeP
 import { choiceReasons, nameRuleBreach, NAME_RULE_MESSAGES, readRunOptions, RUN_KINDS, validProvider } from "../session/run-options.mjs";
 import {
   answerLaunchGate,
+  gateOfLaunch,
   hostAvailability,
   initiativeRunning,
   launchRunStatus,
@@ -850,7 +851,8 @@ function wakeReason(context: any, c: any) {
   return null;
 }
 
-// An answer continues here only while no wait holds the gate, its asker is not open, and Prism did not launch it; a launched asker resumes from its launched session.
+// An answer continues here only while no wait holds the gate, its asker is not open, and Prism did not launch it; a launched asker, also one
+// whose launched session of this machine marked the gate without an asker record, resumes from its launched session.
 const continuesHere = (context: any) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched;
 
 // The key of the gate's shared records, and its target.
@@ -1607,7 +1609,7 @@ export async function applyAction({ projectRoot, target, action, input, revision
       if (guard) await guard(checked.after, coordination);
       const entry = await entryOf(checked, context);
       // The continuation is claimed before the answer is recorded; the first claim keeps the record it replaced, so a refusal puts that back.
-      if (definition.id === "gate.answer" && continuesHere(context)) {
+      if (definition.id === "gate.answer" && continuesHere(context) && !(await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env }))) {
         const claimed = await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env);
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }

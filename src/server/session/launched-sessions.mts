@@ -637,6 +637,12 @@ async function markingLaunch(env: NodeJS.ProcessEnv, { projectRoot, initiative, 
   return null;
 }
 
+/** Whether a launched session of this machine marked the gate as its own, so that its answer resumes that session. */
+export async function gateOfLaunch({ projectRoot, initiative, gate, env = process.env }: { projectRoot: string; initiative: string; gate: any; env?: NodeJS.ProcessEnv }) {
+  if (typeof gate !== "string" || !GATE_ID_PATTERN.test(gate)) return false;
+  return (await markingLaunch(env, { projectRoot, initiative, gate }).catch(() => null)) !== null;
+}
+
 /**
  * Records the person's answer to a gate on this machine in the launch folder of the session that marked it, and resumes that session
  * when none of its runs and no other launched session of the initiative runs: { id, resumed, reason }, or null for an unmarked gate.
