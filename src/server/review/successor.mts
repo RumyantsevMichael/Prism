@@ -68,7 +68,7 @@ function check(file: string, kind: "directory" | "file"): string | null {
   return untrusted(file, info, kind);
 }
 
-// Every folder and file of the dist tree, breadth first, each checked as the plugin folder is.
+// Every folder and file of a tree, breadth first, each checked as the plugin folder is.
 function distProblem(dist: string): string | null {
   const queue = [dist];
   let seen = 0;
@@ -100,9 +100,10 @@ const failed = (finding: string): SuccessorCheck => ({ reason: `${finding[0].toU
 
 /**
  * Checks a successor folder: absolute, reached through no link, a Prism plugin that holds each of `entries`, and changeable by this user
- * alone; `entry` is the first entry's file, and `finding` the reason as a clause.
+ * alone; `entry` is the first entry's file, and `finding` the reason as a clause. With `whole`, every folder and file of the plugin folder
+ * is checked as its dist tree is, for a folder whose code Prism chose from what it found on disk rather than one the person named.
  */
-export function checkSuccessor(folder: unknown, entries: string[][] = [ENTRY]): SuccessorCheck {
+export function checkSuccessor(folder: unknown, entries: string[][] = [ENTRY], { whole = false }: { whole?: boolean } = {}): SuccessorCheck {
   if (typeof folder !== "string") return failed("the successor is not a string");
   if (!path.isAbsolute(folder)) return failed(`${folder} is a relative path`);
   const root = path.resolve(folder);
@@ -124,9 +125,12 @@ export function checkSuccessor(folder: unknown, entries: string[][] = [ENTRY]): 
     }
     files.push(current);
   }
-  problem ??= distProblem(path.join(root, "dist"));
+  problem ??= distProblem(whole ? root : path.join(root, "dist"));
   return problem ? failed(problem) : { entry: files[0] };
 }
+
+/** Why a folder that holds a plugin folder is not one Prism trusts, checked as the plugin folder is, or null. */
+export const folderProblem = (folder: string) => check(folder, "directory");
 
 /** The successor's server entry point, or null when `folder` is not one Prism starts code from. */
 export function successorEntry(folder: unknown): string | null {

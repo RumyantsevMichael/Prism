@@ -1,7 +1,7 @@
 import { existsSync as exists, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { compareReleases } from "./review/plugin-releases.mjs";
-import { checkSuccessor } from "./review/successor.mjs";
+import { checkSuccessor, folderProblem } from "./review/successor.mjs";
 
 // The newer Prism release that a harness installed while a session runs. The harness is found from the real path of the plugin folder
 // that answers, never from the environment: a folder <H>/plugins/cache/<marketplace>/<plugin>/<folder> belongs to the harness whose
@@ -39,15 +39,17 @@ function readJson(file: string): any {
   }
 }
 
-// Claude Code's record names an entry per scope: the entry of the session's project when one names it, and otherwise the user's.
+// Claude Code's record names an entry per scope: the entry of the session's project when one names it, and otherwise the user's. The
+// entry is chosen before it is read, so a malformed entry for the project gives no candidate rather than the user's.
 function claudeCandidates(record: any, key: string, projectDir: string): Candidate[] {
   const entries = record?.plugins?.[key];
   if (!Array.isArray(entries)) return [];
-  const usable = entries.filter((entry: any) => entry && typeof entry === "object" && typeof entry.installPath === "string" && path.isAbsolute(entry.installPath) && typeof entry.version === "string");
+  const objects = entries.filter((entry: any) => entry && typeof entry === "object");
   const project = path.resolve(projectDir);
-  const chosen = usable.find((entry: any) => typeof entry.projectPath === "string" && samePath(path.resolve(entry.projectPath), project))
-    ?? usable.find((entry: any) => entry.scope === "user");
-  return chosen ? [{ folder: path.resolve(chosen.installPath), release: chosen.version }] : [];
+  const chosen = objects.find((entry: any) => typeof entry.projectPath === "string" && samePath(path.resolve(entry.projectPath), project))
+    ?? objects.find((entry: any) => entry.scope === "user");
+  if (!chosen || typeof chosen.installPath !== "string" || !path.isAbsolute(chosen.installPath) || typeof chosen.version !== "string") return [];
+  return [{ folder: path.resolve(chosen.installPath), release: chosen.version }];
 }
 
 // Codex keeps one folder per installed release, named by its release, and no record of which one is installed.
@@ -82,8 +84,37 @@ export function newerInstalledRelease({ root, answering, projectDir, skip = new 
     if (!newest || compareReleases(candidate.release, newest.release) === 1) newest = candidate;
   }
   if (!newest) return null;
-  const checked = checkSuccessor(newest.folder, ENTRIES);
-  return { ...newest, finding: checked.finding ?? null } as NewerRelease;
+  return { ...newest, finding: releaseProblem(root, newest.folder) } as NewerRelease;
+}
+
+/**
+ * Why Prism does not run the release in `folder`, which the harness of the plugin at the real path `root` installed, or null. Every folder
+ * and file of the release must pass the successor check, since the server runs its vendor code and the agent is told to read its skills,
+ * and so must every folder from the harness's plugin cache down to it, or the folder's own parent outside the cache, since a folder that
+ * others can write could have the release replaced between this check and its start. The relay checks again right before it starts it.
+ */
+export function releaseProblem(root: string, folder: string): string | null {
+  const checked = checkSuccessor(folder, ENTRIES, { whole: true });
+  if (checked.finding !== undefined) return checked.finding;
+  const harness = harnessOf(root);
+  const cache = harness ? path.join(harness.home, "plugins", "cache") : null;
+  const resolved = path.resolve(folder);
+  const relative = cache === null ? null : path.relative(cache, resolved);
+  const inside = relative !== null && relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  const ancestors: string[] = [];
+  if (inside) {
+    for (let current = path.dirname(resolved); ; current = path.dirname(current)) {
+      ancestors.push(current);
+      if (samePath(current, cache!) || path.dirname(current) === current) break;
+    }
+  } else {
+    ancestors.push(path.dirname(resolved));
+  }
+  for (const ancestor of ancestors) {
+    const problem = folderProblem(ancestor);
+    if (problem) return problem;
+  }
+  return null;
 }
 
 /** The key under which a release in a folder is skipped once it failed to start. */
