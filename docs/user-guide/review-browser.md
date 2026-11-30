@@ -1102,6 +1102,21 @@ When the session's Prism process exits during a call, the call fails with the co
 A hook of a session apart runs the release that the host started it from, which after a move is still the old one, and on Codex that hook fails once Codex removed the old folder, while the session's tool calls go on.
 A session that the personal server answers never moves this way.
 
+Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
+It looks for one when a tool call of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
+When it finds one whose folder passes the check, it refuses that call before anything of it runs, so the plugin's MCP server sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
+With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
+`end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
+No tool or Settings control changes it, so edit the file by hand.
+Every session's process ends before the old server releases its lock, so two servers never write a store clone at once.
+The old server records the move in `release-move.json` in its state folder, readable only by you, then starts the newer release's server and waits up to 30 seconds for it to answer.
+Each session of another plugin release that connects to the newer server within a minute of its start gets a note as the last of its first tool result, after the note of the releases, that names the release the server moved from and the one it moved to, says that the skills the session loaded at its start stay of its plugin's release, and gives the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+When the newer server exits before it answers, or does not answer within 30 seconds, the old server records why and starts its own release again, which never moves to that release in its process, and each session that connects to it within a minute of its start hears why, once, in its first tool result.
+A newer release whose folder fails the check is not run, and each session hears so once, with the reason, such as that other users can write to the folder, in its next tool result.
+With `when-idle`, a gate wait that nobody answers keeps the server on its release, and `prism restart-server` from the newer plugin still moves it.
+
 When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
 A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
 A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
@@ -1113,7 +1128,7 @@ A call that the stopping app refused, that reached an ended session, or whose co
 A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
 An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
 
-Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated the plugin, since a newer plugin alone never replaces a running app of the same protocol.
+Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
 Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
 It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
