@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { pluginURL } from "./plugin-root.mjs";
 import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
 import { startReviewApp } from "./review/review-app-server.mjs";
+import { completeMove } from "./review/release-move.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { configureRecordSync, handOffRecordSyncs } from "./workflow/record-store-sync.mjs";
@@ -29,6 +30,9 @@ process.once("SIGTERM", () => void app.close());
 await app.closed;
 // A record that the app wrote in its last seconds is pushed by a detached process, since this one exits now.
 handOffRecordSyncs();
+// A server that moved to a newer installed release starts that release's server once its lock is released, and its own again when that one does not answer.
+const move = app.move();
+if (move) await completeMove(reviewAppDirectory(), move.record, move.root).catch((error) => log.warn("server_move_failed", errorFields(error)));
 log.info("process_stopping", { reason: "closed" });
 await log.flush();
 process.exit(0);

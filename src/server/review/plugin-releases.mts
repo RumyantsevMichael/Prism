@@ -104,3 +104,18 @@ export function movedToolUnavailable(id: unknown, tool: string, { plugin, server
     }
   };
 }
+
+// A personal server that a plugin started moves itself between calls to a newer release that its harness installs, and each session
+// context that it opens soon after, or that it serves once it found a release it does not run, is told once, as the notice above is.
+
+/** The sentence of a personal server that moved from release `from` to release `to` in `folder`, to a session of release `plugin`. */
+export const serverMovedNotice = ({ from, to, plugin, folder }: { from: string; to: string; plugin: string; folder: string }) =>
+  `Prism moved your personal Prism server from release ${from} to release ${to}, which answers this session's tool calls and runs its hooks from now on, while the skills this session loaded at its start stay of release ${plugin}. Before you follow a skill of this session, read its newer text in ${path.join(folder, "skills", "<skill>", "SKILL.md")}, and if a tool that the newer text names is not among this session's tools, start a new session to use it.`;
+
+/** The sentence of a personal server of release `answering` whose move to release `release` failed. */
+export const serverNotMovedNotice = ({ release, reason, answering }: { release: string; reason: string; answering: string }) =>
+  `Prism could not move your personal Prism server to release ${release}, because ${reason}, so it stays on release ${answering}.`;
+
+/** The sentence of a newer installed release whose folder the personal server of release `answering` does not run code from. */
+export const serverNotRunNotice = ({ release, folder, reason, answering }: { release: string; folder: string; reason: string; answering: string }) =>
+  `Prism found release ${release} of its plugin installed in ${folder} but does not run it, because ${reason}, so your personal Prism server stays on release ${answering}.`;

@@ -5,10 +5,12 @@ import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
-import { readServerSettings } from "../workflow/personal-settings.mjs";
+import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
+import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
-import { alignmentSentence, releaseNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
+import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
+import { MOVE_NOTICE_MS } from "./release-move.mjs";
 
 // The personal server's sessions: each relay of any release opens one with a hello, and every call and hook of a session runs in that
 // session's own context, so no two contexts share a project folder, a claim holder, a gate wait, or a once-per-session note.
@@ -115,13 +117,27 @@ async function workingFolder(cwd: string) {
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
 const restarted = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: SERVER_RESTARTED, data: { code: "server_restarted" } } });
 
-export function createPersonalSessions({ directory, release, protocol, startedBy, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
+/** What a server says of a move once its start found one: the sentence for a session's release, and whether only a context of another release than its own hears it. */
+export type StartNote = { text: (plugin: string) => string; otherReleaseOnly: boolean };
+/** A newer installed release that a personal server moves to, in its folder. */
+export type Move = { release: string; folder: string };
+
+// A personal server that a plugin started, of the real plugin folder `root`, moves between calls to a newer release that its harness
+// installs: `onMove` starts the stop that hands over to it, `skip` holds the releases it never takes, and `startNote` is what each context
+// it opens soon after its start hears of a move.
+export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
   // Each hook request from its arrival, with its process once it has one, so a closing server waits for every hook and ends each one it waited too long for.
   const hooks = new Map<Promise<unknown>, HookEntry>();
   // The releases other than this server's that each context's sessions were already told about, so each is told once per context.
   const told = new Map<string, Set<string>>();
+  // The notes of a move that each context still has to hear, and those it heard, so each is told once per context.
+  const pendingNotes = new Map<string, string[]>();
+  const heard = new Map<string, Set<string>>();
+  // The newer installed release that this server found and does not run, as the sentence each context hears once.
+  let notRun: { key: string; text: string } | null = null;
+  const startedAt = Date.now();
   let closing = false;
   const stopping = () => statusError(503, STOPPING);
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
@@ -215,6 +231,9 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     let id = randomBytes(12).toString("base64url");
     while (sessions.has(id)) id = randomBytes(12).toString("base64url");
     const contextKey = hello.context.hostSession === null ? `session:${id}` : `host:${hello.context.hostSession}`;
+    // A context opens with its first session, and one that opens soon after the server's start hears what moved.
+    const opens = ![...sessions.values()].some((other) => other.contextKey === contextKey);
+    if (opens && startNote && Date.now() - startedAt <= MOVE_NOTICE_MS && (!startNote.otherReleaseOnly || hello.release !== release)) pendingNotes.set(contextKey, [startNote.text(hello.release)]);
     const session = { id, hello, contextKey, hostSession: hello.context.hostSession, release: hello.release, client: hello.client, projectDir: hello.context.projectDir, expiresAt: Date.now() + SESSION_IDLE_MS, notifications: [] as any[], seq: 0, waiters: new Set<() => void>(), calls: new Map<string, any>() };
     sessions.set(id, session);
     // The context starts at once, so a context that names its project lists it and opens the review browser as an MCP server's start does.
@@ -235,7 +254,11 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const session = sessions.get(id);
     if (!session) return;
     sessions.delete(id);
-    if (![...sessions.values()].some((other) => other.contextKey === session.contextKey)) told.delete(session.contextKey);
+    if (![...sessions.values()].some((other) => other.contextKey === session.contextKey)) {
+      told.delete(session.contextKey);
+      pendingNotes.delete(session.contextKey);
+      heard.delete(session.contextKey);
+    }
     const context = contexts.get(session.contextKey);
     for (const [key, call] of session.calls) {
       if (call.internal !== null) {
@@ -286,6 +309,9 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       if (value.id === undefined) return { message: null };
       return { message: { jsonrpc: "2.0", id: value.id, error: { code: -32601, message: `Method not found: ${value.method}` } } };
     }
+    // A call that finds a newer release this server moves to is refused before anything of it runs, so the relay sends it to the next server.
+    await lookForNewer();
+    if (closing) throw stopping();
     const key = JSON.stringify(value.id);
     // The call is the session's from its arrival, so a cancel or an end while its context still starts stops it before it runs.
     const call: any = { id: value.id, tool: value.params?.name, internal: null, resolve: null, cancelled: false, answered: null };
@@ -342,7 +368,53 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
         answer = { ...answer, result: withNotice(answer.result, releaseNotice(releases)) };
       }
     }
+    // A context's first tool result after a move, or after the server found a release it does not run, says so last.
+    if (answer?.result !== undefined && answer.error === undefined) {
+      const notes = pendingNotes.get(session.contextKey) ?? [];
+      pendingNotes.delete(session.contextKey);
+      const heardHere = heard.get(session.contextKey) ?? new Set<string>();
+      if (notRun && !heardHere.has(notRun.text)) notes.push(notRun.text);
+      for (const text of notes) {
+        heardHere.add(text);
+        answer = { ...answer, result: withNotice(answer.result, text) };
+      }
+      if (notes.length > 0 && sessions.has(id)) heard.set(session.contextKey, heardHere);
+    }
     return { message: answer };
+  }
+
+  // Every call of every session in progress, gate waits among them.
+  const callsInProgress = () => [...sessions.values()].flatMap((session) => [...session.calls.values()]);
+  // Whether a hook or a call other than a gate wait runs, which always holds a move.
+  const busy = () => hooks.size > 0 || callsInProgress().some((call) => !ENDED_AT_STOP.has(call.tool));
+  const waiting = () => callsInProgress().some((call) => ENDED_AT_STOP.has(call.tool));
+
+  // A server that a plugin started looks for a newer installed release of its own plugin folder while it runs no hook and no call but
+  // gate waits; the person's server.move of when-idle makes a gate wait hold the move too. A newer release whose folder fails the check
+  // is not run, and each context hears so once; one that passes it starts the stop that hands over to it.
+  async function lookForNewer() {
+    if (startedBy !== "plugin" || release === null || root === null || onMove === null || closing || busy()) return;
+    if (waiting()) {
+      if ((await readServerMove({ directory })) === "when-idle") return;
+      // Other messages may have arrived while the setting was read, so the server is asked again whether it is idle.
+      if (closing || busy()) return;
+    }
+    let newer;
+    try {
+      newer = newerInstalledRelease({ root, answering: { folder: root, release }, projectDir: null, skip });
+    } catch (error) {
+      log.warn("server_move_unchecked", errorFields(error));
+      return;
+    }
+    if (!newer) return;
+    if (newer.finding !== null) {
+      const key = releaseKey(newer);
+      if (notRun?.key !== key) log.info("server_release_not_run", { release: newer.release, folder: newer.folder, reason: newer.finding });
+      notRun = { key, text: serverNotRunNotice({ release: newer.release, folder: newer.folder, reason: newer.finding, answering: release }) };
+      return;
+    }
+    log.info("server_moving", { from: release, to: newer.release });
+    onMove({ release: newer.release, folder: newer.folder });
   }
 
   // With wait false, it answers at once, so a relay can take a call's notifications before it writes the call's result.

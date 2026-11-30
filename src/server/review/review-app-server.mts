@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { realpathSync } from "node:fs";
 import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { ConservationStore, conservationStore } from "../conservation/conservation-store.mjs";
@@ -43,7 +44,11 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
-import { createPersonalSessions } from "./personal-sessions.mjs";
+import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs";
+import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { releaseKey } from "../installed-releases.mjs";
+import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
+import { arriveAt, type MoveRecord, writeMoveRecord } from "./release-move.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
 import { checkSuccessor, successorRefusal } from "./successor.mjs";
@@ -131,6 +136,27 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   });
   await lock.held;
 
+  // The real folder of this server's plugin, whose harness's newer release a server that a plugin started moves to.
+  let root: string | null = null;
+  try { root = realpathSync.native(PLUGIN_ROOT); } catch {}
+  // A move to this release arrives once this server holds the lock; a move to another release that did not arrive is never taken again.
+  const arrival = typeof pluginVersion === "string" ? await arriveAt(directory, pluginVersion).catch((error) => {
+    log.warn("server_move_unread", errorFields(error));
+    return { moved: null, notMoved: null };
+  }) : { moved: null, notMoved: null };
+  const skip = new Set<string>();
+  let startNote: StartNote | null = null;
+  if (arrival.moved && root !== null) {
+    const { from } = arrival.moved, folder = root;
+    startNote = { text: (plugin) => serverMovedNotice({ from, to: pluginVersion, plugin, folder }), otherReleaseOnly: true };
+  } else if (arrival.notMoved) {
+    skip.add(releaseKey({ folder: arrival.notMoved.folder, release: arrival.notMoved.to }));
+    const text = serverNotMovedNotice({ release: arrival.notMoved.to, reason: arrival.notMoved.reason ?? "it did not start", answering: String(pluginVersion) });
+    startNote = { text: () => text, otherReleaseOnly: false };
+  }
+  // The move this server makes, once its stop recorded it, which its process completes after the server closed.
+  let move: MoveRecord | null = null;
+
   const previous = await readDiscovery(directory);
   const controlToken = newCredential();
   const instance = randomBytes(8).toString("hex");
@@ -170,6 +196,11 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     release: pluginVersion,
     protocol: REVIEW_APP_PROTOCOL,
     startedBy,
+    root,
+    skip,
+    startNote,
+    // A move stops this server as a restart does, with the newer release's folder as the successor that the handoff names.
+    onMove: (target) => void close({ handoff: true, successor: target.folder, move: target }),
     onLive: (session, projectDir, expiresAt, open) => {
       void projectFor(projectDir).then(async (project: any) => {
         // A session that ended while its project was looked up leaves no lease behind.
@@ -1168,7 +1199,7 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
 
   // A stop is a restart for every open session: the listener and the sessions stay while the calls and hooks in progress end, which
   // the sessions answer, and every new hello, message, and hook is refused meanwhile, so a relay sends it to the next server.
-  close = ({ handoff = false, successor = null }: any = {}) => {
+  close = ({ handoff = false, successor = null, move: target = null }: any = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
       log.info("review_app_stopping", { handoff, successor: successor !== null });
@@ -1184,6 +1215,11 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       await new Promise<void>((resolve) => server.close(() => resolve()));
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
+        // A move is recorded before the lock is released, so the server that takes the lock next finds it.
+        if (target && typeof pluginVersion === "string" && root !== null) {
+          const record: MoveRecord = { from: pluginVersion, to: target.release, folder: target.folder, at: new Date().toISOString(), arrived: false, reason: null };
+          await writeMoveRecord(directory, record).then(() => { move = record; }, (error) => log.warn("server_move_unrecorded", errorFields(error)));
+        }
         if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString(), ...(successor ? { successor } : {}) }).catch(() => {});
         else await removeDiscovery(directory, controlToken).catch(() => {});
       }
@@ -1193,5 +1229,6 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
     return closing;
   };
 
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close };
+  // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }
