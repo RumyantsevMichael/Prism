@@ -185,7 +185,8 @@ test("clauses 4, 25, 31: a resolution that another machine recorded, a proven on
   result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "The question no longer applies." }] }));
   await arrive(resolutionPath(root, id), proven);
   const read = (await coordination(server)).resolutions[id];
-  assert.deepEqual({ ...read, words: undefined, recorded: undefined }, { ...proven, schemaVersion: undefined, words: undefined, recorded: undefined });
+  const { schemaVersion, ...written } = proven;
+  assert.deepEqual({ ...read, words: undefined, recorded: undefined }, { ...written, words: undefined, recorded: undefined }, "a resolution in a tool result has no schemaVersion");
   assert.equal(read.recorded, true);
   assert.deepEqual(read.words, { resolver: "Ada Lovelace answered in the review app on far.", evidence: "The review app's history keeps this answer.", strength: "Proven by the sign-in of Ada Lovelace through hosted Prism." });
   result(await change(server, { gateOperations: [DECISION_ASK] }));
