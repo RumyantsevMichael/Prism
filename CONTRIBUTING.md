@@ -306,7 +306,7 @@ The Code place mockups in `scripts/review-demo/mockups/code-place/` have their o
 node scripts/review-demo/code-compare.mjs --out /tmp/code-compare
 ```
 
-It builds its own Code demo workspace with `codePlaceWorkspace` from `test/server/fixtures/code-place.mjs`, the workspace that the Code place's frozen tests share: a record store that registers `api`, `infra`, `mobile`, and `web`, with code content on for all but `mobile`, and slices verified on pushed branches of `api`.
+It builds its own Code demo workspace with `codePlaceWorkspace` from `test/server/fixtures/code-place.mjs`, the workspace that the Code place's frozen tests share: a record store that registers `api`, `infra`, `mobile`, and `web`, which Prism clones, and slices verified on pushed branches of `api`.
 Building it takes about ten seconds, and it is removed when the comparison ends.
 The claims of its verified slices last 30 minutes, which the comparison stays well within.
 For each scene in `scenes.json`, `all` and `work-picked` at 1440 pixels in light and dark and `tree`, `file`, and `drawer` at 390 pixels in light, it injects the kit markup of `content.mjs` into that workspace's review app, with the short host name of this machine as the claim label, and puts the app's own Code page into the same state at the same window width and theme.
