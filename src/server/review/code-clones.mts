@@ -66,14 +66,67 @@ export async function readRegistrations(folder: string) {
 // so no Git command of a code clone ever asks for a password: an empty GIT_ASKPASS ends Git's search for a prompt program before core.askPass and SSH_ASKPASS,
 // with terminal prompts already off, SSH never asks, and Git Credential Manager runs without its dialogs; a credential helper that answers without asking still works.
 // Git passes the -c settings and the environment on to the fetch that a blobless clone starts when a file is opened.
-// Git starts only the transports a network remote uses, and file for a person's own insteadOf that points a remote at a local mirror,
-// so no remote a teammate registers, and no redirect, ever starts a remote helper such as git-remote-ext, git-remote-fd, or git-remote-ftp on this computer.
-const NO_PROMPT_ENV = { GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never", GCM_INTERACTIVE: "never", GIT_ALLOW_PROTOCOL: "https:http:ssh:git:file" };
+const NO_PROMPT_ENV = { GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never", GCM_INTERACTIVE: "never" };
 const NO_PROMPT_CONFIG = ["-c", "core.askPass=", "-c", "credential.interactive=false"];
 
-// Git reads any value with <scheme>:// as a URL of that transport and starts git-remote-<scheme> for a scheme it does not know,
-// so a network remote of a code clone is an https, http, ssh, or git URL, or the scp form [user@]host:path, which storeIdentity reads as one.
-const networkRemote = (remote: unknown) => typeof remote === "string" && (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || /^(?:https?|ssh|git):\/\//i.test(remote));
+// Git starts only the transports a network remote uses, and file for a person's own insteadOf that points a remote at a local mirror,
+// so no remote a teammate registers, and no redirect, ever starts a remote helper such as git-remote-ext, git-remote-fd, or git-remote-ftp on this computer.
+// Of those, a code clone uses only each one that the person's own policy allows, since GIT_ALLOW_PROTOCOL overrides every protocol.<name>.allow and protocol.allow:
+// their own GIT_ALLOW_PROTOCOL when it is set, else protocol.<name>.allow, else protocol.allow, else Git's default, always for the network transports and user for file.
+const TRANSPORTS = ["https", "http", "ssh", "git", "file"];
+const DEFAULT_POLICY: Record<string, string> = { https: "always", http: "always", ssh: "always", git: "always", file: "user" };
+// Git's boolean spellings of GIT_PROTOCOL_FROM_USER, under which a user policy allows a transport; an unset variable allows it too.
+const fromUser = () => {
+  const value = process.env.GIT_PROTOCOL_FROM_USER;
+  return value === undefined || /^(?:1|true|yes|on)$/i.test(value.trim());
+};
+
+/**
+ * The GIT_ALLOW_PROTOCOL value of a code clone's Git commands: those of the https, http, ssh, git, and file transports that the person's own Git environment and configuration,
+ * as Git reads them in folder, allow, read with one Git command that does not block the app, or null when the configuration cannot be read there, under which no transport is allowed.
+ */
+async function allowedTransports(folder: string): Promise<string | null> {
+  const own = process.env.GIT_ALLOW_PROTOCOL;
+  if (own !== undefined) return TRANSPORTS.filter((name) => own.split(":").includes(name)).join(":");
+  const listed = await tracked(folder, runGit(folder, ["config", "-z", "--get-regexp", "^protocol\\."]));
+  // git config answers 1 when no protocol setting is set.
+  if (!listed.ok && listed.code !== 1) return null;
+  const found: Record<string, string> = {};
+  // Each entry is the key, a newline, and the value, and the last value of a key is the one Git uses.
+  for (const entry of listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []) {
+    const at = entry.indexOf("\n");
+    if (at > 0) found[entry.slice(0, at)] = entry.slice(at + 1);
+  }
+  return TRANSPORTS.filter((name) => {
+    const policy = found[`protocol.${name}.allow`] ?? found["protocol.allow"] ?? DEFAULT_POLICY[name];
+    return policy === "always" || (policy === "user" && fromUser());
+  }).join(":");
+}
+
+// The transports that the latest clone or fetch read from the person's policy, which every other Git command of a code clone uses until the next clone or fetch reads it again;
+// before any clone or fetch has read it, the first command reads it once for all, and a reading that failed allows no transport for its command and is not kept.
+let latestTransports: Promise<string | null> | null = null;
+// Read the person's policy now, at the start of a clone or fetch, so a policy they just made stricter holds for it.
+async function readTransports(folder: string) {
+  const read = allowedTransports(folder);
+  latestTransports = read;
+  const transports = await read;
+  if (transports === null && latestTransports === read) latestTransports = null;
+  return transports ?? "";
+}
+const transportsFor = (folder: string) => (latestTransports ? latestTransports.then((transports) => transports ?? "") : readTransports(folder));
+const envOf = async (folder: string, extra: Record<string, string> = {}, transports?: string) => ({ ...NO_PROMPT_ENV, GIT_ALLOW_PROTOCOL: transports ?? await transportsFor(folder), ...extra });
+
+// Git reads any value with <scheme>:// as a URL of that transport and starts git-remote-<scheme> for a scheme it does not know, and splits an scp form at its first ':',
+// so a network remote of a code clone is only one of two forms whose host Prism and Git read alike, and no other remote ever shares, starts, or takes over a clone:
+// a URL <scheme>://[<user>@]<host>[:<port>]/<path> of https, http, ssh, or git whose authority holds at most one '@' and whose host is letters, digits, dots, and hyphens,
+// or the scp form [<user>@]<host>:<path> without '://', whose user holds none of '@', ':', '/', '\', '[', or whitespace,
+// whose host is two or more letters, digits, dots, and hyphens starting with a letter or digit, and whose path neither starts with ':' nor holds '@';
+// neither form holds a '\', '?', '#', or whitespace anywhere.
+const URL_FORM = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?[A-Za-z0-9.-]+(?::\d+)?\//i;
+const SCP_FORM = /^(?:[^@:/\\[]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:(?!:)[^@]+$/;
+const networkRemote = (remote: unknown): remote is string =>
+  typeof remote === "string" && !/[\\?#\s]/.test(remote) && (URL_FORM.test(remote) || (!remote.includes("://") && SCP_FORM.test(remote)));
 
 // Every Git command of a clone that has not ended yet, with the folder it runs in, so an app that closes waits for those in its own code folder,
 // since Windows refuses to remove or rename a folder or a file that a running Git process holds.
@@ -87,11 +140,13 @@ function tracked<T>(folder: string, command: Promise<T>) {
 
 // One Git command in a clone, with the sanitized store environment and timeout, and never a password prompt.
 // A command that reads a blob may fetch it from the remote, so it says it connects, and its SSH command is the person's own in batch mode as a fetch's is.
-const git = (folder: string, args: string[], { connects = false, input }: any = {}) => tracked(folder, runGit(folder, [...NO_PROMPT_CONFIG, ...args], { env: NO_PROMPT_ENV, connects, ...(input !== undefined ? { input } : {}) }));
+// A clone or fetch passes the transports it read at its start, and every other command uses the latest reading.
+const git = (folder: string, args: string[], { connects = false, input, transports }: any = {}) =>
+  tracked(folder, envOf(folder, {}, transports).then((env) => runGit(folder, [...NO_PROMPT_CONFIG, ...args], { env, connects, ...(input !== undefined ? { input } : {}) })));
 // A Git runner for a clone's branch reader, which streams a command's lines to line when the reader asks, so a listing it stops early is read no further,
 // and writes input, when given, to Git's standard input.
 const branchGit = (folder: string) => (args: string[], { line, maxRecord, input }: { line?: (line: string) => boolean; maxRecord?: number; input?: string } = {}) =>
-  line ? tracked(folder, runGitLines(folder, [...NO_PROMPT_CONFIG, ...args], { env: NO_PROMPT_ENV, take: line, ...(maxRecord ? { maxRecord } : {}), ...(input !== undefined ? { input } : {}) })) : git(folder, args, { input });
+  line ? tracked(folder, envOf(folder).then((env) => runGitLines(folder, [...NO_PROMPT_CONFIG, ...args], { env, take: line, ...(maxRecord ? { maxRecord } : {}), ...(input !== undefined ? { input } : {}) }))) : git(folder, args, { input });
 
 // The branches of a clone, { name, commit } in code-point order of their names, as the branch reader sorts them.
 async function branchesOf(folder: string) {
@@ -135,7 +190,7 @@ async function blobBytes(folder: string, blob: any) {
 
 // The Git commands of a clone's file reads, whose paths Git takes literally, so no pathspec magic in a requested path widens what a read names.
 const literalGit = (folder: string, args: string[], { connects = false }: { connects?: boolean } = {}) =>
-  tracked(folder, runGit(folder, [...NO_PROMPT_CONFIG, ...args], { env: { ...NO_PROMPT_ENV, GIT_LITERAL_PATHSPECS: "1" }, connects }));
+  tracked(folder, envOf(folder, { GIT_LITERAL_PATHSPECS: "1" }).then((env) => runGit(folder, [...NO_PROMPT_CONFIG, ...args], { env, connects })));
 const isObject = (value: any) => typeof value === "string" && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(value);
 // The bytes of tree listings that the file reads of one clone keep, by commit and folder, which never change for a commit:
 // a listing is about 220 bytes of memory for each entry, so a folder of 200000 entries, about 44 MB, is read but never kept, and the kept listings never exceed this bound however many commits a file is read at.
@@ -373,7 +428,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     await mkdir(codeDirectory, { recursive: true, mode: 0o700 });
     const temporary = path.join(codeDirectory, `.${entry.clone}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     try {
-      const cloned = await git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", entry.remote, temporary]);
+      const transports = await readTransports(codeDirectory);
+      const cloned = await git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", entry.remote, temporary], { transports });
       if (!cloned.ok) return { ok: false, message: reasonOf(cloned) };
       for (const setting of [["remote.origin.fetch", `+${BRANCHES}*:${BRANCHES}*`], ["remote.origin.tagOpt", "--no-tags"], ["gc.auto", "0"]]) {
         const set = await git(temporary, ["config", ...setting]);
@@ -389,9 +445,10 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   // Fetch every branch of the remote, removing branches that left it, and point HEAD at the branch that the remote's HEAD names now.
   async function fetchInto(entry: any) {
     const folder = folderOf(entry);
-    const fetched = await git(folder, ["-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--prune", "--no-tags", "origin"]);
+    const transports = await readTransports(folder);
+    const fetched = await git(folder, ["-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--prune", "--no-tags", "origin"], { transports });
     if (!fetched.ok) return { ok: false, message: reasonOf(fetched) };
-    const head = await git(folder, ["ls-remote", "--symref", "origin", "HEAD"]);
+    const head = await git(folder, ["ls-remote", "--symref", "origin", "HEAD"], { transports });
     const named = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(head.ok ? head.text : "")?.[1];
     // HEAD is written only when the remote's HEAD moved, so a fetch never rewrites the file that a concurrent read of the clone opens, which Windows can refuse.
     if (named) {

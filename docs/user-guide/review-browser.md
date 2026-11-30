@@ -1059,7 +1059,13 @@ A store that holds no artifacts yet, because no Prism session moved a checkout's
 Prism keeps a copy of the code of every repository that a workspace's store registers, on this machine, also when this machine has no checkout of it, and nobody turns it on or off.
 It starts cloning a repository as soon as the workspace is listed, or at the workspace's next fetch after the store registers the repository, and each repository clones on its own, so one whose remote answers slowly holds no other.
 Prism runs at most four clones and fetches of code at once, and the others wait their turn, so a store that registers many repositories never starts many Git processes at once.
-Prism clones the first network remote that the store's registration of the repository lists, with the machine's Git configuration and credential helpers and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+Prism clones the first network remote that the store's registration of the repository lists, with this machine's credential helpers and SSH keys and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+A network remote is an `https`, `http`, `ssh`, or `git` URL such as `https://github.com/acme/lib.git` or `ssh://git@github.com/acme/lib.git`, or the scp form `[user@]host:path` such as `git@github.com:acme/lib.git`.
+Any other remote, such as a path, a `file://` URL, a URL of another scheme, or a `<transport>::<address>` remote, counts as no network remote.
+A remote that Prism and Git would read as naming different hosts counts as none too, such as a URL with two `@` signs before its host or a `\`, `?`, `#`, or space anywhere, or an scp address with an `@` after its first `:`, so a clone is always named after the host that Git contacts.
+Every Git command of a code clone uses only the `https`, `http`, `ssh`, `git`, and `file` transports, `file` for your own `url.<base>.insteadOf` that points a remote at a local mirror, and starts no remote helper other than Git's own for `https` and `http`.
+Of those, it uses only the ones that your own Git policy allows, so a stricter policy of yours holds for code clones too: your `GIT_ALLOW_PROTOCOL` when it is set, else `protocol.<name>.allow`, else `protocol.allow`, else Git's default.
+Prism reads that policy again at the start of each clone and fetch, and a clone or fetch over a transport that your policy refuses fails, and the repository shows **Unreachable** with Git's reason.
 The clone is bare and blobless: it holds every branch of the remote with its commits and folders, and it fetches a file's contents only when someone opens the file, so it uses little disk.
 
 While Prism first clones a repository, its row in the Code page's tree shows **Preparing**, and once the clone ends the row opens its files in the same page, without a reload.
