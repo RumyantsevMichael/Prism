@@ -48,7 +48,7 @@ import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs"
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
 import { releaseKey } from "../installed-releases.mjs";
 import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
-import { arriveAt, type MoveRecord, writeMoveRecord } from "./release-move.mjs";
+import { markArrived, type MoveRecord, readArrival, writeMoveRecord } from "./release-move.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
 import { checkSuccessor, successorRefusal } from "./successor.mjs";
@@ -139,8 +139,9 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   // The real folder of this server's plugin, whose harness's newer release a server that a plugin started moves to.
   let root: string | null = null;
   try { root = realpathSync.native(PLUGIN_ROOT); } catch {}
-  // A move to this release arrives once this server holds the lock; a move to another release that did not arrive is never taken again.
-  const arrival = typeof pluginVersion === "string" ? await arriveAt(directory, pluginVersion).catch((error) => {
+  // A move to this release arrives once this server holds the lock and is ready to answer; a recent move to a newer release that did not
+  // arrive is never taken in this process.
+  const arrival = typeof pluginVersion === "string" ? await readArrival(directory, pluginVersion).catch((error) => {
     log.warn("server_move_unread", errorFields(error));
     return { moved: null, notMoved: null };
   }) : { moved: null, notMoved: null };
@@ -1176,6 +1177,7 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
 
   published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedBy, startedAt: new Date().toISOString() };
   await writeDiscovery(directory, published);
+  if (arrival.moved) await markArrived(directory, arrival.moved).catch((error) => log.warn("server_move_unrecorded", errorFields(error)));
 
   // A losing starter may have overwritten or removed the file, so the owner restores it at each lock renewal.
   async function republish() {
