@@ -131,6 +131,7 @@
   --prism-duration-blink: 1000ms;
   --prism-duration-pulse: 2800ms;
   --prism-tooltip-delay: 400ms;
+  --prism-tooltip-grace: 600ms;
   --prism-easing-standard: cubic-bezier(0.2, 0, 0, 1);
   --prism-easing-enter: cubic-bezier(0, 0, 0, 1);
   --prism-easing-exit: cubic-bezier(0.3, 0, 1, 1);

@@ -12,6 +12,7 @@ export class PrismTree extends Base {
       { name: "label", values: ["text"], default: "", description: "The tree's accessible name." },
       { name: "branching", values: ["boolean"], default: "false", description: "Its top items may hold children, as initiatives hold slices, so a top leaf keeps the twisty's room and lines up with the parents of other groups' trees." },
       { name: "rail", values: ["boolean"], default: "false", description: "Shows each top item's start glyph alone, with a count badge on it and the label as its tooltip, as a collapsed sidebar does." },
+      { name: ".prism-groups", values: ["kit class"], default: "", description: "The column that holds group headings and their trees, so a heading keeps the same distance to its rows in every sidebar and list." },
       { name: "h3.prism-group-heading", values: ["kit class"], default: "", description: "A group's heading above its tree: the name in a span and, in a .prism-group-count span, its count; it reads as a quiet caption in small capitals." },
       { name: "p.prism-foot-note", values: ["kit class"], default: "", description: "A closing note below the groups: a .prism-foot-note-glyph span with a glyph, then the note in a span, in a quiet tone." }
     ],
