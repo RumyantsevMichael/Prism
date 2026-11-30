@@ -2453,9 +2453,11 @@ function rememberCodeAddress(ref: any) {
 }
 
 // The latest answer of api/code/place for the person's quiet-branch preferences, and the read under way, one at a time;
-// while Prism still prepares the branches of new tips it answers 202, and the page asks again shortly.
+// while Prism still prepares the branches of new tips it answers 202, or names the repositories it still reads, and the page asks again shortly.
+// A read asked for while one runs follows it, once, since the running one may answer from before the push or preference that asked.
 let codePlace: any = null;
 let codePlaceRead: Promise<void> | null = null;
+let codePlaceNext: Promise<void> | null = null;
 let codePlaceRetry: any = null;
 const CODE_PREPARING_RETRY_MS = 1000;
 
@@ -2465,7 +2467,13 @@ function codeQuery() {
 
 function loadCodePlace(): Promise<void> {
   if (!codeRepositories.length) return Promise.resolve();
-  if (codePlaceRead) return codePlaceRead.then(() => (codePlace?.query === codeQuery() ? undefined : loadCodePlace()));
+  if (codePlaceRead) {
+    codePlaceNext ??= codePlaceRead.then(() => {
+      codePlaceNext = null;
+      return loadCodePlace();
+    });
+    return codePlaceNext;
+  }
   clearTimeout(codePlaceRetry);
   const query = codeQuery();
   codePlaceRead = (async () => {
@@ -2479,6 +2487,8 @@ function loadCodePlace(): Promise<void> {
     if (!answer || !Array.isArray(answer.work)) return;
     const changed = JSON.stringify(codePlace?.answer) !== JSON.stringify(answer);
     codePlace = { query, answer };
+    // No event follows once a repository's read ends, so an answer that names repositories still being read is asked again as a 202 is.
+    if (answer.preparing?.length) codePlaceRetry = setTimeout(() => void loadCodePlace(), CODE_PREPARING_RETRY_MS);
     if (currentPlace === "code") renderNavigation();
     // The Code page names its narrowing by the place's titles and shows what the work changes, so it reads again when the work or branches changed.
     if (changed) refreshCodePage();

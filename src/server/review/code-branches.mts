@@ -16,8 +16,9 @@
 import { createHash } from "node:crypto";
 
 const BRANCHES = "refs/heads/";
-// How many Git commands of one model run at a time.
-const PARALLEL = 8;
+// How many Git commands of one model run at a time: on a busy machine more of them finish a read hardly sooner,
+// while each takes a share of the processor that the server's other requests then wait for.
+const PARALLEL = 2;
 // How many of the first ranked branches, and of the owned branches ranked nearest before an owned branch, are a branch's candidate bases.
 const CANDIDATES = 32;
 // How many branches the ranking or the base choice handles before it gives way to the server's other work.

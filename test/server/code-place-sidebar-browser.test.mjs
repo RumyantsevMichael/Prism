@@ -197,6 +197,71 @@ test("clause 39: a branch pushed while the place is open appears without a reloa
   assert.equal(names, true);
 });
 
+// Push a branch of one file from the shared workspace's owner, leaving its checkout on main.
+async function pushBranch(owner, branch, file) {
+  git(owner.root, "checkout", "-q", "-b", branch, "main");
+  await commitWork(owner.root, { title: branch, files: { [file]: "export const pushed = true;\n" } });
+  git(owner.root, "push", "-q", "origin", branch);
+  git(owner.root, "checkout", "-q", "main");
+}
+
+// A Code page that reads the Code place only when an event or its own retry asks: its index checks, which also read the place, fail,
+// and it counts in window.codeEvents the code events that its tabs' shared event stream delivers to it.
+async function quietCodePage() {
+  const page = await codePage();
+  await eventually(async () => (await itemNames(sidebar(page))).includes("api · feature/http"), true);
+  await page.route("**/api/index", (route) => route.abort());
+  await page.evaluate(() => {
+    const key = new URL("./", location.href).pathname;
+    window.codeEvents = 0;
+    new BroadcastChannel(`prism-review-events:${key.replace(/\/[pw]\/[0-9a-f]{16}\/$/, "/")}`).addEventListener("message", ({ data }) => {
+      if (data?.type === "event" && data.name === "code" && data.data?.project === key) window.codeEvents += 1;
+    });
+  });
+  return page;
+}
+
+test("clause 39: a push whose code event arrives while the Code place is being read is read again once that read ends", TIMEOUT, async () => {
+  const page = await quietCodePage();
+  const { owner } = await workspace();
+  // The place read that the first push asks for is held, with the answer it had then, until the second push's event has reached the page.
+  const held = [];
+  let holding = true;
+  let heldOne;
+  const firstHeld = new Promise((resolve) => { heldOne = resolve; });
+  await page.route("**/api/code/place?*", async (route) => {
+    if (!holding) return route.continue();
+    const response = await route.fetch();
+    held.push(() => route.fulfill({ response }));
+    heldOne();
+  });
+  await pushBranch(owner, "team/during-read", "src/during-read.ts");
+  await firstHeld;
+  const events = await page.evaluate(() => window.codeEvents);
+  await pushBranch(owner, "team/after-read", "src/after-read.ts");
+  await page.waitForFunction((seen) => window.codeEvents > seen, events, { timeout: 60000 });
+  holding = false;
+  for (const release of held) await release();
+  assert.equal(await eventually(async () => (await itemNames(sidebar(page))).includes("api · team/after-read"), true, { timeout: 60000 }), true, "the branch whose event came during the read is listed");
+});
+
+test("clause 39: a Code place answer that names a repository still being read is asked again", TIMEOUT, async () => {
+  const page = await quietCodePage();
+  const { owner } = await workspace();
+  // The first place read after the push is answered as though Prism still read the branches of api, and the page then asks again by itself.
+  let answered = 0;
+  await page.route("**/api/code/place?*", async (route) => {
+    if (answered) return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), preparing: ["api"] } });
+    answered += 1;
+  });
+  const asked = page.waitForRequest((request) => /\/api\/code\/place\?/.test(request.url()) && answered > 0, { timeout: 60000 });
+  await pushBranch(owner, "team/still-read", "src/still-read.ts");
+  await asked;
+  assert.equal(await eventually(async () => (await itemNames(sidebar(page))).includes("api · team/still-read"), true, { timeout: 60000 }), true);
+});
+
 // It runs last, since it adds a work item to the shared workspace's In progress group.
 test("clauses 19 to 21: an In progress work item that changes no code yet is listed and says No changes yet", TIMEOUT, async () => {
   const { owner } = await workspace();
