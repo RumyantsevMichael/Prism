@@ -81,7 +81,7 @@ export async function codeRemote(parent, name, { files, days = 40, author = "Pri
 
 /**
  * A store workspace that registers the repositories named in `repositories`, each { name, files, steps, days }, with a code remote that
- * https://github.com/acme/<name>.git reaches, and a review app with a write session and code content on for each repository listed in `on` (all by default).
+ * https://github.com/acme/<name>.git reaches, and a review app with a write session that has Prism clone each repository listed in `on` (all by default) at once rather than at its next follow of the registrations.
  * It returns { where, store, prism (the app), id, remotes: { <name>: { bare, work } }, api(route) for GET below the workspace, ready(route) that waits past 202 }.
  */
 export async function codeWorkspace(context, { repositories, on = null, app: appOptions = {} }) {

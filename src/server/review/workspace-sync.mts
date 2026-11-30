@@ -26,7 +26,7 @@ const iso = (time: any) => time === null ? null : new Date(time).toISOString();
  * base() answers the folder of the store's managed clone, or null while the workspace has no clone to sync, and label() names the store without credentials in messages.
  * viewers(count) passes the number of the workspace's connected pages; state() answers { state, lastSyncedAt, lastAttemptAt, nextFetchAt, message }, with state syncing only while a fetch runs before any fetch succeeded.
  * sync(base) runs one record store sync, which commits the app's own record writes, fetches and merges the upstream, and pushes.
- * fetchCode() fetches the code clones of the workspace's repositories whose code content is on, after the store's sync and whatever its outcome, and never changes the store's sync state.
+ * fetchCode() fetches the code clones of the workspace's repositories, after the store's sync and whatever its outcome, and never changes the store's sync state.
  */
 export function watchWorkspace({ base, label, intervalMs = WORKSPACE_FETCH_MS, maxMs = WORKSPACE_FETCH_MAX_MS, sync = syncRecordStore, fetchCode = async () => {}, now = Date.now }: any = {}) {
   let connected = 0;

@@ -1012,8 +1012,9 @@ The filter stays in the page's address as `scopes=<label>,<label>`, so it surviv
 
 A relative Markdown link in a store artifact opens the artifact it names, looked for first beside the artifact's place in the store, and then at the path the link names from the file's checkout path, as a checkout of its repository on this machine configures its folders, or as Prism's default folders do without one, in the file's own scope or else the workspace scope.
 A link whose path falls outside every artifact folder names a code file of the artifact's repository, or, for a workspace artifact, of the checkout the page reads through.
-It opens that file from a checkout of the repository on this machine that offers it for review, in a tab named `code:<repository>:<path>`.
-A file that no registered checkout offers opens from the repository's code clone, once Prism has cloned it, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch; the tab shows that branch's label, and a checkout that offers the file always wins over the clone.
+It opens that file from the repository's code clone, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch, in a tab named `code:<repository>:<path>` that shows that branch's label.
+A file opens from the clone even when a checkout of the repository on this machine offers it, and never as that checkout's copy.
+When Prism could not clone the repository, the tab shows the **Unreachable** notice with Git's reason.
 A link to a secret by its file name, such as `.env` or a private key, never opens from the clone.
 A checkout never offers a symbolic link whose target is inside a `.git` folder or outside the checkout, so such a file neither lists nor opens from the checkout.
 A binary file or a file over 512 KiB still shows as a link, and opening it says that the file is not shown because it is binary or over 512 KiB, rather than that it was moved or deleted.
