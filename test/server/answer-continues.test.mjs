@@ -54,6 +54,8 @@ test("clauses 1, 2, 7, 8: answering a gate whose asker is unknown starts a new o
 
 test("clause 4: no continuation of an answer asks outside the page, while Launch still does", { skip: posixOnly }, async (t) => {
   const { s, id, review } = await askedGate(t, { env: null });
+  // The session the answer starts holds its turn, so it still runs when the test lists Launch.
+  await s.setPlans({ claude: [{ hold: "forever" }] });
   assert.equal((await answerNow(review, id)).status, 200);
   await settled(() => s.runs("claude"), (runs) => runs.length === 1);
   assert.deepEqual(s.dialogs(), [], "the declining dialog stub was never shown");
