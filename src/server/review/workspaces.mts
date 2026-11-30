@@ -44,6 +44,8 @@ export async function storeFolder(identity: string, env = process.env) {
 const REGISTRATION_MAX_BYTES = 64 * 1024;
 // The registrations read last, by file path, with the version of the file they were read from, so a request reads again only a registration that changed.
 const REGISTRATIONS_KEPT = 1024;
+// How many registration files a read of a store folder has open at once.
+const REGISTRATION_READS = 16;
 const keptRegistrations = new Map<string, { version: string; removed: boolean; remotes: string[] }>();
 
 /**
@@ -62,8 +64,12 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { remotes, unreadable };
     return null;
   }
-  // The registrations are read at once rather than one after another, since every Code request reads them and a busy machine makes each file read wait.
-  const read = await Promise.all(names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort().map(async (file) => {
+  // The registrations are read REGISTRATION_READS at a time rather than one after another, since every Code request reads them and a busy machine makes each file read wait,
+  // while a store with many registrations holds no more than that many files open at once.
+  const files = names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort();
+  const read: ([string, string[]] | [string, null] | null)[] = new Array(files.length);
+  let next = 0;
+  const readOne = async (file: string): Promise<[string, string[]] | [string, null] | null> => {
     const name = file.slice(0, -".json".length);
     let listed: string[] = [];
     const target = path.join(folder, REPOSITORIES, file);
@@ -91,6 +97,12 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
       return [name, null] as [string, null];
     }
     return [name, listed] as [string, string[]];
+  };
+  await Promise.all(Array.from({ length: Math.min(REGISTRATION_READS, files.length) }, async () => {
+    while (next < files.length) {
+      const at = next++;
+      read[at] = await readOne(files[at]);
+    }
   }));
   for (const item of read) {
     if (!item) continue;

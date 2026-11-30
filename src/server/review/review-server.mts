@@ -1488,6 +1488,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       const read = await workspace.code.file(repository, { branch: url.searchParams.get("branch"), commit: url.searchParams.get("commit"), path: url.searchParams.get("path") });
       if (read?.withheld) sendJson(response, 404, withheldAnswer(read));
       else if (read) sendJson(response, 200, read);
+      else if (!(await workspace.code.contents(repository))) await off();
       else sendJson(response, 404, { code: "file_unavailable", message: "The clone holds no such file to show: the branch or commit is unknown, the path is no file there, or the file is a secret, binary, or over 512 KiB." });
     } else {
       const components = await workspace.code.components(repository);
