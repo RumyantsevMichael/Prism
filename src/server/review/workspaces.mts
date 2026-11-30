@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listComponents } from "../workflow/components.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
@@ -50,15 +50,25 @@ const keptRegistrations = new Map<string, { version: string; removed: boolean; r
 /**
  * The registrations of a store folder as read now: remotes, the registered remotes of each repository that holds no removedAt, by name in name order,
  * the remotes its registration lists, in order, or none when it lists none; and unreadable, the names whose registration is there but could not be read now.
- * Null when the folder's repositories/ is there but cannot be read, so a caller keeps what it read before rather than reading every registration as gone.
+ * Null when the folder's repositories/ is there but cannot be read, or is a link or no folder, which is never followed, so a caller keeps what it read before rather than reading every registration as gone.
  */
 export async function readRegistrations(folder: string): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
   const remotes = new Map<string, string[]>();
   const unreadable = new Set<string>();
   if (!folder) return { remotes, unreadable };
+  const registrations = path.join(folder, REPOSITORIES);
+  // The store's own reader refuses a repositories/ that is a link or no folder, so it is never followed and reads as a folder that cannot be read.
+  const location = async () => {
+    const info = await lstat(registrations, { bigint: true });
+    return info.isDirectory() && !info.isSymbolicLink() ? `${info.dev}:${info.ino}` : null;
+  };
   let names: string[];
-  try { names = await readdir(path.join(folder, REPOSITORIES)); }
-  catch (error) {
+  let at: string | null;
+  try {
+    at = await location();
+    if (at === null) return null;
+    names = await readdir(registrations);
+  } catch (error) {
     // A store that registers nothing has no repositories/ folder.
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { remotes, unreadable };
     return null;
@@ -105,6 +115,8 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
       read[at] = await readOne(files[at]);
     }
   }));
+  // A repositories/ that became a link or another folder while it was read may have given registrations the store does not hold, so the read stands for none of them.
+  if (await location().catch((): null => null) !== at) return null;
   for (const item of read) {
     if (!item) continue;
     if (item[1] === null) unreadable.add(item[0]);

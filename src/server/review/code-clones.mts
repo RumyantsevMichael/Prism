@@ -10,7 +10,7 @@ import { storeIdentity } from "../workflow/remote-url.mjs";
 import { portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
-import { readRegistrations as readStoreRegistrations, registeredRemotes as storeRegistrations } from "./workspaces.mjs";
+import { readRegistrations as readStoreRegistrations } from "./workspaces.mjs";
 import { gitReason } from "./workspace-sync.mjs";
 
 // Code content: a bare blobless clone of each code repository that a listed workspace's store registers, which Prism keeps in the app folder's code/ without anyone asking,
@@ -48,13 +48,6 @@ export function codeFolder(value: any) {
   if (trimmed === "") return "";
   if (/[\\\0]/.test(trimmed)) return null;
   return trimmed.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ? null : trimmed;
-}
-
-/** The registered remotes of each repository of a store folder whose registration holds no removedAt and whose name is portable, by name, as workspaces' registeredRemotes reads them. */
-export async function registeredRemotes(folder: string) {
-  const remotes = await storeRegistrations(folder);
-  for (const name of [...remotes.keys()]) if (!portableRepositoryName(name)) remotes.delete(name);
-  return remotes;
 }
 
 /**
@@ -284,8 +277,9 @@ export function cloneContents(folder: string, repository: string, { run = litera
  */
 export async function createCodeClones({ directory, onTipsMoved = () => {} }: { directory: string; onTipsMoved?: (workspace: any) => void }) {
   const codeDirectory = path.join(directory, CODE);
-  // Each entry is { workspace, repository, remote, clone, state, message, fetchedAt }, with clone the folder name below code/, or null for a registration that lists no network remote,
-  // and state preparing until its first clone ends, on after a clone or fetch that succeeded, and unreachable with message after one that failed or without a network remote.
+  // Each entry is { workspace, repository, remote, clone, state, message, fetchedAt }, with clone the folder name below code/, or null for a registration that lists no network remote or cannot be read,
+  // and state preparing until its first clone ends, on after a clone or fetch that succeeded, and unreachable with message after one that failed, without a network remote,
+  // or, marked unreadable, for a registration that could not be read when the repository had no entry.
   let entries: any[] = [];
 
   const queues = new Map();
@@ -328,6 +322,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   const isCommit = (value: any) => typeof value === "string" && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(value);
   const entryOf = (workspace: any, repository: string) => entries.find((entry) => entry.workspace === workspace && entry.repository === repository) ?? null;
   const noRemote = (repository: string) => `The store's registration of ${repository} lists no network remote, so Prism keeps no clone of its code.`;
+  const unreadable = (repository: string) => `Prism cannot read the store's registration of ${repository} in repositories/${repository}.json, so it keeps no clone of its code.`;
   const folderOf = (entry: any) => path.join(codeDirectory, entry.clone);
   // Reads of the default branch's files, by clone folder and commit, so a link check lists a commit's tree once.
   const defaultFiles = new Map();
@@ -476,9 +471,12 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   }
 
   // A repository's code state: preparing until its first clone ends, which a registration that sync has not given yet is too,
-  // on with its branches, or unreachable with Git's reason or the no-remote message and the branches of the clone it fetched last, none when it never cloned.
+  // on with its branches, or unreachable with Git's reason or the no-remote message and the branches of the clone it fetched last, none when it never cloned,
+  // or with the message that Prism cannot read its registration alone.
   async function stateOf(entry: any) {
     if (!entry || entry.state === "preparing") return { state: "preparing" };
+    // A registration that cannot be read names no clone, so its state is only why.
+    if (entry.unreadable) return { state: "unreachable", message: entry.message };
     if (!entry.clone) return { state: "unreachable", message: entry.message, branches: [], fetchedAt: null };
     const branches = await exists(folderOf(entry)) ? await keptBranches(folderOf(entry)) : [];
     if (entry.state === "unreachable") return { state: "unreachable", message: entry.message, branches, fetchedAt: entry.fetchedAt };
@@ -521,7 +519,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
      * whose clone starts now in the background, from the first remote that is no local folder, so no caller waits on a remote;
      * and the entry and clone of a repository that left them, or whose first network remote changed, go, unless another listed workspace's entry still names that clone,
      * the clone's folder going once a clone or fetch of it under way ends, which sync does not wait for.
-     * keep names the repositories whose registration could not be read now, whose entries stay as they are.
+     * keep names the repositories whose registration could not be read now, whose entries stay as they are, and one without an entry gets one without a clone,
+     * unreachable with the message that Prism cannot read its registration.
      */
     async sync(workspace: any, registrations: Map<string, string[]>, { keep = new Set<string>() }: { keep?: Set<string> } = {}) {
       const added = await serial(LIST, async () => {
@@ -529,10 +528,15 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
         for (const entry of entries.filter((item) => item.workspace === workspace)) {
           if (!registrations.has(entry.repository) && !keep.has(entry.repository)) forget(entry);
         }
+        // A registration that cannot be read and has no entry, as after a restart or on a machine that never cloned it, is unreachable with why, never preparing.
+        for (const repository of keep) {
+          if (registrations.has(repository) || entryOf(workspace, repository)) continue;
+          entries.push({ workspace, repository, remote: null, clone: null, state: "unreachable", message: unreadable(repository), fetchedAt: null, unreadable: true });
+        }
         for (const [repository, remotes] of registrations) {
           const found = entryOf(workspace, repository);
           const wanted = await entryFor(workspace, repository, remotes);
-          if (found && found.clone === wanted.clone) {
+          if (found && !found.unreadable && found.clone === wanted.clone) {
             if (found.clone) found.remote = wanted.remote;
             continue;
           }
@@ -547,7 +551,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
 
     /**
      * Clone or fetch a repository's clone now and answer its code state, from the entry that sync gave it or, given remote, from that remote, as a registration that lists it first;
-     * refused with no_remote when the repository has no network remote to clone. Turning code content off has no counterpart: Prism keeps every registered repository's clone.
+     * refused with registration_unreadable when its registration cannot be read and it had no entry before, and with no_remote when the repository has no network remote to clone. Turning code content off has no counterpart: Prism keeps every registered repository's clone.
      */
     async enable(workspace: any, repository: string, remote: string | null = null) {
       const entry = remote === null ? entryOf(workspace, repository) : await serial(LIST, async () => {
@@ -558,6 +562,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
         entries.push(wanted);
         return wanted;
       });
+      if (entry?.unreadable) throw Object.assign(new Error(entry.message), { status: 409, code: "registration_unreadable" });
       if (!entry?.clone) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
       await refresh(entry);
       return stateOf(entry);

@@ -1569,10 +1569,12 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     return { code, leftOut };
   }
 
-  // The repositories a workspace's store registers, with those its registered checkouts name, by name.
+  // The repositories a workspace's store registers, with those its registered checkouts name, by name;
+  // while the store's repositories/ cannot be read, or is a link, which is never followed, the workspace's clones give the registrations they keep from before.
   async function storeRepositories() {
     const store = await recordStoreOf(projectRoot).catch(() => null);
-    const names = new Set(store?.external ? await registeredRepositories(store.base) : []);
+    const kept: string[] | null = await workspace?.code?.keptRepositories?.() ?? null;
+    const names = new Set(kept ?? (store?.external ? await registeredRepositories(store.base) : []));
     for (const member of await workspace?.checkouts?.() ?? []) if (member.repository) names.add(member.repository);
     if (store?.repository) names.add(store.repository);
     return [...names].sort();

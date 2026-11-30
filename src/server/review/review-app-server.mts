@@ -38,7 +38,7 @@ import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeW
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { createWriteSessions } from "./write-sessions.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
-import { codeFolder, createCodeClones, readRegistrations, registeredRemotes } from "./code-clones.mjs";
+import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -335,6 +335,11 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
           folder: codeFolder,
+          // The repositories that the registrations followed last give, while the latest read could not read repositories/ and so kept them, else null, when the store's own folder answers.
+          keptRepositories: async () => {
+            const registrations = await followRegistrations(view);
+            return view.registrationsKept ? [...registrations.keys()] : null;
+          },
           // A repository that the store does not register has no clone, which its state says; every other read first follows the registrations when no fetch did within the fetch interval.
           state: async (repository: string) => (await followRegistrations(view)).has(repository)
             ? code.state(view.id, repository)
@@ -553,7 +558,12 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       view.registrationsAt = Date.now();
       const kept = view.registrations;
       const following = storeRegistrationsOf(view).then(async (read) => {
-        if (read === null) return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
+        // A repositories/ that cannot be read, or is a link, which is never followed, keeps the registrations read before, which the index lists in its place.
+        if (read === null) {
+          view.registrationsKept = true;
+          return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
+        }
+        view.registrationsKept = false;
         // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
         if (workspaces.get(view.id) !== view) return read.remotes;
         await code.sync(view.id, read.remotes, { keep: read.unreadable });
@@ -571,9 +581,10 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     return view.registrations;
   }
 
-  // The remotes that the store of a workspace registers for each repository, with an empty list for a repository that only a registered checkout names.
+  // The remotes that the store of a workspace registers for each repository, as the registrations followed now give them, the earlier ones while repositories/ cannot be read,
+  // with an empty list for a repository whose registration cannot be read, or that only a registered checkout names.
   async function repositoryRemotes(view: any) {
-    const remotes = view.kind === "store" ? await registeredRemotes(await ownStoreFolder(view)) : new Map();
+    const remotes = view.kind === "store" ? new Map(await followRegistrations(view, { now: true })) : new Map<string, string[]>();
     for (const member of membersOf(view)) if (member.repository && !remotes.has(member.repository)) remotes.set(member.repository, []);
     return remotes;
   }
@@ -604,13 +615,13 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       sendJson(response, 409, { code: "code_always_on", message: `Prism keeps a clone of every repository that the workspace's store registers, so the code content of ${repository} cannot be turned off.` });
       return;
     }
-    if (!remotes.length) {
+    // A registration that cannot be read lists no remote that Prism reads, and the clones answer it, as registration_unreadable when it had no entry.
+    if (!remotes.length && !view.unreadable?.has(repository)) {
       sendJson(response, 409, { code: "no_remote", message: `The store's registration of ${repository} lists no remote, so Prism has nothing to clone its code from.` });
       return;
     }
     try {
-      // The registrations are followed now, so a repository registered since the latest follow has its entry, and one whose remote changed clones from its new remote.
-      await followRegistrations(view, { now: true });
+      // The registrations were followed now, so a repository registered since the latest follow has its entry, and one whose remote changed clones from its new remote.
       sendJson(response, 200, { repository, code: await code.enable(view.id, repository) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
