@@ -47,13 +47,21 @@ const REGISTRATIONS_KEPT = 1024;
 const keptRegistrations = new Map<string, { version: string; removed: boolean; remotes: string[] }>();
 
 /**
- * The registered remotes of each repository of a store folder that holds no removedAt, by name in name order: the remotes its registration lists, in order,
- * or none when it lists none or cannot be read; a registration that gains removedAt leaves the store's repositories.
+ * The registrations of a store folder as read now: remotes, the registered remotes of each repository that holds no removedAt, by name in name order,
+ * the remotes its registration lists, in order, or none when it lists none; and unreadable, the names whose registration is there but could not be read now.
+ * Null when the folder's repositories/ is there but cannot be read, so a caller keeps what it read before rather than reading every registration as gone.
  */
-export async function registeredRemotes(folder: string) {
+export async function readRegistrations(folder: string): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
   const remotes = new Map<string, string[]>();
-  if (!folder) return remotes;
-  const names = await readdir(path.join(folder, REPOSITORIES)).catch((): string[] => []);
+  const unreadable = new Set<string>();
+  if (!folder) return { remotes, unreadable };
+  let names: string[];
+  try { names = await readdir(path.join(folder, REPOSITORIES)); }
+  catch (error) {
+    // A store that registers nothing has no repositories/ folder.
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { remotes, unreadable };
+    return null;
+  }
   // The registrations are read at once rather than one after another, since every Code request reads them and a busy machine makes each file read wait.
   const read = await Promise.all(names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort().map(async (file) => {
     const name = file.slice(0, -".json".length);
@@ -77,11 +85,30 @@ export async function registeredRemotes(folder: string) {
         while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
         if (removed) return null;
       }
-    } catch { /* An unreadable registration lists no remote. */ }
+    } catch (error) {
+      // A registration that left the folder since it was listed is gone; one that is there but cannot be read now is unreadable.
+      if (error?.code === "ENOENT") return null;
+      return [name, null] as [string, null];
+    }
     return [name, listed] as [string, string[]];
   }));
-  for (const item of read) if (item) remotes.set(item[0], item[1]);
-  return remotes;
+  for (const item of read) {
+    if (!item) continue;
+    if (item[1] === null) unreadable.add(item[0]);
+    else remotes.set(item[0], item[1]);
+  }
+  return { remotes, unreadable };
+}
+
+/**
+ * The registered remotes of each repository of a store folder that holds no removedAt, by name in name order: the remotes its registration lists, in order,
+ * or none when it lists none or cannot be read; a registration that gains removedAt leaves the store's repositories, and a folder that cannot be read lists none.
+ */
+export async function registeredRemotes(folder: string) {
+  const read = await readRegistrations(folder);
+  if (!read) return new Map<string, string[]>();
+  for (const name of read.unreadable) read.remotes.set(name, []);
+  return new Map([...read.remotes].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
 }
 
 // The repository names that the store registers without removedAt, in name order, or none while it cannot be read.

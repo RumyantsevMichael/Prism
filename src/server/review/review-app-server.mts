@@ -38,7 +38,7 @@ import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeW
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { createWriteSessions } from "./write-sessions.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
-import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
+import { codeFolder, createCodeClones, readRegistrations, registeredRemotes } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -520,29 +520,46 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
 
   const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
 
-  // The registrations of a workspace's store that its clones follow: each registered repository without removedAt, by name, with its remotes, and none without a store;
-  // null while the store's folder in this app's folder is not there, so a store that this machine has not cloned yet deletes no clone. The folder is this app's own,
+  // The registrations of a workspace's store that its clones follow: remotes, each registered repository without removedAt, by name, with its remotes, and none without a store,
+  // and unreadable, the repositories whose registration could not be read now; null while the store's folder in this app's folder is not there or its repositories/ cannot be read,
+  // so a store that this machine has not cloned yet, or a read that failed, deletes no clone. The folder is this app's own,
   // whatever the environment names later, so a second app in the same process never makes this one read another app's stores.
   const ownStoreFolder = (view: any) => storeFolder(view.identity, { ...process.env, PRISM_REVIEW_APP_DIR: directory });
-  async function storeRegistrationsOf(view: any): Promise<Map<string, string[]> | null> {
-    if (view.kind !== "store") return new Map();
+  async function storeRegistrationsOf(view: any): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
+    if (view.kind !== "store") return { remotes: new Map(), unreadable: new Set() };
     const folder = await ownStoreFolder(view);
     if (!(await stat(folder).then((info) => info.isDirectory(), () => false))) return null;
-    return registeredRemotes(folder);
+    return readRegistrations(folder);
+  }
+
+  // Whether the app has made the review of every workspace it listed at its start, before which no workspace's registrations stand for all of them.
+  let listedAtStart = false;
+  // Once every listed workspace has followed its registrations, a clone in code/ that no entry names is one whose registration or workspace left, as while the app was stopped, and goes.
+  function sweepWhenFollowed() {
+    if (!listedAtStart || closing) return;
+    const listed = workspaceViews();
+    if (!listed.every((entry) => workspaces.get(entry.id)?.followed)) return;
+    void code.sweep().catch(() => {});
   }
 
   /**
    * Give a workspace's registrations to its clones, which starts the clone of each new one in the background and deletes the clone of one that left, answering the registrations:
    * at each workspace fetch, with now, and at a Code request when none did within the fetch interval, so a workspace that no page has open still follows its store.
+   * A registration that cannot be read now keeps its entry and clone, and is answered without remotes.
    */
   function followRegistrations(view: any, { now = false }: { now?: boolean } = {}): Promise<Map<string, string[]>> {
     if (now || !view.registrations || Date.now() - view.registrationsAt > workspaceFetchMs) {
       view.registrationsAt = Date.now();
       const kept = view.registrations;
-      const following = storeRegistrationsOf(view).then(async (registrations) => {
-        if (registrations === null) return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
+      const following = storeRegistrationsOf(view).then(async (read) => {
+        if (read === null) return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
         // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
-        if (workspaces.get(view.id) === view) await code.sync(view.id, registrations);
+        if (workspaces.get(view.id) !== view) return read.remotes;
+        await code.sync(view.id, read.remotes, { keep: read.unreadable });
+        view.followed = true;
+        sweepWhenFollowed();
+        const registrations = new Map(read.remotes);
+        for (const name of read.unreadable) if (!registrations.has(name)) registrations.set(name, []);
         return registrations;
       });
       // A read that failed is not kept, so the next request reads the registrations again.
@@ -590,7 +607,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       return;
     }
     try {
-      await followRegistrations(view);
+      // The registrations are followed now, so a repository registered since the latest follow has its entry, and one whose remote changed clones from its new remote.
+      await followRegistrations(view, { now: true });
       sendJson(response, 200, { repository, code: await code.enable(view.id, repository) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
@@ -1015,6 +1033,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   // Every added workspace has its page from the start, read through a checkout of it or through its store's clone alone.
   for (const entry of added.list()) await addedView(entry).catch(() => null);
   pruneWorkspaces();
+  listedAtStart = true;
+  sweepWhenFollowed();
   sequence = restored.length;
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);
