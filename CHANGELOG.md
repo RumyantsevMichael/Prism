@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.37.0](https://github.com/RumyantsevMichael/Prism/compare/v0.36.2...v0.37.0) (2026-11-29)
+
+
+### Added
+
+* **migrations:** apply format migration runs file by file ([#513](https://github.com/RumyantsevMichael/Prism/issues/513)) ([c64acec](https://github.com/RumyantsevMichael/Prism/commit/c64aceca6492a8385a6cb1cd835966f1e31b4d0b)), closes [#512](https://github.com/RumyantsevMichael/Prism/issues/512)
+
+
+### Fixed
+
+* **review:** resolve store links across scopes for the app and agents ([#511](https://github.com/RumyantsevMichael/Prism/issues/511)) ([d027389](https://github.com/RumyantsevMichael/Prism/commit/d027389da48a63ca68479fcc53bf5cd05828f611)), closes [#398](https://github.com/RumyantsevMichael/Prism/issues/398)
+
 ## [0.36.2](https://github.com/RumyantsevMichael/Prism/compare/v0.36.1...v0.36.2) (2026-11-29)
 
 
