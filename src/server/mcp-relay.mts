@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { newerInstalledRelease, releaseKey } from "./installed-releases.mjs";
+import { newerInstalledRelease, releaseKey, releaseProblem } from "./installed-releases.mjs";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { PLUGIN_ROOT, pluginVersion } from "./plugin-root.mjs";
@@ -200,6 +200,7 @@ async function apart(reason: string) {
     folder,
     answering: { folder: ownRoot, release: release ?? "" },
     child: null,
+    children: new Set(),
     queue: [],
     busy: false,
     inFlight: new Map(),
@@ -221,13 +222,17 @@ const EXIT_LINES_MS = 1000;
 
 type Release = { folder: string; release: string };
 type ServerChild = { process: ChildProcess; ending: boolean; exited: Promise<{ code: number | null; signal: string | null }>; answers: Map<string, (value: any) => void> };
+// A call the host cancelled still runs in its child, which writes no answer for it, so it counts as running until that child answers it or exits.
+type InFlight = { id: unknown; method: string; child: ServerChild; cancelled: boolean };
 type Apart = {
   folder: string;
   answering: Release;
   child: ServerChild | null;
+  // Every child that has not exited, also one that a move or a stop is ending, so the relay exits only once each is gone.
+  children: Set<ServerChild>;
   queue: { request: any; line: string }[];
   busy: boolean;
-  inFlight: Map<string, { id: unknown; method: string; child: ServerChild }>;
+  inFlight: Map<string, InFlight>;
   notes: { text: string; moved: boolean }[];
   moved: boolean;
   tools: Set<string> | null;
@@ -239,8 +244,9 @@ type Apart = {
 const callRunning = (state: Apart) => [...state.inFlight.values()].some((entry) => entry.method === "tools/call");
 
 // Starts the server code of a release folder as the relay's child and gives it the host's handshake; answers null once it answered the
-// handshake, or why it did not.
+// handshake, or why it did not. Once the host ended the session, it starts none.
 async function startChild(state: Apart, target: Release): Promise<string | null> {
+  if (closing) return "the session ended";
   const child = spawn(process.execPath, [path.join(target.folder, "dist", "server", "mcp.mjs"), ...process.argv.slice(2)], {
     cwd: process.cwd(),
     env: { ...process.env, PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: state.folder },
@@ -255,17 +261,19 @@ async function startChild(state: Apart, target: Release): Promise<string | null>
   });
   const server: ServerChild = { process: child, ending: false, exited, answers: new Map() };
   state.child = server;
+  state.children.add(server);
   child.stdin!.on("error", () => {});
   const output = readJsonLines(child.stdout!);
   output.on("line", (line) => childLine(state, server, line));
   output.on("close", () => outputEnded());
   void exited.then(async () => {
     if (state.child === server) state.child = null;
+    state.children.delete(server);
     await Promise.race([ended, sleep(EXIT_LINES_MS)]);
     for (const [key, entry] of state.inFlight) {
       if (entry.child !== server) continue;
       state.inFlight.delete(key);
-      if (!closing) void failure(entry.id, CHILD_LOST, "server_connection_lost");
+      if (!closing && !entry.cancelled) void failure(entry.id, CHILD_LOST, "server_connection_lost");
     }
   });
   const answer = ask(server, "initialize", initializeRequest?.params ?? {});
@@ -309,7 +317,7 @@ function childLine(state: Apart, server: ServerChild, line: string) {
     if (entry.method === "tools/list" && entry.child === state.child && Array.isArray(value.result?.tools)) {
       state.tools = new Set(value.result.tools.map((tool: any) => tool?.name).filter((name: unknown) => typeof name === "string"));
     }
-    if (entry.method === "tools/call" && state.notes.length > 0 && value.result && Array.isArray(value.result.content)) {
+    if (entry.method === "tools/call" && !entry.cancelled && state.notes.length > 0 && value.result && Array.isArray(value.result.content)) {
       for (const note of state.notes.splice(0)) value.result = withNotice(value.result, note.text);
       void write(value);
       return;
@@ -318,7 +326,8 @@ function childLine(state: Apart, server: ServerChild, line: string) {
   process.stdout.write(`${line}\n`);
 }
 
-// Closes the child's input, which ends its server code, and ends it by force once STOP_MS pass.
+// Closes the child's input, which ends its server code, and ends it by force once STOP_MS pass; the child stays among the relay's
+// children until it exited, so a stop meanwhile waits for it too.
 async function endChild(state: Apart, server = state.child) {
   if (!server) return;
   server.ending = true;
@@ -346,7 +355,11 @@ async function lookForNewer(state: Apart) {
   const target = { folder: newer.folder, release: newer.release };
   log.info("relay_moving", { from: previous.release, to: target.release, folder: target.folder });
   await endChild(state);
-  const reason = await startChild(state, target);
+  if (closing) return;
+  // The folder is checked again right before its code starts, as the old release's end may have taken up to STOP_MS.
+  const finding = releaseProblem(ownRoot, target.folder);
+  const reason = finding === null ? await startChild(state, target) : finding;
+  if (closing) return;
   if (reason === null) {
     state.answering = target;
     state.moved = true;
@@ -358,12 +371,18 @@ async function lookForNewer(state: Apart) {
     await write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
     return;
   }
-  // A release that did not start is never tried again in this process, and the release that answered before it starts again.
-  state.skip.add(releaseKey(target));
+  // A release that did not start is never tried again in this process, a folder that failed its check again is said so once, and the
+  // release that answered before it starts again.
+  if (finding === null) state.skip.add(releaseKey(target));
+  else state.told.add(releaseKey(target));
   log.warn("relay_move_failed", { to: target.release, reason });
   const again = await startChild(state, previous);
+  if (closing) return;
   if (again === null) {
-    state.notes.push({ text: notMovedNotice({ release: target.release, reason, answering: previous.release }), moved: false });
+    const text = finding === null
+      ? notMovedNotice({ release: target.release, reason, answering: previous.release })
+      : notRunNotice({ release: target.release, folder: target.folder, reason: finding, answering: previous.release });
+    state.notes.push({ text, moved: false });
     return;
   }
   log.warn("relay_release_unavailable", { release: previous.release, reason: again });
@@ -386,11 +405,15 @@ async function pump(state: Apart) {
 async function deliver(state: Apart, { request, line }: { request: any; line: string }) {
   const call = request.method === "tools/call" && request.id !== undefined;
   if (call && !state.unavailable && !callRunning(state)) await lookForNewer(state);
+  if (closing) return;
   if (state.unavailable) {
     if (request.id !== undefined) await write(state.unavailable(request.id));
     return;
   }
-  if (request.method === "notifications/cancelled") state.inFlight.delete(JSON.stringify(request.params?.requestId ?? null));
+  if (request.method === "notifications/cancelled") {
+    const entry = state.inFlight.get(JSON.stringify(request.params?.requestId ?? null));
+    if (entry) entry.cancelled = true;
+  }
   if (call && state.moved && state.tools && !state.tools.has(request.params?.name)) {
     await write(movedToolUnavailable(request.id, String(request.params?.name), { plugin: release ?? "", server: state.answering.release }));
     return;
@@ -398,6 +421,7 @@ async function deliver(state: Apart, { request, line }: { request: any; line: st
   // A child that exited is started again from the same release folder, which is no move.
   if (!state.child) {
     const reason = await startChild(state, state.answering);
+    if (closing) return;
     if (reason !== null) {
       log.warn("relay_child_failed", { release: state.answering.release, reason });
       if (request.id !== undefined) await failure(request.id, CHILD_LOST, "server_connection_lost");
@@ -405,7 +429,7 @@ async function deliver(state: Apart, { request, line }: { request: any; line: st
     }
   }
   const server = state.child!;
-  if (request.id !== undefined) state.inFlight.set(JSON.stringify(request.id), { id: request.id, method: request.method, child: server });
+  if (request.id !== undefined) state.inFlight.set(JSON.stringify(request.id), { id: request.id, method: request.method, child: server, cancelled: false });
   server.process.stdin!.write(`${line}\n`);
 }
 
@@ -595,7 +619,8 @@ async function stop(reason: string) {
   closing = true;
   log.info("process_stopping", { reason });
   if (mode?.kind === "apart") {
-    await endChild(mode.apart);
+    const state = mode.apart;
+    await Promise.all([...state.children].map((server) => endChild(state, server)));
     await log.flush();
     process.exit(0);
   }
