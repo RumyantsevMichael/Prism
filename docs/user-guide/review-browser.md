@@ -1075,12 +1075,28 @@ Each of the plugin's hook commands also sends its input to the app, which runs t
 A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
 A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
 A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
-A session apart runs Prism in its own process, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
+A session apart runs Prism in a process of its own, which the plugin's MCP server starts, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
 A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.
 When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
 An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
 An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
+
+A session apart moves to a newer Prism release that its harness installs while it runs, between two tool calls, so an update reaches its tool calls without a new session.
+The plugin's MCP server looks for one when a tool call arrives while no call of the session runs, and a call that arrives while another runs goes to the release that answers now.
+It finds the harness from the plugin's own folder: a plugin in `<harness folder>/plugins/cache/<marketplace>/<plugin>/<release>` belongs to that harness, and a plugin anywhere else, such as a checkout or a `--plugin-dir` folder, never moves.
+In Claude Code the newer release is the one that `plugins/installed_plugins.json` in the harness folder names for the session's project, or else for the user, and in Codex it is any other release folder beside the plugin's own.
+It must be of the form `<major>.<minor>.<patch>`, newer than the release that answers, and named by its own `.claude-plugin/plugin.json`; any other install counts for nothing, and the session hears nothing of it.
+Before it runs that release, Prism checks its folder as `prism restart-server` checks the plugin it starts: the folder and every folder and file of its `dist` tree must be yours, reached through no link, and writable by no other user, and it must hold `dist/server/review-app.mjs` and `dist/server/mcp.mjs`.
+To move, Prism holds the call, lets the old release's process end, for at most 10 seconds, starts the newer release's process, which gets the session's own handshake, and sends it the call, so two processes never serve one session at once.
+The call's result then ends with a note that names both releases and says that the skills and hooks the session loaded at its start stay of the old release, with the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+After a move, the newer release lists its own tools, and a call for a tool that it lacks fails with the code `tool_unavailable` and says to start a new session to use its tools.
+A newer release whose folder fails the check is not run, and the next result says so once, with the reason, such as that other users can write to the folder.
+A newer release that exits before it answers, or does not answer within 30 seconds, is not tried again in that session: the old release answers again, and the next result says why the move failed.
+When the old release cannot start again either, for example because Codex removed its folder when it installed the newer one, each tool call of the session fails with the code `release_unavailable` and says to start a new session.
+When the session's Prism process exits during a call, the call fails with the code `server_connection_lost`, and the next call starts the same release again.
+A hook of a session apart runs the release that the host started it from, which after a move is still the old one, and on Codex that hook fails once Codex removed the old folder, while the session's tool calls go on.
+A session that the personal server answers never moves this way.
 
 When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
 A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
