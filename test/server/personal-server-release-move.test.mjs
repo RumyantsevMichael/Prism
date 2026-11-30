@@ -72,9 +72,10 @@ test("§6 §7 a session moves only between calls, and a second install moves it 
   const { root, home, host } = await apartSession(context);
   await home.install("0.0.2", { stub: true });
   await host.call("list_reviewable_artifacts", { projectRoot: root });
-  const latest = await home.install("0.0.3", { stub: true });
-  const slow = host.call("slow");
+  // The second release is installed while `slow` runs, so neither `slow` nor the call that arrives during it can find it.
+  const slow = host.call("slow", { ms: 15000 });
   await settled(async () => callsOf(await home.stubLog("0.0.2")).some((call) => call.params.name === "slow"), true);
+  const latest = await home.install("0.0.3", { stub: true });
   const during = await host.call("list_reviewable_artifacts", { projectRoot: root });
   assert.equal(textItems(during)[0], "release 0.0.2 answered list_reviewable_artifacts", "a call that arrives while another runs stays on the release that answers it");
   assert.equal(textItems(await slow)[0], "release 0.0.2 answered slow");

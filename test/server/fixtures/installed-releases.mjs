@@ -27,7 +27,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (message.method === "tools/call") {
     const name = message.params?.name;
     if (name === "crash") process.exit(3);
-    if (name === "slow") await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (name === "slow") await new Promise((resolve) => setTimeout(resolve, Number(message.params?.arguments?.ms ?? 1500)));
     return send({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "release " + options.release + " answered " + name }], structuredContent: { answeredBy: options.release, notes: [] } } });
   }
   if (message.id !== undefined) send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found: " + message.method } });
