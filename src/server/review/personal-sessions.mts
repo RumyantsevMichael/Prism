@@ -406,6 +406,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       log.warn("server_move_unchecked", errorFields(error));
       return;
     }
+    // A look that finds no newer release, or one it runs, ends the sentence of a release that it does not run.
+    if (!newer || newer.finding === null) notRun = null;
     if (!newer) return;
     if (newer.finding !== null) {
       const key = releaseKey(newer);
