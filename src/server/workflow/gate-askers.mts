@@ -26,6 +26,8 @@ const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "
 const askerCall = new AsyncLocalStorage<AskerContext>();
 /** Run one tool call as the session that context describes, so each gate it asks records that session as its asker. */
 export const withGateAsker = <T,>(context: AskerContext, run: () => T) => askerCall.run(context, run);
+/** The session of the current tool call, or null outside a tool call. */
+export const currentGateAsker = () => askerCall.getStore() ?? null;
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: any) => (typeof value === "string" && value ? value : null);

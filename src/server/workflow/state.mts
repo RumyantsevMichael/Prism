@@ -14,6 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
+import { agentRecorder, gateKindOf, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -618,6 +619,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
   const opened: any[] = [];
   const closed: any[] = [];
   const superseded: any[] = [];
+  const decided = new Set<string>();
   operations.forEach((operation: any, index: number) => {
     if (!isRecord(operation)) {
       throw error("invalid_changes", `gateOperations[${index}] must be an object.`);
@@ -662,7 +664,9 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      closed.push(decidedGate(operation, index, autonomy));
+      const gate = decidedGate(operation, index, autonomy);
+      decided.add(gate.id);
+      closed.push(gate);
     } else if (operation.op === "resolve") {
       const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
       if (unknown.length) {
@@ -693,7 +697,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       throw error("invalid_changes", `gateOperations[${index}].op must be ask, decide, or resolve.`);
     }
   });
-  return { pending: next, opened, closed, superseded: superseded.sort() };
+  return { pending: next, opened, closed, superseded: superseded.sort(), decided };
 }
 
 // Under full autonomy a run decides an undoable step by itself: the decision is checked as a decision ask and kept as a closed gate
@@ -885,6 +889,9 @@ function validateChanges(changes: any) {
   if (changes.settings !== undefined && !isRecord(changes.settings)) {
     throw error("invalid_changes", "The changes.settings field must be an object.");
   }
+  // Only the review app's page records a person's answer, and only a sign-in a proven resolution, so an agent's change that names either is refused before anything else.
+  const carried = [...(Array.isArray(changes.gateOperations) ? changes.gateOperations : []), changes.settings].map(refusedResolutionField).find((field) => field !== null);
+  if (carried) throw error("resolution_refused", RESOLUTION_REFUSED_MESSAGE, { field: carried });
   for (const key of ["active", "pending", "next", "evidence", "gateOperations"]) {
     if (changes[key] !== undefined && !Array.isArray(changes[key])) {
       throw error("invalid_changes", `The changes.${key} field must be an array.`);
@@ -1232,11 +1239,15 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The proposed state is invalid and was not written.", { errors: validation.errors, warnings: validation.warnings });
     }
+    const ended = [...dropped, ...gateResult.closed];
+    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy);
     const contents = stateContents(candidate);
     if (!current.exists || contents !== current.contents) {
       await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
     }
+    await ending.record();
     const updated = await loadState(resolved.path);
+    const resolutions = ended.length ? await resolutionsOf(resolved.root, resolved.initiative, ended, updated.state) : {};
     return {
       ...publicStateResult(resolved, updated),
       created: !current.exists,
@@ -1245,9 +1256,41 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
       ,completions: activeResult.completions,
       openedGates: gateResult.opened,
       ...(gateResult.superseded.length ? { supersededGates: gateResult.superseded } : {}),
-      ...(requested?.kept.length ? { keptSettings: requested.kept } : {})
+      ...(requested?.kept.length ? { keptSettings: requested.kept } : {}),
+      resolutions
     };
     });
+}
+
+/**
+ * The resolutions that the gates an update ends record once the state is written: none for an answered gate, whose review app resolution stands,
+ * a policy resolution for a decision that autonomy made, and an agent's closing with its reason for any other unanswered gate.
+ * Each resolver is checked against what the gate's kind accepts before anything is written, so a refused one leaves every record as it was.
+ */
+async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Set<string>, autonomy: string) {
+  if (!ended.length) return { record: async () => {} };
+  const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
+  const writes: (() => Promise<unknown>)[] = [];
+  for (const gate of ended) {
+    if (!isRecord(gate) || gate.answer) continue;
+    const key = { initiative, gate: gate.id };
+    const kind = gateKindOf(gate, { workItems, record: await readResolutionRecord(projectRoot, key) });
+    const resolver = decided.has(gate.id) ? "policy" : "agent";
+    assertAccepted(gate.id, kind, resolver);
+    const fields = resolver === "policy"
+      ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting: autonomyEntries.at(-1)?.id ?? null }, recordedBy, at: gate.closedAt }
+      : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
+    writes.push(() => recordResolution(projectRoot, key, fields));
+  }
+  return { record: async () => { for (const write of writes) await write(); } };
+}
+
+/** Refuses a resolver that a gate's kind does not accept, naming the gate, its kind, the resolver, and what the kind accepts. */
+function assertAccepted(gate: string, kind: string, resolver: string) {
+  const accepts = [...(KIND_ACCEPTS[kind] ?? KIND_ACCEPTS.correctness)];
+  if (accepts.includes(resolver)) return;
+  const names = accepts.map((name) => ({ "review-app": "an answer in a review app", "quoted-answer": "a quoted answer", policy: "a policy", agent: "an agent's closing without an answer" } as Record<string, string>)[name]);
+  throw error("resolution_not_accepted", `The ${kind} gate ${gate} accepts only ${names.join(", ").replace(/, ([^,]*)$/, ", or $1")}, so ${resolver} cannot resolve it.`, { gate, kind, resolver, accepts });
 }
 
 /**
@@ -1268,7 +1311,10 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
   if (validation.errors.length > 0) {
     throw error("invalid_state", "The state without the ship's gate is invalid and was not written.", { errors: validation.errors });
   }
+  const closedByShip = closed[closed.length - 1];
+  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], new Set(), effectiveSettings(current.state).autonomy).catch(() => null);
   await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+  await ending?.record();
   return true;
 }
 
@@ -1304,6 +1350,7 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+    await recordReviewAppResolution(resolved.root, resolved.initiative, gate, { answer: { choice, note: normalizedNote }, entry: { id: null, by: null, at: pending[position].answer.answeredAt } });
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
   }, error));
@@ -1370,8 +1417,19 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
+    // An answer or withdrawal records its review app resolution in the same action, with the action's history entry and author.
+    const ended = answer ?? withdraw;
+    if (ended) await recordReviewAppResolution(resolved.root, resolved.initiative, before.pending.find((item: any) => isRecord(item) && item.id === ended.id), { answer: answer ? { choice: answer.choice, note: answer.note } : null, entry });
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));
+}
+
+// The review app resolution of a gate the person answered or withdrew, recorded once beside the gate.
+async function recordReviewAppResolution(projectRoot: string, initiative: string, gate: any, { answer, entry }: { answer: { choice: any; note: any } | null; entry: any }) {
+  if (!isRecord(gate)) return;
+  const key = { initiative, gate: gate.id };
+  const kind = gateKindOf(gate, { workItems: await workItemGates(projectRoot, initiative), record: await readResolutionRecord(projectRoot, key) });
+  await recordResolution(projectRoot, key, reviewAppResolution({ kind, answer, entry }));
 }
 
 // The recovery note is a human document, so it sits in the slice's plans folder beside slice.md, in the record store when the project names one.

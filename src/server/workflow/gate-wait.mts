@@ -3,6 +3,7 @@ import { forgetAskedGates } from "./approval-deliveries.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates } from "./gate-askers.mjs";
+import { resolutionsOf, resolvedByLine } from "./gate-resolutions.mjs";
 
 export const DEFAULT_WAIT_MINUTES = 720;
 export const MAX_WAIT_MINUTES = 1440;
@@ -36,8 +37,11 @@ export function answerText(gate: any) {
   const { choice, note } = gate.answer;
   const label = choice === null ? "a free answer" : gate.options?.find((option: any) => option.id === choice)?.label ?? choice;
   const recorded = gate.kind === "approval" ? choice === "approve" ? ` Prism recorded ${gate.status} for ${gate.artifact ?? "the artifact"} and rewrote its status lines in the store.` : ` The recorded status of ${gate.artifact ?? "the artifact"} stays as it was.` : "";
-  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}`;
+  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${resolvedBy(gate)}`;
 }
+
+// The line after a gate that names who resolved it and how strongly, when the gate carries its resolution.
+const resolvedBy = (gate: any) => (gate?.resolution?.words ? `\n${resolvedByLine(gate.resolution)}` : "");
 
 /**
  * How a wait reads its gates: an initiative's from its coordination state, or one requirement's or ADR's approval gates from its status record in the store,
@@ -65,7 +69,7 @@ export const WITHDRAWN_REASON = "The person withdrew this question without an an
 
 /** The text of a wait that found gates the person withdrew. */
 export function withdrawnText(value: any) {
-  return value.withdrawn.map((item: any) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.`).join("\n");
+  return value.withdrawn.map((item: any) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.${resolvedBy(item)}`).join("\n");
 }
 
 // The waited gates that the person withdrew, as { id, at, by: { name } }: an artifact wait's source lists them as state.withdrawn, and an
@@ -148,7 +152,26 @@ export async function waitForUserGates(input: any) {
   if (result.status === "answered" && typeof input.artifact === "string" && input.artifact) {
     await forgetAskedGates(input.projectRoot, result.answered.map((gate: any) => gate.id), input.deliveredDirectory ? { directory: input.deliveredDirectory } : {}).catch(() => {});
   }
-  return result;
+  return withResolutions(input, result);
+}
+
+// Each answered or withdrawn gate of an initiative's wait carries its resolution, recorded or derived; a read that fails leaves the result as it was.
+async function withResolutions(input: any, result: any) {
+  if (typeof input.artifact === "string" && input.artifact) return result;
+  if (result.status !== "answered" && result.status !== "withdrawn") return result;
+  try {
+    const read = await readCoordinationState({ projectRoot: input.projectRoot, initiative: input.initiative });
+    const state = read.state ?? {};
+    if (result.status === "answered") {
+      const resolutions = await resolutionsOf(input.projectRoot, input.initiative, result.answered, state);
+      return { ...result, answered: result.answered.map((gate: any) => (resolutions[gate.id] ? { ...gate, resolution: resolutions[gate.id] } : gate)) };
+    }
+    const closed = (Array.isArray(state.closed) ? state.closed : []).filter((gate: any) => isRecord(gate) && result.withdrawn.some((item: any) => item.id === gate.id));
+    const resolutions = await resolutionsOf(input.projectRoot, input.initiative, closed, state);
+    return { ...result, withdrawn: result.withdrawn.map((item: any) => (resolutions[item.id] ? { ...item, resolution: resolutions[item.id] } : item)) };
+  } catch {
+    return result;
+  }
 }
 
 async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 60000, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true }: { projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes?: any; signal: any; onProgress: any; heartbeatMs?: number; pollMs?: number; settleMs?: number; knownEntries: any; notices?: any; watchChanges?: boolean; leaseMs?: any; holdAskers?: boolean }) {
