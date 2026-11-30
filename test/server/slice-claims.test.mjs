@@ -600,19 +600,26 @@ test("the review model shows live claims, a scope's design claim on its slices, 
   assert.equal(claimChip(null), "");
 });
 
-test("a claim may name the harness its holder runs in, which Prism reads and shows but does not yet write, and a field Prism does not know leaves the claim readable", async () => {
+test("a claim records its harness and its client's own name, reads an earlier release's host as that name, and a field Prism does not know leaves the claim readable", async () => {
   const { newClaim, parseClaim, serializeClaim, claimView } = await import("../../dist/server/workflow/slice-claims.mjs");
   const now = Date.now();
-  const written = newClaim(null, { slug: "export", holder: "session-0123456789abcdef", label: "Prism Test on build-2", activity: "implementation", now });
-  assert.equal(Object.hasOwn(written, "host"), false, "this release writes no harness, so a machine on an earlier release never meets the field");
-  assert.doesNotMatch(serializeClaim(written), /"host"/);
-  const withHost = { ...written, host: "Codex" };
-  const parsed = parseClaim("export", serializeClaim(withHost));
-  assert.equal(parsed.claim?.host, "Codex", "a claim that names its harness reads as a valid claim");
-  assert.equal(claimView(parsed.claim).host, "Codex");
-  assert.equal(Object.hasOwn(claimView(written), "host"), false);
+  const written = newClaim(null, { slug: "export", holder: "session-0123456789abcdef", label: "Prism Test on build-2", harness: "codex", client: "night-shift", activity: "implementation", now });
+  assert.equal(written.harness, "codex");
+  assert.equal(written.client, "night-shift");
+  assert.doesNotMatch(serializeClaim(written), /"host"/, "no claim is written with host");
+  const parsed = parseClaim("export", serializeClaim(written));
+  assert.equal(parsed.claim?.harness, "codex");
+  assert.equal(claimView(parsed.claim).host, "Codex", "a view names the harness by its label");
+  assert.equal(claimView(parsed.claim).client, "night-shift");
+  const bare = newClaim(null, { slug: "export", holder: "session-0123456789abcdef", label: "Prism Test on build-2", activity: "implementation", now });
+  assert.equal(Object.hasOwn(claimView(bare), "host"), false);
+  assert.equal(Object.hasOwn(claimView(bare), "client"), false);
+  const legacy = parseClaim("export", JSON.stringify({ ...bare, host: "Codex" }));
+  assert.equal(legacy.claim?.host, "Codex", "an earlier release's host reads as a valid claim");
+  assert.equal(Object.hasOwn(claimView(legacy.claim), "host"), false, "an earlier release's host is never shown as the harness");
+  assert.equal(claimView(legacy.claim).client, "Codex", "an earlier release's host shows as the client's own name");
   for (const host of ["", "   ", 7, "x".repeat(65)]) {
-    assert.match(parseClaim("export", JSON.stringify({ ...written, host })).problem ?? "", /host must be a non-empty string of at most 64 characters/, `host ${JSON.stringify(host)} is refused`);
+    assert.match(parseClaim("export", JSON.stringify({ ...bare, host })).problem ?? "", /host must be a non-empty string of at most 64 characters/, `host ${JSON.stringify(host)} is refused`);
   }
   const later = parseClaim("export", JSON.stringify({ ...written, owner: "x" }));
   assert.equal(later.problem, undefined, "a field a later release adds does not make the claim unreadable");

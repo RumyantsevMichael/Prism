@@ -534,7 +534,14 @@ Work on a slice needs the claim of the session doing it: proposing or accepting 
 The refusal says whether the session's claim expired or it never had one, and the agent claims the slice with `update_initiative` `claim`, which takes an implementation claim on a slice in progress and a design claim on any other slice, then carries on.
 A dependents' run of a finished scope needs no claim.
 A claim names its holder by the store's Git `user.name` and the host name, such as `Michael Rumyantsev on MacBookPro`, or by the host name alone when the store has no `user.name`.
-A claim also records the harness its agent runs in, as `host`, by the title the MCP client gives Prism, such as `Claude Code`, or else by its name, such as `codex-mcp-client`, and records none when the client names itself in neither.
+A claim records the harness its agent runs in, as `harness` with its identifier in Prism's list of hosts, such as `claude-code`, `codex`, or `acp-<id>`, only from facts Prism checks about the calling session.
+A Claude Code call names `claude-code` when Prism's own PreToolUse hook recorded its tool use in the last 24 hours, whether the main agent or a sub-agent made it.
+A Codex call names `codex` when its metadata names a Codex session that Prism's session-facts hook saw in the last 24 hours, whichever thread calls.
+A session that Prism launched names the host of its launch record on this machine, for the update's initiative and the checkout's record store.
+A claim records no harness when no such fact names one, or when two facts name different harnesses, so a script that starts its own Prism server, or an ACP agent that Prism did not launch, shows its harness as `Agent`.
+A claim also records, as `client`, the name the agent's MCP client gives itself: its `title`, or else its `name`, exactly as written, when that is 1 to 128 characters long, not only whitespace, and free of control characters.
+That name never decides the harness, so a client that calls itself `Claude Code` records the harness only when Prism's hook saw the call.
+A claim written by an earlier release names its client by `host`, which Prism reads as the client's name and never shows as the harness.
 A claim records the model of its agent, as `model`, only when the session's main agent took it and Prism's session-facts hook observed that agent's model, such as `claude-opus-5-5`.
 A sub-agent's claim records no model, and nor does a call that Prism cannot attribute to the main agent, such as a Claude Code call whose tool use Prism's hook did not record or a Codex call whose metadata names no thread.
 Each renewal of a main agent's claim writes the session's model as it is then, so a change of model reaches the claim within one renewal.
@@ -542,7 +549,8 @@ A claim records the session behind it, as `session` with its `kind` and the host
 A Claude Code sub-agent's claim records the session of the agent that started it, which is the one a person opens.
 A local Claude Code or Codex session, a Codex call, and a session that Prism launched record no session, and a launched session's claim leads to its launch on the Agents page instead.
 The session's id is kept in the shared store as it is, and its link opens only for the session's owner.
-`get_initiative` lists each live claim under `claims`, with its `host` and `model` when the claim records them.
+`get_initiative` lists each live claim under `claims`, with its `host`, `client`, and `model` when the claim records them.
+Every view names the harness as `host` by the label Prism's list of hosts gives it on the machine that shows it, such as `Claude Code` or an ACP agent's label, or by its identifier when the list does not name it, and names the client's own name apart as `client`.
 The review browser shows each claim's holder, activity, and time left on the slice board, the slice list, and the slice page, and marks the slices inside a scope that a design claim covers.
 A claim that lapsed without a release shows as expired until someone claims or releases the slice.
 

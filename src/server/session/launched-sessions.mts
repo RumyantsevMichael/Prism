@@ -434,6 +434,23 @@ async function launchOf(env: NodeJS.ProcessEnv, id: string, { projectRoot, initi
 }
 
 /**
+ * The host of the launch that env.PRISM_LAUNCH names, when its record on this machine is of the record store of projectRoot and of the
+ * initiative given, or of any initiative when initiative is null; otherwise null. A claim takes it as a fact about the session's harness.
+ */
+export async function launchHost({ projectRoot, initiative, env = process.env }: { projectRoot: string; initiative: string | null; env?: NodeJS.ProcessEnv }) {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id) || typeof projectRoot !== "string") return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record || (initiative !== null && record.initiative !== initiative)) return null;
+    if (record.store !== (await storeLocation(await realpath(projectRoot)))) return null;
+    return typeof record.host === "string" ? record.host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Marks gates as asked by the launched session that env.PRISM_LAUNCH names, in that launch folder only, when the launch is of this
  * machine, of the same initiative, and in the record store of projectRoot; otherwise it marks nothing. It never changes the gate record.
  */

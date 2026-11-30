@@ -663,10 +663,12 @@ Its groups come in this order, each with the count of what the Show choice shows
 | Claims that expired | Claims whose lease passed, the latest to lapse first. |
 | Archived | Archived launched sessions, the latest launched first, shown only under **Archived**. |
 
-A launched session's name is its initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, which opens the run's page, and under it the row says when it started, how its last run ended, and how many runs it had when more than one.
-A claim's name is the claim's label, such as `Dana on studio-mac`, which opens the slice it works on.
-**Host · model** names the harness and the model as `<harness> · <model>`, the harness alone without a model, and `Agent` when nothing names them.
-**Working on** says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and the slice, such as `design · Retention policy`, or the session's reason.
+**Agent** names the agent by the name its client gave itself, such as `Claude Code` or `codex-mcp-client`, exactly as the client wrote it, and otherwise by its claim's label, such as `Dana on studio-mac`, or `Launched session` for a launched session that holds no claim; it opens nothing.
+Under a claim's own name the row shows the claim's label, and under a launched session's name it says when the session started, how its last run ended, and how many runs it had when more than one.
+**Host · model** names the harness and the model as `<harness> · <model>`, such as `Codex · gpt-5.5`, the harness alone without a model, and `Agent` when nothing names them.
+The harness reads by the label of Prism's list of hosts, so a launched session and a claim of one harness read the same, and a name a client gave itself is never shown as the harness.
+**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, which opens the run's page.
+Under it the row says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and a link to the slice that opens it, such as `design · Retention policy`, or the session's reason.
 **Time** is how long a launched session has run, which counts every second while it runs, `<n> min left` for a live claim, and `expired <time> ago` for an expired one.
 A session that waits offers **Answer**, which opens Attention with the question it waits on selected and its answer form shown; a running session offers **Stop**; any other session offers **Open**, which unfolds its details under its row.
 A finished, failed, stopped, or blocked session that is not archived also offers **Archive** beside **Open**, and an archived one offers **Unarchive** there.

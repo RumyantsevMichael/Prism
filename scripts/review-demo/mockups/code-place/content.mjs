@@ -3,8 +3,8 @@
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 const agent = (name, live = true) => `<prism-avatar slot="end" kind="agent" name="${esc(name)}" size="sm"${live ? " live" : ""}></prism-avatar>`;
 const person = (name) => `<prism-avatar slot="end" kind="person" name="${esc(name)}" size="sm"></prism-avatar>`;
-// The agent that the Code demo's Prism server names itself, which the Code answers give as the owner of each verified line of work.
-const CLIENT = "repository-names-test";
+// The agent that the Code answers give as the owner of each verified line of work: the Code demo's Prism server only names itself, which never names a harness, so it reads Agent.
+const CLIENT = "Agent";
 const meta = (t) => `<span slot="end" class="nav-meta">${esc(t)}</span>`;
 const flag = (t, tone = "is-warning") => `<span slot="end" class="prism-tree-flag ${tone}">${esc(t)}</span>`;
 const icon = (n) => `<prism-icon slot="start" name="${n}" size="sm" aria-hidden="true"></prism-icon>`;
