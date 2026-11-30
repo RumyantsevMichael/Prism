@@ -535,10 +535,11 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   // Whether the app has made the review of every workspace it listed at its start, before which no workspace's registrations stand for all of them.
   let listedAtStart = false;
   // Once every listed workspace has followed its registrations, a clone in code/ that no entry names is one whose registration or workspace left, as while the app was stopped, and goes.
+  // While any listed workspace's latest read found a registration that cannot be read, no clone goes, since that registration may name a clone that no entry names after a restart.
   function sweepWhenFollowed() {
     if (!listedAtStart || closing) return;
-    const listed = workspaceViews();
-    if (!listed.every((entry) => workspaces.get(entry.id)?.followed)) return;
+    const listed = workspaceViews().map((entry) => workspaces.get(entry.id));
+    if (!listed.every((view) => view?.followed && view.unreadable?.size === 0)) return;
     void code.sweep().catch(() => {});
   }
 
@@ -556,6 +557,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
         if (workspaces.get(view.id) !== view) return read.remotes;
         await code.sync(view.id, read.remotes, { keep: read.unreadable });
+        view.unreadable = read.unreadable;
         view.followed = true;
         sweepWhenFollowed();
         const registrations = new Map(read.remotes);
