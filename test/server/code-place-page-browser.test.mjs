@@ -55,6 +55,15 @@ const treeRow = (page, name) => tree(page).getByRole("treeitem", { name: new Reg
 const chips = (page) => page.getByRole("group", { name: "Versions of this file" });
 const text = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
 
+// A redraw can read again on its own once a remote is back, and it then removes the notice with its Try again while a click is waiting for the button.
+// So this chooses Try again only while it still shows, and settles when the state a read again brings shows, whichever comes first.
+async function tryAgainUntil(button, readAgain, timeout = 60000) {
+  const shown = readAgain(timeout);
+  const chosen = button.click({ timeout }).catch(() => shown);
+  await Promise.race([shown, chosen]);
+  await shown;
+}
+
 async function codePage(ref = "code", options = {}) {
   const { browser, base } = await workspace();
   const page = await open(browser, base, ref, options);
@@ -308,16 +317,15 @@ test("clauses 37 and 44: a repository or file that Prism cannot read now shows a
     assert.match(await text(page.locator("#artifact")), /api \/ src\/retry\/jitter\.ts/, "the file head stays");
     assert.equal(await chips(page).count(), 0, "no version chips while the file cannot be read");
     await restore();
-    // A redraw of clause 39 may read again first, so Try again is chosen only while its notice still shows.
     // web's notice stays beside the file's until web reads again, so this chooses the file notice's own Try again.
-    const fileAgain = fileNote.getByRole("button", { name: "Try again" });
-    if (await fileAgain.count()) await fileAgain.click();
     // A read again walks the tree's open folders one level after another, and late in the suite each level can take seconds, so this waits longer.
-    await chips(page).waitFor({ timeout: 60000 });
+    await tryAgainUntil(fileNote.getByRole("button", { name: "Try again" }), (timeout) => chips(page).waitFor({ timeout }));
     assert.equal(await fileNote.count(), 0, "the file reads again once its remote is back");
-    if (await tryAgain.count()) await tryAgain.click();
-    await waitFor(async () => (await note.count()) === 0, 60000, "web's notice goes once web reads again");
+    await tryAgainUntil(tryAgain, (timeout) => note.waitFor({ state: "detached", timeout }));
+    assert.equal(await note.count(), 0, "web's notice goes once web reads again");
     await expand(page, "web", "packages");
+    // A folder shows as open at once, with Loading… until its listing comes, so this waits for the listing, which a slow runner reads late.
+    await treeRow(page, "nav").waitFor({ timeout: 60000 });
     assert.equal(await treeRow(page, "nav").count(), 1, "web's tree opens with its new folder");
   } finally {
     await restore();

@@ -49,6 +49,9 @@
         <p>The shared review app could not be reached, so another session may show this project at a different link, and this page stops when its session ends.</p>
         <p class="private-server-reason" id="private-server-reason"></p>
       </prism-banner>
+      <prism-banner id="read-only" tone="info" heading="This tab can only read." dismissible hidden>
+        <p id="read-only-reason"></p>
+      </prism-banner>
       <prism-banner id="missing-project" tone="info" heading="The link named a workspace or checkout that Prism no longer lists, so the workspace used last opened instead." dismissible hidden>
         <p>Choose another workspace from the workspace switcher at the top.</p>
       </prism-banner>
@@ -180,7 +183,6 @@
           <h3 id="settings-personal">Personal settings</h3>
           <div class="settings-notes">
             <prism-banner tone="info">These settings stay on this machine and apply to every project and every host you run Prism in. A change here reaches no one else.</prism-banner>
-            <div id="settings-personal-read-only" hidden></div>
             <prism-banner id="settings-personal-problem" tone="warning" heading="Prism cannot read your personal settings" hidden>It uses the repository's values and its defaults, and saves no change until you fix or remove personal-settings.json in Prism's application folder.</prism-banner>
           </div>
           <div class="settings-row">

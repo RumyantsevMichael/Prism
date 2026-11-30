@@ -14,7 +14,7 @@
 // After a run that exited 0, it resumes the session once when the person answered here, during the run, a gate that is still pending,
 // and otherwise records a no-result gate for a run that ended normally without a result. Once its host started, it resolves the
 // launch's unanswered no-result gate, since the session runs again.
-// The run of a format migration run's session reports its end to that run, which fails when it was still open.
+// The run of a format migration run's session reports its end to that run: when the run was still open, each artifact without a proposal fails, and the run is finished with the rest.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -366,7 +366,7 @@ export async function superviseRun({ folder, cause, token, env = process.env }: 
   }
 }
 
-// The end of a format migration run's session, as its launch view states it, reaches the run: a run that is still open fails with it.
+// The end of a format migration run's session, as its launch view states it, reaches the run as a finish: in a run that is still open, only the artifacts without a proposal fail with it.
 async function reportRunEnd(folder: any, token: any) {
   const record = await readLaunchRecord(folder);
   const run = record?.runs.find((entry: any) => entry.token === token);

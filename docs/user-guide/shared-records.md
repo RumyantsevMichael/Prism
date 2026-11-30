@@ -154,6 +154,7 @@ When that move or copy fails, or a sync of the old clone is running, the access 
 Store sync is on by default for a remote store, so Prism keeps the clone in step with the remote without you running Git in it:
 
 - A few seconds after a record write, Prism commits the change, merges the remote's branch, and pushes.
+  A format migration run's store change is the exception: each file, or each group of linked files, that the run applies is a commit of its own, `prism: format migration <run id>`, that holds only that file's or group's store files and is made as it applies, so a run that applies its files one by one makes one commit for each, and a file that fails holds back only itself and the files linked to it.
   When the session ends sooner, as when a host stops Prism's server right after the agent's last write, a small background process that the server starts with the write does that sync and exits, so the write still reaches the remote.
   It does so however the server ends, also when the host kills it or Windows ends it by force.
 - A record read starts a background fetch when the last one is older than 30 seconds, and it never waits for the network.

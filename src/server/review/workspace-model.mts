@@ -1054,8 +1054,8 @@ async function withAskers(projectRoot: string, items: any[]) {
 }
 
 /**
- * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed run
- * that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
+ * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed
+ * or partly applied run that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
  */
 async function runItems(projectRoot: string) {
   const runs = await allRuns(projectRoot).catch((): any[] => []);
@@ -1074,8 +1074,11 @@ async function runItems(projectRoot: string) {
         byFile.set(key, entry);
       }
       needsYou.push({ type: "migration-question", ...base, points: points.length, asking: [...byFile.values()], askedAt: run.question?.askedAt ?? null });
-    } else if (run.status === "failed" && !followedRun(runs, run)) {
-      needsYou.push({ type: "migration-failed", ...base, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: run.set.artifacts.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
+    } else if ((run.status === "failed" || run.status === "partly-applied") && !followedRun(runs, run)) {
+      // A partly applied run lists only the files that did not apply, and counts those that did.
+      const applied = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied");
+      const failed = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied");
+      needsYou.push({ type: "migration-failed", ...base, applied: applied.length, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: failed.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
     } else if (run.status === "waiting-for-host") {
       watch.push({ type: "migration-waiting", ...base, reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
     }
@@ -1090,7 +1093,7 @@ const isRecord = (value: any) => value !== null && typeof value === "object" && 
 // ---- Format migration runs ----
 
 // The Attention page that lists a run in its state, which the run's trail passes through.
-const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "waiting-for-host": "problems" });
+const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "partly-applied": "failed", "waiting-for-host": "problems" });
 
 /** A run's name as its page, its tab, its Attention item, and its launched session read it: Format migration with the type's label. */
 export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
@@ -1127,7 +1130,8 @@ function runPoint(point: any, { number, answers, conflicts, sourceEntries, conte
 
 /**
  * A format migration run as its page shows it: its status, cause, and times, each artifact of its set with its current findings, and for each migration
- * its source and target, its summary, its statement map, and its points numbered across the run, with each answer and whether a later run follows a failed one.
+ * its source and target, its group and outcome, its summary, its statement map, and its points numbered across the run, with each answer,
+ * each artifact's outcome, and whether a later run follows a failed or partly applied one.
  * An id that names no run is refused as a missing item.
  */
 async function loadMigrationRunView(projectRoot: string, id: string) {
@@ -1137,6 +1141,7 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
   const answers = record.answers ?? null;
   const asked = record.migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked));
   const numbers = new Map(asked.map((point: any, index: number) => [point.id, index + 1]));
+  const groups = new Map<string, any>(shown.migrations.map((migration: any) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
   const migrations = record.migrations.map((migration: any) => {
     const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
     const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
@@ -1148,18 +1153,20 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
     return {
       id: migration.id, type: migration.type, source: migration.source, target: migration.target, separateSource: migration.separateSource, summary: migration.summary,
       status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null,
+      group: groups.get(migration.id)?.group ?? migration.id, outcome: groups.get(migration.id)?.outcome ?? null,
       map,
       points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines }))
     };
   });
-  const runs = record.status === "failed" ? await allRuns(projectRoot).catch((): any[] => []) : [];
+  const ended = record.status === "failed" || record.status === "partly-applied";
+  const runs = ended ? await allRuns(projectRoot).catch((): any[] => []) : [];
   const answered = answers ? Object.values<any>(answers).find((answer) => answer?.by) ?? null : null;
   return {
     id: record.id, title: migrationRunTitle(record), type: record.set.type, typeLabel: FORMAT_LABELS[record.set.type] ?? record.set.type, scope: record.set.scope ?? null, formatVersion: record.set.formatVersion ?? null,
     cause: record.cause, status: record.status, startedAt: record.startedAt ?? null, endedAt: record.endedAt ?? null, reason: typeof record.reason === "string" ? record.reason : null,
     failure: record.failure ?? null, launch: record.launch ?? null, rerunOf: record.rerunOf ?? null, by: record.by ?? null,
-    followedBy: record.status === "failed" ? followingRun(runs, record)?.id ?? null : null,
-    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings }: any) => ({ path: file, scope: scope ?? null, version, findings })),
+    followedBy: ended ? followingRun(runs, record)?.id ?? null : null,
+    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }: any) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
     askedAt: record.question?.askedAt ?? null, points: asked.length, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
     migrations
   };

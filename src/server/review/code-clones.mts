@@ -27,6 +27,26 @@ const FETCH_WAIT_MS = 3000;
 const BRANCHES_SHOWN = 5;
 
 const sha16 = (value: any) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+// The ports that Git reaches a network remote on when its URL names none, so a URL that spells its scheme's default port shares a clone with one that leaves it out.
+const DEFAULT_PORTS: Record<string, string> = { "http:": "80", "https:": "443", "ssh:": "22", "git:": "9418" };
+
+/**
+ * The key of a remote's code clone: its store identity, with the port when a network URL names one other than its scheme's default,
+ * since two ports of one host can serve two repositories, while a store identity leaves the port out; null when the remote names no network store.
+ */
+async function cloneKey(remote: any) {
+  const identity = await storeIdentity(remote);
+  if (!identity || identity.startsWith("file:")) return null;
+  let port = "";
+  if (/^(?:https?|ssh|git):\/\//i.test(remote)) {
+    try {
+      const parsed = new URL(remote);
+      port = parsed.port === DEFAULT_PORTS[parsed.protocol] ? "" : parsed.port;
+    } catch { /* storeIdentity already parsed it, so this never fails. */ }
+  }
+  return port ? `${identity}\0port ${port}` : identity;
+}
+
 const byText = (left: any, right: any) => (left < right ? -1 : left > right ? 1 : 0);
 const exists = (target: string) => stat(target).then(() => true, () => false);
 
@@ -466,9 +486,9 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
 
     /** Turn a repository's code content on with the remote its registration lists first, clone or fetch it, and answer its code state. */
     async enable(workspace: any, repository: string, remote: any) {
-      const identity = await storeIdentity(remote);
-      if (!identity || identity.startsWith("file:")) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
-      const clone = `${sha16(identity)}.git`;
+      const key = await cloneKey(remote);
+      if (!key) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
+      const clone = `${sha16(key)}.git`;
       // The list of repositories changes one request at a time, so two requests never add one repository twice.
       const entry = await serial(SAVED, async () => {
         const found = entryOf(workspace, repository);
