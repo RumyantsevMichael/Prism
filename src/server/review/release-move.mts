@@ -110,7 +110,9 @@ async function endStarted(child: ChildProcess, exited: Promise<void>) {
   clearTimeout(timer);
   if (ended) return;
   try { child.kill("SIGKILL"); } catch {}
-  await exited;
+  // The started server is detached and unreferenced, so its exit alone keeps this process alive for nothing: a timer of its own does,
+  // for a bounded time, so the record and the start of this release follow however the forced end goes.
+  await Promise.race([exited, sleep(STOP_MS)]);
 }
 
 /**
