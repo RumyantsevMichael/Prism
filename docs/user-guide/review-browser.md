@@ -1065,14 +1065,18 @@ The clone is bare and blobless: it holds every branch of the remote with its com
 While Prism first clones a repository, its row in the Code page's tree shows **Preparing**, and once the clone ends the row opens its files in the same page, without a reload.
 When the first clone fails, the row shows **Unreachable** with Git's reason on hover and opens nothing, a file of that repository shows an **Unreachable** notice with the reason, and Prism keeps no folder and tries the clone again at a later fetch, after a wait that starts at one minute and doubles after each failure, up to one hour.
 A repository whose registration lists no network remote is **Unreachable** too, with `The store's registration of <repository> lists no network remote, so Prism keeps no clone of its code.`
-A repository whose registration Prism cannot read, such as one whose file in the store's `repositories/` folder is a link or a folder, and that Prism has no clone of yet is **Unreachable** too, with `Prism cannot read the store's registration of <repository> in repositories/<repository>.json, so it keeps no clone of its code.`
+Prism cannot read a registration whose file in the store's `repositories/` folder is a link, a folder, or another file that is not a regular one, is larger than 64 KiB, is not JSON or nests more than 64 levels deep, or holds no JSON object with a `remotes` list, just as the store's own tools set such a file aside.
+Prism never reads such a registration as listing no network remote, and a `removedAt` in it removes nothing.
+A repository whose registration Prism cannot read is **Unreachable** too when Prism has not read that registration since the app started or never cloned the repository on this machine, with `Prism cannot read the store's registration of <repository> in repositories/<repository>.json, so it keeps no clone of its code.`
+That holds even when a clone of it from before a restart is still in `code/`: the Code page opens none of its files, and the clone stays on disk until Prism reads the registration again.
 
 Each fetch of the workspace also fetches every clone, bringing new branches and dropping branches that left the remote.
 When a repository's remote cannot be reached after a clone, the Code page shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last.
 The clones survive a restart of the app, which fetches each one again without any request.
 When the store's registration of a repository is removed, or an added workspace leaves the switcher, Prism deletes the clone unless another workspace on this machine still registers the same remote.
 A clone whose registration or workspace left while the app was stopped is deleted once every listed workspace has read its store's registrations after the start.
-A registration that Prism cannot read just now keeps its clone until it reads the registration again.
+A repository that Prism was already showing when its registration became unreadable keeps its state and clone until Prism reads the registration again.
+While any listed workspace has a registration that Prism cannot read, Prism deletes no clone whose registration or workspace left while the app was stopped, since that registration may name it.
 When the store's `repositories/` folder itself is a link, Prism never follows it, as the store's own tools refuse it, and keeps the repositories, states, and clones it read before.
 The Code page reads a file's line counts, differences, and conflicts only when you open the file.
 It shows no secret, binary file, or file over 512 KiB, and it never names the Git host's address.

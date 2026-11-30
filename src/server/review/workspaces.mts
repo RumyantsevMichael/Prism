@@ -45,11 +45,11 @@ export async function storeFolder(identity: string, env = process.env) {
 const REGISTRATIONS_KEPT = 1024;
 // How many registration files a read of a store folder has open at once.
 const REGISTRATION_READS = 16;
-const keptRegistrations = new Map<string, { version: string; removed: boolean; remotes: string[] }>();
+const keptRegistrations = new Map<string, { version: string; removed: boolean; unreadable: boolean; remotes: string[] }>();
 
 /**
  * The registrations of a store folder as read now: remotes, the registered remotes of each repository that holds no removedAt, by name in name order,
- * the remotes its registration lists, in order, or none when it lists none; and unreadable, the names whose registration is there but could not be read now.
+ * the remotes its registration lists, in order, or none when it lists none; and unreadable, the names whose registration is there but could not be read now or is one the store's own reader sets aside, such as a file over its size limit or one without a remotes array.
  * Null when the folder's repositories/ is there but cannot be read, or is a link or no folder, which is never followed, so a caller keeps what it read before rather than reading every registration as gone.
  */
 export async function readRegistrations(folder: string): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
@@ -90,18 +90,32 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
       const opened = await readRegistrationFile(target, (info) => kept?.version === version(info));
       if (!opened) return [name, null] as [string, null];
       if (kept?.version === version(opened.info)) {
+        if (kept.unreadable) return [name, null] as [string, null];
         if (kept.removed) return null;
         return [name, [...kept.remotes]] as [string, string[]];
       }
+      const portable = portableRepositoryName(name);
+      // The store's own reader sets aside a registration larger than its size limit, one that is no JSON or nests too deep, and one that gives no object with a remotes array,
+      // so such a file is unreadable here too, never one that lists no network remote, and a removedAt it holds removes nothing.
+      // A name that is no portable repository name stays outside the clones whatever its file holds.
+      let unreadable = portable && !opened.bytes;
+      let removed = false;
       if (opened.bytes) {
-        const parsed = parseStoreJson(opened.bytes.toString("utf8"));
-        const removed = Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null);
-        if (!removed && portableRepositoryName(name) && Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
-        keptRegistrations.delete(target);
-        keptRegistrations.set(target, { version: version(opened.info), removed, remotes: listed });
-        while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
-        if (removed) return null;
+        let parsed: any = null;
+        try { parsed = parseStoreJson(opened.bytes.toString("utf8")); }
+        catch (error) { if (portable) unreadable = true; else throw error; }
+        const valid = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.remotes);
+        if (portable && !unreadable && !valid) unreadable = true;
+        removed = !unreadable && Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null);
+        if (!removed && !unreadable && portable) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
       }
+      if (opened.bytes || unreadable) {
+        keptRegistrations.delete(target);
+        keptRegistrations.set(target, { version: version(opened.info), removed, unreadable, remotes: listed });
+        while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
+      }
+      if (unreadable) return [name, null] as [string, null];
+      if (removed) return null;
     } catch (error) {
       // A registration that left the folder since it was listed is gone; one that is there but cannot be read now is unreadable.
       if (error?.code === "ENOENT") return null;
