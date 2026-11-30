@@ -33,6 +33,7 @@ import { createEventRelay } from "./views/event-relay.js";
 import { shippedHistoryHtml } from "./views/shipped-history.js";
 import { bindViewLinks, requestClause, viewKind, viewNoteHtml } from "./views/design-views.js";
 import { arrangeGroups } from "./views/tab-groups.js";
+import { captureScroll, restoreScroll } from "./views/scroll-memory.js";
 
 const project = document.getElementById("project");
 const navRoot = document.getElementById("nav");
@@ -566,8 +567,31 @@ function updateLocation(path: any, push = false) {
 }
 
 // The artifact area says it is busy from the moment a page starts loading until its view has rendered.
+// A page that loads in place of another takes the other's view away at once, so a tab never shows the page it came from,
+// and shows the mark loader where the page will be once the load takes longer than --prism-loader-delay; a refresh of the page showing keeps it.
+let loaderTimer: any = null;
 function setBusy(busy: any) {
   artifact!.setAttribute("aria-busy", String(busy));
+  const switching = Boolean(busy) && renderedPath !== selectedPath;
+  artifact!.toggleAttribute("data-switching", switching);
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  if (!switching) {
+    artifact!.querySelector(":scope > .page-loader")?.remove();
+    return;
+  }
+  const value = getComputedStyle(artifact!).getPropertyValue("--prism-loader-delay").trim();
+  const delay = (parseFloat(value) || 0) * (value.endsWith("ms") ? 1 : 1000);
+  loaderTimer = setTimeout(() => {
+    loaderTimer = null;
+    if (!artifact!.hasAttribute("data-switching") || artifact!.querySelector(":scope > .page-loader")) return;
+    const holder = element("div", "page-loader");
+    const loader = document.createElement("prism-loader");
+    loader.setAttribute("size", "lg");
+    loader.setAttribute("label", "Loading the page");
+    holder.append(loader);
+    artifact!.append(holder);
+  }, delay);
 }
 
 // A window opened from a link of another window, by a middle click or a Shift click, holds its page as a kept tab of the session
@@ -2660,6 +2684,9 @@ function codeQuietNote(answer: any) {
 // and marks the open page only when the place lists it.
 let navigationKey = "";
 
+// The page whose sidebar row was last scrolled into view, so a redraw for the same page leaves the sidebar where it is.
+let revealedRow: any = undefined;
+
 function renderNavigation() {
   keepShownPlace();
   rememberCodeAddress(selectedPath);
@@ -2672,6 +2699,10 @@ function renderNavigation() {
   const key = JSON.stringify([currentPlace, selectedPath, scope, attention, navigation.initiatives, (navigation as any).places, navigation.glossary, (navigation as any).library, navigation.diagnostics, claims, [...treeToggles], workFilterField?.value ?? "", knowledgeQuery(), knowledgeResults, attentionMoreOpen, currentPlace === "knowledge" ? [lastSlice, touchedCount] : null, currentPlace === "code" ? [codePlace, codeQuery(), codeFilterField?.value ?? "", codeNarrowed] : null, storeSignature, scopeFilter && [...scopeFilter]]);
   if (key === navigationKey) return;
   navigationKey = key;
+  // A redraw keeps the sidebar where the person scrolled it, and only a newly selected page's row is scrolled into view.
+  // Its offsets are read before the place draws its rows, since drawing can move a kept element, such as Work's filter, out of the sidebar and shorten it.
+  const sidebar = navRoot!.closest(".sidebar") ?? navRoot;
+  const sidebarScroll = captureScroll(sidebar);
   const focused = document.activeElement?.closest?.("prism-tree-item");
   const refocus = focused && navRoot!.contains(focused) ? focused.getAttribute("value") : null;
   const place = placeNamed((currentPlace as any));
@@ -2688,6 +2719,7 @@ function renderNavigation() {
     drawingRows = null;
   }
   navRoot!.replaceChildren(...drawn);
+  restoreScroll(sidebar, sidebarScroll);
   if (typing && navRoot!.contains(typing.field) && (typing.field as any).control) {
     (typing.field as any).control.focus();
     try {
@@ -2696,8 +2728,9 @@ function renderNavigation() {
       // A control without a caret keeps the focus only.
     }
   }
-  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus();
-  navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus({ preventScroll: true });
+  if (selectedPath !== revealedRow) navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  revealedRow = selectedPath;
 }
 
 async function refreshContext(path: any) {
@@ -2944,6 +2977,8 @@ function endRebuild(memory: any) {
 
 function swapIn(memory: any) {
   // The reader may have scrolled the page, moved the caret, or typed while the new view was built, so a refresh of the same page keeps where they are now.
+  // Boxes that scroll inside the page, such as Attention's list and its detail, keep their offsets the same way.
+  const inner = renderedPath === memory.path ? captureScroll(artifact) : null;
   if (renderedPath === memory.path) {
     memory.top = workspace!.scrollTop;
     if (artifact!.contains(document.activeElement)) captureFocus(memory);
@@ -2990,6 +3025,7 @@ function swapIn(memory: any) {
   }
   if (!comment && !more && memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace!.scrollTop = memory.top;
+  restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
     scrollToAnchor(pendingAnchor.anchor);
     pendingAnchor = null;

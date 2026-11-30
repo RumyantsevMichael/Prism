@@ -130,6 +130,8 @@
   --prism-duration-slow: 240ms;
   --prism-duration-blink: 1000ms;
   --prism-duration-pulse: 2800ms;
+  --prism-duration-loader: 1800ms;
+  --prism-loader-delay: 150ms;
   --prism-tooltip-delay: 400ms;
   --prism-tooltip-grace: 600ms;
   --prism-easing-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -408,5 +410,6 @@
     --prism-duration-slow: 0ms;
     --prism-duration-blink: 0ms;
     --prism-duration-pulse: 0ms;
+    --prism-duration-loader: 0ms;
   }
 }

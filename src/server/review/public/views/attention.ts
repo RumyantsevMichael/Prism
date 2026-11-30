@@ -17,13 +17,13 @@ const GATE_LABELS: Record<string, any> = {
   approval: "Approval"
 };
 
-// The kind of a question as the glyph and tone of its row and the icon of its chip.
+// The kind of a question as one glyph, on its row's tile and in its chip, and the tone of its row; each kind has a glyph of its own.
 const KIND_LOOK: Record<string, any> = {
-  "visual-review": { icon: "gate", tone: "accent", chip: "eye" },
-  correctness: { icon: "gate", tone: "accent", chip: "check-circle" },
-  decision: { icon: "question", tone: "info", chip: "question" },
-  assistance: { icon: "warning", tone: "warning", chip: "warning" },
-  approval: { icon: "gate", tone: "accent", chip: "check-circle" }
+  "visual-review": { icon: "eye", tone: "accent" },
+  correctness: { icon: "check-circle", tone: "accent" },
+  decision: { icon: "question", tone: "info" },
+  assistance: { icon: "hand", tone: "warning" },
+  approval: { icon: "stamp", tone: "accent" }
 };
 
 // A time in words that keeps itself current: 5 min ago, or for a row's narrow column 5 min or now, or 30 min left.
@@ -114,7 +114,7 @@ function gatePhase(item: any) {
 
 function kindChip(item: any) {
   const look = KIND_LOOK[item.kind];
-  return chip(`${look ? `<prism-icon name="${look.chip}" size="xs"></prism-icon> ` : ""}${escapeHtml(GATE_LABELS[item.kind] ?? item.kind)}`);
+  return chip(`${look ? `<prism-icon name="${look.icon}" size="xs"></prism-icon> ` : ""}${escapeHtml(GATE_LABELS[item.kind] ?? item.kind)}`);
 }
 
 // Only a review question moves its slice to the next phase, so only its card names the phase gate and shows the lifecycle;
@@ -466,12 +466,21 @@ function detailSheet({ head = "", title, body = "", className = "" }: { head?: s
 }
 
 function answeredDetail(item: any, ctx: any) {
+  const sent = ctx.state.sentAnswers?.[item.id];
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `${gateAsker(item)}<p class="gate-given">${given(item)}</p>${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`
+    body: `${sent ? sentBanner(item, item.answer.choice, item.answer.note) : ""}${gateAsker(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`
   });
+}
+
+// The confirmation of an answer the person just sent from this page: what they answered and who takes it from here.
+function sentBanner(item: any, choice: any, note: any) {
+  const text = typeof note === "string" ? note.replace(/\s+/g, " ").trim() : "";
+  const words = choice && choice !== "done" ? choiceLabel(item, choice) : text ? `“${text.length > 120 ? `${text.slice(0, 119)}…` : text}”` : "Your answer";
+  const who = liveHolder(item) ? `${item.claim.label} picks it up shortly` : "The agent picks it up shortly";
+  return `<prism-banner class="gate-sent" tone="success" heading="Answer sent"><p>${escapeHtml(`${words}. ${who}; the question stays under Answered until it does.`)}</p></prism-banner>`;
 }
 
 // An answered question whose asker cannot read the answer offers to continue the work; the shared action renderer draws its gate.continue
@@ -542,8 +551,26 @@ function mountAnswers(container: any, ctx: any, gates: any) {
       actions: ["gate.answer"],
       emptyText: "This question takes no answer here.",
       form: answerFormOptions(item),
-      onApplied: () => {
-        ctx.showToast(item.launch ? "Answer recorded. The launched session resumes with it." : "Answer recorded. An agent that is waiting resumes on its own; any other agent sees it with your next message.");
+      // The card confirms the answer in place at once, so the question never shows its form or a refusal between the send and the redraw;
+      // the redraw then lists it under Answered, still picked, with the same confirmation.
+      onApplied: (_action: any, input: any) => {
+        (ctx.state.sentAnswers ??= {})[item.id] = { choice: input?.choice ?? null };
+        ctx.state.selected = `answered:${item.id}`;
+        const column = slot.closest(".gate-answer");
+        if (column) {
+          for (const part of column.querySelectorAll(".gate-answer-form, .gate-withdraw")) part.remove();
+          column.insertAdjacentHTML("beforeend", sentBanner(item, input?.choice ?? null, input?.note ?? null));
+        }
+        const row = container.querySelector(`prism-inbox-item[value="${CSS.escape(`gate:${item.id}`)}"]`);
+        if (row) {
+          row.removeAttribute("unread");
+          row.setAttribute("icon", "check");
+          row.setAttribute("tone", "success");
+          row.setAttribute("tile-tip", "Answered");
+          const description = row.querySelector("[slot=\"description\"]");
+          if (description) description.textContent = "Answered";
+        }
+        if (item.launch) ctx.showToast("Answer recorded. The launched session resumes with it.");
         ctx.rerender();
       },
       // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
@@ -936,7 +963,7 @@ function claimEntry(claim: any, ctx: any) {
 }
 
 function inboxRow(key: any, row: any) {
-  return `<prism-inbox-item value="${escapeHtml(key)}"${row.icon && !row.start ? ` icon="${row.icon}" tone="${row.tone ?? "neutral"}"` : ""}${row.unread ? " unread" : ""}>${row.start ?? ""}${row.title}${row.meta ? `<span slot="description">${row.meta}</span>` : ""}${row.end ? `<span slot="end">${row.end}</span>` : ""}</prism-inbox-item>`;
+  return `<prism-inbox-item value="${escapeHtml(key)}"${row.icon && !row.start ? ` icon="${row.icon}" tone="${row.tone ?? "neutral"}"${row.tileTip ? ` tile-tip="${escapeHtml(row.tileTip)}"` : ""}` : ""}${row.unread ? " unread" : ""}${row.fresh ? " fresh" : ""}>${row.start ?? ""}${row.title}${row.meta ? `<span slot="description">${row.meta}</span>` : ""}${row.end ? `<span slot="end">${row.end}</span>` : ""}</prism-inbox-item>`;
 }
 
 // A group of the list: a label with its count and the rows to pick from.
@@ -1125,7 +1152,7 @@ export function render(container: any, entity: any, ctx: any) {
     })),
     ...timed.map(({ item, index }: any) => item.type !== "gate" ? { key: `note:${index}`, ...noteEntry(item, ctx) } : {
       key: `gate:${item.id}`,
-      row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" · ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
+      row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" · ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
       detail: gateDetail(item, ctx)
     }),
     ...notes.map((item: any) => ({ key: `note:${data.needsYou.indexOf(item)}`, ...noteEntry(item, ctx) }))
@@ -1133,21 +1160,25 @@ export function render(container: any, entity: any, ctx: any) {
   // A shipped initiative's open questions can no longer be answered, so they list apart from Needs you and raise no count.
   const shippedRows = (data.shippedGates ?? []).map((item: any) => ({
     key: `shipped:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, "Cannot be answered", item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, "Cannot be answered", item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
     detail: gateDetail(item, ctx)
   }));
+  // An answered question waits for its agent to take the answer, so its row shows a spinner in place of its time until the agent resolves it;
+  // one the person answered from this page a moment ago glows once as it lands here.
+  const sent = (ctx.state.sentAnswers ??= {});
   const waiting = answered.map((item: any) => ({
     key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · waiting for the agent`), end: shortTime(item.answer.answeredAt) },
+    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · waiting for the agent`), end: `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>` },
     detail: answeredDetail(item, ctx)
   }));
+  for (const item of answered) if (sent[item.id]) sent[item.id].shown = true;
   const watch = [
     ...data.watch.map((item: any, index: number) => ({ key: `watch:${index}`, ...watchEntry(item, ctx) })),
     ...claims.map((claim: any, index: number) => ({ key: `claim:${index}`, ...claimEntry(claim, ctx) }))
   ];
   const closed = earlier.map((item: any) => ({
     key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
     detail: closedDetail(item, ctx)
   }));
   const history = [{

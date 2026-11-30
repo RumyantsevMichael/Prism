@@ -217,6 +217,26 @@ prism-doc-tabs[dragging] {
   cursor: grabbing;
 }
 
+/* While the tabs do not fit, the arrows stand at the strip's end on the strip's own ground, and the tabs scroll under them. */
+.prism-doc-tabs-arrows {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: var(--prism-layer-raised);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-1);
+  margin-inline-start: auto;
+  padding: 0 var(--prism-space-2);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+  box-shadow: inset 0 calc(-1 * var(--prism-stroke)) 0 var(--prism-color-line);
+}
+
+.prism-doc-tabs-arrows[hidden] {
+  display: none;
+}
+
 prism-doc-tabs[fade-start] {
   mask-image: linear-gradient(to right, transparent, var(--prism-color-ink) var(--prism-space-7));
 }
@@ -3879,6 +3899,18 @@ prism-inbox-item[selected] {
   border-color: var(--prism-color-line);
   background: var(--prism-color-surface);
   box-shadow: var(--prism-shadow-lift);
+}
+
+/* A fresh item has just changed state, such as a question the person answered a moment ago: it glows in the success tone and settles back. */
+prism-inbox-item[fresh] {
+  animation: prism-inbox-fresh var(--prism-duration-pulse) var(--prism-easing-exit) both;
+}
+
+@keyframes prism-inbox-fresh {
+  from {
+    border-color: var(--prism-color-success);
+    background: var(--prism-color-success-soft);
+  }
 }
 
 /* The list takes focus as a whole, so the keyboard ring sits on the picked item. */

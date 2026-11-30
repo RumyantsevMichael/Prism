@@ -355,7 +355,8 @@ test("a named tab group shows its head before its tabs, collapses, takes and let
   await put({ openTabs: ["attention", "roadmap", "requirements", "decisions", "glossary"], activeTab: "roadmap", groups: [{ name: "Retry requests", tabs: ["requirements", "decisions"] }] });
   const page = await openPage(browser, `${base}/review`, { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
-  const layout = () => page.evaluate(() => [...document.querySelector("#open-tabs").children].map((node) => node.tagName === "PRISM-DOC-TAB-GROUP" ? `[${node.getAttribute("name")}:${node.getAttribute("count")}${node.hasAttribute("collapsed") ? ":c" : ""}]` : `${node.getAttribute("value")}${node.getAttribute("group") ? "+" : ""}${node.hidden ? "(h)" : ""}`));
+  // The strip's scroll arrows are its own part, not a tab.
+  const layout = () => page.evaluate(() => [...document.querySelector("#open-tabs").children].filter((node) => !node.classList.contains("prism-doc-tabs-arrows")).map((node) => node.tagName === "PRISM-DOC-TAB-GROUP" ? `[${node.getAttribute("name")}:${node.getAttribute("count")}${node.hasAttribute("collapsed") ? ":c" : ""}]` : `${node.getAttribute("value")}${node.getAttribute("group") ? "+" : ""}${node.hidden ? "(h)" : ""}`));
   const waitFor = async (check, message) => {
     const last = await reading(() => session(base), check);
     // A failure names the session and the strip as they ended, so a failure under load says which step did not land.

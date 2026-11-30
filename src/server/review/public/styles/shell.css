@@ -330,6 +330,22 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* A page loading in place of another hides the other's view at once, and its loader stands in the middle of the page area. */
+.artifact-view[data-switching] {
+  height: 100%;
+}
+
+/* Hidden whatever display a page's own view gives itself, as the hidden attribute is. */
+.artifact-view[data-switching] > :not(.page-loader) {
+  display: none !important;
+}
+
+.page-loader {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
 /* A view being built lies over the page at the page's width, out of sight and out of the scrolling range, until it replaces the page whole. */
 .artifact-stage {
   position: absolute;

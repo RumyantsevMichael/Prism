@@ -351,6 +351,12 @@ const SPECIMENS: Record<string, any> = {
     "long-text": `<prism-meter label="${LONG}" value="64" tone="warning"></prism-meter>`,
     "unbroken-name": `<prism-meter label="${UNBROKEN}" value="12" tone="danger"></prism-meter>`
   },
+  "prism-loader": {
+    default: `<prism-loader label="Loading the page"></prism-loader>`,
+    large: `<prism-loader size="lg" label="Loading the page"></prism-loader>`,
+    "long-text": `<prism-loader label="${LONG}"></prism-loader>`,
+    "unbroken-name": `<prism-loader label="${UNBROKEN}"></prism-loader>`
+  },
   "prism-spinner": {
     default: `<prism-spinner label="Loading the workspace"></prism-spinner>`,
     "long-text": `<prism-spinner label="${LONG}"></prism-spinner>`,
@@ -611,6 +617,8 @@ const third = 3;</code></pre></prism-code>`,
     default: inboxOf(inboxQuestion, "One question"),
     selected: inboxOf(inboxGate.replace("<prism-inbox-item ", "<prism-inbox-item selected "), "Picked item"),
     unread: inboxOf(inboxGate.replace("<prism-inbox-item ", "<prism-inbox-item unread "), "Unread item"),
+    fresh: inboxOf(`<prism-inbox-item value="sent" icon="check" tone="success" fresh>Should a report download require a fresh login?<span slot="description">Require a fresh login · waiting for the agent</span><prism-spinner slot="end" label="Waiting for the agent"></prism-spinner></prism-inbox-item>`, "Answered a moment ago"),
+    "tile-tip": inboxOf(`<prism-inbox-item value="approval" icon="stamp" tone="accent" tile-tip="Approval">Approve the export activity requirements<span slot="description">Approval · activity-reports.md</span><span slot="end">now</span></prism-inbox-item><prism-inbox-item value="action" icon="hand" tone="warning" tile-tip="Action needed">Sign in to the package registry<span slot="description">Action needed · Publish the release</span><span slot="end">now</span></prism-inbox-item>`, "Kinds named by their tiles"),
     avatar: inboxOf(`<prism-inbox-item value="claim"><prism-claim slot="start" variant="avatar" label="Claude on vm" activity="implementation"></prism-claim>Claude on vm is implementing<span slot="description">Emit retry metrics</span><span slot="end">live</span></prism-inbox-item>`, "Item with an avatar"),
     "long-text": inboxOf(`<prism-inbox-item value="l" icon="gate" tone="accent">${LONG}<span slot="description">${LONG}</span><span slot="end">2 min</span></prism-inbox-item>`, "Long item"),
     "unbroken-name": inboxOf(`<prism-inbox-item value="u" icon="gate" tone="accent">${UNBROKEN}<span slot="description">${UNBROKEN}</span></prism-inbox-item>`, "Unbroken item")
