@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+import { appendFile, mkdir, realpath, rm } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import test from "node:test";
-import { CLOUD_ENV, INITIATIVE, apply, askedGate, continueAction, continuationRecord, target } from "./fixtures/answer-continues.mjs";
+import { CLOUD_ENV, INITIATIVE, apply, askGate, askedGate, askerFixture, askerServer, card, claudeConfig, continueAction, continuationRecord, target } from "./fixtures/answer-continues.mjs";
 import { CLAUDE_CLIENT, CLAUDE_SESSION } from "./fixtures/gate-askers.mjs";
 import { answeredApproval } from "./fixtures/approval-askers.mjs";
 import { archiveProject } from "./fixtures/archived-launches.mjs";
-import { actionOf, listing } from "./fixtures/review-actions.mjs";
+import { actionOf, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
 import { answerGate, browserRequest, eventually, isolateGit } from "./fixtures/workspace-artifacts.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §25, §26, §32, §33.
 // Contract: docs/plans/answer-continues-work/slice.md clauses 1, 10, 11, 13, and 15.
-// The guards around continuing an answer without a confirmation: one continuation of a gate at a time on this computer, a refused
+// The guards around continuing an answer without a confirmation: one continuation of a gate at a time on this computer, also from
+// two checkouts that share one record store, a refused
 // answer that never puts back a claim over a later record, a launched session's own gate left to that session, an approval without
 // a recorded asker that still shows its continuation, and the site check on the session route.
 
@@ -37,6 +39,49 @@ test("two presses of Try again on one gate send one wake, and the record keeps t
   assert.equal((await settled(() => s.wakes(), (list) => list.length >= 2)).length, 2, "the answer's failed wake and one more");
   const record = continuationRecord(s.root, id);
   assert.deepEqual([record.kind, record.state], ["wake", "delivered"]);
+});
+
+// The continuation records of a gate anywhere below a folder, such as a record store.
+function continuationFiles(folder, gate) {
+  return readdirSync(folder, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && entry.name === `${gate}.json` && path.basename(entry.parentPath ?? entry.path) === "continuations")
+    .map((entry) => path.join(entry.parentPath ?? entry.path, entry.name));
+}
+
+test("two checkouts that share a record store press Continue on one failed gate at once and send one wake", { skip: posixOnly }, async (t) => {
+  const s = await askerFixture(t, { dialog: { code: 1 } });
+  s.env.CLAUDE_CONFIG_DIR = await claudeConfig(path.dirname(s.app));
+  // The fixture's checkout keeps its records in a record store, and a second worktree of the same repository shares that store.
+  const store = path.join(path.dirname(s.app), "store");
+  await mkdir(store, { recursive: true });
+  await appendFile(path.join(s.root, ".prism", "workflow.md"), `\n## Workspace\n- Store: ${await realpath(store)}\n- Repository: project\n`);
+  const git = (...args) => execFileSync("git", args, { cwd: s.root, stdio: "pipe" });
+  git("add", "-A", "--", ".", ":!.prism");
+  git("add", "-f", ".prism/workflow.md");
+  git("commit", "-q", "-m", "configure Prism");
+  const other = path.join(path.dirname(s.app), "other");
+  git("worktree", "add", "-q", "-b", "other", other);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: CLOUD_ENV });
+  const id = await askGate(server);
+  const first = await s.page();
+  await settled(async () => (await card(first, id))?.asker, Boolean);
+  const started = await startActionReview(t, await realpath(other));
+  const second = { ...started, headers: await pageSession(started.review, started.opened) };
+  await s.setWake({ code: 1, stderr: "Error: not signed in" });
+  const answered = await apply(first.base, { action: "gate.answer", target: target(id), input: { choice: "drop" }, revision: actionOf(await listing(first.base, target(id), first.headers), "gate.answer").revision }, first.headers);
+  assert.equal(answered.json.continuation.state, "failed", answered.text);
+  const [record] = continuationFiles(store, id);
+  assert.ok(record, "the continuation record is in the shared store");
+  // The wake takes a moment, so the two presses overlap unless the second waits for the first.
+  await s.setWake({ code: 0, hold: 300 });
+  const actions = await Promise.all([continueAction(first, id), continueAction(second, id)]);
+  assert.deepEqual(actions.map((action) => action.available), [true, true], "both checkouts offer Try again on the failed continuation");
+  const results = await Promise.all([first, second].map((review, index) => apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision: actions[index].revision }, review.headers)));
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409], results.map((result) => result.text).join("\n"));
+  const winner = results.find((result) => result.status === 200).json.continuation;
+  assert.equal((await settled(() => s.wakes(), (list) => list.length >= 2)).length, 2, "the answer's failed wake and one more");
+  const kept = JSON.parse(readFileSync(record, "utf8"));
+  assert.deepEqual([kept.kind, kept.state, kept.at], ["wake", "delivered", winner.at]);
 });
 
 test("a refused answer puts back the record its claim replaced only while the record still holds that claim", { skip: posixOnly }, async (t) => {

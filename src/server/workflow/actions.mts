@@ -1499,9 +1499,11 @@ async function check(definition: any, context: any, { revision, input, confirmed
 export async function applyAction(request: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
   const parsed = parseTarget(request.target);
   // An answer and a continuation of one gate run one after another on this computer, each reading the gate after the one before it,
-  // so a second press never continues the same answer twice or writes its refusal over the first's started continuation.
+  // so a second press, also from another checkout that shares the gate's records, never continues the same answer twice or writes
+  // its refusal over the first's started continuation.
   if (parsed && (parsed.kind === "gate" || parsed.kind === "approval") && (request.action === "gate.answer" || request.action === "gate.continue")) {
-    return serializeContinuation(`${request.projectRoot}\n${parsed.reference}`, () => applyActionNow(request));
+    const key = parsed.kind === "gate" ? { initiative: parsed.initiative, gate: parsed.gate } : { gate: parsed.gate };
+    return serializeContinuation(request.projectRoot, key, () => applyActionNow(request));
   }
   return applyActionNow(request);
 }

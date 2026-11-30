@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
-import { readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { locateRecord, readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // The continuation of an answered gate: a shared record of its own beside the gate, which says which computer continues the work with
@@ -89,14 +89,33 @@ export async function readContinuation(projectRoot: string, key: GateTarget): Pr
   }
 }
 
-// The continuations that this process runs, by gate target, each after the one before it.
+// The continuations that this process runs, by the real path of the gate's continuation record, each after the one before it.
 const serialized = new Map<string, Promise<unknown>>();
+
+// The real path of a file whose folders may not exist yet: the nearest existing folder resolved, with the rest of the path kept.
+async function realTarget(target: string): Promise<string> {
+  const rest: string[] = [];
+  let current = target;
+  for (;;) {
+    try {
+      return path.join(await realpath(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
 
 /**
  * Runs an answer or a continuation of one gate after every other that this computer's review app runs for it, so a double press,
  * a second tab, or Continue pressed while the answer's own continuation runs reads the record that the earlier one left.
+ * The order is kept per continuation record, by its real path, so every checkout that shares the records, such as two checkouts of
+ * one record store that the review app shows, waits on the same gate; a key whose record cannot be located is kept per checkout.
  */
-export function serializeContinuation<T>(target: string, run: () => Promise<T>): Promise<T> {
+export async function serializeContinuation<T>(projectRoot: string, key: GateTarget, run: () => Promise<T>): Promise<T> {
+  const target = await locateRecord(projectRoot, recordKey(key)).then((located) => realTarget(located.target), () => `${projectRoot}\n${targetOf(key)}`);
   const before = serialized.get(target) ?? Promise.resolve();
   const result = before.then(run, run);
   const settled = result.then(() => {}, () => {});
