@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listComponents } from "../workflow/components.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { managedStoresDirectory, remoteLabel, storeIdentity } from "../workflow/remote-url.mjs";
-import { REPOSITORIES, REPOSITORY_NAME, portableRepositoryName } from "../workflow/repository-names.mjs";
+import { REPOSITORIES, REPOSITORY_NAME, portableRepositoryName, readRegistrationFile } from "../workflow/repository-names.mjs";
 import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
@@ -41,7 +41,6 @@ export async function storeFolder(identity: string, env = process.env) {
   return real(path.join(managedStoresDirectory(env), sha16(identity)));
 }
 
-const REGISTRATION_MAX_BYTES = 64 * 1024;
 // The registrations read last, by file path, with the version of the file they were read from, so a request reads again only a registration that changed.
 const REGISTRATIONS_KEPT = 1024;
 // How many registration files a read of a store folder has open at once.
@@ -74,20 +73,22 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
     let listed: string[] = [];
     const target = path.join(folder, REPOSITORIES, file);
     try {
-      const info = await stat(target, { bigint: true });
-      if (info.size <= BigInt(REGISTRATION_MAX_BYTES)) {
-        // A file whose identity, size, and change times are the ones read before holds the same registration, so it is not read again.
-        const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-        const kept = keptRegistrations.get(target);
-        if (kept?.version === version) {
-          if (kept.removed) return null;
-          return [name, [...kept.remotes]] as [string, string[]];
-        }
-        const parsed = parseStoreJson(await readFile(target, "utf8"));
+      // The store's own reader opens the file: a link, a FIFO, or a device is no registration Prism reads, and no more than its size limit is read.
+      const version = (info: any) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      const kept = keptRegistrations.get(target);
+      // A file whose identity, size, and change times are the ones read before holds the same registration, so it is not read again.
+      const opened = await readRegistrationFile(target, (info) => kept?.version === version(info));
+      if (!opened) return [name, null] as [string, null];
+      if (kept?.version === version(opened.info)) {
+        if (kept.removed) return null;
+        return [name, [...kept.remotes]] as [string, string[]];
+      }
+      if (opened.bytes) {
+        const parsed = parseStoreJson(opened.bytes.toString("utf8"));
         const removed = Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null);
         if (!removed && portableRepositoryName(name) && Array.isArray(parsed?.remotes)) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
         keptRegistrations.delete(target);
-        keptRegistrations.set(target, { version, removed, remotes: listed });
+        keptRegistrations.set(target, { version: version(opened.info), removed, remotes: listed });
         while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
         if (removed) return null;
       }

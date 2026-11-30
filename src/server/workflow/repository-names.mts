@@ -98,11 +98,17 @@ async function registrationsFolder(base: string, fail: any) {
   return folder;
 }
 
-// A registration's bytes, read without following a link and never past the size limit, or null when it is no regular file or is too large.
-async function registrationBytes(target: string) {
+/**
+ * A registration file opened without following a link and without blocking, as { info, bytes }: info is the open file's bigint stat,
+ * and bytes its contents, or null when it is larger than the size limit or when unchanged(info) says the caller already holds them; never more than the limit plus one byte is read.
+ * Null when the entry is no regular file, such as a FIFO or a device.
+ */
+export async function readRegistrationFile(target: string, unchanged: (info: any) => boolean = () => false) {
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
-    if (!(await handle.stat()).isFile()) return null;
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile()) return null;
+    if (unchanged(info)) return { info, bytes: null };
     const buffer = Buffer.alloc(REGISTRATION_MAX_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -110,8 +116,13 @@ async function registrationBytes(target: string) {
       if (bytesRead === 0) break;
       length += bytesRead;
     }
-    return length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length);
+    return { info, bytes: length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length) };
   } finally { await handle.close(); }
+}
+
+// A registration's bytes, or null when it is no regular file or is too large.
+async function registrationBytes(target: string) {
+  return (await readRegistrationFile(target))?.bytes ?? null;
 }
 
 // Every registration in the store, in name order; a file Prism cannot read still holds its name and accepts no checkout.
