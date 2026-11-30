@@ -570,6 +570,15 @@ function updateLocation(path: any, push = false) {
 // A page that loads in place of another takes the other's view away at once, so a tab never shows the page it came from,
 // and shows the mark loader where the page will be once the load takes longer than --prism-loader-delay; a refresh of the page showing keeps it.
 let loaderTimer: any = null;
+// The page that replaces the loader shows before its scroll position comes back and its current section is marked,
+// since a hidden page has no height to scroll and no headings to measure.
+function endSwitching() {
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  artifact!.removeAttribute("data-switching");
+  artifact!.querySelector(":scope > .page-loader")?.remove();
+}
+
 function setBusy(busy: any) {
   artifact!.setAttribute("aria-busy", String(busy));
   const switching = Boolean(busy) && renderedPath !== selectedPath;
@@ -2849,6 +2858,7 @@ function dropStages() {
 function writeArtifact(html: any) {
   dropStages();
   rebuilding = false;
+  endSwitching();
   artifact!.innerHTML = html;
 }
 
@@ -2983,6 +2993,7 @@ function swapIn(memory: any) {
     memory.top = workspace!.scrollTop;
     if (artifact!.contains(document.activeElement)) captureFocus(memory);
   }
+  endSwitching();
   artifact!.replaceChildren(...memory.stage.childNodes);
   memory.stage.remove();
   const state = viewState(memory.path);

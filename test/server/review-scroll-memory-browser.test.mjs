@@ -50,3 +50,32 @@ test("a refresh keeps the scroll position of Attention's list and detail, the si
   assert.deepEqual(after, before);
   assert.deepEqual(page.errors, []);
 });
+
+test("a tab that the person switches away from and back to opens where they left it, with its current section marked", { skip, timeout: 90000 }, async (context) => {
+  await useAppDirectory(context);
+  const root = await demoProject(context);
+  const lines = ["# Long", ""];
+  for (let index = 1; index <= 40; index += 1) lines.push(`## Section ${index}`, "", ...Array.from({ length: 6 }, (_, line) => `Line ${line} of section ${index}.\n`));
+  await writeFile(path.join(root, "docs/long.md"), lines.join("\n"));
+  if (!process.env.PLUGIN_DATA) process.env.PLUGIN_DATA = path.join(path.dirname(root), "data");
+  const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
+  const review = await startReviewServer({ projectRoot: root, openBrowser: async () => false });
+  context.after(() => review.close());
+  const base = review.baseUrl.replace(/\/$/, "");
+  await fetch(`${base}/api/session`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ openTabs: ["docs/long.md", "roadmap"], activeTab: "docs/long.md" }) });
+  const page = await openPage(await launch(context), reviewUrl(base, "docs/long.md"), { viewport: { width: 1440, height: 600 } });
+  await waitForView(page);
+  // The page that opened first shows its first section as current, measured once the page is shown.
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace prism-contents a[aria-current]")?.textContent), "Long");
+  await page.evaluate(() => { document.getElementById("workspace").scrollTop = 3000; });
+  await repainted(page);
+  const current = await page.evaluate(() => document.querySelector("#workspace prism-contents a[aria-current]")?.textContent);
+  const shown = (ref) => page.waitForFunction((ref) => new URL(location.href).searchParams.get("artifact") === ref && document.querySelector("#artifact")?.getAttribute("aria-busy") === "false", ref, { timeout: 15000 });
+  await page.click('#open-tabs prism-doc-tab[value="roadmap"]');
+  await shown("roadmap");
+  await page.click('#open-tabs prism-doc-tab[value="docs/long.md"]');
+  await shown("docs/long.md");
+  await repainted(page);
+  assert.deepEqual(await page.evaluate(() => [document.getElementById("workspace").scrollTop, document.querySelector("#workspace prism-contents a[aria-current]")?.textContent]), [3000, current]);
+  assert.deepEqual(page.errors, []);
+});
