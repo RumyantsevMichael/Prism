@@ -420,9 +420,11 @@ When the request holds a repository, the save first asks you to confirm with `Pr
 Each repository is then saved on its own, so one repository's refusal never stops another's:
 
 1. Prism fetches its clone, and when the configuration at the default branch tip changed since the page read it, it writes nothing and answers `config_changed` with the repository's current entry.
-2. Otherwise it writes the change in a temporary worktree of the clone that holds only `.prism/`, so no other file's contents are fetched, and no checkout of yours changes.
-3. A YAML file keeps every byte but the changed values, a Markdown file gets the values in its sections or, with `convert`, becomes `.prism/workflow.yaml`, and a repository without a configuration gets a new `.prism/workflow.yaml` that names the repository and the workspace's store.
+2. Otherwise it builds the commit in a temporary worktree of the clone without checking out any file, so no other file's contents are fetched, and no checkout of yours changes.
+3. A YAML file keeps every byte but the changed values, a Markdown file keeps every byte outside the bodies of the sections that change, including its line endings, or, with `convert`, becomes `.prism/workflow.yaml`, and a repository without a configuration gets a new `.prism/workflow.yaml` that names the repository and the workspace's store.
+   Prism stores the file's bytes as they are, so no `.gitattributes` filter, such as Git LFS, line-ending conversion, or encoding applies to them.
 4. Prism commits only the configuration with Git's own identity and every hook off, as `Change Prism settings: <keys>`, `Convert Prism settings to YAML`, or `Add Prism settings`.
+   A conversion gives the record store the project-wide values it moves out of the Markdown file before it pushes, and when the store refuses them Prism pushes nothing and answers `push_failed` with the store's reason, so no value is lost.
 5. It pushes the commit to the default branch, or with `push` `new-branch` to `prism/settings-<repository>`, then `-2`, `-3`, and so on when the remote already holds that branch.
 6. It removes the worktree whatever happened, leaving no folder, branch, or ref of its own in the clone.
 

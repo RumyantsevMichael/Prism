@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ProjectRecord, StoredValue } from "./project-settings-store.mjs";
 import { emptyHooksFolder, gitMessage, IDENTITY_MISSING, validRefName } from "./settings-git.mjs";
-import { CONFIG_FILES, plannedSave, writePlannedFiles } from "./settings-writes.mjs";
+import { CONFIG_FILES, plannedSave } from "./settings-writes.mjs";
 
 // A save of one repository's code-bound settings through the clone that Prism keeps of it, never through a checkout of the person's:
-// fetch the clone, check that the configuration at the default branch tip is still the one the window read, write the change in a temporary worktree
-// detached at that tip whose sparse checkout holds .prism/ alone, commit only the configuration with Git's own identity and every hook off,
+// fetch the clone, check that the configuration at the default branch tip is still the one the window read, build the commit in the index of a temporary worktree
+// detached at that tip without checking out a file, storing each configuration file's bytes as they are with no attribute, filter, or line-ending conversion,
+// commit only the configuration with Git's own identity and every hook off, give the store the project-wide values that a conversion moves out of the file,
 // push the commit to the default branch, or to a new branch when the person asks, and remove the worktree whatever happened.
 // Git runs only through the clone's own runner, with arguments built here and every path after "--", and every reason Git gives loses its credentials.
 
@@ -56,7 +57,7 @@ export async function defaultTip(clone: Pick<SettingsClone, "git">) {
 export async function configurationAt(clone: Pick<SettingsClone, "git">, commit: string) {
   const listed = await clone.git(["ls-tree", "-z", commit, "--", ".prism", ...Object.values(CONFIG_FILES)]);
   if (!listed.ok) throw new Error(gitMessage(listed.stderr) || "Git could not read the configuration from Prism's clone.");
-  const entries = new Map(listed.stdout.toString("utf8").split("\0").filter(Boolean).map((line) => {
+  const entries: Map<string, { mode: string; type: string; object: string }> = new Map(listed.stdout.toString("utf8").split("\0").filter(Boolean).map((line) => {
     const tab = line.indexOf("\t");
     const [mode, type, object] = line.slice(0, tab).split(" ");
     return [line.slice(tab + 1), { mode, type, object }];
@@ -74,7 +75,8 @@ export async function configurationAt(clone: Pick<SettingsClone, "git">, commit:
   const yaml = await read(CONFIG_FILES.yaml);
   const markdown = await read(CONFIG_FILES.markdown);
   const bytes = yaml ?? markdown;
-  return { yaml, markdown, revision: bytes ? revisionOf(bytes) : "none", unsafe };
+  const modes = Object.fromEntries(Object.values(CONFIG_FILES).flatMap((file) => (entries.has(file) ? [[file, entries.get(file)!.mode]] : [])));
+  return { yaml, markdown, revision: bytes ? revisionOf(bytes) : "none", unsafe, modes };
 }
 
 // The first http or https URL in a remote: line of a push's answer, with its user name and password removed, or null when the answer gives none.
@@ -100,7 +102,7 @@ const pushReason = (pushed: { stdout: Buffer; stderr: string }) => gitMessage([p
  * Save one repository's code-bound settings through its clone and answer its outcome:
  * change is { name, revision, settings, convert, push }; address the workspace store's address, which a new configuration names; record the store's project-wide record;
  * current reads the repository's settings entry after a fetch, for config_changed; writeStore gives the store the project-wide values that a conversion moves out of the file,
- * once the push has taken the converted file; and directory is the application folder, which holds the empty hooks folder every command runs with.
+ * before the converted file is pushed, so that a store that refuses them leaves the file and its values where they were; and directory is the application folder, which holds the empty hooks folder every command runs with.
  */
 export async function saveRepositorySettings({ clone, change, address, record, current, writeStore, directory }: {
   clone: SettingsClone; change: { name: string; revision: string; settings: Record<string, unknown>; convert: boolean; push: "default" | "new-branch" };
@@ -110,15 +112,12 @@ export async function saveRepositorySettings({ clone, change, address, record, c
   for (let attempt = 0; ; attempt += 1) {
     const fetched = await clone.fetch();
     if (!fetched.ok) return outcome(change.name, "push_failed", { reason: gitMessage(fetched.reason ?? "Prism could not fetch its clone of the repository.") });
-    const tried = await clone.exclusive(() => attemptSave({ clone, change, address, record, hooks }));
+    const tried = await clone.exclusive(() => attemptSave({ clone, change, address, record, hooks, writeStore }));
     if (tried.kind === "config_changed") return outcome(change.name, "config_changed", { current: await current() });
     if (tried.kind === "moved" && attempt < MOVED_RETRIES) continue;
     if (tried.kind === "moved") return outcome(change.name, "push_refused", { reason: tried.reason, branch: tried.branch });
-    if (tried.kind === "done") {
-      // The clone follows the push, so the next read answers the configuration the default branch now holds.
-      await clone.fetch();
-      if (tried.store.length) await writeStore(tried.store).catch(() => {});
-    }
+    // The clone follows the push, so the next read answers the configuration the default branch now holds.
+    if (tried.kind === "done") await clone.fetch();
     return tried.result;
   }
 }
@@ -126,11 +125,11 @@ export async function saveRepositorySettings({ clone, change, address, record, c
 type Attempt =
   | { kind: "config_changed" }
   | { kind: "moved"; reason: string; branch: string }
-  | { kind: "done"; result: RepositoryOutcome; store: { key: string; value: StoredValue }[] }
+  | { kind: "done"; result: RepositoryOutcome }
   | { kind: "ended"; result: RepositoryOutcome };
 
 // One attempt from the default branch tip that the latest fetch gave, while no fetch of the clone runs.
-async function attemptSave({ clone, change, address, record, hooks }: { clone: SettingsClone; change: any; address: string | null; record: ProjectRecord | null; hooks: string[] }): Promise<Attempt> {
+async function attemptSave({ clone, change, address, record, hooks, writeStore }: { clone: SettingsClone; change: any; address: string | null; record: ProjectRecord | null; hooks: string[]; writeStore: (changes: { key: string; value: StoredValue }[]) => Promise<void> }): Promise<Attempt> {
   const failed = (reason: string): Attempt => ({ kind: "ended", result: outcome(change.name, "push_failed", { reason: gitMessage(reason) }) });
   const tip = await defaultTip(clone);
   if (!tip) return failed("Prism's clone of the repository names no default branch, so Prism has no branch to commit the settings on.");
@@ -153,25 +152,32 @@ async function attemptSave({ clone, change, address, record, hooks }: { clone: S
     const add = await clone.git([...hooks, "worktree", "add", "--quiet", "--detach", "--no-checkout", "--", worktree, tip.tip]);
     if (!add.ok) return failed(add.stderr || "Git could not add a worktree of Prism's clone.");
     added = true;
-    // The sparse checkout names .prism/'s configuration files alone, so checking out fetches no other file's contents; it is set for these commands only, so the clone keeps no setting of it.
-    const gitDirectory = await clone.git(["rev-parse", "--absolute-git-dir"], { cwd: worktree });
-    if (!gitDirectory.ok) return failed(gitDirectory.stderr || "Git could not read the worktree's folder.");
-    await mkdir(path.join(gitDirectory.text, "info"), { recursive: true });
-    await writeFile(path.join(gitDirectory.text, "info", "sparse-checkout"), `${Object.values(CONFIG_FILES).map((file) => `/${file}`).join("\n")}\n`);
-    const sparse = [...hooks, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false"];
-    const checkout = await clone.git([...sparse, "checkout", "--quiet", "--detach", tip.tip], { cwd: worktree, connects: true });
-    if (!checkout.ok) return failed(checkout.stderr || "Git could not check out the configuration.");
-    await writePlannedFiles(worktree, planned.files);
-    const add2 = await clone.git([...sparse, "add", "--all", "--", ...planned.files.map((file) => file.path)], { cwd: worktree });
-    if (!add2.ok) return failed(add2.stderr || "Git could not stage the configuration.");
+    // The index takes the tip's tree without checking out a file, so no file's contents are fetched and no attribute of the repository or the person selects a filter, a line-ending conversion, or an encoding.
+    const read = await clone.git([...hooks, "read-tree", tip.tip], { cwd: worktree });
+    if (!read.ok) return failed(read.stderr || "Git could not read the default branch's tree.");
+    // Each file's bytes become a blob as they are, without filters, and take the file's place in the index with its mode, or leave it for a file the save removes.
+    for (const file of planned.files) {
+      if (!(Object.values(CONFIG_FILES) as string[]).includes(file.path)) return failed(`Prism writes only its configuration files, not ${file.path}.`);
+      if (file.content === null) {
+        const removed = await clone.git([...hooks, "update-index", "--force-remove", "--", file.path], { cwd: worktree });
+        if (!removed.ok) return failed(removed.stderr || `Git could not remove ${file.path}.`);
+        continue;
+      }
+      const blob = await clone.git([...hooks, "hash-object", "-w", "--no-filters", "--stdin"], { cwd: worktree, input: file.content });
+      if (!blob.ok || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(blob.text)) return failed(blob.stderr || `Git could not store ${file.path}.`);
+      const mode = files.modes[file.path] === "100755" ? "100755" : "100644";
+      const staged = await clone.git([...hooks, "update-index", "--add", "--cacheinfo", `${mode},${blob.text},${file.path}`], { cwd: worktree });
+      if (!staged.ok) return failed(staged.stderr || `Git could not stage ${file.path}.`);
+    }
     for (const variable of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
       if (!(await clone.git(["var", variable], { cwd: worktree })).ok) return { kind: "ended", result: outcome(change.name, "git_identity_missing", { reason: IDENTITY_MISSING }) };
     }
-    const committed = await clone.git([...sparse, "commit", "--quiet", "--no-verify", "--cleanup=verbatim", "--file=-"], { cwd: worktree, input: planned.message });
-    if (!committed.ok) return failed(committed.stderr || "Git did not commit the settings.");
-    const head = await clone.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: worktree });
-    if (!head.ok) return failed(head.stderr || "Git committed the settings but names no commit.");
-    const commit = head.text;
+    // The tree's other files are blobs that Prism's clone has not fetched, and --missing-ok writes the tree without fetching them.
+    const tree = await clone.git([...hooks, "write-tree", "--missing-ok"], { cwd: worktree });
+    if (!tree.ok) return failed(tree.stderr || "Git could not write the settings' tree.");
+    const committed = await clone.git([...hooks, "commit-tree", tree.text, "-p", tip.tip, "-F", "-"], { cwd: worktree, input: planned.message });
+    if (!committed.ok || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(committed.text)) return failed(committed.stderr || "Git did not commit the settings.");
+    const commit = committed.text;
     let branch = tip.branch;
     if (change.push === "new-branch") {
       const base = `prism/settings-${change.name}`;
@@ -181,13 +187,21 @@ async function attemptSave({ clone, change, address, record, hooks }: { clone: S
       if (!free || !validRefName(free)) return failed(`The remote already holds every branch from ${base} to ${base}-${NEW_BRANCH_MAX}, so Prism has no new branch to push to.`);
       branch = free;
     }
+    // The store takes the values that a conversion moves out of the file before the file leaves, so a store that refuses them leaves both where they were.
+    if (planned.store.length) {
+      try {
+        await writeStore(planned.store);
+      } catch (error) {
+        return failed(`Prism pushed nothing, because the store did not take the project-wide values that the conversion moves out of .prism/workflow.md: ${error?.message ?? error}`);
+      }
+    }
     // The push sends this one commit to one branch and nothing else, whatever the person's configuration says.
     const pushed = await clone.git([...hooks, "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--", "origin", `${commit}:${BRANCHES}${branch}`], { connects: true });
     if (pushed.ok) {
       const result = change.push === "new-branch"
         ? outcome(change.name, "pushed_branch", { commit, branch, link: pullRequestLink(pushed.stderr) })
         : outcome(change.name, "saved", { commit });
-      return { kind: "done", result, store: planned.store };
+      return { kind: "done", result };
     }
     const reason = pushReason(pushed) || "Git did not push the settings.";
     const refused = pushed.stdout.toString("utf8").split("\n").some((line) => line.startsWith("!") && /\[(remote )?rejected\]/.test(line));

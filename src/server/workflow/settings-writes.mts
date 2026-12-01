@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ComponentError, readComponents } from "./components.mjs";
 import { type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
@@ -9,7 +7,7 @@ import { checkSetting, SettingError } from "./setting-rules.mjs";
 import { markdownSections, parseWorkflowConfig, parseYamlConfig } from "./workflow-config.mjs";
 import type { EditValue } from "./yaml-edit.mjs";
 
-// The configuration files that a settings save writes into a temporary worktree of Prism's own clone of a repository, and the changes it writes there:
+// The configuration files that a settings save commits through Prism's own clone of a repository, and the changes it plans for them:
 // a YAML configuration's changed values, changing only their bytes; a Markdown configuration's sections, or its conversion to YAML; and a new YAML file for a repository without one.
 // Nothing here runs Git or touches a checkout of the person's.
 
@@ -77,22 +75,29 @@ const componentLines = (item: { name: string; folder: string; testCommand: strin
   ...(item.dependsOn.length ? [`  - Depends on: ${item.dependsOn.join(", ")}`] : [])
 ];
 
-// The body lines that replace a section's, with one blank line before the next section.
+// A section's body replaced by the lines that body() gives for its old lines, changing no byte outside that body:
+// the blank lines that end the old body stay as they were, and each new line ends as the file's first line does, CRLF or LF.
 function replaceSection(markdown: string, name: string, body: (old: string[]) => string[]) {
   const lines = markdownLines(markdown);
   const range = sectionRange(lines, name);
   const texts = lines.map((line) => line.text);
+  const cr = /^[^\n]*\r\n/.test(markdown) ? "\r" : "";
+  const ended = (line: string) => (cr && !line.endsWith("\r") ? `${line}${cr}` : line);
   if (!range) {
     const added = body([]);
     if (!added.length) return markdown;
-    const base = markdown.replace(/\n*$/, "");
-    return `${base}${base ? "\n\n" : ""}## ${name}\n${added.join("\n")}\n`;
+    const eol = `${cr}\n`;
+    const base = markdown.replace(/(\r?\n)*$/, "");
+    return `${base}${base ? eol + eol : ""}## ${name}${eol}${added.join(eol)}${eol}`;
   }
   const old = texts.slice(range.start, range.end);
-  const trailing = range.end < texts.length;
-  const next = body(old);
-  const kept = [...texts.slice(0, range.start), ...next, ...(trailing ? ["", ...texts.slice(range.end)] : [""])];
-  return kept.join("\n").replace(/\n{3,}(?=## |# )/g, "\n\n");
+  let blank = old.length;
+  while (blank > 0 && old[blank - 1].trim() === "") blank -= 1;
+  let trailing = old.slice(blank);
+  const next = body(old).map(ended);
+  // A body written where none was, right above the next heading, gets one blank line before it.
+  if (next.length && range.end < texts.length && !trailing.length) trailing = [cr];
+  return [...texts.slice(0, range.start), ...next, ...trailing, ...texts.slice(range.end)].join("\n");
 }
 
 /**
@@ -183,25 +188,4 @@ export async function plannedSave({ name, address, yaml, markdown, record, setti
   const named = [{ definition: definitionOf("repository"), value: name as EditValue }, ...(address ? [{ definition: definitionOf("store"), value: address as EditValue }] : [])];
   const text = editedYamlText("schemaVersion: 1\n", { schemaVersion: 1 }, [...named, ...changed.map(({ definition, value }) => ({ definition, value }))]);
   return { files: [{ path: CONFIG_FILES.yaml, content: text }], message: "Add Prism settings", store: [] };
-}
-
-/**
- * Write planned files into a worktree's .prism folder, refusing with config_file_unsafe when .prism or a configuration file there is a symbolic link
- * or not a regular folder or file, so no write ever leaves the worktree.
- */
-export async function writePlannedFiles(worktree: string, files: PlannedSave["files"]) {
-  const unsafe = () => new ProjectSettingsError("config_file_unsafe", "The repository's .prism or its configuration file is a symbolic link or not a regular folder or file, so Prism writes no settings there; change them by hand.");
-  const kind = (relative: string) => lstat(path.join(worktree, relative)).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
-  const folder = await kind(".prism");
-  if (folder && (folder.isSymbolicLink() || !folder.isDirectory())) throw unsafe();
-  for (const file of Object.values(CONFIG_FILES)) {
-    const info = await kind(file);
-    if (info && (info.isSymbolicLink() || !info.isFile())) throw unsafe();
-  }
-  await mkdir(path.join(worktree, ".prism"), { recursive: true });
-  for (const file of files) {
-    if (!(Object.values(CONFIG_FILES) as string[]).includes(file.path)) throw unsafe();
-    if (file.content === null) await rm(path.join(worktree, file.path), { force: true });
-    else await writeFile(path.join(worktree, file.path), file.content);
-  }
 }
