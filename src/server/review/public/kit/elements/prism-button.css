@@ -65,6 +65,25 @@ button {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.content::after {
+  content: "";
+  display: block;
+}
+
+/* Content with a slotted icon is a row centred on the line, so the icon and the words share one middle whatever the font's metrics; a span of words still shortens. */
+.content.has-icon {
+  display: flex;
+  align-items: center;
+}
+
+.content.has-icon ::slotted(span) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The icon that the icon attribute draws keeps the distance a leading slotted icon keeps. */
 .lead {
   margin-inline-end: var(--prism-space-3);

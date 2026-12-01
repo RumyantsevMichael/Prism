@@ -484,6 +484,14 @@ function isRecord(value: any) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// An initiative's record and its coordination state are Prism's own working state, which the app never lists or shows,
+// in a checkout (.prism/initiatives/<id>/), a store (initiatives/<id>/), or a legacy plan folder (docs/plans/<id>/).
+const INTERNAL_RECORD = /(^|\/)(initiatives|plans)\/[^/]+\/(initiative|state)\.json$/i;
+
+export function internalRecord(ref: string | null | undefined) {
+  return typeof ref === "string" && INTERNAL_RECORD.test(ref.split(path.sep).join("/"));
+}
+
 export function artifactKind(artifactPath: string, data: any) {
   const name = path.posix.basename(artifactPath.split(path.sep).join("/"));
   if (!isRecord(data)) {
@@ -1429,7 +1437,42 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const answer: any = await readAnswer(key, (signal) => fileVersions(state, lines, repository, file, stopping(contents, signal)), readSlot("versions", scope, shown, repository, file));
     if (answer === null) sendJson(response, 202, { state: "preparing" });
     else if (answer.error) fail(answer.error);
-    else sendJson(response, 200, await withVerified(answer, (owner: any) => verifiedFiles(repository, owner)));
+    else {
+      const verified = await withVerified(answer, (owner: any) => verifiedFiles(repository, owner));
+      const named = url.searchParams.get("diff");
+      if (named === null) return sendJson(response, 200, verified);
+      const diff: any = await versionDiff(state, answer, named, contents).catch((error) => {
+        if (error instanceof ReadFailed) return { failed: error };
+        throw error;
+      });
+      if (diff.failed) fail(diff.failed);
+      else sendJson(response, 200, { ...verified, diff });
+    }
+  }
+
+  // The differences that versions answers named with `diff`, kept with the kept answer that they belong to, so a repeated open reads no Git again while the tips stay.
+  const keptDiffs = new WeakMap<object, Map<string, any>>();
+
+  /**
+   * The difference that a versions answer's `diff` names: { version, branch, base, fork, rows } of a version's `id`, read for its first branch, or of a base's `base:<branch>`;
+   * `first`, or an id that the answer holds no version or base of, names its first owned version, else its first version, else its first base.
+   * A difference that the review app does not show answers { version, error: { code, reason, message } } without rows, and a read that fails throws ReadFailed.
+   */
+  async function versionDiff(state: any, answer: any, named: string, contents: any) {
+    const bases = answer.bases.map((base: any) => ({ id: `base:${base.branch}`, branch: base.branch }));
+    const versions = answer.versions.map((version: any) => ({ id: version.id, branch: version.branches[0]?.branch, owned: version.owners?.length > 0 }));
+    const target = [...bases, ...versions].find((each) => each.id === named) ?? versions.find((each: any) => each.owned) ?? versions[0] ?? bases[0] ?? null;
+    if (!target) return { version: null, error: { code: "file_unavailable", message: "The file has no version or base to show." } };
+    let kept = keptDiffs.get(answer);
+    if (!kept) keptDiffs.set(answer, kept = new Map());
+    if (kept.has(target.id)) return kept.get(target.id);
+    const read: any = await fileDiff(state, answer.repository, answer.path, target.branch ?? "", contents);
+    const { error } = read;
+    const diff = error
+      ? { version: target.id, error: { code: error.code, ...(error.reason ? { reason: error.reason } : {}), message: error.message } }
+      : { version: target.id, branch: read.branch, base: read.base, fork: read.fork, rows: read.rows };
+    kept.set(target.id, diff);
+    return diff;
   }
 
   // The code routes of a workspace's page, which read the code clones Prism keeps and never answer a URL of a Git host.
@@ -1871,6 +1914,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         artifacts = [...artifacts.filter((file: string) => !isArtifact(file)), ...storeIndex.refs];
       }
       const available = new Set([...artifacts, ...sources, ...(storeIndex?.every ?? []), ...(workspace ? await codeRefs() : [])]);
+      // Prism's internal records stay out of the listing, while a tab kept on one still finds it and reads why the app does not show it.
+      artifacts = artifacts.filter((ref: string) => !internalRecord(ref));
       const snapshot = await followMovedRecords(available);
       // A code file's tab is the Code place's file view, which says itself when no version of the file is shown, so it is never missing while its repository is registered.
       const repositories = workspace ? await storeRepositories() : [];
@@ -2055,6 +2100,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       // A workspace's page reads a store artifact by its ref, store:<location>, which it also passes as the path of the page that shows it.
       // A code file that a store artifact links to is read the same way by its ref, code:<repository>:<path>.
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
+      if (internalRecord(ref ?? artifactPath)) {
+        send(response, 404, "Prism keeps this record for its own work, so the review app does not show it.");
+        return;
+      }
       if (ref !== null) {
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");

@@ -12,10 +12,10 @@ import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
@@ -884,6 +884,9 @@ function openRef(given: any, { keep = false, fromHistory = false, keepDrawer = f
   updateLocation(path, moved && !fromHistory);
   if ((navDrawer! as any).isOpen && !keepDrawer) (navDrawer! as any).close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  // A code file's address opens in the Code page that shows, which swaps only its file pane and starts reading the file before the context and entity answers come,
+  // so the page is the one rendered for the address and is never hidden as a page that loads in place of another.
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -1556,11 +1559,23 @@ function openSettings(section: string | null = null) {
   if (settingsDialog!.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {});
   if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
   if (section) showSettingsSection(section);
+  showNotifySetting();
   // On a phone Settings opens on its list of sections, or on the section it was opened at.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
+}
+
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  const slot = document.getElementById("settings-notify")!;
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
 }
 
 // A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
@@ -1920,7 +1935,8 @@ function trailOf(path: any) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    // A code file's crumb keeps the label its context gives, its repository, folders, and name, rather than its address.
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before: any) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -3305,6 +3321,12 @@ async function showEntity(path: any, { check = false }: any = {}) {
     setBusy(false);
     return;
   }
+  // The Code page that opened this code file in place already shows it, so the entity's answer draws nothing again.
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -3343,9 +3365,11 @@ async function showEntity(path: any, { check = false }: any = {}) {
     narrowingLabel: (ref: string) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref: string, options: any = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     } });
   endRebuild(memory);
 }
@@ -3525,7 +3549,6 @@ function codeCloneRead(data: any) {
 const KIND_LABELS: Record<string, any> = {
   "change-map": "Change map",
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 
@@ -3748,10 +3771,17 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   if (Number.isFinite(width)) shell!.style.setProperty("--sidebar-width", `${width}px`);
   else shell!.style.removeProperty("--sidebar-width");
   // The width is the sidebar's column, the sidebar and the gap after it, as the person sees the edge move.
-  const shown = sidebar!.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0") : width;
+  // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
+  // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+// The gap after the sidebar, which only a measure reads.
+function sidebarGap() {
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -4009,6 +4039,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref: any, anchor: any) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref: any, anchor: any) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -4018,7 +4052,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   // Links inside the panel preview too, and a followed link replaces the panel's file, since the panel holds one item.
   panelPreview = createLinkPreview({
@@ -4030,7 +4065,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event: any) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");

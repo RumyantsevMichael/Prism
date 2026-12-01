@@ -119,7 +119,7 @@ test("a store document shown in the side panel from its checkout path links to o
   });
   await hover(page, page.getByText("billing by checkout path"));
   page.reads.length = 0;
-  await shown(page).getByText("Show in side panel").click();
+  await shown(page).getByRole("button", { name: "Show in side panel" }).click();
   const link = page.locator("#side-panel a", { hasText: /^rounding$/ });
   await link.waitFor();
   assert.deepEqual([...new Set(page.reads)], ["ref=store:repositories/api/requirements/billing.md"], "the panel reads the store ref, as opening the link does");

@@ -26,6 +26,12 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.label::after {
+  content: "";
+  display: block;
+}
+
 .label:empty {
   display: none;
 }

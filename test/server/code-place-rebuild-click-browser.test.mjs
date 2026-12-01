@@ -33,7 +33,10 @@ test("a folder clicked on the view still showing while the app builds the next v
     await treeRow(page, name).locator(":scope > a").first().click();
     await expanded(page, name);
   }
-  // Opening a file builds the next view out of sight; once its tree is drawn there, infra is clicked on the view still showing.
+  // Opening a file swaps only the file pane, while going back to the Code page's own address builds the next view out of sight;
+  // once its tree is drawn there, infra is clicked on the view still showing.
+  await treeRow(page, "strategy.ts").locator(":scope > a").first().click();
+  await page.getByRole("group", { name: "Versions of this file" }).waitFor({ timeout: 20000 });
   await page.evaluate(() => {
     const observer = new MutationObserver(() => {
       if (!document.querySelector(".artifact-stage prism-tree")) return;
@@ -44,8 +47,8 @@ test("a folder clicked on the view still showing while the app builds the next v
     });
     observer.observe(document.body, { childList: true, subtree: true });
   });
-  await treeRow(page, "strategy.ts").locator(":scope > a").first().click();
-  await page.getByRole("group", { name: "Versions of this file" }).waitFor({ timeout: 20000 });
+  await page.goBack();
+  await page.waitForFunction(() => globalThis.clickedInfra !== undefined, null, { timeout: 20000 });
   assert.equal(await page.evaluate(() => globalThis.clickedInfra), true, "infra was clicked while the next view was built");
   await expanded(page, "infra");
   for (const name of ["api", "src", "retry"]) assert.equal(await treeRow(page, name).getAttribute("aria-expanded"), "true", `${name} stays open`);

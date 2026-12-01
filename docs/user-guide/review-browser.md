@@ -134,7 +134,7 @@ If you widen the window past that width while the drawer is open, the drawer clo
 
 The top of the main area holds a tab for each open page.
 A link opens in the preview tab, whose title is italic, and the next link replaces it.
-Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in the side panel to open a tab that stays open.
+Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in a link's preview or in the side panel to open a tab that stays open.
 Double-click the preview tab, or press Ctrl+Enter or Cmd+Enter while it has the focus, to keep it open.
 A new tab opens right after the selected tab.
 Close a tab with its close button or a middle click, and when you close the last tab the page says that nothing is open.
@@ -201,7 +201,7 @@ To answer in your own words after choosing an option, choose that option again, 
 An action request needs only Mark as done, with an optional note.
 The button that sends your answer stays disabled until the answer is complete, and the text beside it says what is missing.
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
-Choose "Notify me about new questions" on Attention to also get a desktop notification when a question arrives while the page is in the background.
+Choose "Notify me about new questions" under Settings › Appearance › Notifications to also get a desktop notification when a question arrives while the page is in the background.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
 In Claude Code a waiting agent resumes on its own shortly after your answer.
 When you resume a session with open questions, Prism lists the ones that session asked for the agent with your first message, and the agent waits on them again, so later browser answers still resume it on its own.
@@ -535,7 +535,7 @@ Prism also launches a session of its own for each [format migration run](workflo
 
 ### Launch an initiative
 
-**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch.
+**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch, and neither does a shipped initiative, whose **Settings** still open to show how its slices ran but change nothing.
 It shows the latest run when there is one, then **Host**, **How the run works** with **Autonomy**, **Commit**, **Push**, **Continuation**, and **Review**, and **Models** with the coordinator and each kind of agent, each set to the initiative's current value as **Settings** shows it.
 Each option says what it does when you point at it, and the chosen option's effect shows under its group.
 Opening the dialog starts nothing.
@@ -867,7 +867,8 @@ An unavailable measure shows `—`, never `0`, and a scope without recorded runs
 A split parent's slice page shows its own totals and its totals with descendants.
 Active time excludes idle gaps over the stated threshold, and new runs appear without reloading the page.
 
-JSON records such as the coordination state have a Structured and a Raw view.
+JSON records such as a review ledger have a Structured and a Raw view.
+An initiative's record and its coordination state are Prism's own working state, so the app neither lists nor shows them, and a tab still open on one says so.
 
 ### Shipped history
 
@@ -902,7 +903,8 @@ A preview is as wide as a readable column and never wider than the window, sits 
 The preview follows its link when the page scrolls, and closes once the link leaves the window.
 A link to a PlantUML file previews the diagram drawn small enough to fit.
 A declared design view opened on its own page, or in the side panel, takes its question as its title with its kind above it, and the same line with its clause links under the title.
-A file's preview has a Show in side panel button, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
+A preview has an **Open as tab** icon button in its top end corner, which opens its target as a kept tab, as Ctrl-click or Cmd-click on the link does.
+A file's preview also has a **Show in side panel** icon button beside it, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
 The panel draws a PlantUML file, and the diagrams a document links, as its page does, fitted to the panel's width, with the same zoom and source controls.
 The side panel holds one file at a time, so opening another replaces it, and a link inside the panel opens its target in the panel.
 Open as tab opens the file in a tab that stays open, Esc or the close button closes the panel, and dragging its left edge sets its width.
@@ -1031,9 +1033,14 @@ A narrowing that the sidebar does not list shows **All work and branches** with 
 A repository row shows its name and its root component, a folder its components and, while closed, who changed something below it, and a file `<n> versions`, **New**, or **Removed** with the avatars of the agents and people whose work changes it.
 A component that not every shown branch declares also shows `1 branch` or `<n> branches`, and hovering or focusing it names those branches.
 Choosing a file opens it at its address, `code:<repository>:<path>`, with the same narrowing, and a Ctrl or Cmd click opens it in a tab that stays open.
-The file view names the file as `<repository> / <path>` with its components, then **Versions of this file**: a chip per base branch, such as **main base**, and a chip per distinct version that lines of work hold, named by the first slice that owns it or by its repository and branch, with its agent or person, its added and removed lines, and **verified** when a passing verification run recorded that version.
-The file opens on its first owned version, or else its first version, or else its base; a version shows its difference from the point where its branch started, with both line numbers and each added and removed line marked, and a base shows the file with line numbers.
-When another version changes lines that overlap or directly follow the open version's, the view says so, such as `Report retry attempts as metrics also changes lines 2–4, so whichever merges second will conflict.`, and it says nothing about versions that do not conflict.
+Opening a file changes only the file view: the tree keeps its open folders and where you scrolled it, and the file becomes its chosen row.
+Each file steps in one level under the folder that holds it, as a folder steps in under its folder.
+The trail names the open file by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+The file view starts with its head, which stays at the top of the view while you scroll the file: the file's name with its components, then **Versions of this file**: a chip per base branch, such as **main base**, and a chip per distinct version that lines of work hold, named by the first slice that owns it or by its repository and branch, with its agent or person, its added and removed lines, and **verified** when a passing verification run recorded that version.
+The file opens on its first owned version, or else its first version, or else its base; a version shows its difference from the point where its branch started, a row per line with both line numbers, a `+` or `−` mark on each added and removed line, and the syntax colours of the file's language, and a base shows the file in the same rows with one line number each.
+When another version changes lines that overlap or directly follow the open version's, the head says so, such as `Report retry attempts as metrics also changes lines 2–4, so whichever merges second will conflict.`, the changed lines that meet the other version's carry a warning bar, and the view says nothing about versions that do not conflict.
+Beside the view's scrollbar a strip marks where lines are added, removed, or in conflict, and shows which part of the file is in view; clicking a mark scrolls to its lines.
+On a window 720 pixels wide or narrower, the version chips stand on one row that scrolls sideways, and the conflict note stands between the head and the code.
 On a window 1100 pixels wide or narrower the Code sidebar is in the navigation drawer, and the tree and the open file are two screens: the file screen starts with a **Files** button that returns to the tree with the same file chosen.
 When Prism cannot read a repository, a folder, or a file just now, as while a remote is away and the clone has not fetched that file's contents yet, its row or the file view says `Prism could not read <repository> just now.`, `Prism could not read this folder just now.`, or `Prism could not read this file just now.` with **Try again**, and every other repository shows as usual; the note goes once a read succeeds, on Try again or at the next redraw.
 
@@ -1053,7 +1060,7 @@ While a page of the workspace is open, each fetch of the workspace also fetches 
 When a repository's remote cannot be reached, the Code page shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last; when the first clone fails, Prism keeps no folder and tries the clone again at the next fetch.
 The Code page reads a file's line counts, differences, and conflicts only when you open the file.
 It shows no secret, binary file, or file over 512 KiB, and it never names the Git host's address.
-A code file of a repository whose code content is off opens in the file view as a checkout on this machine holds it, with a note that Prism shows no versions of it.
+A code file of a repository whose code content is off opens in the file view as a checkout on this machine holds it, in the same rows with line numbers, with a note that Prism shows no versions of it.
 Removing an added workspace that leaves the switcher also turns code content off for each of its repositories and deletes each clone that no other workspace on this machine still uses.
 Code clones never show a password prompt or a credential dialog, because a teammate can change the remote they fetch from; they sign in only through a credential helper or SSH key that answers without asking.
 

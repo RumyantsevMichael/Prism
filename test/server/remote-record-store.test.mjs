@@ -494,11 +494,11 @@ test("the review server and the review app list and serve records of a remote st
   const { remote, url, clone } = bareRemote(parent);
   const root = await realpath(await project(parent, "project", remoteConfig(url)));
   await create(root);
-  await writeRecord(root, { kind: "state", initiative: "reports" }, "{\"note\":\"from the remote store\"}\n");
+  await writeRecord(root, { kind: "review", initiative: "reports", slice: "download" }, "{\"note\":\"from the remote store\"}\n");
   const served = async (base) => {
     const index = JSON.parse((await fetchText(new URL("api/index", base))).body);
-    assert.equal(index.artifacts.includes(".prism/initiatives/reports/state.json"), true);
-    const artifact = await fetchText(new URL(`api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/state.json")}`, base));
+    assert.equal(index.artifacts.includes(".prism/initiatives/reports/slices/download/review.json"), true);
+    const artifact = await fetchText(new URL(`api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/slices/download/review.json")}`, base));
     assert.equal(artifact.status, 200);
     assert.match(JSON.parse(artifact.body).content, /from the remote store/);
   };
