@@ -238,6 +238,23 @@ test("a run at an earlier format version ends when the check holds its artifact 
   assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
 });
 
+test("a run at an earlier format version that ends beside an open run of the newer version names that run as the one that migrates it", { skip: posixOnly }, async (context) => {
+  const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
+  const current = await runFor(call, PATHS.requirements);
+  // Another machine's earlier Prism recorded its run of the format version below the current one, and the current version's run is already open here.
+  const file = await findRunFile(path.join(root, ".prism"), current);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  const earlier = "run-00000000000000e2";
+  await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
+  await waitFor(async () => {
+    await call("check_artifacts", {});
+    return (await readRun(call, earlier)).status === "failed" || null;
+  }, { what: "the earlier version's run to end" });
+  const ended = await readRun(call, earlier);
+  assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
+  assert.equal((await entryOf(call))?.migration?.run, current, "the open run still holds the artifact");
+});
+
 test("a run whose session's supervisor is gone fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { plans: { claude: [{ hold: "forever" }] } });
   const run = await runFor(call, PATHS.requirements);
