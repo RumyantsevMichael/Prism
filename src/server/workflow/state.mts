@@ -14,7 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
-import { agentRecorder, gateKindOf, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, gateKindOf, hasRecordedResolution, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -1239,13 +1239,15 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The proposed state is invalid and was not written.", { errors: validation.errors, warnings: validation.warnings });
     }
+    await refuseReusedGateIds(resolved.root, resolved.initiative, before, gateResult);
     const ended = [...dropped, ...gateResult.closed];
     const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy);
     const contents = stateContents(candidate);
-    if (!current.exists || contents !== current.contents) {
-      await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
-    }
-    await ending.record();
+    await ending.recordThen(async () => {
+      if (!current.exists || contents !== current.contents) {
+        await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
+      }
+    });
     const updated = await loadState(resolved.path);
     const resolutions = ended.length ? await resolutionsOf(resolved.root, resolved.initiative, ended, updated.state) : {};
     return {
@@ -1263,14 +1265,32 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
 }
 
 /**
- * The resolutions that the gates an update ends record once the state is written: none for an answered gate, whose review app resolution stands,
- * a policy resolution for a decision that autonomy made, and an agent's closing with its reason for any other unanswered gate.
+ * Refuses a change that would give a new gate, pending or decided, the id of a question that already ended: one in the closed list, one the history names,
+ * or one with a resolution record, which outlives both. Resolutions are kept by gate id, so the new question would read as the earlier one's answer or closing.
+ */
+async function refuseReusedGateIds(projectRoot: string, initiative: string, before: any, gateResult: any) {
+  const earlier = new Set((before.pending ?? []).filter(isRecord).map((gate: any) => gate.id));
+  const added = [...gateResult.pending.filter((gate: any) => isRecord(gate) && !earlier.has(gate.id)).map((gate: any) => gate.id), ...gateResult.decided];
+  if (!added.length) return;
+  const closed = new Set((before.closed ?? []).filter(isRecord).map((gate: any) => gate.id));
+  const targets = new Set((before.history ?? []).filter(isRecord).map((entry: any) => entry.target));
+  for (const id of added) {
+    if (closed.has(id) || targets.has(`gate:${initiative}/${id}`) || await hasRecordedResolution(projectRoot, { initiative, gate: id })) {
+      throw error("invalid_changes", `The gate id ${id} belongs to a question that already ended, and Prism keeps its resolution by that id, so a new gate cannot take it; ask the new question with a gateOperations ask, which gives it a new id.`, { gate: id });
+    }
+  }
+}
+
+/**
+ * The resolutions that the gates an update ends record before the state that ends them is written, so no read finds an agent's closing without its record:
+ * none for an answered gate, whose review app resolution stands, a policy resolution for a decision that autonomy made, and an agent's closing with its reason for any other unanswered gate.
  * Each resolver is checked against what the gate's kind accepts before anything is written, so a refused one leaves every record as it was.
+ * recordThen(write) records them, then writes the state; a record or state write that fails takes back the records it wrote and fails the update, so the gates stay as they were.
  */
 async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Set<string>, autonomy: string) {
-  if (!ended.length) return { record: async () => {} };
+  if (!ended.length) return { recordThen: async (write: () => Promise<unknown>) => { await write(); } };
   const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
-  const writes: (() => Promise<unknown>)[] = [];
+  const writes: { key: ResolutionKeyOf; fields: any }[] = [];
   for (const gate of ended) {
     if (!isRecord(gate) || gate.answer) continue;
     const key = { initiative, gate: gate.id };
@@ -1280,10 +1300,31 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     const fields = resolver === "policy"
       ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting: autonomyEntries.at(-1)?.id ?? null }, recordedBy, at: gate.closedAt }
       : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
-    writes.push(() => recordResolution(projectRoot, key, fields));
+    writes.push({ key, fields });
   }
-  return { record: async () => { for (const write of writes) await write(); } };
+  return {
+    recordThen: async (write: () => Promise<unknown>) => {
+      const written: { key: ResolutionKeyOf; resolution: any }[] = [];
+      try {
+        for (const { key, fields } of writes) {
+          let resolution;
+          try {
+            resolution = await recordResolution(projectRoot, key, fields, { strict: true });
+          } catch (caught: any) {
+            throw error("resolution_not_recorded", `Prism could not record how the gate ${key.gate} ended, so the update was not written and the gate stays as it was: ${caught?.message ?? caught}`, { gate: key.gate });
+          }
+          if (resolution) written.push({ key, resolution });
+        }
+        await write();
+      } catch (caught) {
+        for (const { key, resolution } of written.reverse()) await undoResolution(projectRoot, key, resolution).catch(() => {});
+        throw caught;
+      }
+    }
+  };
 }
+
+type ResolutionKeyOf = { initiative: string; gate: string };
 
 /** Refuses a resolver that a gate's kind does not accept, naming the gate, its kind, the resolver, and what the kind accepts. */
 function assertAccepted(gate: string, kind: string, resolver: string) {
@@ -1312,9 +1353,9 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
     throw error("invalid_state", "The state without the ship's gate is invalid and was not written.", { errors: validation.errors });
   }
   const closedByShip = closed[closed.length - 1];
-  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], new Set(), effectiveSettings(current.state).autonomy).catch(() => null);
-  await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
-  await ending?.record();
+  // A closing whose resolution cannot be recorded fails, so the ship, which closes its gate before its decision is written, stays unrecorded and a later ship tries again.
+  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], new Set(), effectiveSettings(current.state).autonomy);
+  await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
   return true;
 }
 

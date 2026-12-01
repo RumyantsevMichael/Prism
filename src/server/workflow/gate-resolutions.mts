@@ -1,7 +1,7 @@
 import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/workspace-identity.mjs";
 import { currentGateAsker } from "./gate-askers.mjs";
 import { canonicalJson, MergeConflict, parseVersions } from "./record-merge.mjs";
-import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // How a gate ended: one resolution in a record of its own beside the gate, never a field of the gate, a closed gate, or a history entry,
@@ -29,6 +29,8 @@ export const RESOLUTION_REFUSED_MESSAGE = "Only the review app's page records a 
 const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
 const CHAT_ALLOW_PREFIX = "The user allowed this command in chat, as recorded by the agent: \"";
 const AUTONOMY_ENTRIES_KEPT = 50;
+// The newest history entries an initiative's coordination state keeps, as its HISTORY_LIMIT.
+const HISTORY_KEPT = 200;
 const SETTING_ID = /^setting-[0-9a-f]{16}$/;
 
 /** An initiative's gate, or an approval gate, which names no initiative. */
@@ -138,9 +140,11 @@ export async function readResolution(projectRoot: string, key: ResolutionKey) {
 
 /**
  * Records a gate's resolution once: a gate that already has one keeps it unchanged, and a record that holds no resolution yet keeps its own fields beside it.
- * Returns the resolution that stands. A failure to write never fails the action that ended the gate, whose resolution then reads derived.
+ * Returns the resolution it wrote, or null when the gate already had one, with previous, the record as it stood before, which undoResolution restores.
+ * A review app action, whose resolution reads derived from its answer or history entry, passes strict false, so a failure to write returns null and never fails the action;
+ * an agent's closing passes strict true, so a failure throws and fails the update before its state is written.
  */
-export async function recordResolution(projectRoot: string, key: ResolutionKey, fields: any) {
+export async function recordResolution(projectRoot: string, key: ResolutionKey, fields: any, { strict = false }: { strict?: boolean } = {}) {
   try {
     return await withRecordLock(projectRoot, recordKey(key), async () => {
       const previous = await readResolutionRecord(projectRoot, key);
@@ -148,11 +152,27 @@ export async function recordResolution(projectRoot: string, key: ResolutionKey, 
       const resolution = resolutionOf(key, fields);
       const { schemaVersion: _, ...kept } = previous ?? {};
       await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...kept, ...resolution }, null, 2)}\n`);
+      Object.defineProperty(resolution, "previous", { value: previous, enumerable: false });
       return resolution;
     });
-  } catch {
+  } catch (caught) {
+    if (strict) throw caught;
     return null;
   }
+}
+
+/** Takes back a resolution that recordResolution wrote for an update that then failed: the record as it stood before, or none. */
+export async function undoResolution(projectRoot: string, key: ResolutionKey, written: any) {
+  const previous = written?.previous ?? null;
+  await withRecordLock(projectRoot, recordKey(key), async () => {
+    if (previous) await writeRecord(projectRoot, recordKey(key), `${JSON.stringify(previous, null, 2)}\n`);
+    else await removeRecord(projectRoot, recordKey(key));
+  });
+}
+
+/** Whether a gate id has a recorded resolution, so it names a question that already ended and no new gate may take it. */
+export async function hasRecordedResolution(projectRoot: string, key: ResolutionKey) {
+  return hasResolution(await readResolutionRecord(projectRoot, key));
 }
 
 /** The resolution of a review app answer or withdrawal, with the action's history entry and author. */
@@ -167,6 +187,13 @@ export function reviewAppResolution({ kind, answer = null, entry }: { kind: stri
     recordedBy: reviewAppRecorder(entry),
     at: text(entry?.at) ?? undefined
   };
+}
+
+// Whether the history, which keeps only its newest entries, still holds every entry from the given time on: it was never trimmed, or its oldest entry is no later.
+function historyReaches(history: any[], at: string) {
+  if (history.length < HISTORY_KEPT) return true;
+  const oldest = history.find(isRecord);
+  return typeof oldest?.at === "string" && oldest.at <= at;
 }
 
 /**
@@ -187,8 +214,10 @@ export function derivedResolution(key: ResolutionKey, gate: any, { kind, history
   if (!closed) return null;
   const at = gate.closedAt;
   const reason = text(gate.reason);
-  if (reason === WITHDRAWN_REASON) {
-    const entry = [...history].reverse().find((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === resolutionTarget(key)) ?? null;
+  // The withdrawal reason alone is words an agent's resolve can give too, so it reads as the person's withdrawal only with its gate.withdraw history entry,
+  // or where the history no longer reaches back to the closing and the entry may have been trimmed away.
+  const entry = reason === WITHDRAWN_REASON ? [...history].reverse().find((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === resolutionTarget(key)) ?? null : null;
+  if (reason === WITHDRAWN_REASON && (entry || !historyReaches(history, at))) {
     const author = isRecord(entry?.by) ? entry.by : null;
     return { ...base, outcome: "closed", choice: null, resolver: "review-app", evidence: { entry: text(entry?.id), by: author }, recordedBy: by(checkoutParts(author?.checkout).machine), at, recorded: false };
   }
