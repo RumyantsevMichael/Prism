@@ -105,7 +105,8 @@ export async function peekWithdrawn({ projectRoot, initiative, artifact, scope, 
     const pending = new Set((state.pending ?? []).filter(isRecord).map((gate: any) => gate.id));
     const answered = (state.pending ?? []).some((gate: any) => isRecord(gate) && ids.includes(gate.id) && gate.answer);
     const withdrawn = answered ? [] : withdrawnOf(initiative, ids.filter((id) => !pending.has(id)), state, []);
-    return withdrawn.length ? { status: "withdrawn", gateIds: ids, withdrawn } : null;
+    // Each withdrawn gate carries its resolution, as a wait that finds it gives it.
+    return withdrawn.length ? withResolutions({ projectRoot, initiative, artifact }, { status: "withdrawn", gateIds: ids, withdrawn }) : null;
   } catch {
     return null;
   }
