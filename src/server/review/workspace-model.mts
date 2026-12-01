@@ -24,7 +24,7 @@ import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
 import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
@@ -731,8 +731,36 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch((): any[] => []),
     runTotals
   };
+}
+
+// The requirements a slice builds, one entry per requirements file in the order the slice cites them: the file's title and each cited section's
+// number, title, pattern, and statement; a reference without an anchor cites every numbered section, and a file that cannot be read keeps its numbers alone.
+async function sliceRequirements(projectRoot: string, references: string[]) {
+  const files = new Map<string, Set<number> | null>();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch((): null => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section: any) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section: any = sections.find((entry: any) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 
 // A slice's presence line, such as "in progress in feature-x on vm, not pushed", which names where work is without showing any of it.
@@ -1974,7 +2002,8 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
   // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
   if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
-  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
+  // A code file's crumb names it by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
@@ -2037,6 +2066,12 @@ function bandRank(roadmap: any, id: string) {
 
 // A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
 const CODE_FILE_REF = /^code:[^:/]+:./;
+
+/** The label of a code file's address, code:<repository>:<path>: its repository, folders, and name joined by ` › `. */
+function codeFileLabel(ref: string) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" › ");
+}
 
 // The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
 async function codeNarrowingLabel(projectRoot: string, parsed: any) {

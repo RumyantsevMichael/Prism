@@ -99,9 +99,10 @@ export class PrismTooltip extends Base {
   }
 
   // Below the element when there is room, above it otherwise, inside the window.
+  // An element whose box holds more than the part it names, such as an expanded tree item with its child items, gives that part as its tooltipAnchor.
   place() {
     if (!this.target) return;
-    const anchor = this.target.getBoundingClientRect();
+    const anchor = (this.target.tooltipAnchor ?? this.target).getBoundingClientRect();
     const gap = parseFloat(getComputedStyle(this).getPropertyValue("--prism-space-2")) || 0;
     const margin = parseFloat(getComputedStyle(this).getPropertyValue("--prism-space-3")) || 0;
     const box = this.getBoundingClientRect();

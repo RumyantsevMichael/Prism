@@ -9,7 +9,7 @@ export class PrismMenuGroup extends Base {
   static tag = "prism-menu-group";
   static observedAttributes = ["label", "layout"];
   static catalog = {
-    purpose: "A named group of items inside a prism-menu; the radio items of a group are one choice, shown as a list, as tiles, or as a segmented switch.",
+    purpose: "A named group of items inside a prism-menu, or of options inside a prism-picker; the radio items of a group are one choice, shown as a list, as tiles, or as a segmented switch.",
     options: [
       { name: "label", values: ["text"], default: "", description: "The group's name, shown above its items and used as its accessible name." },
       { name: "layout", values: LAYOUTS, default: "list", description: "list stacks its items as rows; tiles sets prism-menu-item tiles side by side, such as theme previews; segmented draws its segment items as one switch, such as density." }

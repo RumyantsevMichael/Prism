@@ -36,7 +36,8 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -105,7 +106,7 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
@@ -149,6 +150,8 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   let closing: any = null;
   // One write session store serves every checkout's page, so a tab that switches checkouts keeps its write session.
   let writeSessions: any = null;
+  // Opens a tab that can write for a read-only tab that asks, in the person's browser on this computer, which is the only one this app serves.
+  let openWriteTab: any = null;
   // Every project's page is served from this one origin, so a browser holds one shared event stream for all its tabs, whatever project each shows.
   // A tab that joins or leaves the shared stream changes how many pages each workspace has connected, which its fetch timer follows.
   const hub = createViewerHub({ onChange: () => { for (const view of workspaces.values()) view.review.reportViewers(); } });
@@ -326,6 +329,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         }
       },
       evidenceStore: () => evidenceStoreOf(currentProject(view)), intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)), writeSessions, hub,
+      openWriteTab: (url: string, reason: string | null) => openWriteTab(url, reason),
       workspace: { id: view.id, describe: () => describeWorkspace(view), sync: async () => await syncedClone(view) ? view!.watch.state() : null, viewers: (count: number) => view!.watch.viewers(count),
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
@@ -936,6 +940,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   }
   // Only a successor that reuses the viewer credential accepts the write sessions its predecessor issued; any other start accepts none.
   writeSessions = await createWriteSessions({ directory, restore: bound });
+  openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
   // A cold restart tries the last bound port, so the browser keeps the origin's permissions and storage, while the viewer credential is always new.
   const last = bound ? null : await readLastPort(directory);
   if (last) {

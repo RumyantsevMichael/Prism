@@ -69,9 +69,9 @@ export async function demoProject(context, seed = "seed.mjs") {
 }
 
 /** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
-export async function serveProject(context, projectRoot) {
+export async function serveProject(context, projectRoot, { openBrowser = async () => false } = {}) {
   const { startReviewServer } = await reviewServer();
-  const review = await startReviewServer({ projectRoot, openBrowser: async () => false });
+  const review = await startReviewServer({ projectRoot, openBrowser });
   let closed = false;
   const close = async () => {
     if (!closed) {

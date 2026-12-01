@@ -144,6 +144,7 @@
   --prism-color-hover: #e5e4ee;
   --prism-color-selected: #ebe8fd;
   --prism-color-ink: #131219;
+  --prism-color-ink-strong: #131219;
   --prism-color-ink-muted: #5a5867;
   --prism-color-ink-faint: #8d8b9a;
   --prism-color-line: #e6e5ec;
@@ -232,7 +233,8 @@
   --prism-color-raised: #1b1b23;
   --prism-color-hover: #202029;
   --prism-color-selected: #29234d;
-  --prism-color-ink: #ececf3;
+  --prism-color-ink: #cfcedb;
+  --prism-color-ink-strong: #ececf3;
   --prism-color-ink-muted: #a09eb0;
   --prism-color-ink-faint: #6e6c80;
   --prism-color-line: #25252e;
@@ -289,7 +291,7 @@
   --prism-color-phase-review-fill: #ff9a6e;
   --prism-color-phase-shipped-fill: #ffd37a;
   --prism-color-diagram-paper: #121218;
-  --prism-color-diagram-ink: #ececf3;
+  --prism-color-diagram-ink: #cfcedb;
   --prism-color-diagram-line: #9d9bb2;
   --prism-color-diagram-surface: #1f1e2b;
   --prism-color-diagram-surface-2: #282638;
@@ -343,7 +345,7 @@
   --prism-island-gap: 8px;
   --prism-icon-size: 18px;
   --prism-icon-size-sm: 16px;
-  --prism-icon-size-xs: 13px;
+  --prism-icon-size-xs: 12px;
   --prism-mark-size: 22px;
   --prism-avatar-size: 24px;
   --prism-avatar-size-sm: 18px;

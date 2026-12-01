@@ -152,8 +152,10 @@ export class PrismTreeItem extends Base {
     return this.childItems.length > 0;
   }
 
-  /** Whether this leaf keeps the twisty's room: another item at its level, under the same parent, has child items, or its branching tree says top items may. */
+  /** Whether this leaf keeps the twisty's room: its tree is a folders tree, another item at its level, under the same parent, has child items, or its branching tree says top items may. */
   besideParent() {
+    // In a folders tree every leaf keeps the room, so a file steps in one level under the folder that holds it, as a folder does, and lines up with the folders beside it.
+    if (this.tree?.hasAttribute("folders")) return true;
     // A branching tree's top items may hold children, so a top leaf keeps the room even when this tree, one group of a longer list, has no parent.
     if (!this.parentItem && this.tree?.hasAttribute("branching")) return true;
     const siblings = this.parentElement ? [...this.parentElement.children] : [];
@@ -162,6 +164,11 @@ export class PrismTreeItem extends Base {
 
   get parentItem() {
     return this.parentElement?.closest("prism-tree-item") ?? null;
+  }
+
+  /** The item's own row, which the tooltip stands beside rather than the item and its child items. */
+  get tooltipAnchor() {
+    return this.row ?? this;
   }
 
   /** The full label, which the tooltip shows when the label is shortened, or the tip that names more. */

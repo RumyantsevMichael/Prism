@@ -50,6 +50,7 @@ import { PrismStep } from "./elements/prism-step.js";
 import { PrismBreadcrumbs } from "./elements/prism-breadcrumbs.js";
 import { PrismDoc } from "./elements/prism-doc.js";
 import { PrismCode } from "./elements/prism-code.js";
+import { PrismScrollMap } from "./elements/prism-scroll-map.js";
 import { PrismInbox } from "./elements/prism-inbox.js";
 import { PrismInboxItem } from "./elements/prism-inbox-item.js";
 import { PrismRow } from "./elements/prism-row.js";
@@ -126,6 +127,7 @@ export const KIT_ELEMENTS = [
   PrismCanvas,
   PrismContents,
   PrismCode,
+  PrismScrollMap,
   PrismInbox,
   PrismInboxItem,
   PrismRow,

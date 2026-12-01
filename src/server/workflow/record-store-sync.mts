@@ -11,7 +11,7 @@ import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTarg
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
-import { withoutCredentials } from "./remote-url.mjs";
+import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
@@ -186,14 +186,41 @@ function sshEnvironment(env: NodeJS.ProcessEnv, settings: Record<string, any> = 
   return option ? { GIT_SSH_COMMAND: `${line} ${option}` } : {};
 }
 
-function gitEnvironment(extra: Record<string, string | undefined> = {}, settings: { sshCommand?: string; variant?: string } = {}): NodeJS.ProcessEnv {
+// Git's reading of a boolean variable such as GIT_PROTOCOL_FROM_USER: unset is the fallback, and a value Git would refuse allows nothing.
+function gitBoolean(value: string | undefined, fallback: boolean) {
+  if (value === undefined) return fallback;
+  const word = value.trim().toLowerCase();
+  if (["true", "yes", "on"].includes(word)) return true;
+  if (["false", "no", "off", ""].includes(word)) return false;
+  return /^-?\d+$/.test(word) ? Number(word) !== 0 : false;
+}
+
+/**
+ * The transports a store command may use, as GIT_ALLOW_PROTOCOL lists them: those of STORE_PROTOCOLS that the person's own policy also allows, so Prism never widens it.
+ * Their GIT_ALLOW_PROTOCOL decides when set; otherwise protocol.<name>.allow, then protocol.allow, then Git's default, which allows the network transports always and file only for a command that comes from the person, as GIT_PROTOCOL_FROM_USER says.
+ * settings holds the person's protocol.* settings by their configuration keys; a value Git does not know allows nothing.
+ */
+export function storeProtocols(env: NodeJS.ProcessEnv = process.env, settings: Record<string, string> = {}) {
+  const names = STORE_PROTOCOLS.split(":");
+  if (env.GIT_ALLOW_PROTOCOL !== undefined) {
+    const theirs = new Set(env.GIT_ALLOW_PROTOCOL.split(":"));
+    return names.filter((name) => theirs.has(name)).join(":");
+  }
+  return names.filter((name) => {
+    const policy = (settings[`protocol.${name}.allow`] ?? settings["protocol.allow"] ?? (name === "file" ? "user" : "always")).trim().toLowerCase();
+    return policy === "always" || (policy === "user" && gitBoolean(env.GIT_PROTOCOL_FROM_USER, true));
+  }).join(":");
+}
+
+function gitEnvironment(extra: Record<string, string | undefined> = {}, settings: { sshCommand?: string; variant?: string; protocols?: Record<string, string> } = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !INHERITED_OUT.test(name)));
   const ssh = sshEnvironment(env, settings);
   // The system attributes file, like the person's own and the store's, never decides which bytes a store command hands over.
   // A replace ref, which pack-objects and push ignore, would make the checks read other objects than the push sends, and a grafts file other parents than every other machine reads,
   // so every store command reads the real objects and parents instead: /dev/null, which Git for Windows also opens, holds no graft,
   // and FIXED_CONFIG turns off the advice Git gives about any grafts file it opens.
-  return { ...env, ...ssh, GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
+  // Git reaches a store only by the transports a store may name that the person's own policy allows, so a remote of any other transport, or a helper form such as ext::, starts no program of its name.
+  return { ...env, ...ssh, GIT_ALLOW_PROTOCOL: storeProtocols(env, settings.protocols), GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
 }
 
 // The Git commands that reach a remote, and so may run SSH.
@@ -207,19 +234,22 @@ function commandOf(args: string[]) {
   return { settings, command: args[index] };
 }
 
-// The environment of one Git command in base, whose SSH command, when the command may reach a remote, is the person's core.sshCommand with the batch option added, if they set one.
-// Git reads core.sshCommand and ssh.variant from every configuration that applies in base, so the command reads them there, with its own -c settings, unless GIT_SSH_COMMAND and GIT_SSH_VARIANT already decide both.
+// The environment of one Git command in base, whose SSH command, when the command may reach a remote, is the person's core.sshCommand with the batch option added, if they set one, and whose transports are only those the person's protocol settings allow.
+// Git reads core.sshCommand, ssh.variant, and the protocol settings from every configuration that applies in base, so the command reads them there, with its own -c settings.
 async function commandEnvironment(base: string, args: string[], extra: Record<string, string | undefined>, connects: boolean): Promise<NodeJS.ProcessEnv> {
   const { settings, command } = commandOf(args);
-  if (!(connects || REMOTE_COMMANDS.has(command)) || (process.env.GIT_SSH_COMMAND && process.env.GIT_SSH_VARIANT)) return gitEnvironment(extra);
-  const listed = await git(base, [...settings, "config", "-z", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant)$"], { env: extra });
+  if (!(connects || REMOTE_COMMANDS.has(command))) return gitEnvironment(extra);
+  const listed = await git(base, [...settings, "config", "-z", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant|protocol\\.allow|protocol\\.[^.]+\\.allow)$"], { env: extra });
   const found: Record<string, string> = {};
   // Each entry is the key, a newline, and the value, and the last value of a key is the one Git uses.
   for (const entry of listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []) {
     const at = entry.indexOf("\n");
     if (at > 0) found[entry.slice(0, at)] = entry.slice(at + 1);
   }
-  return gitEnvironment(extra, { sshCommand: found["core.sshcommand"], variant: found["ssh.variant"] });
+  const protocols = Object.fromEntries(Object.entries(found).filter(([key]) => key.startsWith("protocol.")));
+  // GIT_SSH_COMMAND and GIT_SSH_VARIANT, when both are set, decide the SSH command over any setting.
+  const ssh = process.env.GIT_SSH_COMMAND && process.env.GIT_SSH_VARIANT ? {} : { sshCommand: found["core.sshcommand"], variant: found["ssh.variant"] };
+  return gitEnvironment(extra, { ...ssh, protocols });
 }
 
 // The sync uses Git only as an object store: it hashes a file's bytes with no filters, writes a blob's bytes as they are, and never runs add, checkout, reset, or status, so no ignore or attributes rule applies.
@@ -1140,12 +1170,18 @@ async function sameDiskFile(target: string, disk: any) {
   return Boolean(now) && Object.keys(disk).every((key) => (now as any)[key] === disk[key]);
 }
 
-// The commit whose shared files this version of Prism last left the disk holding, with a hash of the layout that decides which files a store shares: .prism-sync/disk.json.
-// A sync of this version writes it each time it moves the branch, so a branch that has moved since, or a record of another layout, means another program moved the branch:
-// an older Prism, which takes the remote's newer files into the branch without writing those that its version does not share, a newer one, or a person with Git.
-// A shared file that the branch holds and the disk lacks is then committed as removed only when the recorded commit already held it as the branch does, so its removal happened on disk;
-// any other such file, one the disk never received, is written back from the branch, and no sync pushes a removal that nothing on this machine made.
+// The commit whose shared files this version of Prism last left the disk holding: .prism-sync/disk-records.json, which keeps one such commit for each version that writes it.
+// A sync of this version writes its own each time it moves the branch, so a branch that has moved since, or no record of this version, means another program moved the branch:
+// another Prism version, which takes the remote's newer files into the branch without writing those that its version does not share and without removing those, or a person with Git.
+// Each version keeps its own record beside the others', since a version that shares one clone with another rewrites only its own, so neither takes the other's record for its own.
+// A version is told by the bytes of the modules that decide which files a store shares, since two versions whose sharing rules differ only in a helper they call read alike by any narrower mark.
+// Where the record names a commit that the branch descends from, a shared file that the disk holds as that commit did and the branch holds otherwise, or not at all, is one whose change the disk never received:
+// the sync writes the branch's version to disk, or removes the file, and commits the branch's version, so no sync pushes the disk's older version back or pushes a removal that nothing on this machine made.
+// Where there is no record of this version but one of another, the sync cannot tell a removal on disk from a file the disk never received, so it commits no removal: it writes each such file back and names it.
+// .prism-sync/disk.json keeps the record that earlier versions read, under the narrower mark they compare, and this version writes it too but never trusts it.
 const DISK_RECORD = "disk.json";
+const DISK_RECORDS = "disk-records.json";
+const DISK_RECORDS_MAX = 16;
 let layoutHash: any = null;
 async function layoutId() {
   if (layoutHash) return layoutHash;
@@ -1154,31 +1190,68 @@ async function layoutId() {
   return layoutHash;
 }
 
+let versionHash: any = null;
+async function diskVersionId() {
+  if (versionHash) return versionHash;
+  const hash = createHash("sha256");
+  for (const module of ["./record-store.mjs", "./record-store-sync.mjs"]) {
+    const bytes = await readFile(fileURLToPath(new URL(module, import.meta.url))).catch(() => null);
+    hash.update(bytes ?? `${module}\n${await layoutId()}`);
+  }
+  versionHash = hash.digest("hex");
+  return versionHash;
+}
+
+async function readDiskRecords(base: string) {
+  const recorded = await readFile(syncPath(base, DISK_RECORDS), "utf8").then(parseStoreJson).catch(() => null);
+  return Array.isArray(recorded?.records) ? recorded.records.filter((entry: any) => typeof entry?.version === "string" && typeof entry.commit === "string") : [];
+}
+
 /** Record that the disk holds the shared files of commit, as this version of Prism writes them. */
 async function recordDiskCommit(base: string, commit: string) {
   // A record that already names the commit is left as it is, so a sync that changes nothing writes nothing that a watcher of the store could take for a change.
-  if (await readDiskCommit(base) === commit) return;
+  const version = await diskVersionId();
+  const records = await readDiskRecords(base);
+  const own = records.find((entry: any) => entry.version === version);
+  const layout = await layoutId();
+  const legacy = await readFile(syncPath(base, DISK_RECORD), "utf8").then(parseStoreJson).catch(() => null);
+  if (own?.commit === commit && legacy?.commit === commit && legacy.layout === layout) return;
   await mkdir(syncPath(base), { recursive: true });
-  await writeAtomically(syncPath(base, DISK_RECORD), `${JSON.stringify({ commit, layout: await layoutId() })}\n`);
+  if (own?.commit !== commit) {
+    const kept = [{ version, commit }, ...records.filter((entry: any) => entry.version !== version)].slice(0, DISK_RECORDS_MAX);
+    await writeAtomically(syncPath(base, DISK_RECORDS), `${JSON.stringify({ records: kept })}\n`);
+  }
+  if (legacy?.commit !== commit || legacy.layout !== layout) await writeAtomically(syncPath(base, DISK_RECORD), `${JSON.stringify({ commit, layout })}\n`);
 }
 
 async function readDiskCommit(base: string) {
-  const recorded = await readFile(syncPath(base, DISK_RECORD), "utf8").then(parseStoreJson).catch(() => null);
-  return recorded && typeof recorded.commit === "string" && recorded.layout === await layoutId() ? recorded.commit : null;
+  const version = await diskVersionId();
+  return (await readDiskRecords(base)).find((entry: any) => entry.version === version)?.commit ?? null;
+}
+
+// Whether a file on disk still holds a blob's bytes, read without following a link and only up to its kind's bound.
+async function holdsBlob(base: string, file: string, entry: any) {
+  const { bound } = await storeLayout();
+  const bytes = await boundedBytes(path.join(base, ...file.split("/")), bound(file));
+  return Buffer.isBuffer(bytes) && (await git(base, ["hash-object", "--no-filters", "--stdin"], { input: bytes })).text === entry.object;
 }
 
 /**
- * Keep in this commit every shared file of the branch that the disk lacks and never received, and write it back from the branch; run.restored takes the paths written back.
- * Where the disk record names the branch's commit, every file the disk lacks was removed on disk, and nothing is kept;
- * where it names another commit, a file counts as never received when that commit did not hold it as the branch does.
- * The write never replaces a file that appeared meanwhile, and a file whose bytes the branch holds above its kind's bound, or whose path leads through a link, stays in the commit unwritten.
+ * Keep in this commit the branch's version of every shared file whose change the disk never received, and give the disk that version; run.restored takes the paths written back,
+ * and run.unapplied the paths removed from disk because the branch no longer holds them.
+ * Where the disk record names the branch's commit, the disk received every change, and nothing is kept.
+ * Where it names another commit, a file the disk lacks counts as never received when that commit did not hold it as the branch does,
+ * and where the branch descends from that commit, a file the disk holds as that commit did counts as never receiving the branch's change.
+ * Where there is no record of this version but one of another, every file the disk lacks counts as never received; with no record at all, every file of a top folder the disk lacks.
+ * A written-back file never replaces one that appeared meanwhile, a replacement or removal happens only while the file still holds the bytes the sync read, under the file's lock,
+ * and a file whose bytes the branch holds above its kind's bound, or whose path leads through a link, stays in the commit unwritten.
  */
 async function keepUnreceivedFiles(base: string, previous: any, branch: Map<string, any>, files: Map<string, any>, withheld: any, oversized: any, run: any) {
   if (!previous) return;
   // A README, license, .gitattributes, or .gitignore at the store's root is no record of Prism's, so its removal by hand syncs whatever moved the branch.
   const { rootFile } = await storeLayout();
-  const missing = [...branch.keys()].filter((file) => !files.has(file) && !withheld.has(file) && !oversized.has(file) && !rootFile(file));
-  if (!missing.length) return;
+  const kept = (file: string) => !withheld.has(file) && !oversized.has(file) && !rootFile(file);
+  const missing = [...branch.keys()].filter((file) => !files.has(file) && kept(file));
   const recorded = await readDiskCommit(base);
   if (recorded === previous) return;
   let written = null;
@@ -1186,39 +1259,84 @@ async function keepUnreceivedFiles(base: string, previous: any, branch: Map<stri
     try { written = (await partition(await treeFiles(base, recorded))).shared; }
     catch { written = null; }
   }
-  // With no record of this layout, as in a clone that an older Prism made or synced last, a top folder of the store that is missing from the disk is one that no Prism ever wrote,
-  // since a removal leaves the store's top folders in place, so each of its files counts as never received; a file of a top folder the disk holds counts as removed on disk.
-  const top = (file: string) => file.includes("/") ? file.slice(0, file.indexOf("/")) : null;
-  const absent = new Set();
-  for (const folder of new Set(missing.map(top))) if (folder !== null && !(await lstat(path.join(base, folder)).catch(() => null))) absent.add(folder);
-  const unreceived = written ? missing.filter((file) => !sameEntry(written.get(file), branch.get(file))) : missing.filter((file) => absent.has(top(file)));
-  if (!unreceived.length) return;
-  for (const file of unreceived) files.set(file, branch.get(file));
-  const contents = await readBlobs(base, unreceived.map((file) => ({ file, entry: branch.get(file) })));
-  for (const [index, file] of unreceived.entries()) {
-    const bytes = contents[index];
-    if (!Buffer.isBuffer(bytes) || await outsideStore(base, file)) continue;
-    const target = path.join(base, ...file.split("/"));
-    const temporary = syncPath(base, `restore-${randomBytes(6).toString("hex")}`);
-    try {
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(temporary, bytes);
-      await link(temporary, target);
-    } catch (error) {
-      if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
-    } finally {
-      await rm(temporary, { force: true });
+  // With no record of this version, a record of another version means another version may have moved the branch past files it does not write, so every file the disk lacks counts as never received;
+  // with no record at all, as in a clone that Git or a Prism before disk records made, a top folder of the store that is missing from the disk is one that no Prism ever wrote,
+  // since a removal leaves the store's top folders in place, so each of its files counts as never received, and a file of a top folder the disk holds counts as removed on disk.
+  let unreceived = missing;
+  if (written) unreceived = missing.filter((file) => !sameEntry(written.get(file), branch.get(file)));
+  else if (!(await readDiskRecords(base)).length && !(await lstat(syncPath(base, DISK_RECORD)).catch(() => null))) {
+    const top = (file: string) => file.includes("/") ? file.slice(0, file.indexOf("/")) : null;
+    const absent = new Set();
+    for (const folder of new Set(missing.map(top))) if (folder !== null && !(await lstat(path.join(base, folder)).catch(() => null))) absent.add(folder);
+    unreceived = missing.filter((file) => absent.has(top(file)));
+  }
+  // A file the disk holds as the recorded commit did, which the branch changed or removed since, is one whose change only another program took into the branch,
+  // when the branch moved forward from that commit, as a sync of another version moves it; a branch that a person moved back or elsewhere keeps the disk's version as this machine's change.
+  const forward = written !== null && (await git(base, ["merge-base", "--is-ancestor", recorded, previous])).ok;
+  const stale = forward ? [...files.keys()].filter((file) => kept(file) && written!.get(file)?.object === files.get(file).object && !sameEntry(branch.get(file), files.get(file))) : [];
+  if (!unreceived.length && !stale.length) return;
+  const restored: string[] = [];
+  if (unreceived.length) {
+    for (const file of unreceived) files.set(file, branch.get(file));
+    const contents = await readBlobs(base, unreceived.map((file) => ({ file, entry: branch.get(file) })));
+    for (const [index, file] of unreceived.entries()) {
+      const bytes = contents[index];
+      if (!Buffer.isBuffer(bytes) || await outsideStore(base, file)) continue;
+      const target = path.join(base, ...file.split("/"));
+      const temporary = syncPath(base, `restore-${randomBytes(6).toString("hex")}`);
+      try {
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(temporary, bytes);
+        await link(temporary, target);
+      } catch (error) {
+        if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
+      } finally {
+        await rm(temporary, { force: true });
+      }
+    }
+    restored.push(...unreceived);
+  }
+  const unapplied: string[] = [];
+  if (stale.length) {
+    const changed = stale.filter((file) => branch.has(file));
+    const contents = await readBlobs(base, changed.map((file) => ({ file, entry: branch.get(file) })));
+    const bytesOf = new Map(changed.map((file, index) => [file, contents[index]]));
+    for (const file of stale) {
+      const disk = files.get(file);
+      const next = branch.get(file);
+      // The commit takes the branch's version whatever the disk does next, so the record that this commit's move writes names files the disk holds or gets from the next sync.
+      if (next) files.set(file, next); else files.delete(file);
+      const bytes = next ? bytesOf.get(file) : null;
+      if ((next && !Buffer.isBuffer(bytes)) || await outsideStore(base, file)) continue;
+      const target = path.join(base, ...file.split("/"));
+      // An artifact's file is guarded by the artifact lock, which this commit holds; every other file takes its own lock, as a record's write does.
+      const replace = async () => {
+        if (!(await holdsBlob(base, file, disk))) {
+          // The file changed after the sync read it: that change is this machine's, so the commit takes it.
+          const now = await git(base, ["hash-object", "-w", "--no-filters", "--", target]);
+          if (now.ok && now.text) files.set(file, { mode: disk.mode, object: now.text }); else files.delete(file);
+          return;
+        }
+        if (next) await writeAtomically(target, bytes);
+        else await rm(target, { force: true });
+        (next ? restored : unapplied).push(file);
+      };
+      if (isGuardedFile(file)) await replace();
+      else await holdLocks([target], replace);
     }
   }
-  run.restored = [...new Set([...(run.restored ?? []), ...unreceived])].sort();
+  if (restored.length) run.restored = [...new Set([...(run.restored ?? []), ...restored])].sort();
+  if (unapplied.length) run.unapplied = [...new Set([...(run.unapplied ?? []), ...unapplied])].sort();
 }
 
-// A status that names the files a sync wrote back because the branch holds them and the disk never received them.
-function restoredIn(status: any, restored: any) {
-  if (!restored?.length) return status;
-  const listed = restored.slice(0, 5).map(shownPath).join(", ") + (restored.length > 5 ? `, and ${restored.length - 5} more` : "");
-  const note = `The sync wrote back ${restored.length === 1 ? "1 file" : `${restored.length} files`} that the branch holds and the disk never received, as when an older Prism moved the branch, so the store keeps them: ${listed}.`;
-  return { ...status, restored, message: [status.message, note].filter(Boolean).join(" ") };
+// A status that names the files a sync wrote back or removed because the branch holds them that way and the disk never received that change.
+function restoredIn(status: any, restored: any, unapplied: any = null) {
+  if (!restored?.length && !unapplied?.length) return status;
+  const listed = (files: string[]) => files.slice(0, 5).map(shownPath).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+  const notes = [];
+  if (restored?.length) notes.push(`The sync wrote back ${restored.length === 1 ? "1 file" : `${restored.length} files`} that the branch holds and the disk never received, as when another Prism version moved the branch, so the store keeps them: ${listed(restored)}.`);
+  if (unapplied?.length) notes.push(`The sync removed ${unapplied.length === 1 ? "1 file" : `${unapplied.length} files`} from disk that the branch no longer holds and whose removal the disk never received, so the store does not take them back: ${listed(unapplied)}.`);
+  return { ...status, ...(restored?.length ? { restored } : {}), ...(unapplied?.length ? { unapplied } : {}), message: [status.message, ...notes].filter(Boolean).join(" ") };
 }
 
 // Why a sync leaves a file out of its commits, as its status names it.
@@ -1917,7 +2035,7 @@ async function sync(base: string, options: any) {
   // Local versions that a sync stopped while saving or replacing are saved for good, or dropped when no file was replaced, before anything else changes.
   const conflicts = await recoverSaved(base);
   const run: any = {};
-  const report = (status: any) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run.restored));
+  const report = (status: any) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run.restored, run.unapplied));
   const checked = await checkedTip(base);
   const started = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   // A sync stopped at the bound on a store tree's files takes off the commits it made of this machine's changes, if any, so the branch, the index,
@@ -1929,7 +2047,7 @@ async function sync(base: string, options: any) {
     if (await checkedTip(base) !== checked) await git(base, checked ? ["update-ref", CHECKED_REF, checked] : ["update-ref", "-d", CHECKED_REF]);
     const now = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     const kept = now.ok && now.text !== (started.ok ? started.text : null);
-    return writeStatus(base, restoredIn(withheldIn({ state: "merge_failed", message: await pastTreeRefusal(pastTree, kept), conflicts, ...await counts(base) }, null), run.restored));
+    return writeStatus(base, restoredIn(withheldIn({ state: "merge_failed", message: await pastTreeRefusal(pastTree, kept), conflicts, ...await counts(base) }, null), run.restored, run.unapplied));
   };
   // A sync that found an artifact update holding the artifact lock commits, merges, and pushes nothing, so no merge moves an artifact away from a file on disk that no commit holds yet;
   // it is no failure, so it ends as a sync that found another sync running does, writes no status, and the next sync, which the update's write schedules, tries again.

@@ -149,9 +149,14 @@ try {
         }],
         "maximized document": ["docs/wide.md", () => page.locator("[data-maximize]").first().click()],
         "maximized diagram": ["docs/plans/huge-initiative/slice-with-long-name/diagram.puml", () => page.locator("[data-maximize]").first().click()],
-        "link preview": ["slice:huge-initiative/slice-with-long-name", () => page.locator("#artifact prism-chip[data-artifact]").first().hover()],
+        // The slice's files are chips on its Files tab, which the check opens first.
+        "link preview": ["slice:huge-initiative/slice-with-long-name", async () => {
+          await page.locator('#artifact prism-tab[value="files"]').click();
+          await page.locator("#artifact prism-chip[data-artifact]:visible").first().hover();
+        }],
         "side panel": ["slice:huge-initiative/slice-with-long-name", async () => {
-          await page.locator('#artifact prism-chip[data-artifact$=".md"]').first().hover();
+          await page.locator('#artifact prism-tab[value="files"]').click();
+          await page.locator('#artifact prism-chip[data-artifact$=".md"]:visible').first().hover();
           await page.locator(".link-preview").getByRole("button", { name: "Show in side panel" }).click({ timeout: 3000 });
         }]
       };

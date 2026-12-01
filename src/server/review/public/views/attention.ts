@@ -2,7 +2,6 @@ import { artifactChip, artifactLink, badge, bindLinks, chip, emptyState, escapeH
 import { recordKind, recordLabel } from "./entities.js";
 import { claimAttributes } from "./claims.js";
 import { isExpired } from "./claim-index.js";
-import { notifyControl } from "./attention-signal.js";
 import { currentPhase } from "./slice.js";
 import { timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
@@ -1202,7 +1201,6 @@ export function render(container: any, entity: any, ctx: any) {
         ${closed.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier questions · ${closed.length}`)}"${closed.some((entry: any) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier questions" data-inbox>${closed.map(({ key, row }: { key: any; row: any }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
         ${group("history", "History", history)}
         <div class="attention-list-foot">
-          ${notifyControl(typeof Notification === "undefined" ? null : Notification.permission)}
           <p class="attention-footnote muted">The orchestrator records a question here while it waits on you during an orchestrated run. Direct skill runs, such as ideate or roadmap, still ask only in the conversation.</p>
         </div>
       </div>
@@ -1259,9 +1257,6 @@ export function render(container: any, entity: any, ctx: any) {
   // A change applied while the page is open names its question from the questions the page shows.
   const questions = new Map([...gates, ...(data.shippedGates ?? []), ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
-  container.querySelector("[data-notify]")?.addEventListener("click", () => {
-    void Notification.requestPermission().finally(() => ctx.rerender());
-  });
   // A redraw of Attention over itself does not wait, since the page built out of sight would lie beside the page showing, with the same forms,
   // for as long as a listing takes to read; a Withdraw or Continue that a redraw adds shows in place once read.
   return ctx.redrawing ? undefined : Promise.all(actionLists.map((list: any) => list.loaded));

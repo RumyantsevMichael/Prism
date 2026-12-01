@@ -12,15 +12,15 @@ import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -53,13 +53,53 @@ const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
 // A tab that cannot write says so once, across the top of the page, with why; dismissing it keeps it hidden in this page until the reason changes.
 const readOnlyBanner = document.getElementById("read-only");
+const readOnlyOpen = document.getElementById("read-only-open");
 let readOnlyShown = "";
+function showReadOnlyText(text: string, tone = "info") {
+  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner!.setAttribute("tone", tone);
+}
 onReadOnly((text) => {
   if (!readOnlyBanner || text === readOnlyShown) return;
   readOnlyShown = text;
-  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  showReadOnlyText(text);
+  setWriteTabButton(WRITE_TAB_OFFER);
   readOnlyBanner.hidden = false;
 });
+
+// A read-only tab on a review app that opens tabs in the person's browser offers a button that opens a new tab that can make changes, as prism review does.
+// The new tab gets its own one-time link, which only the browser receives, so this tab stays read-only and says the person can close it.
+const WRITE_TAB_OFFER = "Open a tab that can make changes";
+const WRITE_TAB_OPENED = "Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.";
+const WRITE_TAB_FAILED = "Prism could not open your browser, so run prism review in this project to get a tab that can make changes.";
+
+function setWriteTabButton(text: string, busy = false) {
+  readOnlyOpen?.setAttribute("text", text);
+  readOnlyOpen?.toggleAttribute("disabled", busy);
+}
+
+function offerWriteTabButton(offered: boolean) {
+  if (readOnlyOpen) readOnlyOpen.hidden = !offered;
+  offerWriteTab(offered);
+}
+
+async function openWriteTab() {
+  setWriteTabButton("Opening a tab…", true);
+  const artifact = new URLSearchParams(location.search).get("artifact");
+  const response = await appFetch("./api/write-tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: currentReadOnlyReason(), ...(artifact ? { artifact } : {}) }) }).catch(() => null);
+  const answer = response ? await response.json().catch(() => ({})) : {};
+  if (response?.ok) {
+    showReadOnlyText(WRITE_TAB_OPENED);
+    setWriteTabButton("Open another tab");
+  } else if (answer.code === "write_tab_too_soon") {
+    setWriteTabButton(WRITE_TAB_OFFER);
+    showToast(answer.message);
+  } else {
+    showReadOnlyText(WRITE_TAB_FAILED, "warning");
+    setWriteTabButton("Try again");
+  }
+}
+readOnlyOpen?.addEventListener("click", () => void openWriteTab());
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -831,6 +871,9 @@ function openRef(given: any, { keep = false, fromHistory = false, keepDrawer = f
   updateLocation(path, moved && !fromHistory);
   if ((navDrawer! as any).isOpen && !keepDrawer) (navDrawer! as any).close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  // A code file's address opens in the Code page that shows, which swaps only its file pane and starts reading the file before the context and entity answers come,
+  // so the page is the one rendered for the address and is never hidden as a page that loads in place of another.
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -1450,11 +1493,23 @@ function openSettings() {
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
+  showNotifySetting();
   // On a phone Settings opens on its list of sections.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
+}
+
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  const slot = document.getElementById("settings-notify")!;
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
 }
 
 // A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
@@ -1584,7 +1639,9 @@ function configureDiagram(section: any, source: any) {
       const sourcePanel = section.querySelector(".diagram-source");
       sourcePanel.hidden = !sourcePanel.hidden;
       control.setAttribute("aria-expanded", String(!sourcePanel.hidden));
-      control.textContent = sourcePanel.hidden ? "Show source" : "Hide source";
+      const word = sourcePanel.hidden ? "Show source" : "Hide source";
+      control.setAttribute("label", word);
+      control.setAttribute("tip", word);
     } else if (action === "copy") {
       try {
         await navigator.clipboard.writeText(source);
@@ -1697,11 +1754,11 @@ function diagramCard(diagram: any, { compact = false }: any = {}) {
   }
   section.innerHTML = `
     <div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">−</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="copy" tip="Copy PlantUML source">Copy</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="copy" label="Copy" tip="Copy PlantUML source"><prism-icon name="copy" size="sm" aria-hidden="true"></prism-icon></prism-button>
     </div>
     <prism-canvas class="diagram-output" pannable><prism-spinner label="Rendering diagram"></prism-spinner></prism-canvas>
     <div class="diagram-source" hidden><prism-code language="plantuml"><pre><code>${highlight(diagram.source, "plantuml")}</code></pre></prism-code></div>`;
@@ -1776,7 +1833,8 @@ function trailOf(path: any) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    // A code file's crumb keeps the label its context gives, its repository, folders, and name, rather than its address.
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before: any) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -3161,6 +3219,12 @@ async function showEntity(path: any, { check = false }: any = {}) {
     setBusy(false);
     return;
   }
+  // The Code page that opened this code file in place already shows it, so the entity's answer draws nothing again.
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -3199,9 +3263,11 @@ async function showEntity(path: any, { check = false }: any = {}) {
     narrowingLabel: (ref: string) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref: string, options: any = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     } });
   endRebuild(memory);
 }
@@ -3381,7 +3447,6 @@ function codeCloneRead(data: any) {
 const KIND_LABELS: Record<string, any> = {
   "change-map": "Change map",
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 
@@ -3604,10 +3669,17 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   if (Number.isFinite(width)) shell!.style.setProperty("--sidebar-width", `${width}px`);
   else shell!.style.removeProperty("--sidebar-width");
   // The width is the sidebar's column, the sidebar and the gap after it, as the person sees the edge move.
-  const shown = sidebar!.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0") : width;
+  // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
+  // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+// The gap after the sidebar, which only a measure reads.
+function sidebarGap() {
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -3693,6 +3765,7 @@ async function initialize() {
   showLeftNotice();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
     return;
@@ -3862,6 +3935,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref: any, anchor: any) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref: any, anchor: any) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -3871,7 +3948,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   // Links inside the panel preview too, and a followed link replaces the panel's file, since the panel holds one item.
   panelPreview = createLinkPreview({
@@ -3883,7 +3961,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event: any) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");
