@@ -1,4 +1,5 @@
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
+import { renameWhenFree } from "./artifact-store.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
@@ -176,7 +177,11 @@ export async function beforeStoreWrite(base: string) {
     try {
       const handle = await open(temporary, "wx", 0o644);
       try { await handle.writeFile(storeFormatText(pending.format), "utf8"); await handle.sync(); } finally { await handle.close(); }
-      if (!(await lstat(marker).catch(() => null))) await rename(temporary, marker);
+      if (await lstat(marker).catch(() => null)) return;
+      // Another process of this store can write the same marker in the meantime, and Windows then refuses this rename while that one holds the file.
+      // A marker that is on disk after the refusal stands, as one found before the rename does.
+      try { await renameWhenFree(temporary, marker); }
+      catch (error) { if (!(await lstat(marker).catch(() => null))) throw error; }
     } finally { await rm(temporary, { force: true }).catch(() => {}); }
   })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
   await pending.writing;
