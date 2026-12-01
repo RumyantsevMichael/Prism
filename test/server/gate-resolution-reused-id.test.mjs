@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { DECISION_ASK, INITIATIVE, answer, ask, change, coordination, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
+import { DECISION_ASK, INITIATIVE, answer, arrive, ask, change, coordination, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
 
-// Requirements: docs/requirements/gate-resolution.md §5, §26.
+// Requirements: docs/requirements/gate-resolution.md §5, §9, §26.
 // An agent's tool calls must not produce a review app resolution for a question the person never answered:
 // a gate that reuses the id of a question that already ended is refused, and an agent's closing never reads as the person's withdrawal.
 
@@ -27,6 +27,42 @@ test("a pending list that re-adds a gate under an answered gate's id is refused 
   assert.equal(after.revision, before.revision, "the state stays as it was");
   assert.ok(!after.state.pending.some((gate) => gate.id === id), "no gate takes the ended gate's id");
   assert.deepEqual(readJson(resolutionPath(root, id)), recorded, "the earlier resolution stays as it was");
+});
+
+test("one update that re-adds an answered gate's id and resolves it at once is refused and changes no record", { skip: posixOnly }, async (t) => {
+  const { server, review, root } = await resolutionProject(t);
+  const id = await ask(server);
+  assert.equal((await answer(review, id, "drop")).status, 200);
+  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "Acted on the answer." }] }));
+  const recorded = readJson(resolutionPath(root, id));
+  assert.equal(recorded.resolver, "review-app");
+  const before = await coordination(server);
+  const { op: _, ...asked } = DECISION_ASK;
+  const reused = { ...asked, id, question: "Delete the production database?", askedAt: new Date().toISOString() };
+  const refused = refusal(await change(server, { pending: [...before.state.pending, reused], gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
+  assert.equal(refused.code, "invalid_changes", refused.message);
+  const after = await coordination(server);
+  assert.equal(after.revision, before.revision, "the state stays as it was");
+  assert.equal(after.state.closed.filter((gate) => gate.id === id).length, 1, "only the answered question closed under the id");
+  assert.deepEqual(readJson(resolutionPath(root, id)), recorded, "the earlier resolution stays as it was");
+});
+
+test("an agent cannot close a pending gate whose id already has a resolution record, and the unanswered gate reports none", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const id = await ask(server);
+  // A record kept under the pending gate's id, as an earlier asking or a store sync could leave it.
+  const earlier = { schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "drop", note: null, resolver: "review-app",
+    evidence: { entry: "a".repeat(32), by: null }, strength: "recorder-word", identity: null, recordedBy: { machine: null, harness: null, checkout: null }, at: new Date().toISOString() };
+  await arrive(resolutionPath(root, id), earlier);
+  const before = await coordination(server);
+  assert.equal(before.resolutions[id], undefined, "an unanswered pending gate has no resolution");
+  assert.ok(before.gateKinds[id], "the pending gate still reports its kind");
+  const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
+  assert.equal(refused.code, "invalid_changes", refused.message);
+  const after = await coordination(server);
+  assert.equal(after.revision, before.revision, "the state stays as it was");
+  assert.ok(after.state.pending.some((gate) => gate.id === id), "the gate stays pending");
+  assert.deepEqual(readJson(resolutionPath(root, id)), earlier, "the record stays as it was");
 });
 
 test("a gate id that only a resolution record names, after the closed list let go of it, is refused too", { skip: posixOnly }, async (t) => {
@@ -73,4 +109,16 @@ test("an agent's closing whose resolution cannot be recorded fails the update an
   assert.equal(after.revision, before.revision, "the state stays as it was");
   assert.ok(after.state.pending.some((gate) => gate.id === id), "the gate stays pending");
   assert.equal(after.resolutions[id], undefined);
+});
+
+test("a wait on a gate that an agent closed with the withdrawal reason does not report the person's withdrawal", { skip: posixOnly }, async (t) => {
+  const { server } = await resolutionProject(t, { page: false });
+  const id = await ask(server);
+  const waiting = server.call("wait_for_user_gate", { initiative: INITIATIVE, gateId: id, maxWaitMinutes: 1 });
+  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN_REASON }] }));
+  const waited = await waiting;
+  const value = result(waited);
+  assert.equal(value.status, "resolved", JSON.stringify(value));
+  const text = waited.result.content.map((entry) => entry.text ?? "").join("\n");
+  assert.doesNotMatch(text, /The person withdrew/);
 });

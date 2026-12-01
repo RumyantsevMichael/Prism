@@ -190,6 +190,17 @@ export function reviewAppResolution({ kind, answer = null, entry }: { kind: stri
 }
 
 // Whether the history, which keeps only its newest entries, still holds every entry from the given time on: it was never trimmed, or its oldest entry is no later.
+/**
+ * Whether a closed gate with the withdrawal reason reads as the person's withdrawal in a review app: with its gate.withdraw history entry,
+ * or where the history no longer reaches back to the closing; the reason alone is words an agent's resolve can give too.
+ */
+export function withdrawnInReviewApp(initiative: string, gate: any, history: any[]) {
+  if (!isRecord(gate) || gate.reason !== WITHDRAWN_REASON || gate.answer || typeof gate.closedAt !== "string") return false;
+  const entries = Array.isArray(history) ? history : [];
+  const target = resolutionTarget({ initiative, gate: gate.id });
+  return entries.some((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === target) || !historyReaches(entries, gate.closedAt);
+}
+
 function historyReaches(history: any[], at: string) {
   if (history.length < HISTORY_KEPT) return true;
   const oldest = history.find(isRecord);
@@ -335,7 +346,8 @@ export async function coordinationResolutions(projectRoot: string, initiative: s
     const record = await readResolutionRecord(projectRoot, { initiative, gate: gate.id });
     const kind = gateKindOf(gate, { workItems, record });
     gateKinds[gate.id] = kindAccepts(kind);
-    if (gate.answer || hasResolution(record)) {
+    // An unanswered pending gate has not ended, so it reports no resolution, even where a record is kept under its id.
+    if (gate.answer) {
       const resolution = await gateResolution(projectRoot, { initiative, gate: gate.id }, gate, { kind, history, autonomyEntries, record });
       if (resolution) resolutions[gate.id] = resolution;
     }

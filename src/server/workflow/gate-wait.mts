@@ -3,7 +3,7 @@ import { forgetAskedGates } from "./approval-deliveries.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates } from "./gate-askers.mjs";
-import { resolutionsOf, resolvedByLine } from "./gate-resolutions.mjs";
+import { resolutionsOf, resolvedByLine, withdrawnInReviewApp } from "./gate-resolutions.mjs";
 
 export const DEFAULT_WAIT_MINUTES = 720;
 export const MAX_WAIT_MINUTES = 1440;
@@ -80,7 +80,8 @@ function withdrawnOf(initiative: string, gateIds: string[], state: any, history:
   const entries = Array.isArray(history) && history.length ? history : Array.isArray(state?.history) ? state.history : [];
   return gateIds.flatMap((id) => {
     const gate = closed.findLast((item: any) => isRecord(item) && item.id === id && item.reason === WITHDRAWN_REASON && !item.answer);
-    if (!gate) return [];
+    // An agent's resolve can give the withdrawal's reason too, so only a gate the person withdrew in a review app reads as withdrawn.
+    if (!gate || !withdrawnInReviewApp(initiative, gate, entries)) return [];
     const entry = entries.findLast((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === `gate:${initiative}/${id}`);
     return [{ id, at: typeof gate.closedAt === "string" ? gate.closedAt : entry?.at ?? null, by: { name: typeof entry?.by?.name === "string" ? entry.by.name : null } }];
   });
@@ -169,7 +170,15 @@ async function withResolutions(input: any, result: any) {
     }
     const closed = (Array.isArray(state.closed) ? state.closed : []).filter((gate: any) => isRecord(gate) && result.withdrawn.some((item: any) => item.id === gate.id));
     const resolutions = await resolutionsOf(input.projectRoot, input.initiative, closed, state);
-    return { ...result, withdrawn: result.withdrawn.map((item: any) => (resolutions[item.id] ? { ...item, resolution: resolutions[item.id] } : item)) };
+    // A gate that an agent closed with the withdrawal's reason is no withdrawal of the person's: it ends the wait as resolved, as any agent closing does.
+    const withdrawn = result.withdrawn
+      .filter((item: any) => !resolutions[item.id] || resolutions[item.id].resolver === "review-app")
+      .map((item: any) => (resolutions[item.id] ? { ...item, resolution: resolutions[item.id] } : item));
+    if (!withdrawn.length) {
+      const { withdrawn: _, ...rest } = result;
+      return { ...rest, status: "resolved" };
+    }
+    return { ...result, withdrawn };
   } catch {
     return result;
   }

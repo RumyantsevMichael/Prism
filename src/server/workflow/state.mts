@@ -1239,7 +1239,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The proposed state is invalid and was not written.", { errors: validation.errors, warnings: validation.warnings });
     }
-    await refuseReusedGateIds(resolved.root, resolved.initiative, before, gateResult);
+    await refuseReusedGateIds(resolved.root, resolved.initiative, before, changes.pending, gateResult);
     const ended = [...dropped, ...gateResult.closed];
     const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy);
     const contents = stateContents(candidate);
@@ -1267,10 +1267,12 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
 /**
  * Refuses a change that would give a new gate, pending or decided, the id of a question that already ended: one in the closed list, one the history names,
  * or one with a resolution record, which outlives both. Resolutions are kept by gate id, so the new question would read as the earlier one's answer or closing.
+ * Every id that the pending replacement introduces counts, also one that a gate operation of the same update resolves again at once.
  */
-async function refuseReusedGateIds(projectRoot: string, initiative: string, before: any, gateResult: any) {
+async function refuseReusedGateIds(projectRoot: string, initiative: string, before: any, replacement: any, gateResult: any) {
   const earlier = new Set((before.pending ?? []).filter(isRecord).map((gate: any) => gate.id));
-  const added = [...gateResult.pending.filter((gate: any) => isRecord(gate) && !earlier.has(gate.id)).map((gate: any) => gate.id), ...gateResult.decided];
+  const introduced = (list: any) => (Array.isArray(list) ? list : []).filter((gate: any) => isRecord(gate) && typeof gate.id === "string" && !earlier.has(gate.id)).map((gate: any) => gate.id);
+  const added = [...new Set([...introduced(replacement), ...introduced(gateResult.pending), ...gateResult.decided])];
   if (!added.length) return;
   const closed = new Set((before.closed ?? []).filter(isRecord).map((gate: any) => gate.id));
   const targets = new Set((before.history ?? []).filter(isRecord).map((entry: any) => entry.target));
@@ -1294,7 +1296,12 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
   for (const gate of ended) {
     if (!isRecord(gate) || gate.answer) continue;
     const key = { initiative, gate: gate.id };
-    const kind = gateKindOf(gate, { workItems, record: await readResolutionRecord(projectRoot, key) });
+    const record = await readResolutionRecord(projectRoot, key);
+    // A resolution already kept under this id belongs to an earlier asking, which the closing would read as its own, so the update is refused and nothing is written.
+    if (await hasRecordedResolution(projectRoot, key)) {
+      throw error("invalid_changes", `The gate ${gate.id} already has a recorded resolution from a question that ended earlier under its id, so an agent cannot close it without an answer; ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
+    }
+    const kind = gateKindOf(gate, { workItems, record });
     const resolver = decided.has(gate.id) ? "policy" : "agent";
     assertAccepted(gate.id, kind, resolver);
     const fields = resolver === "policy"
