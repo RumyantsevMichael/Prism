@@ -39,8 +39,11 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
+When a section suggests a change, the Settings button shows it after the gear in the accent color, such as **Update Prism plugins**, or a shorter form such as **Update plugins** in a window 720 pixels wide or narrower, and its tooltip lists what the suggestion is about.
+With two or more suggestions it reads **2 suggested changes**, or **2 suggestions** in a narrow window, shows the count on the gear, and its tooltip lists each suggestion in the order of the sections.
+The button, and Ctrl+, too, then opens Settings at the first section with a suggestion, also on a phone, where each such section ends its menu item with a dot and shows the suggestion at its top with **Not now**, which hides it.
 On a phone Settings fills the window and opens on its list of sections; choosing one shows that section, and **All settings** returns to the list.
 **Appearance** offers the themes System, Light, and Dark and the densities Compact and Comfortable.
 A choice applies at once, and System follows the operating system again.
@@ -58,6 +61,7 @@ Its **Host** select offers **Any available host** and every host Prism supports,
 **Apply** stores the choice in `prism-runs.json` in the review app folder, readable only by you, and only a tab that Prism opened can apply it; a run already started keeps its own host and model.
 When the chosen host is no longer found, or the stored choice cannot be read, a run starts on the first host Prism finds with its default model and says why, and with no host found it does not start.
 **Coding agents** lists the [ACP agents](#acp-agents) that Prism can launch or install, as [Coding agents in Settings](#coding-agents-in-settings) describes.
+**Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [The Prism plugin of each harness](#the-prism-plugin-of-each-harness) describes.
 **About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
 While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
 For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `bin/prism`.
@@ -1160,7 +1164,7 @@ When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review
 
 Your personal Prism server knows two harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, and Codex, run as `codex`, each found on the server's `PATH` as a launch finds its host.
 It sets up only each harness's default folder in your home, `~/.claude` and `~/.codex`, because the server keeps no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of the session that started it; a session that runs Claude Code or Codex with another folder keeps its own plugin until you update that folder yourself.
-The **Harnesses** section of Settings that shows these harnesses and offers their changes is Planned.
+The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
 
 `GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
 It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
@@ -1188,6 +1192,21 @@ In Codex, `codex plugin marketplace upgrade prism` then fails with `marketplace 
 The server keeps `harness-setup.json` in its state folder, private to you, with the release it last started at, the release it was updated from when it first started at a newer one, the release whose offer you dismissed, and each harness it aligned with its folder, release, and time.
 `GET api/harnesses` answers `updatedFrom` from it, and `offer` true while some harness has a plugin of another release and you have not dismissed the offer for the server's release.
 `POST api/harnesses/dismiss` with `{ "release": "<server release>" }` dismisses that offer until the server starts at a newer release, and changes no harness.
+
+### Harnesses in Settings
+
+**Harnesses**, under **This computer** in [Settings](#layout), lists every harness the server reports, read again each time you open the section, each with its name, its folder, and a mark: **Release** and its plugin's release in green when its plugin has the server's release and in amber when it has another, **Not installed**, **Not found** when its program is not on the server's `PATH`, or **Cannot read** in amber.
+A row also says which release its plugin has against the app's, that the plugin is turned off in that harness, that Prism installed it, or why the harness cannot be read, where each applies.
+**Install release** and the server's release sets up a harness without the plugin, and **Align to release** and that release one with another release; **Set up every harness**, below the rows, shows while two or more harnesses offer a change and sets them all up with one confirmation.
+While the confirmation outside the browser waits, each harness it covers says **Waiting for your confirmation outside the browser…** and every button of the section is disabled.
+Then each harness shows its outcome, a check before the sentence that says it now has the plugin, or the failed command in red, and the rows show the harnesses as they are after the change; a refusal, such as a cancelled confirmation, shows in red above the rows, which stay as they were.
+A tab that [can only read](#which-tabs-can-make-changes) shows the read-only notice in place of the rows and buttons, and suggests nothing.
+
+While a harness has a plugin of another release that Prism can align, and you have not hidden the suggestion for this release, the Settings button suggests the change, read as the page loads and after each change.
+After the server first starts at a newer release it reads **Update Prism plugins** and the section says **Prism advises updating the plugin of Claude Code.**; otherwise it reads **Align Prism plugins** and the section says **Prism advises aligning the plugin of Claude Code.**, naming every such harness.
+Its tooltip lists each such harness with its release, such as **Claude Code has release 0.32.0.**
+**Not now** hides the suggestion until the server runs another release, and leaves each harness's own button in place.
+After an update, the page that loads also shows **Prism updated to release** and the new release at the bottom of the window with **Update plugins**, which opens Harnesses; each browser shows it once for each release, and a browser that keeps no site storage shows it once for as long as the page stays open.
 
 ## Logs
 
