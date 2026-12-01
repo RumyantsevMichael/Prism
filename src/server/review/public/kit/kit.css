@@ -3798,6 +3798,26 @@ prism-lib-table {
   overflow-wrap: anywhere;
 }
 
+/* A title line holds the link and, at the cell's end, an item that keeps its width beside the title's first line, such as the record's scope. */
+.prism-lib-title-text > .prism-lib-title-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-3);
+  align-self: stretch;
+  min-width: 0;
+}
+
+.prism-lib-title-line > a {
+  min-width: 0;
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.prism-lib-title-line > :not(a) {
+  flex: none;
+}
+
 .prism-lib-title-text > .prism-lib-cell {
   max-width: 100%;
 }
