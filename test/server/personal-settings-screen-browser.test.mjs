@@ -13,7 +13,8 @@ import { settled } from "./fixtures/wait.mjs";
 
 const FILE = "personal-settings.json";
 // A tab opened without a grant names the review link as the reason it can only read.
-const READ_ONLY = "This tab can only read. It was opened from a review link, and only a tab that Prism opens itself can make changes. To make changes, run prism review in this project, or ask the agent to present the review.";
+// The banner's own button offers the tab that can make changes, so its words end with the reason.
+const READ_ONLY = "This tab can only read. It was opened from a review link, and only a tab that Prism opens itself can make changes.";
 const NOTE = "These settings stay on this machine and apply to every project and every host you run Prism in. A change here reaches no one else.";
 const SAVED = "Saved on this machine. This change reaches no one else.";
 const GROUPS = [
@@ -159,7 +160,8 @@ test("clauses 18, 19: a tab without a write session shows the Personal choices a
   const notice = page.locator("#read-only");
   assert.equal(await personal(page).getByText("This tab can only read.").count(), 0, "the section shows no read-only notice of its own");
   assert.equal(await settled(() => notice.isVisible(), true), true, "the page shows the read-only banner");
-  assert.equal((await notice.innerText()).replace(/\s+/g, " ").replace(/ Dismiss$/, "").trim(), READ_ONLY);
+  const words = async () => (await notice.innerText()).replace(/\s+/g, " ").replace(/ Dismiss$/, "").trim();
+  assert.equal(await settled(words, READ_ONLY), READ_ONLY);
   for (const [name, options] of GROUPS) {
     const radios = group(page, name).getByRole("radio");
     assert.equal(await radios.count(), options.length, `${name} still lists its values`);

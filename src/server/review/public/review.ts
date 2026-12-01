@@ -20,7 +20,7 @@ import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -53,13 +53,53 @@ const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
 // A tab that cannot write says so once, across the top of the page, with why; dismissing it keeps it hidden in this page until the reason changes.
 const readOnlyBanner = document.getElementById("read-only");
+const readOnlyOpen = document.getElementById("read-only-open");
 let readOnlyShown = "";
+function showReadOnlyText(text: string, tone = "info") {
+  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner!.setAttribute("tone", tone);
+}
 onReadOnly((text) => {
   if (!readOnlyBanner || text === readOnlyShown) return;
   readOnlyShown = text;
-  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  showReadOnlyText(text);
+  setWriteTabButton(WRITE_TAB_OFFER);
   readOnlyBanner.hidden = false;
 });
+
+// A read-only tab on a review app that opens tabs in the person's browser offers a button that opens a new tab that can make changes, as prism review does.
+// The new tab gets its own one-time link, which only the browser receives, so this tab stays read-only and says the person can close it.
+const WRITE_TAB_OFFER = "Open a tab that can make changes";
+const WRITE_TAB_OPENED = "Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.";
+const WRITE_TAB_FAILED = "Prism could not open your browser, so run prism review in this project to get a tab that can make changes.";
+
+function setWriteTabButton(text: string, busy = false) {
+  readOnlyOpen?.setAttribute("text", text);
+  readOnlyOpen?.toggleAttribute("disabled", busy);
+}
+
+function offerWriteTabButton(offered: boolean) {
+  if (readOnlyOpen) readOnlyOpen.hidden = !offered;
+  offerWriteTab(offered);
+}
+
+async function openWriteTab() {
+  setWriteTabButton("Opening a tab…", true);
+  const artifact = new URLSearchParams(location.search).get("artifact");
+  const response = await appFetch("./api/write-tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: currentReadOnlyReason(), ...(artifact ? { artifact } : {}) }) }).catch(() => null);
+  const answer = response ? await response.json().catch(() => ({})) : {};
+  if (response?.ok) {
+    showReadOnlyText(WRITE_TAB_OPENED);
+    setWriteTabButton("Open another tab");
+  } else if (answer.code === "write_tab_too_soon") {
+    setWriteTabButton(WRITE_TAB_OFFER);
+    showToast(answer.message);
+  } else {
+    showReadOnlyText(WRITE_TAB_FAILED, "warning");
+    setWriteTabButton("Try again");
+  }
+}
+readOnlyOpen?.addEventListener("click", () => void openWriteTab());
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -3693,6 +3733,7 @@ async function initialize() {
   showLeftNotice();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
     return;

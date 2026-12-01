@@ -10,16 +10,33 @@ export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run pr
 // Why this tab cannot write, which the page learns as it loads and as the review app refuses its write session; the read-only banner names it.
 export const READ_ONLY_REASONS: Record<string, string> = {
   link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
-  grant: "The link that Prism opened it with was already used or was more than two minutes old.",
+  grant: "The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.",
   unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
 let readOnlyReason = "link";
 let readOnlyListener: ((text: string) => void) | null = null;
+// Whether the review app opens a tab that can write when this tab asks, which the banner's own button offers in place of the remedy in words.
+let writeTabOffered = false;
+// Whether the page has shown the read-only banner, so a later change of its words updates a banner that is already there and shows none for a tab that can write.
+let readOnlyShown = false;
 
-/** The read-only banner's text after its heading: why this tab cannot write, then how to get a tab that can. */
+/** The read-only banner's text after its heading: why this tab cannot write, then how to get a tab that can, unless the banner's button offers it. */
 export function readOnlyText() {
-  return `${READ_ONLY_REASONS[readOnlyReason]} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+  const reason = READ_ONLY_REASONS[readOnlyReason];
+  return writeTabOffered ? reason : `${reason} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+}
+
+/** Why this tab cannot write, as a key of READ_ONLY_REASONS. */
+export function currentReadOnlyReason() {
+  return readOnlyReason;
+}
+
+/** Records whether the review app opens a tab that can write for this one, and shows the banner's text again if it changed. */
+export function offerWriteTab(offered: boolean) {
+  if (writeTabOffered === offered) return;
+  writeTabOffered = offered;
+  if (readOnlyShown) readOnlyListener?.(readOnlyText());
 }
 
 /** The page's banner, which shows readOnlyText whenever a view finds or the page learns that this tab cannot write. */
@@ -30,6 +47,7 @@ export function onReadOnly(listener: (text: string) => void) {
 /** Records why this tab cannot write, as one of READ_ONLY_REASONS, and shows the banner with it. */
 export function noteReadOnlyReason(reason: string) {
   if (reason in READ_ONLY_REASONS) readOnlyReason = reason;
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
 }
 export const STALE_MESSAGE = "Someone changed this since you opened it; it now shows the current value.";
@@ -147,6 +165,7 @@ export function valueText(action: any, input = currentInput(action)) {
 
 /** A view that finds this tab cannot write shows the page's read-only banner, once for the whole page, and places no notice of its own. */
 export function readOnlyNotice() {
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
   return "";
 }

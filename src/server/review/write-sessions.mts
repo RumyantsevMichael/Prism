@@ -12,6 +12,8 @@ const KEPT_TOKENS = 100;
 // Grants that were used or expired are remembered this long, and at most this many, so a refused grant can be logged with why it was refused.
 const SPENT_MS = 30 * 60 * 1000;
 const KEPT_SPENT = 200;
+// A read-only tab can ask the app to open a tab that can write; the app opens at most one such tab this often, so no page can flood the browser.
+export const WRITE_TAB_GAP_MS = 5 * 1000;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const WRITE_SESSIONS_FILE = "write-sessions.json";
 
@@ -76,6 +78,7 @@ export async function createWriteSessions({ directory = null, restore = false, n
       }
       grants.delete(key);
       spend(key, expiresAt, "used");
+      log.info("write_grant_taken", { ageMs: now() - (expiresAt - GRANT_MS) });
       const token = credential();
       tokens = [...tokens, digest(token)].slice(-KEPT_TOKENS);
       await save();
@@ -85,6 +88,22 @@ export async function createWriteSessions({ directory = null, restore = false, n
     valid(token: string) {
       return typeof token === "string" && TOKEN.test(token) && tokens.includes(digest(token));
     }
+  };
+}
+
+/**
+ * Opens a tab that can write for a read-only tab that asks: a new grant in the fragment of the URL it opens in the person's browser, as prism review does.
+ * The grant goes only to the browser, never back to the page that asked, so asking gives no write access to whoever asks.
+ * It answers { opened } or { tooSoon } when another tab opened less than gapMs ago, and logs each open with the asking tab's read-only reason.
+ */
+export function createWriteTabOpener({ writeSessions, openBrowser, gapMs = WRITE_TAB_GAP_MS, now = Date.now }: { writeSessions: any; openBrowser: (url: string) => Promise<boolean>; gapMs?: number; now?: () => number }) {
+  let last = -Infinity;
+  return async (url: string, reason: string | null) => {
+    if (now() - last < gapMs) return { opened: false, tooSoon: true };
+    last = now();
+    const opened = Boolean(await openBrowser(withWriteGrant(url, writeSessions.issueGrant())).catch(() => false));
+    log.info("write_tab_opened", { reason: reason ?? "unknown", opened });
+    return { opened };
   };
 }
 

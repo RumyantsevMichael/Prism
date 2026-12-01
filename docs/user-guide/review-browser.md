@@ -303,18 +303,24 @@ Only a tab that Prism opened for you can make changes.
 When Prism opens the browser, for a presentation, a session start, or `prism review`, the address it opens carries a one-time grant after `#write=`, which the tab exchanges for a write session as it loads and then removes from its address.
 The grant works once and only within two minutes, and the write session stays with that one browser tab, also across reloads and when you switch it to another checkout of the same review app.
 A review URL that an agent prints, or that a tool returns, carries no grant, so a tab opened from it, a second tab on the same address, or a bookmark can only read.
-A read-only tab shows a banner at the top of the page that says `This tab can only read.`, then why, then `To make changes, run prism review in this project, or ask the agent to present the review.`, and its controls are disabled.
+A read-only tab shows a banner at the top of the page that says `This tab can only read.`, then why, and its controls are disabled.
+Below the reason the banner has a button, **Open a tab that can make changes**, which makes the review app open a new tab with a fresh one-time grant in your browser at the page this tab shows, as `prism review` does.
+After it opens, the banner says `Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.` and offers **Open another tab**.
+Some browsers, such as Safari, first ask whether to visit a plain `http://` address, so a tab can load more than two minutes after Prism opened it, or without its grant; the button is the way out of either.
+When no browser opener takes the address, the banner turns to a warning that says `Prism could not open your browser, so run prism review in this project to get a tab that can make changes.` and offers **Try again**.
+The review app opens at most one such tab every five seconds, and the grant goes only to the browser it opens, never back to the page that asked.
+A review app that cannot open tabs in your browser shows no button, and the banner ends with `To make changes, run prism review in this project, or ask the agent to present the review.` instead.
 You can dismiss the banner, and it shows again when the reason changes or the page loads again.
 The reason is one of these:
 
 | Reason the tab shows | What happened |
 |---|---|
 | `It was opened from a review link, and only a tab that Prism opens itself can make changes.` | The tab was opened from a review URL, a bookmark, history, or a copied address, which carry no grant. |
-| `The link that Prism opened it with was already used or was more than two minutes old.` | The tab loaded the address Prism opened, but the review app refused the grant in it, and the [Prism log](#logs) says why. |
+| `The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.` | The tab loaded the address Prism opened, but the review app refused the grant in it, and the [Prism log](#logs) says why. |
 | `The review app did not answer when it took the link that Prism opened it with, so try again in a moment.` | The tab could not reach the review app, or the review app did not answer in time, while the tab exchanged its grant. |
 | `Its write session ended, because the review app restarted.` | The review app refused the tab's write session, so the tab dropped it. |
 
-To get a tab that can make changes, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
+To get a tab that can make changes, press the banner's button, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
 Prism opens the browser with `open` on macOS, through the Windows URL handler on Windows, and with `xdg-open` on Linux.
 Under WSL it tries the Windows URL handler first, through the `rundll32.exe` that Windows puts on the WSL path, so the review opens in your Windows browser, and then `wslview` and `xdg-open`.
 When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in the conversation, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
@@ -1124,6 +1130,8 @@ A tool call that Prism refuses with a reason you can act on, such as an invalid 
 Each record store sync that commits, merges, or pushes records is information named `store_synced`, a sync that fails is a warning named `store_sync_failed` with its reason, once until the reason changes, and a sync with nothing to share leaves no line.
 It also records each time a process stops answering for more than a second, with what it was doing at the time, such as the index phase of the component being built.
 Each browser opener that cannot start or exits with an error is a warning named `browser_open_failed` with the opener's command and reason.
+Each grant that a tab exchanges for a write session is a record named `write_grant_taken` with `ageMs`, the time since the grant was made, so a tab that never sent its grant leaves neither this record nor a refusal.
+Each tab that the read-only banner's button opens is a record named `write_tab_opened` with the asking tab's read-only reason and whether a browser opener took the address.
 Each grant that the review app refuses is a warning named `write_grant_refused` with its reason: `used` or `expired` with the time since the grant was made, `unknown` for a grant this review app did not issue or no longer remembers, such as after a restart, or `malformed`.
 Past 5 MiB the file moves to `prism.log.1`, replacing the older one.
 Set `PRISM_LOG_LEVEL` to `debug`, `info` (the default), `warn`, `error`, or `off`, and set `PRISM_LOG_DIR` to write the log to another folder.
