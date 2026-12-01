@@ -511,6 +511,7 @@ const SPECIMENS: Record<string, any> = {
     danger: `<prism-banner tone="danger" heading="The review app stopped"><p>This page is no longer live.</p></prism-banner>`,
     success: `<prism-banner tone="success" heading="Verification passed"><p>The slice is done.</p></prism-banner>`,
     dismissible: `<prism-banner tone="warning" heading="This page belongs to one session" dismissible><p>Another session may show this project elsewhere.</p></prism-banner>`,
+    actions: `<prism-banner tone="info" heading="This tab can only read." dismissible><p>It was opened from a review link.</p><prism-button slot="actions" size="sm" shrink icon="external" text="Open a tab that can make changes"></prism-button></prism-banner>`,
     "long-text": `<prism-banner tone="info" heading="${LONG}" dismissible><p>${LONG} ${LONG}</p></prism-banner>`,
     "unbroken-name": `<prism-banner tone="danger" heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-banner>`
   },

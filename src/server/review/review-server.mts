@@ -37,7 +37,7 @@ import { listCodingAgents } from "../session/coding-agents.mjs";
 import { readWorkspaceIdentity } from "./workspace-identity.mjs";
 import { readStoredPreferences, writePreferences } from "./review-preferences.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "../workflow/personal-settings.mjs";
-import { createWriteSessions, withWriteGrant } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -886,6 +886,36 @@ export async function exchangeWriteGrant(request: any, response: any, writeSessi
   sendJson(response, 200, { token });
 }
 
+const READ_ONLY_REASON_NAMES = new Set(["link", "grant", "unanswered", "ended"]);
+
+/**
+ * Opens, for a read-only tab, a new tab that can make changes, at the page the tab shows, as prism review does.
+ * Only the review page itself may ask, and only a server that opens tabs on the person's own computer offers it; the new grant reaches only the browser it opens.
+ */
+export async function openWritableTab(request: any, response: any, openWriteTab: any, urlOf: (ref: any) => string) {
+  if (!fromPage(request)) {
+    sendJson(response, 403, { code: "origin_refused", message: "A tab that can make changes must be asked for by the review page as JSON." });
+    return;
+  }
+  if (!openWriteTab) {
+    sendJson(response, 404, { code: "write_tab_unavailable", message: "This review app does not open tabs in your browser. Run prism review in this project." });
+    return;
+  }
+  const body = await readJson(request);
+  const reason = READ_ONLY_REASON_NAMES.has(body?.reason) ? body.reason : null;
+  const artifact = typeof body?.artifact === "string" && body.artifact.length <= 1024 ? body.artifact : null;
+  const result = await openWriteTab(urlOf(artifact), reason);
+  if (result.tooSoon) {
+    sendJson(response, 429, { code: "write_tab_too_soon", message: "A tab was opened a moment ago. Wait a few seconds and try again." });
+    return;
+  }
+  if (!result.opened) {
+    sendJson(response, 502, { code: "browser_open_failed", message: "Prism could not open your browser." });
+    return;
+  }
+  sendJson(response, 200, { opened: true });
+}
+
 // A change to the person's own settings comes from the review page as JSON, as a change of the preferences does, and is checked as the agents' tool checks it.
 // writable says whether the request holds the page's write session, which a change needs as every other change of the review app does.
 async function changePersonalSettings(request: any, response: any, writable: boolean) {
@@ -977,8 +1007,8 @@ export async function servePageRoute(request: any, response: any, route: string)
 // and checkouts listing its registered checkouts as { root, repository }, whose configured paths resolve the links of their repository's store artifacts:
 // its open tabs then name each store artifact by its store location, store:<location>, never by a checkout path, and projectRoot is the checkout it reads through, which useCheckout(root) changes.
 // hub holds the shared viewer streams of the origin that serves this page; the review app passes one hub to every workspace and closes it itself, and a session server keeps its own.
-export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, workspace = null, hub: sharedHub = null,
-  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
+export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, openWriteTab = null, workspace = null, hub: sharedHub = null,
+  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; openWriteTab?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
   const hub = sharedHub ?? createViewerHub();
   let fingerprint: any = null;
   function currentFingerprint() {
@@ -1028,6 +1058,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   const hubKey = `${new URL(baseUrl).pathname}/`;
   let viewerOpenLease: any = null;
   const canWrite = (token: string) => Boolean(writeSessions?.valid(token));
+  function reviewUrl(artifactPaths: any) {
+    const [activeTab] = normalizeTabs(artifactPaths);
+    return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
+  }
   const writableRequest = (request: any) => canWrite(request.headers["x-prism-write"]);
 
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
@@ -1838,7 +1872,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       const checkout = workspace && await isStoreWithoutCheckout(projectRoot) ? null : await readWorkspaceIdentity(projectRoot);
       const named = workspace ? { workspace: await workspace.describe(), checkout, storeRefs: await storeArtifactRefs(projectRoot), sync: await workspace.sync?.() ?? null, repositories: await codeRepositories() } : { workspace: checkout };
       const scoped = storeIndex ? { artifactScopes: storeIndex.artifactScopes, scopes: storeIndex.scopes, ...(storeIndex.scopeFilter ? { scopeFilter: storeIndex.scopeFilter, unknownScopes: storeIndex.unknownScopes } : {}), notes: storeIndex.notes } : { artifactScopes: await listArtifactScopes(projectRoot) };
-      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...(privateServer ? { privateServer } : {}) }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...(privateServer ? { privateServer } : {}), ...(openWriteTab ? { writeTab: true } : {}) }), "application/json; charset=utf-8");
     } else if (["/api/code/place", "/api/code/files", "/api/code/versions", "/api/code/diff", "/api/code/branches", "/api/code/tree", "/api/code/file", "/api/code/components"].includes(route) && request.method === "GET") {
       await serveCode(response, route, url);
     } else if (route === "/api/slice-files" && request.method === "GET") {
@@ -1949,6 +1983,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       }
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
+    } else if (route === "/api/write-tab" && request.method === "POST") {
+      await openWritableTab(request, response, openWriteTab, (ref: any) => reviewUrl(typeof ref === "string" && ref ? [ref] : []));
     } else if (route === "/api/context") {
       send(response, 200, JSON.stringify(await entityContext(projectRoot, url.searchParams.get("ref"))), "application/json; charset=utf-8");
     } else if (route === "/api/entity") {
@@ -2079,10 +2115,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     notify,
     setOpenTabs,
     presentTabs,
-    reviewUrl(artifactPaths: any) {
-      const [activeTab] = normalizeTabs(artifactPaths);
-      return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
-    },
+    reviewUrl,
     // A browser opens only while no writable tab watches this project, and once per lease so a slow first load does not open a second tab.
     claimBrowserOpen() {
       if (writableViewerCount() > 0 || viewerOpenLease) {
@@ -2133,7 +2166,8 @@ export async function startReviewServer(options: any = {}) {
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${(address as any).port}${prefix}`;
   const writeSessions = await createWriteSessions();
-  review = createProjectReview({ projectRoot, baseUrl, writeSessions, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
+  const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
+  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
   return {
     baseUrl,
     projectRoot,

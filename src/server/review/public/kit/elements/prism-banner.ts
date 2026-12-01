@@ -1,10 +1,11 @@
-// prism-banner: a message across the top of a place in a tone, with the role alert for danger and status otherwise, and an optional Dismiss button.
+// prism-banner: a message across the top of a place in a tone, with the role alert for danger and status otherwise, an optional row of actions below its text, and an optional Dismiss button.
 import { Base, distribute, make, setAttribute } from "./base.js";
 
 const TONES = ["info", "warning", "danger", "success"];
 const ICONS = { info: "info", warning: "warning", danger: "warning", success: "check" };
 
 export class PrismBanner extends Base {
+  declare actions: any;
   declare body: any;
   declare dismissButton: any;
   declare headingElement: any;
@@ -17,9 +18,10 @@ export class PrismBanner extends Base {
     options: [
       { name: "tone", values: TONES, default: "info", description: "The message's tone; danger has the role alert and the others status." },
       { name: "heading", values: ["text"], default: "", description: "The message's heading." },
-      { name: "dismissible", values: ["boolean"], default: "false", description: "Adds a button named Dismiss that sends prism-dismiss and hides the banner unless a listener prevents it." }
+      { name: "dismissible", values: ["boolean"], default: "false", description: "Adds a button named Dismiss that sends prism-dismiss and hides the banner unless a listener prevents it." },
+      { name: "slot=\"actions\"", values: ["children"], default: "", description: "Buttons in a row below the banner's text, such as one that fixes what the banner reports; the row takes no space while it holds none." }
     ],
-    states: ["info", "warning", "danger", "success", "dismissible"],
+    states: ["info", "warning", "danger", "success", "dismissible", "actions"],
     keyboard: ["The Dismiss button takes Enter and Space."]
   };
 
@@ -37,9 +39,10 @@ export class PrismBanner extends Base {
     this.text = make(this, "div", "prism-banner-text");
     this.headingElement = make(this, "p", "prism-banner-heading");
     this.body = make(this, "div", "prism-banner-body");
-    this.text.append(this.headingElement, this.body);
+    this.actions = make(this, "div", "prism-banner-actions");
+    this.text.append(this.headingElement, this.body, this.actions);
     this.prepend(this.icon, this.text);
-    (this as any).children$ = distribute(this, { default: this.body }, ([this.icon, this.text, this.dismissButton].filter(Boolean) as any));
+    (this as any).children$ = distribute(this, { default: this.body, actions: this.actions }, ([this.icon, this.text, this.dismissButton].filter(Boolean) as any));
   }
 
   get tone() {
@@ -63,7 +66,7 @@ export class PrismBanner extends Base {
       // The button is the banner's own, so the children observer leaves it in place.
       (this as any).children$.disconnect();
       this.append(this.dismissButton);
-      (this as any).children$ = distribute(this, { default: this.body }, [this.icon, this.text, this.dismissButton]);
+      (this as any).children$ = distribute(this, { default: this.body, actions: this.actions }, [this.icon, this.text, this.dismissButton]);
     } else if (!dismissible && this.dismissButton) {
       this.dismissButton.remove();
       this.dismissButton = null;

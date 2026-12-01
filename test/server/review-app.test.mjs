@@ -1401,3 +1401,28 @@ test("a connected tab gets a records event when a record file changes, and none 
     return events.some((event) => event.name === "records");
   });
 });
+
+// A read-only tab asks the shared app to open a tab that can write; the app opens it in the person's browser with a fresh grant and answers the page without one.
+test("the shared app opens a tab that can write for a read-only page that asks, and refuses an ask from anywhere else", async (context) => {
+  const directory = await appDirectory(context);
+  const opened = [];
+  const app = await startReviewApp({ directory, openBrowser: async (url) => { opened.push(url); return true; } });
+  defer(context, () => app.close());
+  const root = await project(context, "write-tab");
+  const discovery = await readDiscovery(directory);
+  const { url } = JSON.parse((await control(discovery, "present", { method: "POST", body: { projectRoot: root, open: false } })).body);
+  const index = JSON.parse((await request(new URL("api/index", url))).body);
+  assert.equal(index.writeTab, true, "the page learns that the app opens tabs");
+  const ask = (headers) => request(new URL("api/write-tab", url), { method: "POST", headers, body: JSON.stringify({ reason: "link", artifact: "roadmap" }) });
+  assert.equal((await ask({ "Content-Type": "text/plain" })).status, 403, "a form post from another site cannot ask");
+  assert.equal((await ask({ "Content-Type": "application/json", Origin: "http://example.com" })).status, 403, "a page of another origin cannot ask");
+  assert.equal(opened.length, 0);
+  const answered = await ask({ "Content-Type": "application/json" });
+  assert.equal(answered.status, 200, answered.body);
+  assert.deepEqual(JSON.parse(answered.body), { opened: true }, "the page gets no grant");
+  assert.equal(opened.length, 1);
+  assert.equal(new URL(opened[0]).searchParams.get("artifact"), "roadmap");
+  await writeToken(opened[0]);
+  assert.equal((await ask({ "Content-Type": "application/json" })).status, 429, "a second ask within a few seconds opens nothing");
+  assert.equal(opened.length, 1);
+});
