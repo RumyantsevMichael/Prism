@@ -96,7 +96,8 @@ function claimLaunch(directory: string, now = Date.now()) {
   } catch {}
   try {
     // A relay starts again under its own claim, as when the server it started lost the race and exited.
-    if (readFileSync(file, "utf8") !== String(process.pid) && now - statSync(file).mtimeMs < LAUNCH_CLAIM_MS) return false;
+    // A claim dated in the future, as after the clock was set back, counts as stale too, so it never blocks every later start.
+    if (readFileSync(file, "utf8") !== String(process.pid) && Math.abs(now - statSync(file).mtimeMs) < LAUNCH_CLAIM_MS) return false;
     writeFileSync(file, String(process.pid));
   } catch {}
   return true;

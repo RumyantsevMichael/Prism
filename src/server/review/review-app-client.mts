@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import http from "node:http";
 import { EventEmitter } from "node:events";
@@ -127,7 +127,22 @@ export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = proc
 // and the starter starts the app, names the app's pid in a file, since Run does not, and writes how the app exited beside it. Where the
 // script host cannot run, the app starts directly, as before.
 const PID_POLL_MS = 50;
-const PID_WAIT_MS = 30 * 1000;
+// A starter that names no pid this long after it exited, as when a policy blocks what the script host runs, is taken for one that started
+// nothing, and the app starts directly instead; should both start after all, the app's lock lets one run and the other exits quietly.
+const PID_WAIT_MS = 10 * 1000;
+// The starter's files outlive a start whose session exits before the app does, so a start removes those of starts this old.
+const STALE_LAUNCH_MS = 24 * 60 * 60 * 1000;
+
+function removeStaleLaunchFiles() {
+  try {
+    const now = Date.now();
+    for (const name of readdirSync(tmpdir())) {
+      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit)?$/.test(name)) continue;
+      const file = path.join(tmpdir(), name);
+      try { if (now - statSync(file).mtimeMs > STALE_LAUNCH_MS) rmSync(file, { force: true }); } catch {}
+    }
+  } catch {}
+}
 const EXIT_POLL_MS = 500;
 
 // The app started through the script host, as a stand-in for its child process: it has the app's pid once the starter names it, ends the
@@ -137,27 +152,33 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
   app.pid = undefined;
   app.exitCode = null;
   app.signalCode = null;
+  // An app whose exit is unknown keeps a null code, so nothing reads it as a success.
+  let exited = false;
   const timers: NodeJS.Timeout[] = [];
   const exit = (code: number | null, signal: NodeJS.Signals | null) => {
-    if (app.exitCode !== null || app.signalCode !== null) return;
+    if (exited) return;
+    exited = true;
     for (const timer of timers) clearInterval(timer);
-    app.exitCode = code ?? (signal ? null : 0);
+    app.exitCode = code;
     app.signalCode = signal;
     app.emit("exit", code, signal);
   };
+  // An app that has exited is never signalled, since its pid may already name another process.
   app.kill = (signal: NodeJS.Signals = "SIGTERM") => {
-    if (app.pid === undefined) return false;
+    if (app.pid === undefined || exited) return false;
     try { process.kill(app.pid, signal); return true; } catch { return false; }
   };
   app.unref = () => {};
   // A starter that cannot run, such as a script host that the machine's policy turns off, starts the app directly instead.
   const fallBack = () => {
+    if (exited) return;
     let child: ChildProcess;
     try { child = direct(); } catch { exit(1, null); return; }
     app.pid = child.pid;
     child.once("exit", (code, signal) => exit(code, signal));
     child.once("error", () => exit(1, null));
   };
+  removeStaleLaunchFiles();
   const pidFile = path.join(tmpdir(), `prism-launch-${randomUUID()}.pid`);
   const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
   let starter: ChildProcess;
@@ -181,6 +202,13 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
     const read = setInterval(() => {
       let pid = NaN;
       try { pid = Number(readFileSync(pidFile, "utf8")); } catch {}
+      // A starter that could not start the app writes its exit without a pid, and one that names no pid in time started nothing.
+      if (!(Number.isSafeInteger(pid) && pid > 0) && (existsSync(`${pidFile}.exit`) || Date.now() > waitUntil)) {
+        clearInterval(read);
+        for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+        fallBack();
+        return;
+      }
       if (Number.isSafeInteger(pid) && pid > 0) {
         clearInterval(read);
         app.pid = pid;
@@ -201,8 +229,6 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
         }, EXIT_POLL_MS);
         ended.unref();
         timers.push(ended);
-      } else if (Date.now() > waitUntil) {
-        exit(null, null);
       }
     }, PID_POLL_MS);
     read.unref();

@@ -281,8 +281,18 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (contexts.get(context.key) === context) contexts.delete(context.key);
     context.stopping ??= (async () => {
       if (!context.ended) context.child.stdin.end();
-      const timer = setTimeout(() => { if (!context.ended) killGroup(context.child, "SIGKILL"); }, CHILD_STOP_MS);
-      try { await context.exited; } finally { clearTimeout(timer); }
+      // A process that has exited is never signalled, since its pid may already name another process, and the wait after a forced end is
+      // bounded, since a descendant that still holds the process's output open would otherwise hold this stop for as long as it runs.
+      const running = () => context.child.exitCode === null && context.child.signalCode === null;
+      let after: NodeJS.Timeout | undefined;
+      const forced = new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          if (!context.ended && running()) killGroup(context.child, "SIGKILL");
+          after = setTimeout(resolve, CHILD_STOP_MS);
+        }, CHILD_STOP_MS);
+        void context.exited.finally(() => clearTimeout(timer));
+      });
+      try { await Promise.race([context.exited, forced]); } finally { clearTimeout(after); }
     })();
     const stopping: Promise<void> = context.stopping;
     endingContexts.add(stopping);
