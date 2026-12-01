@@ -101,12 +101,12 @@ async function openFile(page, folders, file, count) {
 const STRATEGY_ROWS = 14;
 const LONG_ROWS = 2001;
 
-// The computed color of a token, in the form getComputedStyle reports colors.
+// The computed color of a token, in the form getComputedStyle reports colors, for a CSS property named as CSS names it, such as background-color.
 const token = (page, name, property = "color") => page.evaluate(({ name, property }) => {
   const probe = document.createElement("span");
   probe.style.setProperty(property, `var(${name})`);
   document.body.append(probe);
-  const value = getComputedStyle(probe)[property];
+  const value = getComputedStyle(probe).getPropertyValue(property);
   probe.remove();
   return value;
 }, { name, property });
@@ -219,7 +219,7 @@ test("clauses 5 and 6: a difference and a base show in one prism-code element, a
   assert.deepEqual(diff[10], { op: "add", numbers: ["", "10"], mark: "+", text: "export const value10 = computeAgain(10, \"text 10\");", conflict: false });
   assert.deepEqual(diff[1901], { op: "add", numbers: ["", "1901"], mark: "+", text: "export const inserted = \"the inserted line\";", conflict: false });
   assert.deepEqual(diff.at(-1).numbers, ["1999", "2000"]);
-  const [added, removed] = [await token(page, "--prism-color-diff-added-soft", "backgroundColor"), await token(page, "--prism-color-diff-removed-soft", "backgroundColor")];
+  const [added, removed] = [await token(page, "--prism-color-diff-added-soft", "background-color"), await token(page, "--prism-color-diff-removed-soft", "background-color")];
   const background = (index) => rows(page).nth(index).locator(".prism-code-text").evaluate((node) => getComputedStyle(node).backgroundColor);
   assert.equal(await background(10), added, "an added row is set apart");
   assert.equal(await background(9), removed, "a removed row is set apart");
@@ -342,8 +342,8 @@ test("clause 10: a difference shows a strip beside the pane's scrollbar that mar
     assert.ok(Math.abs(mark.top - at(index)) <= 2, `a ${mark.kind} mark stands where its row is: ${mark.top} and ${at(index)}`);
     assert.ok(mark.height >= 3, "a mark is at least 3 pixels tall");
   }
-  assert.equal(shape.marks[0].color, await token(page, "--prism-color-diff-removed", "backgroundColor"));
-  assert.equal(shape.marks[1].color, await token(page, "--prism-color-diff-added", "backgroundColor"));
+  assert.equal(shape.marks[0].color, await token(page, "--prism-color-diff-removed", "background-color"));
+  assert.equal(shape.marks[1].color, await token(page, "--prism-color-diff-added", "background-color"));
   assert.ok(shape.view && Math.abs(shape.view.top) <= 2, "the view box starts at the top");
   assert.ok(Math.abs(shape.view.height - (shape.box.height * shape.pane.clientHeight) / shape.pane.scrollHeight) <= 2, "the view box is as tall as the part in view");
   await pane(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
@@ -355,7 +355,7 @@ test("clause 10: a difference shows a strip beside the pane's scrollbar that mar
   await repainted(page);
   shape = await stripShape(page);
   assert.deepEqual(shape.marks.map((mark) => mark.kind), ["conflict", "conflict"], "a run of conflicting rows is one conflict mark");
-  assert.equal(shape.marks[0].color, await token(page, "--prism-color-warning", "backgroundColor"));
+  assert.equal(shape.marks[0].color, await token(page, "--prism-color-warning", "background-color"));
   await chips(page).locator("prism-chip").first().click();
   await waitFor(async () => await chips(page).locator("prism-chip").first().getAttribute("pressed") === "true" && await rows(page).count() === 11, 20000, "the base shown");
   await repainted(page);

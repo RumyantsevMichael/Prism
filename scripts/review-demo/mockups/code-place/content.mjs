@@ -90,7 +90,7 @@ export function filesTree({ only = false } = {}) {
 }
 
 // The difference of the deadline slice's version of api/src/retry/strategy.ts from its fork on main, which opens first because its slice comes first in the sidebar.
-// Its two changes meet the metrics slice's lines 2 to 4, so their rows are in conflict.
+// Its two changes meet the metrics slice's lines 2 to 4, so their rows are in conflict while the metrics version is shown, and not when only the deadline slice is picked.
 const DEADLINE = [
   ["same", 1, 1, "export class RequestRetryStrategy {"],
   ["del", 2, null, "  constructor(private attempts = 3) {}", true],
@@ -128,22 +128,23 @@ function lit(line) {
 
 // One code element draws a row per line: the line's numbers at the fork and at the tip, the + or − mark, and the highlighted text, in conflict where it meets another version's lines.
 const MARKS = { add: "+", del: "−", same: " " };
-const codeRows = (rows) => `<div class="cv-code" data-mode="diff">${rows.map(([op, a, b, t, conflict]) => `<div class="cv-row" data-op="${op}"${conflict ? " data-conflict" : ""}><span class="cv-num">${a ?? ""}</span><span class="cv-num">${b ?? ""}</span><span class="cv-mark" aria-hidden="true">${MARKS[op]}</span><span class="cv-text">${lit(t) || " "}</span></div>`).join("")}</div>`;
+const codeRows = (rows, conflicts) => `<div class="cv-code" data-mode="diff">${rows.map(([op, a, b, t, conflict]) => `<div class="cv-row" data-op="${op}"${conflicts && conflict ? " data-conflict" : ""}><span class="cv-num">${a ?? ""}</span><span class="cv-num">${b ?? ""}</span><span class="cv-mark" aria-hidden="true">${MARKS[op]}</span><span class="cv-text">${lit(t) || " "}</span></div>`).join("")}</div>`;
 
 // The strip beside the pane's scrollbar: one mark per run of added, removed, or conflicting rows, at the run's place in the file, and the box of the part in view.
-function stripRuns(rows) {
+function stripRuns(rows, conflicts) {
   const runs = [];
   rows.forEach(([op, , , , conflict], index) => {
-    const kind = op === "same" ? null : conflict ? "conflict" : op;
+    const kind = op === "same" ? null : conflicts && conflict ? "conflict" : op;
     const last = runs.at(-1);
     if (kind && last?.kind === kind && last.to === index - 1) last.to = index;
     else if (kind) runs.push({ kind, from: index, to: index });
   });
   return runs;
 }
-const RUNS = stripRuns(DEADLINE);
-const strip = () => `<div class="cv-strip" aria-hidden="true">${RUNS.map((run, index) => `<i data-kind="${run.kind}" class="cv-run-${index}"></i>`).join("")}<b data-kind="view"></b></div>`;
-const runRules = RUNS.map((run, index) => `.cv-run-${index}{top:${((run.from / DEADLINE.length) * 100).toFixed(3)}%;height:max(3px,${(((run.to - run.from + 1) / DEADLINE.length) * 100).toFixed(3)}%)}`).join("");
+// The runs with every version shown, where the deadline version conflicts with the metrics version, and with only the deadline slice picked, where it conflicts with none.
+const RUNS = { all: stripRuns(DEADLINE, true), picked: stripRuns(DEADLINE, false) };
+const strip = (which) => `<div class="cv-strip" aria-hidden="true">${RUNS[which].map((run, index) => `<i data-kind="${run.kind}" class="cv-run-${which}-${index}"></i>`).join("")}<b data-kind="view"></b></div>`;
+const runRules = Object.entries(RUNS).flatMap(([which, runs]) => runs.map((run, index) => `.cv-run-${which}-${index}{top:${((run.from / DEADLINE.length) * 100).toFixed(3)}%;height:max(3px,${(((run.to - run.from + 1) / DEADLINE.length) * 100).toFixed(3)}%)}`)).join("");
 
 const chip = (label, metaText, { pressed = false, start = "", tip = "" } = {}) => `<prism-chip interactive pressed="${pressed}"${tip ? ` tip="${esc(tip)}"` : ""}>${start}${esc(label)}<span slot="meta">${metaText}</span></prism-chip>`;
 // The file view of 29 November 2026: a head that stays at the pane's top with the file's name, its badge, the version chips, and on a wide window the conflict note,
@@ -164,7 +165,7 @@ export function fileView({ picked = false, phone = false } = {}) {
       ${phone ? "" : note}
     </div>
     ${phone ? note : ""}
-    <div class="cv-body">${codeRows(DEADLINE)}${strip()}</div>
+    <div class="cv-body">${codeRows(DEADLINE, !picked)}${strip(picked ? "picked" : "all")}</div>
   </div>`;
 }
 
