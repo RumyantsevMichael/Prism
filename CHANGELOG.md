@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.38.0](https://github.com/RumyantsevMichael/Prism/compare/v0.37.0...v0.38.0) (2026-12-01)
+
+
+### Added
+
+* **agents:** record only checked agent facts and show own names ([#525](https://github.com/RumyantsevMichael/Prism/issues/525)) ([e09c87b](https://github.com/RumyantsevMichael/Prism/commit/e09c87b95d9afeee4519430d633f0e30393992a2))
+* **review:** fast, consistent Code file view with sticky head and change marks ([#538](https://github.com/RumyantsevMichael/Prism/issues/538)) ([41b7a67](https://github.com/RumyantsevMichael/Prism/commit/41b7a678f9fe6495f0bac3d9413c00d522807cd7))
+* **review:** mark gate kinds, confirm answers, fix chrome details ([#521](https://github.com/RumyantsevMichael/Prism/issues/521)) ([47a5ba2](https://github.com/RumyantsevMichael/Prism/commit/47a5ba287d36c8deba7f1f9e980528d56e3ee4da))
+* **review:** soften dark theme body text, keep attention text bright ([#533](https://github.com/RumyantsevMichael/Prism/issues/533)) ([fcd794a](https://github.com/RumyantsevMichael/Prism/commit/fcd794afe475e3a2a83e6c3559539d0927da84ea)), closes [#532](https://github.com/RumyantsevMichael/Prism/issues/532)
+
+
+### Fixed
+
+* **review:** give remotes that differ by port separate code clones ([#516](https://github.com/RumyantsevMichael/Prism/issues/516)) ([fcfd227](https://github.com/RumyantsevMichael/Prism/commit/fcfd22799ef0c7edf2da9d8d8c910b1ba74cc7f8)), closes [#515](https://github.com/RumyantsevMichael/Prism/issues/515)
+* **review:** keep Code place refreshes and other requests responsive ([#519](https://github.com/RumyantsevMichael/Prism/issues/519)) ([21d664a](https://github.com/RumyantsevMichael/Prism/commit/21d664a1d63f5900e9352fdac2e4eee257c9b306)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **review:** let a read-only tab open a tab that can make changes ([#529](https://github.com/RumyantsevMichael/Prism/issues/529)) ([6ea31dd](https://github.com/RumyantsevMichael/Prism/commit/6ea31dd8456ee189033f7a354efefc30396d6875))
+* **review:** read many branches with a few Git commands, not four each ([#528](https://github.com/RumyantsevMichael/Prism/issues/528)) ([57329af](https://github.com/RumyantsevMichael/Prism/commit/57329afb54927da66f8916655aa4f11d8120b4c1)), closes [#274](https://github.com/RumyantsevMichael/Prism/issues/274) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
 ## [0.37.0](https://github.com/RumyantsevMichael/Prism/compare/v0.36.2...v0.37.0) (2026-11-29)
 
 
