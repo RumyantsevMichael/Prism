@@ -2,9 +2,11 @@
 import "../hostless-path.mjs";
 // Compare the demo review app with the approved UI kit mockup, scene by scene, as side-by-side screenshots.
 // Each mockup scene is put into the same state in the app: the same kind of page, the same menu, popover, palette query, or side panel, at the same window size, theme, and density.
-// Usage: node scripts/review-demo/mockup-compare.mjs --out <directory> [--scenes attention,roadmap,topbar,slice,palette,drawer,agents,archived] [--widths 1440,820,390] [--themes light,dark] [--densities compact,comfortable] [--mockup <file>]
+// Usage: node scripts/review-demo/mockup-compare.mjs --out <directory> [--scenes attention,roadmap,topbar,slice,palette,drawer,agents,archived,settings-harnesses,...] [--widths 1440,820,390] [--themes light,dark] [--densities compact,comfortable] [--mockup <file>]
 // The roadmap scene compares the agents menu, the agents scene the Agents page, and the archived scene its Archived choice, with the approved pictures of their mockups, which exist at 1440 pixels in both themes
 // and at 390 pixels in the light theme; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
+// The harness setup scenes, from settings-harnesses to update-toast, compare the Harnesses section, the advising Settings button, and the update toast with the approved
+// pictures in scripts/review-demo/mockups/harness-setup/, at 1440 pixels in both themes and at 390 pixels in the light theme, answering the harness routes in the browser.
 // A run of any of these seeds the demo with agents at work, which the other scenes then show too.
 // The output folder holds one `<scene>-<width>-<theme>-<density>.png` per combination, the mockup on the left and the app on the right, and an index.html that shows them in pairs.
 // Playwright is not a dependency of this repository; the comparison uses an installed copy, local or global.
@@ -28,6 +30,53 @@ function agentPicture(name, folder = "agent-activity") {
   return existsSync(file) ? file : null;
 }
 const archivePicture = (name) => agentPicture(name, "agent-session-archive");
+const harnessPicture = (name) => agentPicture(name, "harness-setup");
+
+// The harness setup scenes answer the page's harness routes in the browser with the approved pictures' harnesses, so no harness program
+// runs and no change reaches this computer; the tab holds a stand-in write session, which only these answered routes read.
+const HARNESS_RELEASE = "0.33.0";
+const harness = (id, name, state, release, { installedByPrism = false } = {}) => ({
+  id, name, folder: `/Users/you/.${id === "claude-code" ? "claude" : id}`, state, installedByPrism, reason: null,
+  plugin: release ? { release, enabled: true } : null,
+  change: state === "aligned" ? null : { to: HARNESS_RELEASE, commands: [] }
+});
+const ANOTHER = harness("another", "Another harness", "aligned", HARNESS_RELEASE, { installedByPrism: true });
+const HARNESSES = { release: HARNESS_RELEASE, updatedFrom: null, offer: false, harnesses: [harness("claude-code", "Claude Code", "other-release", "0.32.0"), harness("codex", "Codex", "not-installed", null), ANOTHER] };
+const UPDATED = { release: HARNESS_RELEASE, updatedFrom: "0.32.0", offer: true, harnesses: [harness("claude-code", "Claude Code", "other-release", "0.32.0"), harness("codex", "Codex", "other-release", "0.31.1"), ANOTHER] };
+const AFTER_CHANGE = {
+  results: [
+    { id: "claude-code", outcome: "aligned", release: HARNESS_RELEASE, message: `Claude Code now has the Prism plugin of release ${HARNESS_RELEASE}; start a new Claude Code session to use it.` },
+    { id: "codex", outcome: "failed", release: null, message: "codex plugin add prism@prism --json failed: error: failed to clone https://github.com/RumyantsevMichael/Prism.git: could not resolve host github.com" }
+  ],
+  listing: { ...HARNESSES, harnesses: [harness("claude-code", "Claude Code", "aligned", HARNESS_RELEASE, { installedByPrism: true }), harness("codex", "Codex", "not-installed", null), ANOTHER] }
+};
+const CANCELLED = { status: 409, body: { code: "confirmation_declined", message: "You cancelled the change in the confirmation, so no harness changed." } };
+
+// Answers the harness routes: the listing, a change answered with `align` or held while `align` is null, and a dismissal.
+async function harnessRoutes(page, { listing, align = CANCELLED, writable = true }) {
+  if (writable) await page.addInitScript(() => sessionStorage.setItem("prism-write-session", "mockup-compare"));
+  const json = (route, status, body) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/harnesses", (route) => json(route, 200, listing));
+  await page.route("**/api/harnesses/dismiss", (route) => json(route, 200, { offer: false }));
+  await page.route("**/api/harnesses/align", (route) => align ? json(route, align.status, align.body) : undefined);
+}
+
+// Opens Settings at Harnesses, from the advice or from the list of sections.
+async function openHarnesses(page) {
+  await page.click("#settings-button");
+  const section = page.getByRole("dialog", { name: "Settings" }).getByRole("region", { name: "Harnesses" });
+  if (!await section.isVisible()) await page.getByRole("dialog", { name: "Settings" }).getByRole("treeitem", { name: "Harnesses" }).click();
+  await section.locator("prism-row").first().or(section.getByRole("note")).waitFor({ timeout: 5000 });
+  return section;
+}
+
+const harnessScene = (name, caption, { listing = HARNESSES, align, writable, open }) => ({
+  caption,
+  ref: "roadmap",
+  picture: (width, theme) => harnessPicture(`${name}-${width}-${theme}.png`),
+  prepare: (page) => harnessRoutes(page, { listing, align, writable }),
+  open
+});
 
 // Each scene names its frame in the mockup, the page the app opens, and how the app reaches the mockup's state from there.
 const SCENES = {
@@ -100,6 +149,63 @@ const SCENES = {
     picture: (width, theme) => archivePicture(`archive-page-${width}-${theme}.png`),
     open: (page) => page.locator("#artifact [data-agent]").first().waitFor({ timeout: 10000 })
   },
+  "settings-harnesses": harnessScene("settings-harnesses", "Settings at Harnesses: a change to align, one to install, and one harness aligned", { open: openHarnesses }),
+  "settings-harnesses-waiting": harnessScene("settings-harnesses-waiting", "Harnesses while Set up every harness waits for the confirmation", {
+    align: null,
+    async open(page) {
+      const section = await openHarnesses(page);
+      await section.getByRole("button", { name: "Set up every harness" }).click();
+      await section.getByText("Waiting for your confirmation outside the browser…").first().waitFor({ timeout: 5000 });
+    }
+  }),
+  "settings-harnesses-after-change": harnessScene("settings-harnesses-after-change", "Harnesses after a change: one aligned, one failed", {
+    align: { status: 200, body: AFTER_CHANGE },
+    async open(page) {
+      const section = await openHarnesses(page);
+      await section.getByRole("button", { name: "Set up every harness" }).click();
+      await section.getByRole("status").first().waitFor({ timeout: 5000 });
+    }
+  }),
+  "settings-harnesses-cancelled": harnessScene("settings-harnesses-cancelled", "Harnesses after the confirmation was cancelled", {
+    async open(page) {
+      const section = await openHarnesses(page);
+      await section.getByRole("button", { name: `Align to release ${HARNESS_RELEASE}` }).click();
+      await section.getByRole("alert").first().waitFor({ timeout: 5000 });
+    }
+  }),
+  "settings-harnesses-read-only": harnessScene("settings-harnesses-read-only", "Harnesses in a tab that can only read", { writable: false, open: openHarnesses }),
+  "gear-advice": harnessScene("gear-advice", "The Settings button advising an update of the plugins", {
+    listing: UPDATED,
+    open: (page) => page.locator('#settings-button[caption="Update Prism plugins"]').waitFor({ timeout: 5000 })
+  }),
+  "gear-advice-hover": harnessScene("gear-advice-hover", "The advising Settings button's tip", {
+    listing: UPDATED,
+    async open(page) {
+      await page.locator('#settings-button[caption="Update Prism plugins"]').waitFor({ timeout: 5000 });
+      await page.hover("#settings-button");
+      await page.locator("prism-tooltip").filter({ hasText: "Claude Code has release" }).waitFor({ timeout: 5000 });
+    }
+  }),
+  "gear-advice-settings": harnessScene("gear-advice-settings", "Settings opened by the advice at Harnesses", {
+    listing: UPDATED,
+    async open(page) {
+      await page.locator('#settings-button[caption="Update Prism plugins"]').waitFor({ timeout: 5000 });
+      await openHarnesses(page);
+    }
+  }),
+  "gear-advice-two": harnessScene("gear-advice-two", "The Settings button with two pieces of advice", {
+    listing: UPDATED,
+    async open(page) {
+      await page.locator('#settings-button[caption="Update Prism plugins"]').waitFor({ timeout: 5000 });
+      // A second piece stands in for advice that another Settings section may give, as the approved picture's placeholder does.
+      await page.evaluate(async () => (await import(new URL("views/settings-advice.js", document.querySelector('script[src$="review.js"]').src).href)).setAdvice("store", { caption: "Placeholder", short: "Placeholder", lines: ["Record store, sync this workspace's records automatically."], text: "Prism advises syncing this workspace's records automatically.", dismiss: { tip: "Hides this advice.", run: () => {} } }));
+      await page.locator('#settings-button[caption="2 suggested changes"]').waitFor({ timeout: 5000 });
+    }
+  }),
+  "update-toast": harnessScene("update-toast", "The toast after an update, with its action", {
+    listing: UPDATED,
+    open: (page) => page.locator("prism-toast[shown]").filter({ hasText: `Prism updated to release ${HARNESS_RELEASE}` }).waitFor({ timeout: 5000 })
+  }),
   archived: {
     caption: "The Agents page showing Archived, one session's details open",
     ref: "agents",
@@ -154,6 +260,7 @@ async function shootApp(browser, project, { scene, width, theme }) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await SCENES[scene].prepare?.(page);
   const visit = async () => {
     const url = new URL("review", project.url);
     url.searchParams.set("artifact", SCENES[scene].ref);
