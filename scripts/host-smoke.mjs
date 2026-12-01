@@ -86,7 +86,7 @@ const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review
 
 async function checkOneServer(name, appFolder, texts) {
   const apart = texts.find((text) => text.includes(APART_NOTICE));
-  if (apart !== undefined) throw new Error(`${name}: the session ran apart from the personal server: ${apart.slice(apart.indexOf(APART_NOTICE), apart.indexOf(APART_NOTICE) + 400)}`);
+  if (apart !== undefined) throw new Error(`${name}: the session ran apart from the personal server: ${apart.slice(apart.indexOf(APART_NOTICE), apart.indexOf(APART_NOTICE) + 400)}\n--- personal server log\n${await serverLog(appFolder)}`);
   const discovery = await readServerDiscovery(appFolder);
   if (!(discovery?.protocol >= 2)) throw new Error(`${name}: no personal server of protocol 2 published its discovery file in ${appFolder}`);
   const controlRequest = await personalServerControl();
