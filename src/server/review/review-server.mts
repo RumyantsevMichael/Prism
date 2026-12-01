@@ -800,7 +800,7 @@ const ACTION_STATUS: Record<string, any> = {
   artifact_nonconforming: 409,
   author_unknown: 409,
   comment_limit: 409,
-  already_answered: 409,
+  answer_closed: 409,
   // A format migration run's answer and rerun are refused by the run's state.
   run_not_asking: 409,
   run_not_failed: 409,
