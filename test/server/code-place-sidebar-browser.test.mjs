@@ -224,7 +224,9 @@ async function quietCodePage() {
 test("clause 39: a push whose code event arrives while the Code place is being read is read again once that read ends", TIMEOUT, async () => {
   const page = await quietCodePage();
   const { owner } = await workspace();
-  // The place read that the first push asks for is held, with the answer it had then, until the second push's event has reached the page.
+  // The place reads asked for before the second push's event has reached the page are held, each with the answer it had then.
+  // A read whose answer comes after the release is answered at once, since nothing would release it; on a slow machine the page's read deadline ends the first read
+  // while the second push runs, so the read that the second event asks for can still be fetching when the test releases the reads it holds.
   const held = [];
   let holding = true;
   let heldOne;
@@ -232,7 +234,8 @@ test("clause 39: a push whose code event arrives while the Code place is being r
   await page.route("**/api/code/place?*", async (route) => {
     if (!holding) return route.continue();
     const response = await route.fetch();
-    held.push(() => route.fulfill({ response }));
+    if (!holding) return route.fulfill({ response }).catch(() => {});
+    held.push(() => route.fulfill({ response }).catch(() => {}));
     heldOne();
   });
   await pushBranch(owner, "team/during-read", "src/during-read.ts");
