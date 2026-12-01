@@ -228,6 +228,9 @@ async function claude({ project, id }) {
       cwd: project,
       env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
     }, appFolder);
+  } catch (error) {
+    await stopServer(appFolder);
+    throw error;
   } finally {
     model.close();
   }
@@ -387,7 +390,7 @@ async function codexTurn() {
     response.end();
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
-  const turnEnv = { ...env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", PRISM_LOG_LEVEL: "debug", RUST_LOG: "codex_hooks=debug,codex_core::hooks=debug,codex_core=info,warn" };
+  const turnEnv = { ...env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   try {
     const base = `http://127.0.0.1:${model.address().port}/v1`;
     const config = path.join(env.CODEX_HOME, "config.toml");
@@ -395,6 +398,9 @@ async function codexTurn() {
     await writeFile(config, `model = "gpt-6-luna"\nopenai_base_url = ${JSON.stringify(base)}\n${existing}${trust}`);
     run(bin, ["login", "--with-api-key"], { env: turnEnv, input: "sk-prism-smoke", stdio: ["pipe", "pipe", "pipe"] });
     await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
+  } catch (error) {
+    await stopServer(host.appFolder);
+    throw error;
   } finally {
     model.close();
   }
