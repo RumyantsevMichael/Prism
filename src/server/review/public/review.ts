@@ -15,7 +15,7 @@ import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connectio
 import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
@@ -871,6 +871,9 @@ function openRef(given: any, { keep = false, fromHistory = false, keepDrawer = f
   updateLocation(path, moved && !fromHistory);
   if ((navDrawer! as any).isOpen && !keepDrawer) (navDrawer! as any).close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  // A code file's address opens in the Code page that shows, which swaps only its file pane and starts reading the file before the context and entity answers come,
+  // so the page is the one rendered for the address and is never hidden as a page that loads in place of another.
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -1816,7 +1819,8 @@ function trailOf(path: any) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    // A code file's crumb keeps the label its context gives, its repository, folders, and name, rather than its address.
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before: any) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -3201,6 +3205,12 @@ async function showEntity(path: any, { check = false }: any = {}) {
     setBusy(false);
     return;
   }
+  // The Code page that opened this code file in place already shows it, so the entity's answer draws nothing again.
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -3239,9 +3249,11 @@ async function showEntity(path: any, { check = false }: any = {}) {
     narrowingLabel: (ref: string) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref: string, options: any = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     } });
   endRebuild(memory);
 }
