@@ -85,6 +85,33 @@ test("a tab strip whose tabs do not fit shows two arrows at its end that scroll 
   assert.deepEqual([state.overflowing, state.shown], [false, false], "a strip whose tabs fit shows no arrows");
 });
 
+test("the strip's first shown tab or group head rounds its top start corner with the island, and the mark moves when the order changes", { skip }, async (context) => {
+  const page = await catalog(context);
+  await mount(page, `<prism-doc-tabs label="Open"></prism-doc-tabs>`);
+  const corners = () => page.evaluate(() => [...document.querySelectorAll("#fixture prism-doc-tabs > :is(prism-doc-tab, prism-doc-tab-group)")].map((node) => {
+    const surface = node.shadowRoot.querySelector(".tab, .group");
+    return `${node.getAttribute("value") ?? node.getAttribute("name")}${node.hasAttribute("first") ? "*" : ""}:${getComputedStyle(surface).borderStartStartRadius}`;
+  }));
+  // The corner token resolved to a length, which the island's radius sets.
+  const round = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.setProperty("width", "var(--prism-doc-tab-corner)");
+    document.body.append(probe);
+    const width = getComputedStyle(probe).width;
+    probe.remove();
+    return width;
+  });
+  assert.ok(parseFloat(round) > 0, `the corner is a radius, not ${round}`);
+  const setTabs = (entries, groups = []) => page.evaluate(([entries, groups]) => document.querySelector("#fixture prism-doc-tabs").setTabs(entries, { groups }), [entries, groups]);
+  await setTabs([{ value: "a", label: "A", selected: true }, { value: "b", label: "B" }]);
+  assert.deepEqual(await settled(corners, (value) => value[0]?.startsWith("a*")), [`a*:${round}`, "b:0px"]);
+  // A group that opens the strip rounds its head, and its tabs stay square.
+  await setTabs([{ value: "a", label: "A", selected: true, group: "G" }, { value: "b", label: "B" }], [{ name: "G" }]);
+  assert.deepEqual(await settled(corners, (value) => value[0]?.startsWith("G*")), [`G*:${round}`, "a:0px", "b:0px"]);
+  await setTabs([{ value: "b", label: "B" }, { value: "a", label: "A", selected: true }]);
+  assert.deepEqual(await settled(corners, (value) => value[0]?.startsWith("b*")), [`b*:${round}`, "a:0px"]);
+});
+
 test("the mark loader moves its pieces while it shows and stands still as the mark under reduced motion", { skip }, async (context) => {
   const page = await catalog(context);
   await mount(page, `<prism-loader size="lg" label="Loading the page"></prism-loader>`);
