@@ -1,4 +1,5 @@
-import { constants } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, rmSync, statSync, writeFileSync } from "node:fs";
 import { access, lstat, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -77,6 +78,35 @@ export async function folderProblem(folder: string): Promise<{ reason: string; h
 
 export type Reached = { discovery: any } | { apart: string } | null;
 
+// A host starts its session's hooks and its MCP server at once, so several relays find no server together. On Windows a start goes through
+// the script host and costs more, so those relays share one start: the relay that claims the start starts the server, and the others wait
+// for it while the claim is fresh, then start one themselves. The claim lies in the user's own temporary folder, which on Windows no other
+// user can write, and only Windows uses it.
+const LAUNCH_CLAIM_MS = 2000;
+
+const claimFile = (directory: string) => path.join(tmpdir(), `prism-start-${createHash("sha256").update(path.resolve(directory).toLowerCase()).digest("hex").slice(0, 16)}.claim`);
+
+/** Whether this relay may start the server now: always outside Windows, and on Windows when no other relay claimed a start just now. */
+function claimLaunch(directory: string, now = Date.now()) {
+  if (process.platform !== "win32") return true;
+  const file = claimFile(directory);
+  try {
+    writeFileSync(file, String(process.pid), { flag: "wx" });
+    return true;
+  } catch {}
+  try {
+    if (now - statSync(file).mtimeMs < LAUNCH_CLAIM_MS) return false;
+    writeFileSync(file, String(process.pid));
+  } catch {}
+  return true;
+}
+
+// A relay whose start answered ends its claim, so a later start, such as after the server stops, waits for no one.
+function releaseLaunch(directory: string) {
+  if (process.platform !== "win32") return;
+  try { rmSync(claimFile(directory), { force: true }); } catch {}
+}
+
 /** A personal server of this protocol or newer that answers now, whatever its release, or null; it starts and replaces none. */
 export async function running(directory: string): Promise<{ discovery: any } | null> {
   const discovery = await readDiscovery(directory);
@@ -95,6 +125,7 @@ export async function reach(directory: string, until: () => number, { onStopping
   let exited = true;
   let replaced: string | null = null;
   const launch = () => {
+    if (!claimLaunch(directory)) return;
     launched += 1;
     exited = false;
     const child = launchReviewApp({ directory });
@@ -106,7 +137,10 @@ export async function reach(directory: string, until: () => number, { onStopping
     if (discovery && discovery.controlToken !== replaced) {
       const health = await controlRequest(discovery, "GET", "/control/health", undefined, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => null);
       if (health && Number.isSafeInteger(health.protocol)) {
-        if (health.protocol >= RELAY_PROTOCOL) return { discovery };
+        if (health.protocol >= RELAY_PROTOCOL) {
+          if (launched > 0) releaseLaunch(directory);
+          return { discovery };
+        }
         const startedBy = typeof health.startedBy === "string" ? health.startedBy : discovery.startedBy;
         if (startedBy === "desktop") return { apart: DESKTOP_REASON };
         log.info("personal_server_replaced", { protocol: health.protocol });
