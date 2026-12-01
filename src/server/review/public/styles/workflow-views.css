@@ -71,6 +71,80 @@
   font-size: var(--prism-font-size-2xs);
 }
 
+/* One scope's run totals in a popover: the scope and its runs, three equal tiles, and the token categories under a share bar. */
+.run-totals-overview {
+  display: grid;
+  gap: var(--prism-space-4);
+  min-width: min(100%, calc(var(--prism-control-height) * 12));
+}
+
+.run-totals-scope,
+.run-totals-tokens-head {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.run-totals-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--prism-space-3);
+}
+
+.run-totals-tokens {
+  display: grid;
+  gap: var(--prism-space-2);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.run-totals-tokens-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.run-totals-sum {
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-list {
+  display: grid;
+  gap: var(--prism-space-1);
+  margin: 0;
+}
+
+.run-totals-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+}
+
+.run-totals-list dt {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.run-totals-list dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-dot {
+  width: var(--prism-space-3);
+  height: var(--prism-space-3);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+}
+
+.run-totals-dot[data-tone="info"] { background: var(--prism-color-info); }
+.run-totals-dot[data-tone="success"] { background: var(--prism-color-success); }
+.run-totals-dot[data-tone="warning"] { background: var(--prism-color-warning); }
+
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--prism-control-height) * 5)), 1fr));
@@ -143,15 +217,10 @@
   overflow-wrap: anywhere;
 }
 
-/* The notes above a slice's design stand apart from each other and from the design below them. */
+/* The design checks stand above a slice's design as one panel, apart from the design below them. */
 .design-notices {
-  display: grid;
-  gap: var(--prism-space-3);
+  display: block;
   margin-block-end: var(--prism-space-5);
-}
-
-.design-notices > * {
-  margin: 0;
 }
 
 .notice {
@@ -1658,6 +1727,11 @@
   display: none;
 }
 
+/* A contents rule at the top of a tab starts at the tab bar's bottom line, across the gap between them. */
+.slice-tab-pane > :first-child {
+  --prism-contents-reach: var(--prism-space-5);
+}
+
 .slice-diagrams {
   display: grid;
   gap: var(--prism-space-4);
@@ -1687,15 +1761,30 @@
   overflow-wrap: anywhere;
 }
 
+/* The clauses a slice of a split scope serves: one panel above the design, a row per clause, its tests folded under it. */
 .served-clauses {
-  margin: var(--prism-space-3) 0 var(--prism-space-5);
-  padding: var(--prism-space-4) var(--prism-space-5);
-  border-radius: var(--prism-radius-md);
-  background: var(--prism-color-sunken);
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
-.served-clauses ol {
+.served-clauses .clause-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.clause-examples {
+  display: grid;
+  gap: var(--prism-space-2);
   margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-sunken);
+  list-style: none;
+}
+
+.clause-examples li {
+  overflow-wrap: anywhere;
 }
 
 .index-notice {
@@ -2224,5 +2313,82 @@
 .run-error {
   flex: 1 1 100%;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The Requirements tab: a lead line, then one panel per requirements file with a row per requirement. */
+.slice-requirements {
+  display: grid;
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.slice-requirements-lead {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+}
+
+.slice-requirement-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The initiative page's tabs each hold one pane; the Design and Views panes are the root slice's, drawn as its own page draws them. */
+.initiative-tab-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.initiative-tab-pane[hidden] {
+  display: none;
+}
+
+.initiative-runs-agents {
+  margin: 0;
+}
+
+/* The hover card of a Needs or Unblocks icon: what it names, a row per initiative with its state, and how to keep them marked. */
+.roadmap-related-body {
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  max-width: 420px;
+}
+
+.roadmap-related-head,
+.roadmap-related-hint {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.roadmap-related-list {
+  display: grid;
+  margin-inline: calc(-1 * var(--prism-space-2));
+}
+
+.roadmap-related-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
+  text-decoration: none;
+}
+
+.roadmap-related-entry:hover,
+.roadmap-related-entry:focus-visible {
+  background: var(--prism-color-hover);
+  color: var(--prism-color-accent-text);
+}
+
+.roadmap-related-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }

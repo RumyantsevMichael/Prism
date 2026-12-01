@@ -23,7 +23,7 @@ import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
 import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
@@ -715,8 +715,36 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     designView: await loadDesignView(projectRoot, id, slug, { verified: verifiedFiles(slice.design, verification), units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch((): any[] => []),
     runTotals
   };
+}
+
+// The requirements a slice builds, one entry per requirements file in the order the slice cites them: the file's title and each cited section's
+// number, title, pattern, and statement; a reference without an anchor cites every numbered section, and a file that cannot be read keeps its numbers alone.
+async function sliceRequirements(projectRoot: string, references: string[]) {
+  const files = new Map<string, Set<number> | null>();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch((): null => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section: any) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section: any = sections.find((entry: any) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 
 // A slice's presence line, such as "in progress in feature-x on vm, not pushed", which names where work is without showing any of it.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shownTooltip, skip } from "./fixtures/kit-browser.mjs";
-import { repainted, settled } from "./fixtures/wait.mjs";
+import { skip } from "./fixtures/kit-browser.mjs";
+import { pause, repainted, settled } from "./fixtures/wait.mjs";
 import { choosePlace, eventually, groupHeadings, item, itemNames, open, placesDemo, settledOn, shownRef, sidebar } from "./fixtures/places-browser.mjs";
 
 // Requirements: docs/requirements/review-app-places.md §41, §42, §43, §44, and §47.
@@ -86,7 +86,7 @@ test("§42: the Roadmap's header counts the open roadmap questions as a link to 
   assert.deepEqual(page.errors, []);
 });
 
-test("§43: hovering or focusing a dependency icon marks the initiatives it names and dims the others, and its tooltip names them", { skip, timeout: 60000 }, async (context) => {
+test("§43: hovering or focusing a dependency icon marks the initiatives it names and dims the others, and its hover card lists them, keeps the marks while hovered, and opens each", { skip, timeout: 60000 }, async (context) => {
   const { base, browser } = await placesDemo(context);
   const page = await open(browser, base, "roadmap");
   const reports = card(page, "Export activity reports");
@@ -98,10 +98,18 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   assert.ok(Math.abs(foot.x + foot.width - (icon.x + icon.width)) <= 1, "the icons sit at the end of the card");
   const marks = () => page.locator("#artifact article.roadmap-item").evaluateAll((cards) => cards.map((element) => `${element.querySelector("h3").textContent.trim()}:${element.classList.contains("is-related") ? "marked" : element.classList.contains("is-source") ? "source" : Number(getComputedStyle(element).opacity) < 1 ? "dimmed" : "plain"}`));
   await needs.hover();
-  assert.equal(await settled(() => shownTooltip(page), "Needs Harden request retries"), "Needs Harden request retries");
+  const related = page.locator("prism-hover-card.roadmap-related");
+  await related.locator(".roadmap-related-entry").first().waitFor();
+  assert.equal((await related.locator(".roadmap-related-head").innerText()).trim(), "Needs 1 initiative");
+  assert.match(await related.locator(".roadmap-related-entry").innerText(), /^Harden request retries\s+In progress$/, "each initiative shows with its state");
+  assert.equal(await related.locator(".roadmap-related-entry").evaluate((link) => getComputedStyle(link).textDecorationLine), "none", "its links carry no underline");
   const hovered = ["Harden request retries:marked", "Export activity reports:source", "Index activity for search:dimmed", "Retire the legacy exporter:dimmed"];
   assert.deepEqual(await settled(marks, hovered), hovered);
+  await related.locator(".roadmap-related-entry").hover();
+  await pause(400, "the hover card hides 150 ms after the pointer leaves both it and the icon, so the marks must outlast that");
+  assert.deepEqual(await marks(), hovered, "the marks stay while the pointer rests on the hover card");
   await page.mouse.move(0, 0);
+  await related.waitFor({ state: "hidden" });
   const plain = ["Harden request retries:plain", "Export activity reports:plain", "Index activity for search:plain", "Retire the legacy exporter:plain"];
   assert.deepEqual(await settled(marks, plain), plain, "leaving the icon clears the marks");
   await unblocks.focus();
@@ -111,6 +119,10 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   await page.locator("#artifact").getByRole("heading", { name: "Roadmap", exact: true }).first().click();
   await repainted(page);
   assert.equal((await marks())[2], "Index activity for search:marked", "a pressed icon keeps its marks");
+  await needs.hover();
+  await related.locator(".roadmap-related-entry").first().click();
+  await page.locator("#artifact").getByRole("heading", { level: 1, name: "Harden request retries" }).waitFor();
+  assert.equal(await related.isHidden(), true, "opening an initiative closes the hover card");
   assert.deepEqual(page.errors, []);
 });
 

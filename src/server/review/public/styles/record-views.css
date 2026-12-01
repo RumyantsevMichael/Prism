@@ -1451,13 +1451,39 @@ a.code-link:hover {
   background: var(--prism-color-surface);
 }
 
-.code-place-title,
-.code-place-versions {
+.code-place-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  min-width: 0;
+}
+
+.code-place-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--prism-space-2);
   min-width: 0;
+}
+
+/* The version picker takes the width its open version needs, up to half the row, and cuts a longer name off. */
+.code-place-versions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+}
+
+.code-place-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.code-place-grouping-label {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  white-space: nowrap;
 }
 
 .code-place-name {
@@ -1529,19 +1555,19 @@ a.code-link:hover {
   }
 }
 
-/* On a phone the version chips stand on one row that scrolls sideways, and the conflict notes stand between the head and the code. */
+/* On a phone the version picker takes its own row under the file's name, and the conflict notes stand between the head and the code. */
 @media (max-width: 720px) {
   .code-place-head {
     padding-inline: var(--prism-space-4);
   }
 
+  .code-place-head-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .code-place-versions {
-    display: grid;
-    grid-auto-columns: max-content;
-    grid-auto-flow: column;
-    justify-content: start;
-    overflow-x: auto;
-    scrollbar-width: none;
+    max-width: none;
   }
 
   .code-place-body {

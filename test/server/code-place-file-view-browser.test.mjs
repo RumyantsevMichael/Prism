@@ -60,6 +60,24 @@ test.afterEach(async () => {
 const tree = (page) => page.getByRole("tree", { name: "Files of every repository" });
 const treeRow = (page, name) => tree(page).getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) }).first();
 const chips = (page) => page.getByRole("group", { name: "Versions of this file" });
+
+// The version picker in the file's head, its options' labels with their meta and whether each is chosen, and a choice of one option by its place.
+const versionPicker = (page) => chips(page).locator("prism-picker");
+// The options join the picker's list when it first opens; reading their labels moves them there without opening it.
+async function versionLabels(page) {
+  const picker = versionPicker(page);
+  return picker.evaluate(async (node) => {
+    node.render();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    return node.items.map((item) => `${item.querySelector(".prism-list-label")?.textContent ?? ""} ${item.querySelector(".prism-list-meta")?.textContent ?? ""}`.replace(/\s+/g, " ").trim());
+  });
+}
+const versionChosen = (page) => versionPicker(page).evaluate((picker) => picker.items.map((item) => String(item.getAttribute("value") === picker.getAttribute("value"))));
+async function chooseVersion(page, index) {
+  const picker = versionPicker(page);
+  if (!await picker.evaluate((node) => node.isOpen)) await picker.locator(".prism-picker-button").click();
+  await picker.locator(".prism-picker-options prism-list-item").nth(index).click();
+}
 const pane = (page) => page.locator("#artifact section.code-place-file");
 const head = (page) => pane(page).locator(".code-place-head");
 const code = (page) => pane(page).locator("prism-code[rows]");
@@ -248,8 +266,8 @@ test("clauses 5 and 6: a difference and a base show in one prism-code element, a
   assert.equal(await rows(page).nth(9).locator(".prism-code-text .tok-keyword").first().evaluate((node) => getComputedStyle(node).color), keyword, "a difference shows keywords in the keyword colour");
   assert.equal(await rows(page).nth(0).locator(".prism-code-text .tok-comment").first().evaluate((node) => getComputedStyle(node).color), comment, "a difference shows comments in the comment colour");
   const diffHeight = await rows(page).nth(8).evaluate((row) => row.querySelector(".prism-code-text").getBoundingClientRect().height);
-  await chips(page).locator("prism-chip").first().click();
-  await waitFor(async () => await chips(page).locator("prism-chip").first().getAttribute("pressed") === "true" && await rows(page).count() === 1999, 20000, "the base shown");
+  await chooseVersion(page, 0);
+  await waitFor(async () => (await versionChosen(page))[0] === "true" && await rows(page).count() === 1999, 20000, "the base shown");
   await pane(page).evaluate((node) => { node.scrollTop = 0; });
   assert.equal(await code(page).count(), 1, "one code element shows the base");
   const plain = await rows(page).evaluateAll((nodes, parts) => nodes.slice(0, 12).map(new Function(`return ${parts}`)()), rowParts.toString());
@@ -265,37 +283,36 @@ test("clause 7: the rows of a change that meets another version's lines are mark
   await openFile(page, ["api", "src", "retry"], "strategy.ts", STRATEGY_ROWS);
   const marked = await rows(page).evaluateAll((nodes, parts) => nodes.map(new Function(`return ${parts}`)()).filter((row) => row.conflict).map((row) => [row.op, ...row.numbers]), rowParts.toString());
   assert.deepEqual(marked, [["del", "2", ""], ["add", "", "2"], ["del", "4", ""], ["add", "", "4"], ["add", "", "5"]]);
-  await chips(page).locator("prism-chip").nth(3).click();
-  await waitFor(async () => await chips(page).locator("prism-chip").nth(3).getAttribute("pressed") === "true" && await rows(page).count() === 12, 20000, "the tidy version shown");
+  await chooseVersion(page, 2);
+  await waitFor(async () => (await versionChosen(page))[2] === "true" && await rows(page).count() === 12, 20000, "the tidy version shown");
   assert.equal(await code(page).locator(".prism-code-row[data-conflict]").count(), 0, "a version without a conflict marks no row");
 });
 
-test("clause 8: the file head with the name, badges, version chips, and conflict note stays at the top of the pane while the file scrolls", TIMEOUT, async () => {
+test("clause 8: the file head with the name, badges, version picker, and conflict note stays at the top of the pane while the file scrolls", TIMEOUT, async () => {
   const page = await codePage();
   await openFile(page, ["api", "src", "retry"], "strategy.ts", STRATEGY_ROWS);
-  assert.equal(await head(page).locator('[aria-label="Versions of this file"]').count(), 1, "the chips are in the head");
+  assert.equal(await head(page).locator('[aria-label="Versions of this file"]').count(), 1, "the version picker is in the head");
   assert.equal(await head(page).locator('prism-inline-note[tone="warning"]').count(), 1, "on a wide window the conflict note is in the head");
   assert.equal(await text(head(page).locator(".code-place-name")), "strategy.ts");
-  assert.match(await text(head(page)), /main base/);
+  assert.match(await text(head(page).locator(".prism-picker-button")), /Retry timed-out requests until a deadline · \+3 −2 · 4 versions/, "the picker names the open version");
   await treeRow(page, "long.ts").locator(":scope > a").first().click();
   await shown(page, "long.ts", LONG_ROWS);
   await pane(page).evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await repainted(page);
   const [box, headBox, group] = [await pane(page).boundingBox(), await head(page).boundingBox(), await chips(page).boundingBox()];
   assert.ok(Math.abs(headBox.y - box.y) <= 1, `the head stays at the pane's top: head ${headBox.y}, pane ${box.y}`);
-  assert.ok(group.y >= box.y && group.y + group.height <= box.y + box.height, "the version chips stay in view");
+  assert.ok(group.y >= box.y && group.y + group.height <= box.y + box.height, "the version picker stays in view");
   const lastRow = await rows(page).last().locator(".prism-code-text").boundingBox();
   assert.ok(lastRow.y >= headBox.y + headBox.height - 1, "the head covers no line that the pane scrolled to");
 });
 
-test("clause 9: on a phone the chips sit in one row that scrolls sideways, and the conflict note sits above the code, outside the head", TIMEOUT, async () => {
+test("clause 9: on a phone the version picker takes its own row under the name, and the conflict note sits above the code, outside the head", TIMEOUT, async () => {
   const page = await codePage("code", { width: 390, height: 844 });
   await page.evaluate(() => { document.querySelector("#artifact .code-place-files").fileViewProbe = true; });
   await openFile(page, ["api", "src", "retry"], "strategy.ts", STRATEGY_ROWS);
-  const tops = await chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
-  assert.equal(new Set(tops).size, 1, `every chip is on one row: ${tops.join(", ")}`);
-  const scrolls = await chips(page).evaluate((group) => ({ overflow: getComputedStyle(group).overflowX, wider: group.scrollWidth > group.clientWidth }));
-  assert.ok(["auto", "scroll"].includes(scrolls.overflow) && scrolls.wider, `the row scrolls sideways: ${JSON.stringify(scrolls)}`);
+  const [nameBox, pickerBox, headWidth] = [await head(page).locator(".code-place-name").boundingBox(), await versionPicker(page).locator(".prism-picker-button").boundingBox(), await head(page).evaluate((node) => node.clientWidth)];
+  assert.ok(pickerBox.y >= nameBox.y + nameBox.height - 1, `the picker sits under the name: name ${nameBox.y}+${nameBox.height}, picker ${pickerBox.y}`);
+  assert.ok(pickerBox.width >= headWidth / 2, `the picker takes the row: ${pickerBox.width} of ${headWidth}`);
   const note = pane(page).locator('prism-inline-note[tone="warning"]');
   assert.equal(await note.count(), 1);
   assert.equal(await head(page).locator('prism-inline-note[tone="warning"]').count(), 0, "the note is outside the head");
@@ -356,8 +373,8 @@ test("clause 10: a difference shows a strip beside the pane's scrollbar that mar
   shape = await stripShape(page);
   assert.deepEqual(shape.marks.map((mark) => mark.kind), ["conflict", "conflict"], "a run of conflicting rows is one conflict mark");
   assert.equal(shape.marks[0].color, await token(page, "--prism-color-warning", "background-color"));
-  await chips(page).locator("prism-chip").first().click();
-  await waitFor(async () => await chips(page).locator("prism-chip").first().getAttribute("pressed") === "true" && await rows(page).count() === 11, 20000, "the base shown");
+  await chooseVersion(page, 0);
+  await waitFor(async () => (await versionChosen(page))[0] === "true" && await rows(page).count() === 11, 20000, "the base shown");
   await repainted(page);
   shape = await stripShape(page);
   assert.deepEqual(shape.marks, [], "a base's strip marks no change");

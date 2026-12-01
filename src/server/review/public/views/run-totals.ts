@@ -87,6 +87,63 @@ export function runTotalsTableHtml(scopes: any, { caption = false }: any = {}) {
   </div>`;
 }
 
+// The token categories in the order their bar segments run, each with its segment's tone.
+const TOKEN_PARTS = [["cacheReadTokens", "accent"], ["cacheWriteTokens", "info"], ["inputTokens", "success"], ["outputTokens", "warning"]];
+
+// One measure's value as shown, with its coverage mark, its full count, and its coverage, or a dash when it is unavailable.
+function measureParts([key, label, format, group]: any, measure = UNAVAILABLE) {
+  const unavailable = measure.coverage === "unavailable" || typeof measure.value !== "number";
+  const coverage = unavailable ? "unavailable" : measure.coverage;
+  const value = unavailable ? "—" : format === "duration" ? formatDuration((measure.value as any)) : compact.format(measure.value as any);
+  const full = !unavailable && format === "count" && String(measure.value) !== value ? String(measure.value) : value;
+  const name = group ? `${group}, ${label.toLowerCase()}` : label;
+  return { key, name, value, coverage, unavailable, shown: `${MARKS[coverage] ? `${MARKS[coverage]} ` : ""}${value}`, tip: `${name}: ${full}, ${COVERAGE_NAMES[coverage] ?? coverage}` };
+}
+
+function measureOf(key: string) {
+  return MEASURES.find(([name]) => name === key);
+}
+
+/**
+ * Renders one scope's run totals as a summary for a popover: its runs beside the scope, active and wall time and tool calls
+ * as equal tiles, and each token category on a bar of its share; "" without totals.
+ */
+export function runTotalsCardHtml(totals: any, scope: any) {
+  if (!totals) return "";
+  if (noRuns(totals)) return `<p class="run-totals-empty" data-run-totals="${scope}">No run recorded yet.</p>`;
+  const data = (parts: any) => `class="run-total${parts.unavailable ? " is-unavailable" : ""}" data-measure="${parts.key}" data-coverage="${escapeHtml(parts.coverage)}" data-value="${parts.value}" data-label="${parts.name}"`;
+  const part = (key: string) => measureParts(measureOf(key), totals[key]);
+  const runs = part("runs");
+  const runCount = runs.unavailable ? "runs unknown" : `${runs.shown} ${totals.runs.value === 1 ? "run" : "runs"}`;
+  const summed = part("summedActiveTimeMs");
+  const tile = (key: string, label: string, hint: string) => {
+    const parts = part(key);
+    return `<prism-stat ${data(parts)} layout="figure" label="${label}" value="${parts.shown}" hint="${escapeHtml(hint)}" tip="${escapeHtml(parts.tip)}"></prism-stat>`;
+  };
+  const tokens = TOKEN_PARTS.map(([key, tone]) => ({ ...part(key), tone, raw: totals[key]?.value }));
+  const known = tokens.filter((token) => !token.unavailable);
+  const sum = known.reduce((total, token) => total + token.raw, 0);
+  const exact = known.length === tokens.length && known.every((token) => token.coverage === "exact");
+  const sumMark = exact ? "" : known.length === tokens.length && known.some((token) => token.coverage === "approximate") ? "approximate" : "partial";
+  const sumShown = known.length ? `${MARKS[sumMark] ? `${MARKS[sumMark]} ` : ""}${compact.format(sum)}` : "—";
+  const bar = sum > 0 ? `<prism-meter class="run-totals-bar" label="Share of each token category" parts="${known.filter((token) => token.raw > 0).map((token) => `${token.tone}:${token.raw}`).join(" ")}"></prism-meter>` : "";
+  const list = tokens.map((token) => `<div><dt><span class="run-totals-dot" data-tone="${token.tone}" aria-hidden="true"></span>${escapeHtml(measureOf(token.key)![1])}</dt><dd ${data(token)}${token.unavailable ? "" : ` tip="${escapeHtml(token.tip)}"`}>${token.shown}<span class="sr-only">, ${escapeHtml(COVERAGE_NAMES[token.coverage] ?? token.coverage)}</span></dd></div>`).join("");
+  return `<div class="run-totals run-totals-overview" data-run-totals="${scope}">
+    <p class="run-totals-scope">${SCOPE_LABELS[scope]} · <span ${data(runs)} tip="${escapeHtml(runs.tip)}">${runCount}</span></p>
+    <div class="run-totals-tiles">
+      ${tile("elapsedActiveTimeMs", "Active", summed.unavailable ? "Summed —" : `Summed ${summed.shown}`)}
+      ${tile("wallTimeMs", "Wall time", "Start to end")}
+      ${tile("toolCalls", "Tool calls", "All runs")}
+    </div>
+    <div class="run-totals-tokens">
+      <p class="run-totals-tokens-head"><span>Tokens</span><span class="run-totals-sum">${sumShown}</span></p>
+      ${bar}
+      <dl class="run-totals-list">${list}</dl>
+    </div>
+    <p class="run-totals-note">≈ approximate · ≥ partial, some records could not be read · — unavailable. Active time excludes idle gaps over ${formatDuration(totals.idleThresholdMs)}.</p>
+  </div>`;
+}
+
 /**
  * One line that sums up a scope's runs for a page head, such as "3 h 55 min active · 19.4M tokens", marking a value that is not exact,
  * or "No runs yet" when none was recorded; "" without totals.

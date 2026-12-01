@@ -147,8 +147,8 @@ const context = () => ({
 });
 
 // Each run-totals scope in rendered HTML, in document order, with its scope and its cells' shown value and coverage mark.
-const BLOCK = /<(?:tr|p) class="run-totals(?:-empty)?" data-run-totals="([a-z]+)">/g;
-const TILE = /<td class="run-total[^"]*" data-measure="([A-Za-z]+)" data-coverage="([a-z]+)" data-value="([^"]*)"/g;
+const BLOCK = /<(?:tr|p|div) class="run-totals(?:-empty)?(?: run-totals-overview)?" data-run-totals="([a-z]+)">/g;
+const TILE = /<[a-z-]+ class="run-total(?: is-unavailable)?" data-measure="([A-Za-z]+)" data-coverage="([a-z]+)" data-value="([^"]*)"/g;
 function runTotalsBlocks(html) {
   const starts = [...html.matchAll(BLOCK)];
   return starts.map((match, index) => {

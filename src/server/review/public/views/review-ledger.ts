@@ -2,7 +2,7 @@
 // The slice page's Review tab and the review record's own page both show it.
 import { jsonTreeHtml } from "./json-tree.js";
 import { bindLinks, emptyState, escapeHtml, evidenceChip, formatSelector, formatTime, keyValues, pathText, plural, recordChip, shortId, status } from "./util.js";
-import { hasRuns, runTotalsHtml, runTotalsSummary, runTotalsTableHtml, waveRunTotals } from "./run-totals.js";
+import { hasRuns, runTotalsHtml, runTotalsCardHtml, runTotalsSummary, waveRunTotals } from "./run-totals.js";
 
 // The statuses in the order work moves through them; each one with findings is a group of the list.
 const STATUSES = ["OPEN", "IN PROGRESS", "REOPENED", "FIXED", "VERIFIED", "DEFERRED"];
@@ -164,7 +164,7 @@ function ledgerHtml(record: any, artifact: any, state: any, ids: any, ctx: any) 
     ${current?.lanes?.length ? `<span class="ledger-reviewers"><span class="muted">Reviewers</span>${current.lanes.map((lane: any) => `<prism-chip tip="${escapeHtml(`${lane.reviewer} reviewer, ${lane.result?.status ?? "pending"}`)}"><span slot="start">${status(lane.result?.status ?? "pending", { glyphOnly: true })}</span>${escapeHtml(lane.id)}${lane.reviewer === lane.id ? "" : `<span slot="meta">${escapeHtml(lane.reviewer)}</span>`}</prism-chip>`).join("")}</span>` : ""}
     ${totals && !hasRuns(totals) ? '<span class="ledger-totals muted">No runs yet</span>' : ""}
     ${hasRuns(totals) ? `<prism-button id="${ids.totals}" size="sm" variant="ghost" class="ledger-totals" tip="Run totals of the current wave"><prism-icon name="clock" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(runTotalsSummary(totals))}</span><prism-icon name="chevron-down" size="xs" aria-hidden="true"></prism-icon></prism-button>
-      <prism-popover class="ledger-totals-popover" for="${ids.totals}" heading="Run totals of ${escapeHtml(current.id)}">${runTotalsTableHtml([{ totals, scope: "wave" }])}</prism-popover>` : ""}
+      <prism-popover class="ledger-totals-popover" for="${ids.totals}" heading="Run totals of ${escapeHtml(current.id)}">${runTotalsCardHtml(totals, "wave")}</prism-popover>` : ""}
   </div>`;
   const toolbar = findings.length ? `<div class="ledger-toolbar" role="toolbar" aria-label="Filter findings">
     ${lanes.length > 1 ? `<span class="ledger-toolbar-label" aria-hidden="true">Reviewer</span>${lanes.length <= SEGMENTED_LANES

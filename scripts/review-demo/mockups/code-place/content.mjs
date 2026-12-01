@@ -146,22 +146,29 @@ const RUNS = { all: stripRuns(DEADLINE, true), picked: stripRuns(DEADLINE, false
 const strip = (which) => `<div class="cv-strip" aria-hidden="true">${RUNS[which].map((run, index) => `<i data-kind="${run.kind}" class="cv-run-${which}-${index}"></i>`).join("")}<b data-kind="view"></b></div>`;
 const runRules = Object.entries(RUNS).flatMap(([which, runs]) => runs.map((run, index) => `.cv-run-${which}-${index}{top:${((run.from / DEADLINE.length) * 100).toFixed(3)}%;height:max(3px,${(((run.to - run.from + 1) / DEADLINE.length) * 100).toFixed(3)}%)}`)).join("");
 
-const chip = (label, metaText, { pressed = false, start = "", tip = "" } = {}) => `<prism-chip interactive pressed="${pressed}"${tip ? ` tip="${esc(tip)}"` : ""}>${start}${esc(label)}<span slot="meta">${metaText}</span></prism-chip>`;
-// The file view of 29 November 2026: a head that stays at the pane's top with the file's name, its badge, the version chips, and on a wide window the conflict note,
-// then one code element for the difference with the strip beside it; on a phone the chips sit in one row that scrolls sideways and the note sits above the code.
+const option = (label, metaText, { value, start = "", detail = "" } = {}) => `<prism-list-item value="${esc(value)}">${start}${esc(label)}<span slot="meta">${metaText}</span><span slot="detail">${esc(detail)}</span></prism-list-item>`;
+// The file view of 1 December 2026: a head that stays at the pane's top with the file's name and its badge, and at the end of their row the version picker,
+// which names the open version and opens a list of the base and the versions grouped by their branch's prefix, with a Group by choice beside its filter;
+// on a wide window the conflict note follows in the head, and on a phone the picker takes its own row and the note sits above the code.
 export function fileView({ picked = false, phone = false } = {}) {
-  const av = (k, n) => `<prism-avatar slot="start" kind="${k}" name="${esc(n)}" size="sm"></prism-avatar>`;
-  const counts = (added, removed) => `<span class="cv-add">+${added}</span> <span class="cv-del">−${removed}</span> · verified`;
+  const av = (k, n) => `<prism-avatar slot="icon" kind="${k}" name="${esc(n)}"></prism-avatar>`;
+  const counts = (added, removed) => `<prism-line-delta added="${added}" removed="${removed}"></prism-line-delta> · verified`;
   const note = picked ? "" : `<p class="cv-overlap"><prism-icon name="warning" size="xs" aria-hidden="true"></prism-icon><span>Report retry attempts as metrics also changes lines 2–4, so whichever merges second will conflict.</span></p>`;
+  const deadline = option("Retry timed-out requests until a deadline", counts(3, 2), { value: "deadline", start: av("agent", CLIENT), detail: picked ? `api · claude/retry-deadline, from main · ${CLIENT}` : `api · claude/retry-deadline, from main · api · review/deadline, from main · ${CLIENT}` });
+  const tidy = option("Tidy retry limits", counts(1, 1), { value: "tidy", start: av("agent", CLIENT), detail: `api · claude/tidy, from main · ${CLIENT}` });
+  const metrics = option("Report retry attempts as metrics", counts(4, 3), { value: "metrics", start: av("agent", CLIENT), detail: `api · codex/retry-metrics, from main · ${CLIENT}` });
+  const count = picked ? 2 : 4;
   return `<div class="cv-file">
     <div class="cv-file-head">
-      <div class="cv-head-row"><span class="cv-name">strategy.ts</span><prism-chip tone="neutral" class="cv-comp"><prism-icon slot="start" name="layers" size="xs" aria-hidden="true"></prism-icon>api</prism-chip></div>
+      <div class="cv-head-row"><div class="cv-title"><span class="cv-name">strategy.ts</span><prism-chip tone="neutral" class="cv-comp"><prism-icon slot="start" name="layers" size="xs" aria-hidden="true"></prism-icon>api</prism-chip></div>
       <div class="cv-versions" role="group" aria-label="Versions of this file">
-        ${chip("main", "base", { start: `<prism-icon slot="start" name="check" size="xs"></prism-icon>`, tip: "The file on main" })}
-        ${chip("Retry timed-out requests until a deadline", counts(3, 2), { pressed: true, start: av("agent", CLIENT), tip: picked ? `api · claude/retry-deadline, from main · ${CLIENT}` : `api · claude/retry-deadline, from main · api · review/deadline, from main · ${CLIENT}` })}
-        ${picked ? "" : chip("Report retry attempts as metrics", counts(4, 3), { start: av("agent", CLIENT), tip: `api · codex/retry-metrics, from main · ${CLIENT}` })}
-        ${picked ? "" : chip("Tidy retry limits", counts(1, 1), { start: av("agent", CLIENT), tip: `api · claude/tidy, from main · ${CLIENT}` })}
-      </div>
+        <prism-picker heading="Versions of strategy.ts" filter-label="Filter versions" value="deadline" display="Retry timed-out requests until a deadline" detail="+3 −2 · ${count} versions">
+          <span slot="tools" class="cv-grouping"><span class="cv-grouping-label" aria-hidden="true">Group by</span><prism-segmented label="Group by" value="prefix"><span value="prefix">Prefix</span><span value="work">Work item</span></prism-segmented></span>
+          <prism-menu-group label="Base">${option("main", "base", { value: "base:main", start: `<prism-icon slot="icon" name="branch" size="sm" aria-hidden="true"></prism-icon>`, detail: "The file on main" })}</prism-menu-group>
+          <prism-menu-group label="claude/ · ${picked ? 1 : 2}">${deadline}${picked ? "" : tidy}</prism-menu-group>
+          ${picked ? "" : `<prism-menu-group label="codex/ · 1">${metrics}</prism-menu-group>`}
+        </prism-picker>
+      </div></div>
       ${phone ? "" : note}
     </div>
     ${phone ? note : ""}
@@ -190,9 +197,9 @@ export const CSS = `
 .cv-view{display:flex;flex-direction:column;min-height:0;overflow:auto;padding:0 var(--prism-space-4) var(--prism-space-3)}
 .cv-file{display:flex;flex:1 0 auto;flex-direction:column;gap:var(--prism-space-2)}
 .cv-file-head{position:sticky;top:0;z-index:1;display:flex;flex-direction:column;gap:var(--prism-space-2);margin-inline:calc(-1 * var(--prism-space-4));padding:var(--prism-space-3) var(--prism-space-4);background:var(--prism-color-surface);border-bottom:var(--prism-stroke) solid var(--prism-color-line)}
-.cv-head-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--prism-space-2)}
+.cv-head-row{display:flex;align-items:center;justify-content:space-between;gap:var(--prism-space-4);min-width:0}.cv-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--prism-space-2);min-width:0}.cv-grouping{display:inline-flex;align-items:center;gap:var(--prism-space-2)}.cv-grouping-label{color:var(--prism-color-ink-muted);font-size:var(--prism-font-size-xs);white-space:nowrap}
 .cv-name{font-family:var(--prism-font-code);font-size:var(--prism-font-size-md);font-weight:var(--prism-font-weight-bold)}
-.cv-versions{display:flex;flex-wrap:wrap;gap:var(--prism-space-2)}
+.cv-versions{flex:0 1 auto;min-width:0;max-width:50%}
 .cv-overlap{display:flex;align-items:center;gap:var(--prism-space-2);margin:0;color:var(--prism-color-warning);font-size:var(--prism-font-size-sm)}
 .cv-add{color:var(--prism-color-diff-added)} .cv-del{color:var(--prism-color-diff-removed)}
 .cv-who{display:inline-flex;gap:2px}
@@ -225,5 +232,5 @@ export const CSS = `
 ${runRules}
 .cv-one{grid-template-columns:minmax(0,1fr)}.cv-one .cv-tree-pane{border-inline-end:0}.cv-back{align-self:flex-start;margin-top:var(--prism-space-3);margin-bottom:var(--prism-space-2)}
 @media (max-width:760px){.cv-ide{grid-template-columns:minmax(0,1fr)}.cv-tree-pane{border-inline-end:0}}
-@media (max-width:720px){.cv-versions{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.cv-versions > prism-chip{flex:none}}
+@media (max-width:720px){.cv-head-row{flex-direction:column;align-items:stretch}.cv-versions{max-width:none}}
 `;

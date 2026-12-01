@@ -1306,19 +1306,19 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const groups = await workGroups(projectRoot, await placedInitiatives(projectRoot));
     const progress = groups.groups.find((group: any) => group.key === "in-progress")?.initiatives ?? [];
     // Each slice's title and its agent, named as the Work sidebar names its claim's host: the host, or Agent, and then its model.
-    const slices = new Map<string, { title: string; agent: string }>();
+    const slices = new Map<string, { title: string; agent: string; initiativeTitle: string }>();
     const work = await Promise.all(progress.map(async ({ id, title }: any) => {
       const view = await loadInitiativeView(projectRoot, id).catch((): any => null);
       const records = view?.record?.slices ?? {};
       for (const [slug, slice] of Object.entries<any>(records)) {
         const claim = slice?.claim ?? slice?.expiredClaim ?? null;
         const host = typeof claim?.host === "string" && claim.host.trim() ? claim.host.trim() : "Agent";
-        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} · ${claim.model}` : host });
+        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} · ${claim.model}` : host, initiativeTitle: title ?? id });
       }
       return { initiative: id, title, root: view?.derived?.root ?? null, children: view?.derived?.children ?? {}, titles: Object.fromEntries(Object.entries<any>(records).map(([slug, slice]) => [slug, slice.title])) };
     }));
     const answer = placeAnswer({ repositories: read.map(({ repository }) => repository), models, preparing, owners, work, ...shown });
-    return { answer, models, owners, slice: (owner: { initiative: string; slice: string }) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent" } };
+    return { answer, models, owners, slice: (owner: { initiative: string; slice: string }) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent", initiativeTitle: owner.initiative } };
   }
 
   async function serveCodePlace(response: any, shown: { quietDays: number; showQuiet: boolean }) {
