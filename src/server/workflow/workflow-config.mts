@@ -273,25 +273,36 @@ async function readConfigBytes(projectRoot: string, relative: string) {
   }
 }
 
+/** The largest configuration file Prism reads, in bytes. */
+export const CONFIG_FILE_MAX_BYTES = CONFIG_MAX_BYTES;
+
+/**
+ * A configuration read from the bytes of its files, as a checkout or a commit holds them: .prism/workflow.yaml when given, else .prism/workflow.md, else the defaults.
+ * markdownPresent says, for a YAML configuration, whether a Markdown file sits beside it, which the diagnostics report.
+ */
+export function workflowConfigOf(yaml: Buffer | null, markdown: Buffer | null, { markdownPresent = markdown !== null }: { markdownPresent?: boolean } = {}): { config: WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }; bytes: Buffer | null } {
+  if (yaml !== null) {
+    const result = parseYamlWorkflowConfig(yaml.toString("utf8"));
+    if (markdownPresent) {
+      result.diagnostics.unshift({ code: "config_markdown_ignored", message: `The project has both ${YAML_CONFIG_FILE} and ${MARKDOWN_CONFIG_FILE}; Prism reads only ${YAML_CONFIG_FILE}.` });
+    }
+    return { config: { exists: true, ...result, format: "yaml", file: YAML_CONFIG_FILE }, bytes: yaml };
+  }
+  const result = parseWorkflowConfig(markdown === null ? "" : markdown.toString("utf8"));
+  if (markdown === null) {
+    result.diagnostics.unshift({ code: "config_missing", message: "The project has no .prism/workflow.md, so defaults apply." });
+  }
+  return { config: { exists: markdown !== null, ...result, format: markdown === null ? "none" : "markdown", file: markdown === null ? null : MARKDOWN_CONFIG_FILE }, bytes: markdown };
+}
+
 /**
  * Read a checkout's configuration with the bytes it came from: .prism/workflow.yaml when it exists, else .prism/workflow.md, else the defaults.
  * file is the project-relative file read, or null, and bytes its content.
  */
 export async function loadWorkflowConfig(projectRoot: string): Promise<{ config: WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }; bytes: Buffer | null }> {
   const yaml = await readConfigBytes(projectRoot, YAML_PATH);
-  if (yaml !== null) {
-    const result = parseYamlWorkflowConfig(yaml.toString("utf8"));
-    if (await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true)) {
-      result.diagnostics.unshift({ code: "config_markdown_ignored", message: `The project has both ${YAML_CONFIG_FILE} and ${MARKDOWN_CONFIG_FILE}; Prism reads only ${YAML_CONFIG_FILE}.` });
-    }
-    return { config: { exists: true, ...result, format: "yaml", file: YAML_CONFIG_FILE }, bytes: yaml };
-  }
-  const markdown = await readConfigBytes(projectRoot, CONFIG_PATH);
-  const result = parseWorkflowConfig(markdown === null ? "" : markdown.toString("utf8"));
-  if (markdown === null) {
-    result.diagnostics.unshift({ code: "config_missing", message: "The project has no .prism/workflow.md, so defaults apply." });
-  }
-  return { config: { exists: markdown !== null, ...result, format: markdown === null ? "none" : "markdown", file: markdown === null ? null : MARKDOWN_CONFIG_FILE }, bytes: markdown };
+  if (yaml !== null) return workflowConfigOf(yaml, null, { markdownPresent: await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true) });
+  return workflowConfigOf(null, await readConfigBytes(projectRoot, CONFIG_PATH));
 }
 
 export async function readWorkflowConfig(projectRoot: string): Promise<WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }> {

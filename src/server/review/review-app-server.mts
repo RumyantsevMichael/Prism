@@ -6,7 +6,7 @@ import { ConservationStore, conservationStore } from "../conservation/conservati
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
 import { markManagedStore } from "../workflow/record-store-sync.mjs";
-import { remoteLabel } from "../workflow/remote-url.mjs";
+import { addressWithoutCredentials, remoteLabel } from "../workflow/remote-url.mjs";
 import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
 import {
@@ -332,6 +332,16 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       },
       evidenceStore: () => evidenceStoreOf(currentProject(view)), intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)), writeSessions, hub,
       workspace: { id: view.id, describe: () => describeWorkspace(view), sync: async () => await syncedClone(view) ? view!.watch.state() : null, viewers: (count: number) => view!.watch.viewers(count),
+        // The workspace settings window reads and saves through the store's address the app lists the workspace by, its registrations, and the clones Prism keeps of them.
+        settings: {
+          address: () => (view.kind === "store" && view.urls[0] ? addressWithoutCredentials(view.urls[0]) : null),
+          registrations: () => followRegistrations(view),
+          state: async (repository: string) => (await followRegistrations(view)).has(repository)
+            ? code.state(view.id, repository)
+            : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.` },
+          clone: (repository: string) => code.settingsClone(view.id, repository),
+          directory
+        },
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
           folder: codeFolder,

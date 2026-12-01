@@ -63,7 +63,7 @@ const corrects = object({ initiative: id, slices: { type: "array", maxItems: 200
 // A workspace name is a short label for people, so it stays on one line; an empty name clears it.
 export const WORKSPACE_NAME_MAX = 64;
 
-function workspaceNameProblem(value: any) {
+export function workspaceNameProblem(value: any) {
   if (typeof value !== "string") return "workspaceName must be a string.";
   if (value !== value.trim() || !value) return "workspaceName must be non-empty and have no leading or trailing spaces.";
   if (value.length > WORKSPACE_NAME_MAX) return `workspaceName must have at most ${WORKSPACE_NAME_MAX} characters.`;

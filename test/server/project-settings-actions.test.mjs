@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { createInitiative } from "./fixtures/repository-checkouts.mjs";
 import { READ_ONLY, browserRequest, git, isolateGit, ok, reviewBrowser, server, workspace } from "./fixtures/workspace-artifacts.mjs";
 
 // Requirements: docs/requirements/project-settings.md §4, §6, §7, §8, §10, §13, §14; docs/requirements/review-app-actions.md §18.
-// Contract: docs/plans/workspace-management/slice.md clauses 28 to 34, 40, 41, and 43; each test names the clauses it checks at the start of its title.
-// The review app reads every checkout's settings, changes project-wide settings in the store, and writes a code-bound change into a checkout the person picks.
+// Contract: docs/plans/workspace-management/slice.md clauses 28 to 30, 40, and 41; each test names the clauses it checks at the start of its title.
+// The session server reads every checkout's settings and changes project-wide settings in the store; a code-bound change is saved only through Prism's own clone,
+// as docs/plans/workspace-management/project-settings-screen/slice.md clause 19 says.
 
 await isolateGit();
 
 const NOTICE = "Running sessions keep the settings they started with. Sessions started after this change use it.";
 const NO_STORE = "This workspace has no record store, so each repository keeps its project-wide settings in its own configuration.";
 const checkoutId = (root) => createHash("sha256").update(root).digest("hex").slice(0, 16);
-const revision = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const yamlConfig = (name, { store = "../store" } = {}) => `schemaVersion: 1\n${store ? `repository: ${name}\nstore: ${store}\n` : ""}stack:\n  testCommand: node check.mjs  # the suite\n`;
 
 /**
@@ -86,27 +86,20 @@ test("clauses 28, 29: the screen's read lists the project-wide settings and ever
   assert.deepEqual([other.branch, other.defaultBranch, other.onDefaultBranch], ["feature", "main", false]);
   assert.equal(main.settings.format, "yaml");
   assert.equal(value(main.settings.settings, "stack.testCommand").value, "node check.mjs");
-  assert.deepEqual(main.pending, { written: false, commit: null });
   assert.deepEqual(answer.sessions, { running: 0, notice: null });
 });
 
-test("clauses 30, 31: the actions list the project target and one target per checkout, and refuse an unknown checkout or a project setting through a checkout", async (context) => {
+test("clause 30: the actions list the project target, and a checkout is no target any more", async (context) => {
   const machine = await workspace(context);
   const api = await checkout(machine, "api");
   const browser = await review(context, machine, api);
   const project = await listing(browser, "settings:project");
   assert.deepEqual(project.body.actions.map((item) => [item.id, item.available]), [["settings.set", true]]);
-  const target = `settings:checkout/${checkoutId(api)}`;
-  const own = await listing(browser, target);
-  assert.deepEqual(own.body.actions.map((item) => item.id), ["settings.write", "settings.convert", "settings.commit", "settings.push"]);
-  assert.equal(own.body.actions[0].revision, revision(yamlConfig("api")));
-  const unknown = await listing(browser, "settings:checkout/0123456789abcdef");
-  assert.equal(unknown.status, 404);
-  assert.equal(unknown.body.code, "checkout_unknown");
-  const projectKey = await apply(browser, target, "settings.write", { key: "project.product.name", value: "Exports" });
-  assert.equal(projectKey.body.code, "setting_unknown");
-  const components = await apply(browser, target, "settings.write", { key: "components", value: "billing" });
-  assert.equal(components.body.code, "setting_unknown", "components change on the workspace page");
+  const gone = await listing(browser, `settings:checkout/${checkoutId(api)}`);
+  assert.equal(gone.status, 404);
+  assert.equal(gone.body.code, "unknown_target", "a configuration is written only through Prism's own clone");
+  const repositoryKey = await apply(browser, "settings:project", "settings.set", { key: "stack.testCommand", value: "node check.mjs" });
+  assert.equal(repositoryKey.body.code, "setting_unknown");
 });
 
 test("clause 30: without a store the project target is unavailable and names why", async (context) => {
@@ -162,66 +155,19 @@ test("clause 28: in a workspace with a store the project section reads the store
   assert.deepEqual(second.body.applied.before, { key: "project.product.name", value: "store-name" }, "before is the store's value, never the file's");
 });
 
-test("clauses 31, 32, 33: a code-bound change is written into the picked checkout, shown as a diff, left uncommitted, and known as the app's own", async (context) => {
-  const machine = await workspace(context);
-  const api = await checkout(machine, "api");
-  const feature = await checkout(machine, "api", { folder: "api-feature", branch: "feature", clone: true });
-  const browser = await review(context, machine, api, [feature]);
-  const before = await readFile(path.join(feature, ".prism", "workflow.yaml"), "utf8");
-  const applied = await apply(browser, `settings:checkout/${checkoutId(feature)}`, "settings.write", { key: "stack.testCommand", value: "node check.mjs --all" });
-  assert.equal(applied.status, 200, JSON.stringify(applied.body));
-  const after = await readFile(path.join(feature, ".prism", "workflow.yaml"), "utf8");
-  assert.equal(after, before.replace("testCommand: node check.mjs  #", "testCommand: node check.mjs --all  #"), "only the value's bytes change");
-  assert.deepEqual(applied.body.settings.diff, [{ path: ".prism/workflow.yaml", before, after }]);
-  assert.equal(applied.body.settings.branch, "feature");
-  assert.equal(applied.body.settings.commit, null);
-  assert.equal(git(feature, "status", "--porcelain"), "M .prism/workflow.yaml");
-  assert.equal(git(api, "status", "--porcelain"), "", "the other checkout is untouched");
-  const pending = (await settingsOf(browser)).checkouts.find((item) => item.path === feature).pending;
-  assert.deepEqual(pending, { written: true, commit: null });
-  const cleared = await apply(browser, `settings:checkout/${checkoutId(feature)}`, "settings.write", { key: "stack.languages", value: "" });
-  assert.equal(cleared.status, 200, "an empty value clears a setting, even one the file never held");
-  const again = await apply(browser, `settings:checkout/${checkoutId(feature)}`, "settings.write", { key: "stack.languages", value: "TypeScript" });
-  assert.equal(again.status, 200, "a second write over the app's own uncommitted change is allowed");
-});
-
-test("clause 34: a write over a file changed since the screen read it, or over someone else's uncommitted change, is refused with the file's current content", async (context) => {
-  const machine = await workspace(context);
-  const api = await checkout(machine, "api");
-  const browser = await review(context, machine, api);
-  const target = `settings:checkout/${checkoutId(api)}`;
-  const listed = await listing(browser, target);
-  const shown = listed.body.actions.find((item) => item.id === "settings.write").revision;
-  const file = path.join(api, ".prism", "workflow.yaml");
-  const edited = `${yamlConfig("api")}# an agent's note\n`;
-  await writeFile(file, edited);
-  const changed = await apply(browser, target, "settings.write", { key: "stack.languages", value: "Go" }, { revision: shown });
-  assert.equal(changed.status, 409);
-  assert.equal(changed.body.code, "config_changed");
-  assert.deepEqual(changed.body.current, { revision: revision(edited), content: edited });
-  assert.equal(await readFile(file, "utf8"), edited);
-  const uncommitted = await apply(browser, target, "settings.write", { key: "stack.languages", value: "Go" });
-  assert.equal(uncommitted.status, 409, "the file holds a change Prism did not write");
-  assert.equal(uncommitted.body.code, "config_uncommitted");
-  assert.deepEqual(uncommitted.body.current, { revision: revision(edited), content: edited });
-  assert.equal(await readFile(file, "utf8"), edited);
-});
-
 test("clause 41: every settings action needs the page's write session and a request from the page", async (context) => {
   const machine = await workspace(context);
   const api = await checkout(machine, "api");
   const browser = await review(context, machine, api);
-  const target = `settings:checkout/${checkoutId(api)}`;
-  const readOnly = await apply(browser, target, "settings.write", { key: "stack.languages", value: "Go" }, { headers: READ_ONLY });
+  const target = "settings:project";
+  const readOnly = await apply(browser, target, "settings.set", { key: "project.product.name", value: "Exports" }, { headers: READ_ONLY });
   assert.equal(readOnly.status, 403);
   assert.equal(readOnly.body.code, "write_forbidden");
   const listed = await listing(browser, target);
-  const definition = listed.body.actions.find((item) => item.id === "settings.write");
-  const foreign = await browserRequest(browser, "/api/actions/apply", { method: "POST", body: { action: "settings.write", target, input: { key: "stack.languages", value: "Go" }, revision: definition.revision }, headers: { Origin: "https://evil.example" } });
+  const definition = listed.body.actions.find((item) => item.id === "settings.set");
+  const foreign = await browserRequest(browser, "/api/actions/apply", { method: "POST", body: { action: "settings.set", target, input: { key: "project.product.name", value: "Exports" }, revision: definition.revision }, headers: { Origin: "https://evil.example" } });
   assert.equal(foreign.status, 403);
-  const byPath = await browserRequest(browser, "/api/actions/apply", { method: "POST", body: { action: "settings.write", target: `settings:checkout/${api}`, input: { key: "stack.languages", value: "Go" }, revision: definition.revision } });
-  assert.notEqual(byPath.status, 200, "a checkout is named only by its id");
-  assert.equal(git(api, "status", "--porcelain"), "");
+  assert.equal(value((await settingsOf(browser)).project.settings, "project.product.name").value, null, "nothing was written");
 });
 
 test("clause 40: while an agent of the workspace works, the screen and each settings action give the notice, which names no host", async (context) => {
@@ -235,34 +181,7 @@ test("clause 40: while an agent of the workspace works, the screen and each sett
   assert.equal(answer.sessions.running, agents.body.counts.working);
   assert.ok(answer.sessions.running > 0, "the live claim counts as a working agent");
   assert.equal(answer.sessions.notice, NOTICE);
-  const applied = await apply(browser, `settings:checkout/${checkoutId(api)}`, "settings.write", { key: "stack.languages", value: "Go" });
+  const applied = await apply(browser, "settings:project", "settings.set", { key: "project.product.name", value: "Exports" });
   assert.equal(applied.body.settings.takesEffect, NOTICE);
   assert.doesNotMatch(NOTICE, /Claude|Codex/);
-});
-
-test("clause 43: a test command changed through the screen runs only after the person allows it, and the gate names the configuration file", async (context) => {
-  const machine = await workspace(context);
-  const api = await checkout(machine, "api", { config: yamlConfig("api", { store: null }) });
-  const browser = await review(context, machine, api);
-  const applied = await apply(browser, `settings:checkout/${checkoutId(api)}`, "settings.write", { key: "stack.testCommand", value: "node check.mjs --changed" });
-  assert.equal(applied.status, 200, JSON.stringify(applied.body));
-  const prism = await server(context, machine, api);
-  const created = await createInitiative(prism, "reports");
-  assert.equal(created.error, undefined);
-  await mkdir(path.join(api, "docs", "plans", "reports"), { recursive: true });
-  await writeFile(path.join(api, "docs", "plans", "reports", "slice.md"), "# Reports\n\n## Contract\n1. Reports exist.\n\n## Changes\n- add `src/reports.mjs`: reports (§1).\n");
-  await mkdir(path.join(api, "test"), { recursive: true });
-  await writeFile(path.join(api, "test", "reports.test.mjs"), "// frozen\n");
-  const revisionNow = ok(await prism.call("get_initiative", { initiative: "reports" })).revision;
-  const accepted = await prism.call("update_initiative", { initiative: "reports", expectedRevision: revisionNow, operations: [{ op: "accept_design", slug: "reports", frozenTests: ["test/reports.test.mjs"], review: "none" }] });
-  assert.equal(accepted.error, undefined, JSON.stringify(accepted.error));
-  const started = await prism.call("update_initiative", { initiative: "reports", expectedRevision: accepted.result.structuredContent.revision, operations: [{ op: "set_status", slug: "reports", status: "in-progress" }] });
-  assert.equal(started.error, undefined, JSON.stringify(started.error));
-  const verified = ok(await prism.call("verify_slice", { initiative: "reports", slice: "reports" }));
-  assert.equal(verified.status, "approval_needed", "the changed command asks before it first runs");
-  const state = ok(await prism.call("get_coordination_state", { initiative: "reports" }));
-  const gate = (state.state?.pending ?? state.pending ?? []).find((item) => item.id === verified.gateId);
-  assert.ok(gate, "the approval gate is pending");
-  assert.deepEqual(gate.artifacts, [".prism/workflow.yaml"]);
-  assert.match(gate.question, /node check\.mjs --changed/);
 });

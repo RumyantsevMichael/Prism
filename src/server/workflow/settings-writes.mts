@@ -1,96 +1,207 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
-import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
-import { parseStoreJson } from "./store-json.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { ComponentError, readComponents } from "./components.mjs";
+import { type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
+import { convertedConfigurationText, editedYamlText, ProjectSettingsError, readSettingsOfFiles, SETTINGS, type SettingDefinition } from "./project-settings.mjs";
+import { checkSetting, SettingError } from "./setting-rules.mjs";
+import { markdownSections, parseWorkflowConfig, parseYamlConfig } from "./workflow-config.mjs";
+import type { EditValue } from "./yaml-edit.mjs";
 
-// What the review app last wrote and committed in each checkout, kept in Prism's application folder beside the machine's checkout list.
-// It tells the app's own uncommitted change from anyone else's, and the commits the app made from the person's other work, so a commit or a push carries only the app's change.
-// The record holds local paths, so it stays on this machine and never reaches a record store.
+// The configuration files that a settings save writes into a temporary worktree of Prism's own clone of a repository, and the changes it writes there:
+// a YAML configuration's changed values, changing only their bytes; a Markdown configuration's sections, or its conversion to YAML; and a new YAML file for a repository without one.
+// Nothing here runs Git or touches a checkout of the person's.
 
-const WRITES_FILE = "settings-writes.json";
-const SCHEMA_VERSION = 1;
-const LOCK_TIMEOUT_MS = 5000;
-
-/** The configuration files that the app writes, commits, and removes, relative to the checkout root, and no other. */
+/** The configuration files that a save writes, commits, and removes, relative to the repository root, and no other. */
 export const CONFIG_FILES = Object.freeze({ yaml: ".prism/workflow.yaml", markdown: ".prism/workflow.md" });
-const KNOWN_FILES: readonly string[] = Object.values(CONFIG_FILES);
 
-export interface CheckoutWrites {
-  /** The revision of the configuration file as the app last wrote it, or null when nothing it wrote waits to be committed. */
-  written: string | null;
-  /** The configuration files the app changed since its last commit there. */
-  files: string[];
-  /** The commits the app made in the checkout that may still wait for a push, oldest first, with no limit on how many: one is forgotten only once a push through the app has sent it. */
-  commits: string[];
-}
-
-/** A checkout's id: the first 16 hexadecimal digits of the SHA-256 of its real path, which is how a page names a checkout. */
+/** A checkout's id: the first 16 hexadecimal digits of the SHA-256 of its real path, which is how the session server's settings read names a checkout. */
 export const checkoutId = (root: string) => createHash("sha256").update(root).digest("hex").slice(0, 16);
 
-const writesFile = (env: NodeJS.ProcessEnv) => path.join(reviewAppDirectory(env), WRITES_FILE);
-const EMPTY: CheckoutWrites = Object.freeze({ written: null, files: [], commits: [] }) as CheckoutWrites;
-const REVISION = /^sha256:[0-9a-f]{64}$/;
-const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** The code-bound settings that the workspace settings window changes in a repository, in the settings' order. */
+export const REPOSITORY_KEYS = Object.freeze(["verification", "components"]);
+const definitionOf = (key: string) => SETTINGS.find((item) => item.key === key)!;
 
-// One checkout's entry as the file holds it, keeping only well-formed values, so a damaged entry reads as nothing written.
-function entryOf(value: any, root: string): CheckoutWrites {
-  if (value === null || typeof value !== "object" || value.path !== root) return { ...EMPTY, files: [], commits: [] };
-  return {
-    written: typeof value.written === "string" && REVISION.test(value.written) ? value.written : null,
-    files: Array.isArray(value.files) ? value.files.filter((file: unknown) => typeof file === "string" && KNOWN_FILES.includes(file)) : [],
-    commits: Array.isArray(value.commits) ? value.commits.filter((commit: unknown) => typeof commit === "string" && COMMIT.test(commit)) : []
-  };
+/** What a save writes for one repository: each file's new text, or null for a file it removes, the commit message, and the project-wide changes a conversion hands the store. */
+export interface PlannedSave {
+  files: { path: string; content: string | null }[];
+  message: string;
+  store: { key: string; value: StoredValue }[];
 }
 
-// The whole record, {} for a missing or unreadable one; a record that is no regular file, or of another schemaVersion, is null and left alone.
-async function readAll(file: string): Promise<Record<string, any> | null> {
-  let info;
-  try { info = await lstat(file); }
-  catch (error) { if (error.code === "ENOENT") return {}; throw error; }
-  if (info.isSymbolicLink() || !info.isFile()) return null;
-  let parsed;
-  try { parsed = parseStoreJson(await readFile(file, "utf8")); } catch { return {}; }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-  if (parsed.schemaVersion !== SCHEMA_VERSION) return null;
-  return parsed.checkouts !== null && typeof parsed.checkouts === "object" && !Array.isArray(parsed.checkouts) ? parsed.checkouts : {};
+// A text setting's lines from the first non-blank line to the last, as a Markdown section gives it, or null when it holds none.
+function trimmedText(value: string | null) {
+  if (value === null) return null;
+  const lines = value.split(/\r?\n/);
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start].trim() === "") start += 1;
+  while (end > start && lines[end - 1].trim() === "") end -= 1;
+  return start === end ? null : lines.slice(start, end).join("\n");
 }
 
-/** What the app last wrote and committed in the checkout at root, a real path. */
-export async function readCheckoutWrites(root: string, env = process.env): Promise<CheckoutWrites> {
-  const all = await readAll(writesFile(env)).catch(() => null);
-  return entryOf(all?.[checkoutId(root)], root);
+// A value as the settings answer gives it, for comparing a request's value with the one the configuration holds.
+function answerValue(key: string, value: unknown) {
+  if (key === "components") return value === null ? [] : (value as any[]).map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null, dependsOn: [...(item.dependsOn ?? [])] }));
+  return trimmedText(value as string | null);
 }
 
-// Change one checkout's entry under the record's lock and write the record atomically; a record Prism must leave alone refuses the change.
-async function change(root: string, env: NodeJS.ProcessEnv, update: (entry: CheckoutWrites) => CheckoutWrites) {
-  const file = writesFile(env);
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  return withArtifactLock(file, () => withFileLock(file, async () => {
-    const all = await readAll(file);
-    if (all === null) throw new Error(`Prism cannot record its settings change, because ${WRITES_FILE} in its application folder is no file it wrote.`);
-    const id = checkoutId(root);
-    const next = update(entryOf(all[id], root));
-    all[id] = { path: root, written: next.written, files: [...new Set(next.files)].filter((item) => KNOWN_FILES.includes(item)), commits: [...new Set(next.commits)] };
-    await writeAtomically(file, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, checkouts: all }, null, 2)}\n`, { mode: 0o600 });
-    return next;
-  }, undefined, { timeoutMs: LOCK_TIMEOUT_MS }));
+// The lines of a Markdown file with the heading line of each section and whether a line sits in a fence, as the configuration reader walks them.
+function markdownLines(markdown: string) {
+  let fence: string | null = null;
+  return markdown.split("\n").map((text) => {
+    const marker = text.replace(/\r$/, "").trim().match(/^(`{3,}|~{3,})/);
+    const inFence = fence !== null || marker !== null;
+    if (marker) fence = fence === null ? marker[1][0] : fence === marker[1][0] ? null : fence;
+    const bare = text.replace(/\r$/, "");
+    const heading = !inFence ? /^##\s+(.+?)\s*#*\s*$/.exec(bare)?.[1].trim() ?? null : null;
+    return { text, heading, closes: !inFence && (heading !== null || /^#\s/.test(bare)) };
+  });
 }
 
-/** Record that the app wrote the configuration file with the given revision, changing the given files. */
-export function recordWrite(root: string, { revision, files }: { revision: string; files: string[] }, env = process.env) {
-  return change(root, env, (entry) => ({ written: revision, files: [...entry.files, ...files], commits: entry.commits }));
+// The [start, end) range of a section's body below its heading, the heading the reader takes for the name: the exact one, else the first that matches without case.
+function sectionRange(lines: ReturnType<typeof markdownLines>, name: string) {
+  const headings = lines.map((line, index) => ({ heading: line.heading, index })).filter((item) => item.heading !== null);
+  const found = headings.find((item) => item.heading === name) ?? headings.find((item) => item.heading!.toLowerCase() === name.toLowerCase());
+  if (!found) return null;
+  let end = found.index + 1;
+  while (end < lines.length && !lines[end].closes) end += 1;
+  return { heading: found.index, start: found.index + 1, end };
 }
 
-/** Record a commit the app made, which leaves nothing it wrote waiting to be committed. */
-export function recordCommit(root: string, commit: string, env = process.env) {
-  return change(root, env, (entry) => ({ written: null, files: [], commits: [...entry.commits.filter((item) => item !== commit), commit] }));
+// A component's lines as a Markdown ## Components section declares it.
+const componentLines = (item: { name: string; folder: string; testCommand: string | null; dependsOn: string[] }) => [
+  `- ${item.name}: ${item.folder}`,
+  ...(item.testCommand ? [`  - Test command: ${item.testCommand}`] : []),
+  ...(item.dependsOn.length ? [`  - Depends on: ${item.dependsOn.join(", ")}`] : [])
+];
+
+// The body lines that replace a section's, with one blank line before the next section.
+function replaceSection(markdown: string, name: string, body: (old: string[]) => string[]) {
+  const lines = markdownLines(markdown);
+  const range = sectionRange(lines, name);
+  const texts = lines.map((line) => line.text);
+  if (!range) {
+    const added = body([]);
+    if (!added.length) return markdown;
+    const base = markdown.replace(/\n*$/, "");
+    return `${base}${base ? "\n\n" : ""}## ${name}\n${added.join("\n")}\n`;
+  }
+  const old = texts.slice(range.start, range.end);
+  const trailing = range.end < texts.length;
+  const next = body(old);
+  const kept = [...texts.slice(0, range.start), ...next, ...(trailing ? ["", ...texts.slice(range.end)] : [""])];
+  return kept.join("\n").replace(/\n{3,}(?=## |# )/g, "\n\n");
 }
 
-/** Forget commits the app made that a push through the app has just sent; a commit recorded meanwhile stays. */
-export function forgetCommits(root: string, commits: Iterable<string>, env = process.env) {
-  const gone = new Set(commits);
-  if (!gone.size) return readCheckoutWrites(root, env);
-  return change(root, env, (entry) => ({ ...entry, commits: entry.commits.filter((item) => !gone.has(item)) }));
+/**
+ * A Markdown configuration's text with code-bound values changed: verification as the body of ## Verification, and components as the component items of ## Components,
+ * keeping its Shared paths line and every other line. The text must read back as the change, or the write is refused with config_edit_unsupported.
+ */
+export function editedMarkdownText(markdown: string, changes: { key: string; value: EditValue | unknown }[]) {
+  let text = markdown;
+  for (const { key, value } of changes) {
+    if (key === "verification") {
+      const lines = value === null ? [] : String(value).replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
+      text = replaceSection(text, "Verification", () => lines);
+    } else if (key === "components") {
+      const items = answerValue("components", value) as any[];
+      text = replaceSection(text, "Components", (old) => {
+        // Every line but the component items and their nested items stays, and the components take the place of the first one.
+        const kept: string[] = [];
+        let at = -1;
+        let inComponent = false;
+        for (const line of old) {
+          const top = /^-\s+(.*?)\s*$/.exec(line);
+          if (top) {
+            inComponent = !/^shared paths\s*(\(.*\))?\s*:/i.test(top[1]);
+            if (inComponent) { if (at < 0) at = kept.length; continue; }
+          } else if (inComponent && /^\s+-\s+/.test(line)) continue;
+          else if (line.trim() !== "") inComponent = false;
+          kept.push(line);
+        }
+        while (kept.length && kept.at(-1)!.trim() === "") kept.pop();
+        const declared = items.flatMap(componentLines);
+        if (at < 0) at = kept.length;
+        return [...kept.slice(0, at), ...declared, ...kept.slice(at)];
+      });
+    }
+  }
+  const config = parseWorkflowConfig(text);
+  const sections = [...markdownSections(text).lines];
+  const section = (name: string) => (sections.find(([heading]) => heading === name) ?? sections.find(([heading]) => heading.toLowerCase() === name.toLowerCase()))?.[1] ?? null;
+  for (const { key, value } of changes) {
+    const expected = answerValue(key, value);
+    let read: unknown;
+    try {
+      read = key === "components" ? answerValue("components", readComponents(config).declared) : trimmedText(section("Verification")?.join("\n") ?? null);
+    } catch (error) {
+      if (!(error instanceof ComponentError)) throw error;
+      throw new SettingError(key, error.code, `${error.message} (${error.code})`);
+    }
+    if (!isDeepStrictEqual(read, expected)) throw new ProjectSettingsError("config_edit_unsupported", `Prism cannot write ${key} into .prism/workflow.md so that the file reads back as the change; change it by hand (config_edit_unsupported).`, { key, line: null });
+  }
+  return text;
+}
+
+/** Each requested value checked by its setting's rules, in the settings' order, as update_project_settings checks it; a value that breaks a rule throws SettingError. */
+export function checkedRepositoryValues(settings: Record<string, unknown>) {
+  return REPOSITORY_KEYS.filter((key) => Object.hasOwn(settings, key)).map((key) => ({ definition: definitionOf(key) as SettingDefinition, value: checkSetting(definitionOf(key), settings[key]), given: settings[key] }));
+}
+
+/**
+ * What saving a repository's change writes, read from its configuration files at the default branch tip, or null when the change leaves them as they are:
+ * yaml and markdown are those files' bytes there, or null; name and address are the repository's name and the workspace store's address; record is the store's project-wide record.
+ * A YAML file gets its changed values; a Markdown file, with convert, its conversion and then the values, and without it the values in its sections;
+ * and a repository without either gets a new .prism/workflow.yaml of schemaVersion 1, its name, the store's address, and the values.
+ * A value that breaks a rule throws SettingError, and an edit that cannot be made throws ProjectSettingsError.
+ */
+export async function plannedSave({ name, address, yaml, markdown, record, settings, convert }: { name: string; address: string | null; yaml: Buffer | null; markdown: Buffer | null; record: ProjectRecord | null; settings: Record<string, unknown>; convert: boolean }): Promise<PlannedSave | null> {
+  const values = checkedRepositoryValues(settings);
+  const current = await readSettingsOfFiles({ yaml, markdown, record });
+  const changed = values.filter(({ definition, given }) => !isDeepStrictEqual(answerValue(definition.key, given), answerValue(definition.key, current.settings.find((item) => item.key === definition.key)?.value ?? null)));
+  const keys = changed.map(({ definition }) => definition.key).join(", ");
+  if (current.format === "yaml") {
+    if (!changed.length) return null;
+    const before = yaml!.toString("utf8");
+    const text = editedYamlText(before, parseYamlConfig(before).data, changed.map(({ definition, value }) => ({ definition, value })));
+    return text === before ? null : { files: [{ path: CONFIG_FILES.yaml, content: text }], message: `Change Prism settings: ${keys}`, store: [] };
+  }
+  if (current.format === "markdown" && convert) {
+    const converted = await convertedConfigurationText({ markdown: markdown!, record });
+    const text = changed.length ? editedYamlText(converted.text, parseYamlConfig(converted.text).data, changed.map(({ definition, value }) => ({ definition, value }))) : converted.text;
+    return { files: [{ path: CONFIG_FILES.yaml, content: text }, { path: CONFIG_FILES.markdown, content: null }], message: "Convert Prism settings to YAML", store: converted.store };
+  }
+  if (current.format === "markdown") {
+    if (!changed.length) return null;
+    const before = markdown!.toString("utf8");
+    const text = editedMarkdownText(before, changed.map(({ definition, given }) => ({ key: definition.key, value: given })));
+    return text === before ? null : { files: [{ path: CONFIG_FILES.markdown, content: text }], message: `Change Prism settings: ${keys}`, store: [] };
+  }
+  // A new file names the repository and the workspace's store first, so the repository reads its project-wide settings from that store.
+  const named = [{ definition: definitionOf("repository"), value: name as EditValue }, ...(address ? [{ definition: definitionOf("store"), value: address as EditValue }] : [])];
+  const text = editedYamlText("schemaVersion: 1\n", { schemaVersion: 1 }, [...named, ...changed.map(({ definition, value }) => ({ definition, value }))]);
+  return { files: [{ path: CONFIG_FILES.yaml, content: text }], message: "Add Prism settings", store: [] };
+}
+
+/**
+ * Write planned files into a worktree's .prism folder, refusing with config_file_unsafe when .prism or a configuration file there is a symbolic link
+ * or not a regular folder or file, so no write ever leaves the worktree.
+ */
+export async function writePlannedFiles(worktree: string, files: PlannedSave["files"]) {
+  const unsafe = () => new ProjectSettingsError("config_file_unsafe", "The repository's .prism or its configuration file is a symbolic link or not a regular folder or file, so Prism writes no settings there; change them by hand.");
+  const kind = (relative: string) => lstat(path.join(worktree, relative)).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
+  const folder = await kind(".prism");
+  if (folder && (folder.isSymbolicLink() || !folder.isDirectory())) throw unsafe();
+  for (const file of Object.values(CONFIG_FILES)) {
+    const info = await kind(file);
+    if (info && (info.isSymbolicLink() || !info.isFile())) throw unsafe();
+  }
+  await mkdir(path.join(worktree, ".prism"), { recursive: true });
+  for (const file of files) {
+    if (!(Object.values(CONFIG_FILES) as string[]).includes(file.path)) throw unsafe();
+    if (file.content === null) await rm(path.join(worktree, file.path), { force: true });
+    else await writeFile(path.join(worktree, file.path), file.content);
+  }
 }

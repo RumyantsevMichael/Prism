@@ -16,6 +16,7 @@ import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
 import { readProjectSettingsView } from "./project-settings-view.mjs";
+import { readWorkspaceSettings } from "./workspace-settings.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -772,12 +773,12 @@ function checkGroups(value: any, openTabs: any, follow = (tab: any) => tab, open
 }
 
 // Reads a request body of at most 64 KiB as text; the review app needs the exact text because control requests sign it.
-export async function readBody(request: any) {
+export async function readBody(request: any, limit = 64 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 64 * 1024) {
+    if (size > limit) {
       throw new Error("The request body is too large.");
     }
     chunks.push(chunk);
@@ -839,14 +840,12 @@ const ACTION_STATUS: Record<string, any> = {
   install_refused: 409,
   install_failed: 500,
   agent_running: 409,
-  // The refusals of the settings actions: a checkout this machine does not record, a file that changed or holds someone else's change, a setting or value the rules refuse,
-  // a file behind a link, and Git's refusals of a commit or push, whose messages hold no credential.
-  checkout_unknown: 404,
+  // The refusals of the settings actions: a change of another form, a setting or value the rules refuse, and a configuration that cannot be read or edited.
+  invalid_request: 400,
   setting_unknown: 400,
-  setting_invalid: 400,
+  setting_invalid: 409,
   validation_failed: 400,
   config_changed: 409,
-  config_uncommitted: 409,
   config_file_unsafe: 409,
   config_edit_unsupported: 409,
   config_invalid: 409,
@@ -861,14 +860,13 @@ const ACTION_STATUS: Record<string, any> = {
   settings_changed: 409,
   git_identity_missing: 409,
   git_hooks_unsafe: 409,
-  branch_detached: 409,
-  commit_failed: 409,
-  push_includes_other_commits: 409,
   push_failed: 409
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
 // A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns, and a push refusal the count and the newest of the commits Prism did not make.
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "key", "rule", "line", "count", "commits"];
+// The largest body an action request may have, which holds a settings save's changes of 200,000 characters however they are escaped.
+const ACTION_BODY_MAX = 2 * 1024 * 1024;
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "repository", "key", "rule", "line", "count", "commits"];
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 
 export function sendJson(response: any, statusCode: any, body: any) {
@@ -897,8 +895,8 @@ export function fromPage(request: any) {
   }
 }
 
-export async function readJson(request: any) {
-  const text = await readBody(request);
+export async function readJson(request: any, limit?: number) {
+  const text = await readBody(request, limit);
   try {
     return parseStoreJson(text);
   } catch {
@@ -1933,7 +1931,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       send(response, 200, JSON.stringify(await inSessionOrder(() => updateSession(body))), "application/json; charset=utf-8");
     } else if (route === "/api/actions" && request.method === "GET") {
       try {
-        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads });
+        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads, workspace: workspace?.settings ?? null });
         sendJson(response, 200, { target: listed.target, writable: writableRequest(request), actions: listed.actions });
       } catch (error) {
         sendActionError(response, error);
@@ -1961,8 +1959,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       // Every agent once: this computer's launched sessions and the workspace's claims that none of them holds; reading needs no write session.
       sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
     } else if (route === "/api/project-settings" && request.method === "GET") {
-      // The project-wide settings and every checkout of the store this machine records, each named by its id; reading needs no write session.
-      sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+      // A workspace of the review app reads its settings from its store and from the clones Prism keeps; a session server reads the project-wide settings
+      // and every checkout of the store this machine records, each named by its id. Reading needs no write session.
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
@@ -1985,23 +1985,28 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      const body = await readJson(request);
+      // A settings save carries the window's whole change, a JSON text of up to 200,000 characters, which its JSON escaping can make several times as many bytes.
+      let body;
+      try { body = await readJson(request, ACTION_BODY_MAX); } catch (error) {
+        sendJson(response, 400, { code: "invalid_request", message: error.message });
+        return;
+      }
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
       try {
-        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
+        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
         // A wake changes what the page shows even when its history entry could not be recorded.
         if (result.applied || result.wake !== undefined) forgetWorkspace();
         // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or comment's artifact stays in the event alone.
-        // A settings action also answers the file's diff, the commit it made, the branch, what it pushed, and when the change takes effect.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}) });
+        // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           // An approval or a comment belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
           const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent", "settings-checkout"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {});
+          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {});
           else notify("action", event);
         }
       } catch (error) {

@@ -390,36 +390,62 @@ In a repository without components, the root component's rebuild prepares the ch
 ### Project and repository settings
 
 The review app reads and changes the [project's settings](workflow.md#yaml-configuration) through its actions, so a change from the page passes the same checks as every other action.
-`GET api/project-settings` answers without a write session: the record store's address without credentials, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, this review's checkout first.
-In a workspace with a record store the project-wide settings come from the store's record, each a default where the record holds none, even while a checkout's configuration is still Markdown, whose own settings keep its file's values until it converts; without a store they are those of the first checkout whose configuration reads.
-Each checkout carries an id, the first 16 hexadecimal digits of the SHA-256 of its real path, its repository, its folder, its branch, the branch that its upstream remote's `HEAD` names, whether it is on that branch, its settings, and whether a change Prism wrote there waits to be committed or pushed.
-The page names a checkout only by that id, never by a folder, and an id this computer does not record is refused with `checkout_unknown`.
+
+In the review app, `GET <base>/api/project-settings` of a listed workspace answers without a write session, and never names a folder of this computer:
+
+- `workspace`: the workspace's name, the record store's address it is listed by without credentials, and the name's revision, `none` while the store keeps no name.
+- `project`: the store's project-wide settings, each with its label and description, and the revision of the store's record, `none` while it holds none.
+- `repositories`: each repository the store registers, in name order, read from the configuration at the default branch tip of the clone that Prism keeps of it, never from a checkout.
+- `sessions`: how many agent sessions of the workspace run, and the notice they give.
+
+Each repository gives its address without credentials, its default branch, its code state and message, its configuration's format (`yaml`, `markdown`, or `none`) and revision, its `verification` and `components` settings, the languages of its files, and a Markdown configuration's conversion preview.
+The languages come from the clone's file names alone, most files first, at most five, so Prism fetches no file's contents for them.
+A repository whose clone is not ready or cannot be reached lists only its state and message.
 
 The target `settings:project` offers **Change a project-wide setting** (`settings.set`), which writes the setting into the record store and reaches everyone who shares the store.
 A workspace without a record store keeps its project-wide settings in each repository's configuration, so the action is unavailable there and says why.
-Each checkout's target, `settings:checkout/<id>`, offers four actions:
 
-| Action | What it does | Asks to confirm |
-| --- | --- | --- |
-| `settings.write` | Writes one setting into the checkout's `.prism/workflow.yaml`, changing only that value's bytes, and leaves it uncommitted. | No |
-| `settings.convert` | Converts the checkout's `.prism/workflow.md` to `.prism/workflow.yaml` and removes the Markdown file, leaving both changes uncommitted. | No |
-| `settings.commit` | Commits only the configuration files Prism changed, on the checkout's current branch, with your message. | Yes |
-| `settings.push` | Pushes the checkout's current branch to its upstream with this computer's Git credentials. | Yes |
+The target `settings:workspace` of a listed workspace offers two actions, `settings.check` and `settings.save`, which both take one field, `changes`: a JSON text of at most 200,000 characters of the form `{ workspaceName, project, repositories }`, each part optional.
 
-A write takes any setting but the components and shared paths, which you change on the workspace page, and takes a project-wide setting only in a workspace without a record store; an empty value clears a setting so its default applies.
-A write is refused with `config_changed` and the file's current text when the file changed since the page read it, and with `config_uncommitted` when the file holds an uncommitted change that Prism did not write, so Prism never writes over your own edit.
-A commit leaves every other file you changed or staged where it was, and its author and committer are the identity Git resolves for the checkout; without one it is refused with `git_identity_missing`, and on no branch with `branch_detached`.
-A push is refused with `push_includes_other_commits` when the branch holds a commit that Prism did not make and the upstream lacks, so it never carries your other work.
-The refusal comes before the push asks you to confirm, states the exact number of such commits in `count`, and names at most the 20 newest in `commits`, newest first, each with its full id and the first 100 characters of its subject, ending its message with `and <n> more` when there are more, so it stays small however long the history is.
-Prism remembers every commit it made in a checkout until the upstream holds it or the branch no longer does, so a branch whose only unpushed commits are Prism's pushes however many there are.
-A push that Git refuses shows Git's own message with every user name, password, token, query, and fragment of a URL taken out.
-While an agent session of the workspace runs, the read and each settings action say `Running sessions keep the settings they started with. Sessions started after this change use it.`
-A test command changed here runs only after you allow it, as every first run of a command asks, and the question names the configuration file the command came from.
+- `workspaceName` is `{ revision, value }`.
+- `project` is `{ revision, settings }`, mapping project-wide keys to values.
+- `repositories` lists `{ name, revision, settings, convert, push }`, where `settings` maps `verification` and `components` to values, `convert` is true to convert a Markdown configuration to YAML, and `push` is `default` or `new-branch`.
 
-Prism runs no command for these actions but Git, and Git only on the configuration file.
-It builds every argument itself without a shell, passes every file path after `--`, takes the remote and branch only from the checkout's own Git configuration, refuses a remote or branch name that Git would not take as a name, and runs Git with an empty hooks folder of its own, so no hook of the checkout or of your configuration runs, and with no terminal or SSH prompt.
-No setting's value or commit message becomes part of a command line.
-A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is refused with `config_file_unsafe`, and the file it leads to is left untouched.
+A change of another form is refused with `invalid_request`.
+Both actions check every value first, and a value that breaks a rule refuses the whole request with `setting_invalid`, naming the repository, or null for a project-wide setting or the name, the key, the rule, and a message.
+`settings.check` then answers `problems: []` and writes nothing.
+
+`settings.save` writes the workspace name and the project-wide settings to the record store, each against its own revision, so a part that changed since the page read it is answered `stale_revision` alone while the other is saved.
+When the request holds a repository, the save first asks you to confirm with `Prism commits and pushes the settings of <repositories> to <default branches> with this computer's Git credentials.`
+Each repository is then saved on its own, so one repository's refusal never stops another's:
+
+1. Prism fetches its clone, and when the configuration at the default branch tip changed since the page read it, it writes nothing and answers `config_changed` with the repository's current entry.
+2. Otherwise it writes the change in a temporary worktree of the clone that holds only `.prism/`, so no other file's contents are fetched, and no checkout of yours changes.
+3. A YAML file keeps every byte but the changed values, a Markdown file gets the values in its sections or, with `convert`, becomes `.prism/workflow.yaml`, and a repository without a configuration gets a new `.prism/workflow.yaml` that names the repository and the workspace's store.
+4. Prism commits only the configuration with Git's own identity and every hook off, as `Change Prism settings: <keys>`, `Convert Prism settings to YAML`, or `Add Prism settings`.
+5. It pushes the commit to the default branch, or with `push` `new-branch` to `prism/settings-<repository>`, then `-2`, `-3`, and so on when the remote already holds that branch.
+6. It removes the worktree whatever happened, leaving no folder, branch, or ref of its own in the clone.
+
+Each repository's outcome is one of these:
+
+| Outcome | What happened |
+| --- | --- |
+| `saved` | The default branch took the commit, which `commit` names. |
+| `pushed_branch` | The new branch in `branch` took the commit, and `link` is the pull request link the remote answered with, or null. |
+| `config_changed` | The configuration changed on the default branch since the page read it, and `current` holds its entry now. |
+| `push_refused` | The remote refused the push, such as a protected default branch, with Git's message in `reason`; save again with `push` `new-branch` to put the change on its own branch. |
+| `push_failed` | Git failed for another cause, such as an unreachable remote, with its message in `reason`. |
+| `git_identity_missing` | Git resolves no identity, so Prism commits nothing; set `user.name` and `user.email` and save again. |
+
+A push refused because the default branch moved meanwhile is tried again from the fetch at most twice.
+Every `reason` is Git's own message with every user name, password, token, query, and fragment of a URL taken out.
+A save that changed anything answers `takesEffect` with `Running sessions keep the settings they started with. Sessions started after this change use it.`, and while an agent session of the workspace runs, the read and `settings.set` say the same.
+
+Prism runs no command for a save but Git, with every argument built by Prism itself without a shell and every file path after `--`, an empty hooks folder of its own, and no terminal or SSH prompt, so no setting's value becomes part of a command line.
+A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is never written.
+
+On a session server, `GET api/project-settings` answers the record store's address, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, each with its id, repository, folder, branch, default branch, and settings.
+The session server offers no `settings:workspace` target, since a repository's settings are saved only through the clone that the review app keeps.
 
 ## ACP agents
 

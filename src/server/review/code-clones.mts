@@ -6,7 +6,7 @@ import { ComponentError, readComponents } from "../workflow/components.mjs";
 import { ReadFailed, byteCache } from "./byte-cache.mjs";
 import { byCodePoint, createBranchReader, tipsKeyOf } from "./code-branches.mjs";
 import { runGit, runGitLines } from "../workflow/record-store-sync.mjs";
-import { storeIdentity } from "../workflow/remote-url.mjs";
+import { storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
@@ -471,7 +471,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     const folder = folderOf(entry);
     const transports = await readTransports(folder);
     const fetched = await git(folder, ["-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--prune", "--no-tags", "origin"], { transports });
-    if (!fetched.ok) return { ok: false, message: reasonOf(fetched) };
+    // A settings save shows Git's own reason, naming the remote without any credential, where the Code place names no remote at all.
+    if (!fetched.ok) return { ok: false, message: reasonOf(fetched), reason: withoutCredentials(gitReason(fetched.stderr || `git exited with code ${fetched.code}`)) };
     const head = await git(folder, ["ls-remote", "--symref", "origin", "HEAD"], { transports });
     const named = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(head.ok ? head.text : "")?.[1];
     // HEAD is written only when the remote's HEAD moved, so a fetch never rewrites the file that a concurrent read of the clone opens, which Windows can refuse.
@@ -510,8 +511,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       // A fetch that fails may still have moved some tips, so the tips are compared whatever its outcome.
       moved = (await tipsOf(folderOf(entry))) !== before;
       if (!entries.includes(entry)) return moved;
-      if (outcome.ok) Object.assign(entry, { state: "on", message: null, fetchedAt: new Date().toISOString() });
-      else Object.assign(entry, { state: "unreachable", message: cloned
+      if (outcome.ok) Object.assign(entry, { state: "on", message: null, reason: null, fetchedAt: new Date().toISOString() });
+      else Object.assign(entry, { state: "unreachable", reason: (outcome as any).reason ?? null, message: cloned
         ? `Prism could not fetch the code of ${entry.repository}, so it shows what it fetched last: ${outcome.message}`
         : `Prism could not clone the code of ${entry.repository} and tries again at a later fetch: ${outcome.message}` });
       return moved;
@@ -852,6 +853,31 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
         defaultFiles.set(key, treeEntries(base, commit, "", { recursive: true }).then((listed) => new Set(listed.filter((entry) => entry.type === "file" && !secretPath(entry.path)).map((entry) => entry.path))));
       }
       return defaultFiles.get(key);
+    },
+
+    /**
+     * The clone of a repository as a settings save works in it, or null without a clone: { folder, fetch, exclusive, git }.
+     * fetch brings the clone up to date now, as a workspace fetch does, and answers { ok, reason } with Git's reason without credentials when it failed;
+     * exclusive runs an action while no clone, fetch, or removal of the same clone runs, and forgets the refs read before it, since the action may move them;
+     * git runs one Git command in the clone, or in cwd, a worktree of it, with the clone's environment, never a password prompt, and only the transports the person allows.
+     */
+    async settingsClone(workspace: any, repository: string) {
+      const entry = entryOf(workspace, repository);
+      if (!entry?.clone || !(await exists(folderOf(entry)))) return null;
+      const folder = folderOf(entry);
+      return {
+        folder,
+        fetch: async () => {
+          await refresh(entry);
+          return entry.state === "on" ? { ok: true, reason: null } : { ok: false, reason: entry.reason ?? entry.message };
+        },
+        exclusive: <T,>(action: () => Promise<T>): Promise<T> => serial(entry.clone, action).finally(() => {
+          keptRefs.delete(folder);
+          heldCommits.delete(folder);
+        }),
+        git: (args: string[], { cwd = null, connects = false, input }: { cwd?: string | null; connects?: boolean; input?: string } = {}) =>
+          git(folder, [...(cwd ? ["-C", cwd] : []), ...args], { connects, ...(input !== undefined ? { input } : {}) })
+      };
     },
 
     /** The components each branch's configuration declares, its .prism/workflow.yaml when the commit holds one, else its .prism/workflow.md: { components, problems }, or null without a clone. */

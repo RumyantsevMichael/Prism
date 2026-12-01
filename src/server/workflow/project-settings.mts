@@ -5,11 +5,11 @@ import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
-import { ConversionError, convertConfiguration, planConversion } from "./config-conversion.mjs";
+import { ConversionError, conversionText, convertConfiguration, planConversion } from "./config-conversion.mjs";
 import { readProjectRecord, restoreProjectRecord, writeProjectRecord, type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
 import { addressWithoutCredentials } from "./remote-url.mjs";
 import { checkConfiguration, checkSetting, checkTracker } from "./setting-rules.mjs";
-import { DEFAULT_PATHS, listFromText, loadWorkflowConfig, markdownSections, TRACKER_KINDS, trackerKind, yamlValue, type PathKey, type WorkflowConfig } from "./workflow-config.mjs";
+import { DEFAULT_PATHS, listFromText, loadWorkflowConfig, workflowConfigOf, markdownSections, TRACKER_KINDS, trackerKind, yamlValue, type PathKey, type WorkflowConfig } from "./workflow-config.mjs";
 import { parseYamlConfig, YAML_CONFIG_FILE } from "./yaml-config.mjs";
 import { editYamlValue, YamlEditError, type EditValue } from "./yaml-edit.mjs";
 
@@ -178,6 +178,34 @@ export async function readProjectSettings(projectRoot: string): Promise<ProjectS
   return answerSettings(projectRoot, config, bytes, await storedSettings(projectRoot, config));
 }
 
+/**
+ * The get_project_settings answer for a configuration read from the bytes of its files rather than from a checkout, such as a clone's commit: yaml and markdown are the bytes
+ * of .prism/workflow.yaml and .prism/workflow.md there, or null, and record the workspace store's project-wide record, or null. Its branch is null.
+ */
+export async function readSettingsOfFiles({ yaml, markdown, record }: { yaml: Buffer | null; markdown: Buffer | null; record: ProjectRecord | null }): Promise<ProjectSettingsAnswer> {
+  const { config, bytes } = workflowConfigOf(yaml, markdown);
+  return answerSettings(null, config, bytes, { record: config.workspace.store === null ? null : record, revision: null });
+}
+
+/**
+ * The .prism/workflow.yaml that converting a Markdown configuration's bytes writes, as update_project_settings' convert writes it, without writing anything:
+ * { text, store }, store the project-wide changes the conversion gives the workspace store's record, which a configuration that names no store keeps in the file instead.
+ * The person's own settings stay in the file's interaction key, since no checkout of theirs takes part. A conversion that cannot be made throws its refusal.
+ */
+export async function convertedConfigurationText({ markdown, record }: { markdown: Buffer; record: ProjectRecord | null }) {
+  const { config, bytes } = workflowConfigOf(null, markdown);
+  const hasStore = config.workspace.store !== null;
+  const held = hasStore ? record : null;
+  const { settings } = await answerSettings(null, config, bytes, { record: held, revision: null });
+  try {
+    const plan = planConversion({ config, markdown: markdown.toString("utf8"), definitions: SETTINGS, settings, record: held, hasStore, strict: true });
+    return { text: conversionText(plan), store: plan.store };
+  } catch (error) {
+    if (error instanceof ConversionError) throw new ProjectSettingsError(error.code, error.message, error.data);
+    throw error;
+  }
+}
+
 // The store's project-wide record of a configuration that names a store: a YAML configuration reads its project-wide settings from it, so a store that cannot be read refuses,
 // while a Markdown configuration keeps its own and only reports the record's revision.
 async function storedSettings(projectRoot: string, config: WorkflowConfig): Promise<{ record: ProjectRecord | null; revision: string | null }> {
@@ -187,7 +215,7 @@ async function storedSettings(projectRoot: string, config: WorkflowConfig): Prom
 }
 
 // The answer for a configuration read with its bytes and the store's record.
-async function answerSettings(projectRoot: string, config: Awaited<ReturnType<typeof loadWorkflowConfig>>["config"], bytes: Buffer | null, stored: { record: ProjectRecord | null; revision: string | null }): Promise<ProjectSettingsAnswer> {
+async function answerSettings(projectRoot: string | null, config: Awaited<ReturnType<typeof loadWorkflowConfig>>["config"], bytes: Buffer | null, stored: { record: ProjectRecord | null; revision: string | null }): Promise<ProjectSettingsAnswer> {
   const diagnostics = config.diagnostics.map(({ code, message }) => ({ code, message }));
   const hasStore = config.workspace.store !== null;
   const { components, sharedPaths } = componentValues(config, diagnostics);
@@ -247,7 +275,7 @@ async function answerSettings(projectRoot: string, config: Awaited<ReturnType<ty
   return {
     format: config.format,
     file: config.file,
-    branch: await currentBranch(projectRoot),
+    branch: projectRoot === null ? null : await currentBranch(projectRoot),
     revision: { repository: bytes ? revisionOf(bytes) : null, store: stored.revision },
     settings,
     notes: config.format === "yaml" ? config.yaml!.notes : [],
@@ -331,6 +359,36 @@ function withValue(data: Record<string, any>, keyPath: readonly string[], value:
 }
 
 /**
+ * The text of a YAML configuration after checked changes, which changes only the bytes of the changed values and reads back as exactly the data with them:
+ * before is the file's text and data what it reads as. Refuses setting_invalid when the configuration the changes produce breaks the schema or its components' rules,
+ * and config_edit_unsupported when a value cannot be written so that the file reads back as the change.
+ */
+export function editedYamlText(before: string, data: Record<string, any>, fileChanges: { definition: SettingDefinition; value: EditValue }[]) {
+  const expected: Record<string, any> = structuredClone(data);
+  for (const { definition, value } of fileChanges) withValue(expected, definition.key.split("."), value);
+  checkConfiguration(expected, fileChanges.map(({ definition }) => definition));
+  const edit = (safe: boolean) => {
+    let edited = before;
+    for (const { definition, value } of fileChanges) edited = editYamlValue(edited, definition.key.split("."), value, { key: definition.key, safe });
+    return edited;
+  };
+  const readsBack = (edited: string) => { try { return isDeepStrictEqual(parseYamlConfig(edited).data, expected); } catch { return false; } };
+  let text: string;
+  try {
+    text = edit(false);
+    if (!readsBack(text)) text = edit(true);
+  } catch (error) {
+    if (error instanceof YamlEditError) throw new ProjectSettingsError(error.code, error.message, { key: error.key, line: error.line });
+    throw error;
+  }
+  if (!readsBack(text)) {
+    const key = fileChanges[0].definition.key;
+    throw new ProjectSettingsError("config_edit_unsupported", `Prism cannot write ${key} into ${YAML_CONFIG_FILE} so that the file reads back as the change; change it by hand (config_edit_unsupported).`, { key, line: null });
+  }
+  return text;
+}
+
+/**
  * Apply update_project_settings operations to a checkout, all or none: { op: "set", key, value } operations, or one { op: "convert" }.
  * Each set writes a code-bound setting, or a project-wide one in a project without a store, into .prism/workflow.yaml by replacing only the changed value's bytes,
  * creating the file with schemaVersion 1 when the checkout has no configuration, and a project-wide setting of a project with a store into the store's record, with via in its history.
@@ -390,29 +448,7 @@ export async function updateProjectSettings(projectRoot: string, { expectedRevis
       }
     }
     const before = bytes ? bytes.toString("utf8") : `schemaVersion: 1\n`;
-    let text = before;
-    if (fileChanges.length) {
-      const expected: Record<string, any> = structuredClone(config.format === "yaml" ? config.yaml!.data : { schemaVersion: 1 });
-      for (const { definition, value } of fileChanges) withValue(expected, definition.key.split("."), value);
-      checkConfiguration(expected, fileChanges.map(({ definition }) => definition));
-      const edit = (safe: boolean) => {
-        let edited = before;
-        for (const { definition, value } of fileChanges) edited = editYamlValue(edited, definition.key.split("."), value, { key: definition.key, safe });
-        return edited;
-      };
-      const readsBack = (edited: string) => { try { return isDeepStrictEqual(parseYamlConfig(edited).data, expected); } catch { return false; } };
-      try {
-        text = edit(false);
-        if (!readsBack(text)) text = edit(true);
-      } catch (error) {
-        if (error instanceof YamlEditError) throw new ProjectSettingsError(error.code, error.message, { key: error.key, line: error.line });
-        throw error;
-      }
-      if (!readsBack(text)) {
-        const key = fileChanges[0].definition.key;
-        throw new ProjectSettingsError("config_edit_unsupported", `Prism cannot write ${key} into ${YAML_CONFIG_FILE} so that the file reads back as the change; change it by hand (config_edit_unsupported).`, { key, line: null });
-      }
-    }
+    const text = fileChanges.length ? editedYamlText(before, config.format === "yaml" ? config.yaml!.data : { schemaVersion: 1 }, fileChanges) : before;
     const repositoryWritten = fileChanges.length > 0 && (bytes === null || text !== before);
     let previous: Buffer | null | undefined;
     if (storeChanges.length) {

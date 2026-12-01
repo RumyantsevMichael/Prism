@@ -12,7 +12,7 @@ import { runGit } from "./record-store-sync.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readRoadmap } from "./roadmap.mjs";
+import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
@@ -20,10 +20,9 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
-import { readProjectSettings, SETTINGS, storeProjectSettings, updateProjectSettings } from "./project-settings.mjs";
+import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
 import { checkSetting, checkTracker } from "./setting-rules.mjs";
-import { CONFIG_FILES, forgetCommits, readCheckoutWrites, recordCommit, recordWrite } from "./settings-writes.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
@@ -115,10 +114,9 @@ export function parseTarget(reference: any): any {
   if (match && ACP_ID_PATTERN.test(match[1])) return { kind: "agent", reference, agent: match[1] };
   // A machine target is a choice that belongs to this computer, kept in the review app folder rather than in any record.
   if (MACHINE_TARGETS.includes(reference)) return { kind: "machine", reference, machine: reference.slice("machine:".length) };
-  // A settings target names the workspace's project-wide settings, or one checkout by its id, never by its path.
+  // A settings target names the workspace's project-wide settings, or the whole workspace that its settings window saves, never a checkout.
   if (reference === "settings:project") return { kind: "settings-project", reference };
-  match = /^settings:checkout\/([0-9a-f]{16})$/.exec(reference);
-  if (match) return { kind: "settings-checkout", reference, checkout: match[1] };
+  if (reference === "settings:workspace") return { kind: "settings-workspace", reference };
   return null;
 }
 
@@ -1213,75 +1211,42 @@ const MACHINE_PRISM_RUNS = {
   }
 };
 
-// ---- Project and repository settings ----
+// ---- Project and workspace settings ----
 
-// The settings screen changes project-wide settings in the record store, and writes a code-bound change into a checkout the person picks, which it commits and pushes on request.
-// A checkout is named only by its id, Git runs only through settings-git with arguments Prism builds, and no setting's value ever becomes part of a command line.
-const SETTINGS_KINDS = ["settings-project", "settings-checkout"];
+// The settings screen changes project-wide settings in the record store, and the workspace settings window checks and saves a workspace's whole change at once:
+// the name and the project-wide settings in the store, and each repository's code-bound settings, committed and pushed through the clone that Prism keeps of it, never through a checkout.
+// Git runs only through settings-clone with arguments Prism builds, and no setting's value ever becomes part of a command line.
+const SETTINGS_KINDS = ["settings-project", "settings-workspace"];
 const SETTING_VALUE_LIMIT = 20000;
-const COMMIT_MESSAGE_LIMIT = 4000;
+const CHANGES_LIMIT = 200000;
 const NO_STORE_REASON = "This workspace has no record store, so each repository keeps its project-wide settings in its own configuration.";
-const MARKDOWN_REASON = "This repository's configuration is Markdown. Convert it to YAML to change it here.";
-const NOT_MARKDOWN_REASON = "This checkout's configuration is not Markdown, so there is nothing to convert.";
-const NOTHING_WRITTEN = "Nothing that Prism wrote is waiting to be committed in this checkout.";
-const NO_UPSTREAM = "This branch has no upstream to push to.";
-const UNSAFE_CONFIG = "Prism writes and commits the configuration only as a regular file in a regular .prism folder of the checkout, and here .prism or the configuration file is a symbolic link or not a regular file.";
+const NO_WORKSPACE = "Only a workspace of the review app has its settings window, which reads and saves its settings through the store and the clones Prism keeps.";
 
 const settingsView = () => import("../review/project-settings-view.mjs");
-const settingsGit = () => import("./settings-git.mjs");
+const workspaceSettings = () => import("../review/workspace-settings.mjs");
+
+// The workspace of the review app whose settings a listing or an apply reads and saves, as the review app hands it over: its store's address, registrations, and clones.
+const workspaceAccess = new AsyncLocalStorage<any>();
 
 // The settings a target's key field offers, by key and label in the settings' order.
 const keyField = (keys: string[]) => choice("key", "Setting", keys.map((key) => option(key, SETTINGS.find((item) => item.key === key)!.label)), { required: true });
 const valueField = () => text("value", "Value", SETTING_VALUE_LIMIT, { multiline: true, hint: "An empty value clears the setting, so its default applies." });
 const PROJECT_KEYS = SETTINGS.filter((item) => item.kept === "project").map((item) => item.key);
-// The workspace page changes components and shared paths, so no settings target takes them.
-const LIST_KEYS = ["components", "sharedPaths"];
 
-// The keys a checkout target writes: every setting but the lists, and a project-wide one only while the checkout's configuration names no store.
-function writableKeys(context: any) {
-  const kept = new Map<string, string>((context.settings?.settings ?? []).map((item: any) => [item.key, item.kept]));
-  return SETTINGS.filter((item) => !LIST_KEYS.includes(item.key) && (item.kept !== "project" || (context.settings ? kept.get(item.key) === "repository" : false))).map((item) => item.key);
-}
-
-// What a settings target's actions read: the store revision and whether the workspace has a store, or the picked checkout's file, settings, Prism's own pending change, branch, and upstream.
+// What a settings target's actions read: the store revision and whether the workspace has a store, or the workspace's settings access.
 async function readSettingsTarget(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  if (parsed.kind === "settings-workspace") {
+    const access = workspaceAccess.getStore() ?? null;
+    if (!access) throw fail("unknown_target", NO_WORKSPACE);
+    return { ...parsed, root: projectRoot, access };
+  }
   const screen = await settingsView();
   const checkouts = await screen.settingsCheckouts(projectRoot, env);
-  if (parsed.kind === "settings-project") {
-    const own = checkouts.find((item) => item.current) ?? checkouts[0] ?? null;
-    const root = own?.root ?? projectRoot;
-    const config = await readWorkflowConfig(root).catch(() => null);
-    const settings = await readProjectSettings(root).catch(() => null);
-    return { ...parsed, root, hasStore: (config?.workspace?.store ?? null) !== null, storeRevision: settings?.revision.store ?? null };
-  }
-  const checkout = checkouts.find((item) => item.id === parsed.checkout);
-  if (!checkout) throw fail("checkout_unknown", "No checkout of this workspace on this computer has that id; read the settings again for the checkouts there are.");
-  const root = checkout.root;
-  const unsafe = await screen.configFileUnsafe(root);
-  let settings = null;
-  let problem = unsafe ? { code: "config_file_unsafe", message: UNSAFE_CONFIG } : null;
-  // A configuration behind a link is never read, so nothing outside the checkout reaches the page.
-  if (!unsafe) {
-    try { settings = await readProjectSettings(root); }
-    catch (error) {
-      if (typeof error?.code !== "string") throw error;
-      problem = { code: error.code, message: error.message };
-    }
-  }
-  const git = await settingsGit();
-  const branch = await git.checkoutBranch(root);
-  return {
-    ...parsed,
-    checkoutEntry: checkout,
-    root,
-    unsafe,
-    settings,
-    problem,
-    file: unsafe ? { revision: "none", content: null } : await screen.yamlFileState(root),
-    pending: await screen.checkoutPending(root, env),
-    branch,
-    upstream: await git.upstreamOf(root, branch)
-  };
+  const own = checkouts.find((item) => item.current) ?? checkouts[0] ?? null;
+  const root = own?.root ?? projectRoot;
+  const config = await readWorkflowConfig(root).catch(() => null);
+  const settings = await readProjectSettings(root).catch(() => null);
+  return { ...parsed, root, hasStore: (config?.workspace?.store ?? null) !== null, storeRevision: settings?.revision.store ?? null };
 }
 
 const settingsBase = {
@@ -1306,77 +1271,44 @@ const SETTINGS_SET = {
   unavailable: (context: any) => (context.hasStore ? null : NO_STORE_REASON)
 };
 
-const checkoutBase = {
+const workspaceBase = {
   ...settingsBase,
-  kinds: ["settings-checkout"],
-  group: "Repository settings",
-  revision: (context: any) => context.file.revision
+  kinds: ["settings-workspace"],
+  group: "Workspace settings",
+  fields: () => [text("changes", "Changes", CHANGES_LIMIT, { multiline: true, required: true, hint: "The window's changes as JSON: { workspaceName, project, repositories }." })],
+  revision: () => "workspace",
+  unavailable: () => null,
+  workspace: true
 };
 
-const SETTINGS_WRITE = {
-  ...checkoutBase,
-  id: "settings.write",
-  label: "Change a setting in this checkout",
-  effect: "Prism writes the change into this checkout's .prism/workflow.yaml and leaves it uncommitted; it reaches the branch when you commit it.",
-  fields: (context: any) => [keyField(writableKeys(context)), valueField()],
-  unavailable: (context: any) => context.problem?.message ?? (context.settings?.format === "markdown" ? MARKDOWN_REASON : null)
+const SETTINGS_CHECK = {
+  ...workspaceBase,
+  id: "settings.check",
+  label: "Check settings",
+  effect: "Checks every changed value against its rules and writes nothing."
 };
 
-const SETTINGS_CONVERT = {
-  ...checkoutBase,
-  id: "settings.convert",
-  label: "Convert to YAML",
-  effect: "Prism writes .prism/workflow.yaml from this checkout's .prism/workflow.md, removes the Markdown file, and leaves both changes uncommitted.",
-  fields: () => [],
-  unavailable: (context: any) => context.problem?.message ?? (context.settings?.format === "markdown" ? null : NOT_MARKDOWN_REASON)
+const SETTINGS_SAVE = {
+  ...workspaceBase,
+  id: "settings.save",
+  label: "Save settings",
+  effect: "Writes the workspace name and the project-wide settings to the record store, and commits and pushes each repository's settings with this computer's Git credentials."
 };
 
-const SETTINGS_COMMIT = {
-  ...checkoutBase,
-  id: "settings.commit",
-  label: "Commit",
-  effect: "Commits only the configuration files Prism changed on the checkout's current branch, with Git's own identity and no hook; your other changes stay out of the commit.",
-  fields: () => [text("message", "Commit message", COMMIT_MESSAGE_LIMIT, { multiline: true, required: true })],
-  confirm: (context: any) => ({ field: null, values: [], message: `Prism commits only its configuration change on ${context.branch ?? "the current commit"} with this message.` }),
-  unavailable: (context: any) => (context.unsafe ? UNSAFE_CONFIG : context.pending.written ? null : NOTHING_WRITTEN)
-};
-
-const SETTINGS_PUSH = {
-  ...checkoutBase,
-  id: "settings.push",
-  label: "Push",
-  effect: "Pushes the checkout's current branch to its upstream with this computer's Git credentials, only while it holds no commit that Prism did not make.",
-  fields: () => [],
-  confirm: (context: any) => ({ field: null, values: [], message: `Prism pushes ${context.branch} to ${context.upstream?.remote}/${context.upstream?.branch} with this computer's Git credentials.` }),
-  unavailable: (context: any) => (context.upstream ? null : NO_UPSTREAM)
-};
-
-// A settings action's input: exactly the fields it takes, a key among those the target offers, and a value or message kept as written, the empty value meaning null.
+// A settings action's input: exactly the fields it takes, a key among those the target offers, and a value kept as written, the empty value meaning null.
 function settingsInput(definition: any, context: any, input: any) {
   const fields = definition.fields(context);
   if (!isRecord(input)) throw invalid(null, `The input maps field names to values: ${fields.map((item: any) => item.name).join(", ") || "none"}.`, "The input must be an object of field values.");
   for (const name of Object.keys(input)) {
     if (!fields.some((item: any) => item.name === name)) throw invalid(name, `The action takes ${fields.map((item: any) => item.name).join(", ") || "no fields"}.`, `The action has no field ${name}.`);
   }
-  if (definition.id === "settings.set" || definition.id === "settings.write") {
-    const key = input.key;
-    if (typeof key !== "string" || !SETTINGS.some((item) => item.key === key)) throw fail("setting_unknown", `${typeof key === "string" ? key : "The key"} is not a Prism setting.`, { key: typeof key === "string" ? key : null });
-    if (!fields[0].options.some((item: any) => item.value === key)) {
-      const why = LIST_KEYS.includes(key) ? "you change components and shared paths on the workspace page" : definition.id === "settings.write" ? "it is kept in the record store, which the project's settings change" : "it is kept in each repository's configuration";
-      throw fail("setting_unknown", `${key} cannot be changed here, because ${why}.`, { key });
-    }
-    const value = input.value;
-    if (value !== undefined && value !== null && typeof value !== "string") throw invalid("value", "Text.", "Value must be text.");
-    if (typeof value === "string" && value.length > SETTING_VALUE_LIMIT) throw invalid("value", `Text of at most ${SETTING_VALUE_LIMIT} characters.`, `Value takes at most ${SETTING_VALUE_LIMIT} characters.`);
-    return { key, value: typeof value === "string" && value !== "" ? value : null };
-  }
-  if (definition.id === "settings.commit") {
-    const message = input.message;
-    const accepted = `Text of 1 to ${COMMIT_MESSAGE_LIMIT} characters whose first line is not empty.`;
-    if (typeof message !== "string" || message.length === 0 || message.length > COMMIT_MESSAGE_LIMIT || message.split("\n")[0].trim() === "" || message.includes("\u0000")) throw invalid("message", accepted, `The commit message must be ${accepted.charAt(0).toLowerCase()}${accepted.slice(1)}`);
-    return { message };
-  }
-  return {};
+  const key = input.key;
+  if (typeof key !== "string" || !SETTINGS.some((item) => item.key === key)) throw fail("setting_unknown", `${typeof key === "string" ? key : "The key"} is not a Prism setting.`, { key: typeof key === "string" ? key : null });
+  if (!fields[0].options.some((item: any) => item.value === key)) throw fail("setting_unknown", `${key} cannot be changed here, because it is kept in each repository's configuration.`, { key });
+  const value = input.value;
+  if (value !== undefined && value !== null && typeof value !== "string") throw invalid("value", "Text.", "Value must be text.");
+  if (typeof value === "string" && value.length > SETTING_VALUE_LIMIT) throw invalid("value", `Text of at most ${SETTING_VALUE_LIMIT} characters.`, `Value takes at most ${SETTING_VALUE_LIMIT} characters.`);
+  return { key, value: typeof value === "string" && value !== "" ? value : null };
 }
 
 // A refusal of the settings modules as an action refusal with its own code, the key, rule, and line it names, and no path of this machine.
@@ -1393,139 +1325,243 @@ function settingsRefusal(error: any) {
   return fail(error.code, withoutCredentials(error.message), details);
 }
 
-// A diff entry for a configuration file whose text changed.
-const diffEntry = (file: string, before: string | null, after: string | null) => (before === after ? null : { path: file, before, after });
-
-async function readText(root: string, file: string) {
-  return (await import("node:fs/promises")).readFile(path.join(root, file), "utf8").catch((error) => { if (error.code === "ENOENT") return null; throw error; });
-}
-
-// The refusal of a push whose branch holds commits that Prism did not make: the exact count, at most the newest few as { id, subject }, and a message naming them,
-// all kept under REFUSAL_BYTES_MAX however long the history or the subjects are, by naming shorter subjects in the message when the full ones would not fit.
-const REFUSAL_BYTES_MAX = 8000;
-function otherCommitsRefusal(count: number, commits: { id: string; subject: string }[]) {
-  const counted = count === 1 ? "a commit" : `${count} commits`;
-  const message = (subjectLength: number) => {
-    const named = commits.map((item) => `${item.id.slice(0, 7)} ${Array.from(item.subject).slice(0, subjectLength).join("")}`.trim()).join("; ");
-    const more = count > commits.length ? ` and ${count - commits.length} more` : "";
-    return `The branch holds ${counted} that Prism did not make and the upstream lacks, so Prism does not push your other work: ${named}${more}. Push the branch yourself.`;
-  };
-  let listed = commits;
-  for (const subjectLength of [100, 60, 30, 10, 0]) {
-    const text = message(subjectLength);
-    if (Buffer.byteLength(JSON.stringify({ code: "push_includes_other_commits", message: text, count, commits: listed })) < REFUSAL_BYTES_MAX) return fail("push_includes_other_commits", text, { count, commits: listed });
-  }
-  // Subjects of wide characters can still be too long together, so the listed subjects shorten too.
-  listed = commits.map((item) => ({ id: item.id, subject: Array.from(item.subject).slice(0, 30).join("") }));
-  return fail("push_includes_other_commits", message(0), { count, commits: listed });
-}
-
 /**
- * Apply a settings action: check the revision, availability, the input, the file's own state, and confirmation, in that order, then change the store's record, the checkout's file, or its Git state.
+ * Apply settings.set: check the revision, availability, and the input, in that order, then change the store's record.
  * Answers { applied, actions, settings }, settings being { diff, commit, branch, pushed, takesEffect }.
  */
 async function applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env }: { projectRoot: string; parsed: any; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  if (definition.workspace) return applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env });
   const screen = await settingsView();
-  const git = await settingsGit();
-  const checkout = parsed.kind === "settings-checkout";
-  if (checkout && read.unsafe) throw fail("config_file_unsafe", UNSAFE_CONFIG);
   const current = view(definition, read);
-  const fileNow = async () => {
-    const state = await screen.yamlFileState(read.root);
-    return { revision: state.revision, content: state.content };
-  };
-  if ((request.revision ?? null) !== current.revision) {
-    if (checkout) throw fail("config_changed", "The configuration file changed since this screen read it.", { current: await fileNow() });
-    throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
-  }
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
   if (!current.available) throw fail("action_unavailable", current.reason, { reason: current.reason, current });
   const values: any = settingsInput(definition, read, request.input);
-  const settings: any = { diff: null, commit: null, branch: checkout ? read.branch : null, pushed: null, takesEffect: null };
+  const settings: any = { diff: null, commit: null, branch: null, pushed: null, takesEffect: null };
   let before: any = null;
   let after: any = null;
   try {
-    if (definition.id === "settings.set") {
-      const found = SETTINGS.find((item) => item.key === values.key)!;
-      const value = checkSetting(found, values.value) as string | string[] | null;
-      // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
-      const { record } = await readProjectRecord(read.root);
-      if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
-        const held = storeProjectSettings(record);
-        const now = (key: string) => key === values.key ? value : held.find((item) => item.key === key)!.value;
-        checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address"));
-      }
-      before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
-      await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
-      after = { key: values.key, value };
-      before = { key: values.key, value: before };
-    } else if (definition.id === "settings.write" || definition.id === "settings.convert") {
-      // A file that differs from what HEAD holds, unless Prism wrote exactly that, holds someone else's work, which a write never takes over.
-      const writes = await readCheckoutWrites(read.root, env);
-      const own = writes.written !== null && writes.written === read.file.revision;
-      const files = definition.id === "settings.convert" ? [CONFIG_FILES.yaml, CONFIG_FILES.markdown] : [CONFIG_FILES.yaml];
-      for (const file of files) {
-        if (file === CONFIG_FILES.yaml && own) continue;
-        if (await screen.differsFromCommitted(read.root, file)) throw fail("config_uncommitted", "The configuration file holds a change that is not committed and that Prism did not write, so Prism does not write over it. Commit or discard that change first.", { current: await fileNow() });
-      }
-      const beforeTexts = await Promise.all(files.map((file) => readText(read.root, file)));
-      const expectedRevision = read.settings.revision;
-      const operations = definition.id === "settings.convert" ? [{ op: "convert" }] : [{ op: "set", key: values.key, value: values.value }];
-      let result: any;
-      try {
-        result = await updateProjectSettings(read.root, { expectedRevision, operations }, { via: "review-app" });
-      } catch (error) {
-        if (error?.code === "settings_changed") throw fail("config_changed", "The configuration file changed since this screen read it.", { current: await fileNow() });
-        throw error;
-      }
-      const afterTexts = await Promise.all(files.map((file) => readText(read.root, file)));
-      const diff = files.map((file, index) => diffEntry(file, beforeTexts[index], afterTexts[index])).filter(Boolean);
-      settings.diff = diff.length ? diff : null;
-      if (result.written.repository && afterTexts[0] !== null) {
-        const { revision } = await screen.yamlFileState(read.root);
-        await recordWrite(read.root, { revision, files: diff.map((item: any) => item.path) }, env);
-      }
-      before = definition.id === "settings.convert" ? { format: "markdown" } : { key: values.key, value: read.settings.settings.find((item: any) => item.key === values.key)?.value ?? null };
-      after = definition.id === "settings.convert" ? { format: "yaml" } : { key: values.key, value: result.settings.find((item: any) => item.key === values.key)?.value ?? null };
-    } else if (definition.id === "settings.commit") {
-      if (!read.branch) throw fail("branch_detached", "The checkout is on no branch, so Prism has no branch to commit the configuration on. Check out a branch first.");
-      const writes = await readCheckoutWrites(read.root, env);
-      const files: string[] = [];
-      for (const file of [CONFIG_FILES.yaml, CONFIG_FILES.markdown]) {
-        if ((file === CONFIG_FILES.yaml || writes.files.includes(file)) && await screen.differsFromCommitted(read.root, file)) files.push(file);
-      }
-      // A commit of no path would commit whatever else the index holds, so it is never made.
-      if (!files.length) throw fail("action_unavailable", NOTHING_WRITTEN, { reason: NOTHING_WRITTEN, current });
-      if (request.confirmed !== true) throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
-      const commit = await git.commitConfiguration(read.root, { message: values.message, files });
-      await recordCommit(read.root, commit, env);
-      settings.commit = commit;
-      before = null;
-      after = { commit, files };
-    } else if (definition.id === "settings.push") {
-      const head = await git.headCommit(read.root);
-      if (!head) throw fail("push_failed", "The branch holds no commit to push.");
-      const writes = await readCheckoutWrites(read.root, env);
-      const own = new Set(writes.commits);
-      const unpushed = await git.unpushedForeignCommits(read.root, head, read.upstream, own, { env });
-      if (unpushed.count) throw otherCommitsRefusal(unpushed.count, unpushed.commits);
-      if (request.confirmed !== true) throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
-      settings.pushed = await git.pushConfiguration(read.root, { commit: head, upstream: read.upstream });
-      // Only a push that happened forgets anything: the commits of Prism's it sent are now held by the upstream, while one on another branch, or of a refused or unconfirmed push, is kept.
-      await forgetCommits(read.root, unpushed.seen, env);
-      after = { pushed: settings.pushed, commit: head };
+    const found = SETTINGS.find((item) => item.key === values.key)!;
+    const value = checkSetting(found, values.value) as string | string[] | null;
+    // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
+    const { record } = await readProjectRecord(read.root);
+    if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
+      const held = storeProjectSettings(record);
+      const now = (key: string) => key === values.key ? value : held.find((item) => item.key === key)!.value;
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address"));
     }
+    before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
+    await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
+    after = { key: values.key, value };
+    before = { key: values.key, value: before };
   } catch (error) {
     throw settingsRefusal(error);
   }
   const applied = await entryOf({ current: { ...current, value: before }, after }, read);
   settings.takesEffect = (await screen.runningSessions(projectRoot, env)).notice;
-  if (checkout) settings.branch = await git.checkoutBranch(read.root);
   const actions = (await listActions({ projectRoot, target: parsed.reference, env })).actions;
   return { applied, actions, settings };
 }
 
+// ---- The workspace settings window's check and save ----
+
+const badRequest = (message: string) => fail("invalid_request", message);
+const exactKeys = (value: any, allowed: string[], required: string[] = []) => isRecord(value) && Object.keys(value).every((key) => allowed.includes(key)) && required.every((key) => Object.hasOwn(value, key));
+const settingRefused = (repository: string | null, key: string, rule: string, message: string) => fail("setting_invalid", message, { repository, key, rule });
+const REPOSITORY_SETTING_KEYS = ["verification", "components"];
+
+/**
+ * The changes field read into its form, { workspaceName, project, repositories }, each part only when given: a field, key, repository, or value of another form
+ * throws invalid_request, before any value is checked against its rules.
+ */
+function readChanges(input: any, registered: Set<string>) {
+  if (!exactKeys(input, ["changes"], ["changes"])) throw badRequest("The input takes one field, changes, a JSON text of the window's changes.");
+  if (typeof input.changes !== "string" || input.changes.length > CHANGES_LIMIT) throw badRequest(`changes is a JSON text of at most ${CHANGES_LIMIT} characters.`);
+  let changes: any;
+  try { changes = JSON.parse(input.changes); } catch { throw badRequest("changes is not valid JSON."); }
+  if (!exactKeys(changes, ["workspaceName", "project", "repositories"])) throw badRequest("changes is { workspaceName?, project?, repositories? }.");
+  if (changes.workspaceName !== undefined && !(exactKeys(changes.workspaceName, ["revision", "value"], ["revision", "value"]) && typeof changes.workspaceName.revision === "string" && (typeof changes.workspaceName.value === "string" || changes.workspaceName.value === null))) {
+    throw badRequest("workspaceName is { revision, value }, value the name as text or null.");
+  }
+  if (changes.project !== undefined) {
+    const project = changes.project;
+    if (!exactKeys(project, ["revision", "settings"], ["revision", "settings"]) || typeof project.revision !== "string" || !isRecord(project.settings)) throw badRequest("project is { revision, settings }, settings mapping project-wide keys to values.");
+    for (const key of Object.keys(project.settings)) if (!PROJECT_KEYS.includes(key)) throw badRequest(`${key} is not a project-wide setting.`);
+  }
+  if (changes.repositories !== undefined) {
+    if (!Array.isArray(changes.repositories)) throw badRequest("repositories lists { name, revision, settings, convert, push }.");
+    const seen = new Set<string>();
+    for (const item of changes.repositories) {
+      if (!exactKeys(item, ["name", "revision", "settings", "convert", "push"], ["name", "revision", "settings"]) || typeof item.name !== "string" || typeof item.revision !== "string" || !isRecord(item.settings)) {
+        throw badRequest("Each repository is { name, revision, settings, convert, push }.");
+      }
+      if (!registered.has(item.name)) throw badRequest(`The workspace registers no repository ${JSON.stringify(item.name)}.`);
+      if (seen.has(item.name)) throw badRequest(`The repository ${item.name} is listed twice.`);
+      seen.add(item.name);
+      for (const key of Object.keys(item.settings)) if (!REPOSITORY_SETTING_KEYS.includes(key)) throw badRequest(`${key} is not a setting the window changes in a repository.`);
+      if (item.convert !== undefined && typeof item.convert !== "boolean") throw badRequest("convert is true or false.");
+      if (item.push !== undefined && item.push !== "default" && item.push !== "new-branch") throw badRequest("push is default or new-branch.");
+    }
+  }
+  return {
+    workspaceName: changes.workspaceName ?? null,
+    project: changes.project ?? null,
+    repositories: (changes.repositories ?? []).map((item: any) => ({ name: item.name, revision: item.revision, settings: item.settings, convert: item.convert === true, push: item.push ?? "default" }))
+  };
+}
+
+// A workspace name as the roadmap keeps it, its spaces folded, the empty name clearing it; a name the roadmap's rule refuses throws setting_invalid.
+async function checkedWorkspaceName(value: string | null) {
+  const name = (value ?? "").trim().replace(/\s+/g, " ");
+  if (!name) return null;
+  const problem = workspaceNameProblem(name);
+  if (problem) throw settingRefused(null, "workspaceName", "workspace_name", problem.replace("workspaceName", "The workspace name"));
+  return name;
+}
+
+// The project-wide values checked by their rules, the tracker's address against the kind the settings hold after the change.
+function checkedProjectValues(settings: Record<string, unknown>, record: any) {
+  const values = new Map<string, any>();
+  for (const [key, value] of Object.entries(settings)) {
+    try { values.set(key, checkSetting(SETTINGS.find((item) => item.key === key)!, value)); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  if (values.has("project.tracker.kind") || values.has("project.tracker.address")) {
+    const held = storeProjectSettings(record);
+    const now = (key: string) => values.has(key) ? values.get(key) : held.find((item) => item.key === key)!.value;
+    try { checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address")); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  return values;
+}
+
+// A repository's values checked by their rules and against the configuration they would produce at its clone's default branch tip, which a check reads without fetching.
+async function checkRepositoryValues(access: any, change: any, record: any) {
+  const [{ plannedSave, checkedRepositoryValues }, { configurationAt, defaultTip }] = await Promise.all([import("./settings-writes.mjs"), import("./settings-clone.mjs")]);
+  const refused = (error: any) => {
+    if (error?.name === "SettingError") return settingRefused(change.name, error.key, error.rule, error.message);
+    if (error?.name === "ProjectSettingsError" || error?.name === "ComponentError") return settingRefused(change.name, error.data?.key ?? REPOSITORY_SETTING_KEYS.find((key) => Object.hasOwn(change.settings, key)) ?? null, error.code, withoutCredentials(error.message));
+    return error;
+  };
+  try { checkedRepositoryValues(change.settings); } catch (error) { throw refused(error); }
+  const clone = await access.clone(change.name);
+  const tip = clone ? await defaultTip(clone) : null;
+  if (!tip) return;
+  const files = await configurationAt(clone, tip.tip).catch(() => null);
+  if (!files || files.unsafe) return;
+  try {
+    await plannedSave({ name: change.name, address: access.address(), yaml: files.yaml, markdown: files.markdown, record, settings: change.settings, convert: change.convert });
+  } catch (error) {
+    throw refused(error);
+  }
+}
+
+// The confirmation that a save holding a repository asks for, naming the repositories and their distinct default branches in the request's order.
+async function saveConfirmation(access: any, repositories: any[]) {
+  const { defaultTip } = await import("./settings-clone.mjs");
+  const branches: string[] = [];
+  for (const change of repositories) {
+    const clone = await access.clone(change.name);
+    const tip = clone ? await defaultTip(clone) : null;
+    const branch = tip?.branch ?? "its default branch";
+    if (!branches.includes(branch)) branches.push(branch);
+  }
+  return `Prism commits and pushes the settings of ${repositories.map((change) => change.name).join(", ")} to ${branches.join(", ")} with this computer's Git credentials.`;
+}
+
+// The workspace name written to the store's roadmap record as update_roadmap's set_workspace_name writes it, while its revision is still the one the window read:
+// saved, or stale_revision when the name changed; a roadmap that moved for another reason meanwhile is read again, a few times at most.
+async function saveWorkspaceName(root: string, revision: string, name: string | null, settingsRead: any) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await settingsRead.workspaceNameOf(root)).revision !== revision) return "stale_revision";
+    const roadmap = await readRoadmapRecord(root);
+    try {
+      await updateRoadmap({ projectRoot: root, expectedRevision: roadmap.revision, actor: "review-app", operations: [{ op: "set_workspace_name", name: name ?? "" }] });
+      return "saved";
+    } catch (error) {
+      if (error?.code !== "revision_conflict") throw storeRefused(error) ? storeRefusal(error) : error;
+    }
+  }
+  return "stale_revision";
+}
+
+/**
+ * Apply settings.check or settings.save of the workspace settings window. Both read the changes' form and check every value first, refusing the whole request
+ * with setting_invalid and { repository, key, rule, message } at the first value that breaks a rule. check then answers problems: [] and writes nothing.
+ * save asks for confirmation when the request holds a repository, then writes the name and the project-wide settings to the store, each against its own revision,
+ * and handles each repository on its own, so one repository's outcome never stops another's. Answers the action result plus problems, or save
+ * { workspaceName, project, repositories, takesEffect }.
+ */
+async function applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env }: { projectRoot: string; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const access = read.access;
+  const registered = new Set<string>((await access.registrations()).keys());
+  const changes = readChanges(request.input, registered);
+  const settingsRead = await workspaceSettings();
+  const project = await settingsRead.projectRecordOf(read.root);
+  const name = changes.workspaceName ? await checkedWorkspaceName(changes.workspaceName.value) : null;
+  const projectValues = changes.project ? checkedProjectValues(changes.project.settings, project.record) : new Map();
+  for (const change of changes.repositories) await checkRepositoryValues(access, change, project.record);
+  if (definition.id === "settings.check") return { applied: null, actions: [view(definition, read)], problems: [] };
+  if (changes.repositories.length && request.confirmed !== true) {
+    const message = await saveConfirmation(access, changes.repositories);
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  const save: any = { workspaceName: "unchanged", project: "unchanged", repositories: [], takesEffect: null };
+  if (changes.workspaceName) save.workspaceName = await saveWorkspaceName(read.root, changes.workspaceName.revision, name, settingsRead);
+  if (changes.project) {
+    const expected = changes.project.revision === "none" ? null : changes.project.revision;
+    const stored: { key: string; value: any }[] = [...projectValues].map(([key, value]) => ({ key, value }));
+    // A kind that is set replaces the legacy system text the record holds, so a cleared kind is not read from that text again.
+    if (projectValues.has("project.tracker.kind") && project.record && Object.hasOwn(project.record.settings, "project.tracker.system")) stored.push({ key: "project.tracker.system", value: null });
+    if ((project.record ? project.revision : "none") !== changes.project.revision) save.project = "stale_revision";
+    else if (stored.length) {
+      try {
+        await writeProjectRecord(read.root, { expectedRevision: expected, changes: stored, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the window read them.") });
+        save.project = "saved";
+      } catch (error) {
+        if (error?.code !== "stale_revision") throw settingsRefusal(error);
+        save.project = "stale_revision";
+      }
+    } else save.project = "saved";
+  }
+  const { saveRepositorySettings } = await import("./settings-clone.mjs");
+  for (const change of changes.repositories) {
+    const record = (await settingsRead.projectRecordOf(read.root)).record;
+    const entry = async () => settingsRead.repositoryEntry(access, change.name, (await access.registrations()).get(change.name) ?? [], (await settingsRead.projectRecordOf(read.root)).record);
+    const clone = await access.clone(change.name);
+    if (!clone) {
+      const state = await access.state(change.name);
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(state.message ?? `Prism keeps no clone of ${change.name} yet, so it cannot save its settings.`), current: null });
+      continue;
+    }
+    // A conversion's project-wide values join the store only where it still holds none, as a convert writes them.
+    const writeStore = async (stored: { key: string; value: any }[]) => {
+      const now = await readProjectRecord(read.root);
+      const missing = stored.filter((item) => !now.record || !Object.hasOwn(now.record.settings, item.key));
+      if (missing.length) await writeProjectRecord(read.root, { expectedRevision: now.revision, changes: missing, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed meanwhile.") });
+    };
+    try {
+      save.repositories.push(await saveRepositorySettings({ clone, change, address: access.address(), record, current: entry, writeStore, directory: access.directory }));
+    } catch (error) {
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(String(error?.message ?? error)), current: null });
+    }
+  }
+  // The notice tells when a saved change takes effect, so it comes with every save that changed something, and a save that changed nothing gives none.
+  const changed = save.workspaceName === "saved" || save.project === "saved" || save.repositories.some((item: any) => item.outcome === "saved" || item.outcome === "pushed_branch");
+  save.takesEffect = changed ? (await settingsView()).SETTINGS_NOTICE : null;
+  const applied = await entryOf({ current: { ...current, value: null }, after: { workspaceName: save.workspaceName, project: save.project, repositories: save.repositories.map((item: any) => ({ name: item.name, outcome: item.outcome, commit: item.commit, branch: item.branch })) } }, read);
+  return { applied, actions: [view(definition, read)], save };
+}
+
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_WRITE, SETTINGS_CONVERT, SETTINGS_COMMIT, SETTINGS_PUSH];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1577,7 +1613,9 @@ export const prismIndexer = Object.freeze({
 // ---- Listing ----
 
 /** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names. */
-export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any }) {
+export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null, workspace = undefined }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any; workspace?: any }): Promise<{ target: string; actions: any[] }> {
+  // workspace, given by the review app, is the access to a workspace's store and clones that its settings window's actions read and save through.
+  if (workspace !== undefined) return workspaceAccess.run(workspace, () => listActions({ projectRoot, target, indexer, env, checkouts, reads }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
@@ -1716,7 +1754,8 @@ async function check(definition: any, context: any, { revision, input, confirmed
  * Applies one action to a target: { applied, actions }, where applied is the history entry or null for an unchanged value, and actions the target's listing after it;
  * an approval's or a comment's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a comment's result names its stored comment's id as comment.
  */
-export async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
+export async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null, workspace = undefined }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; workspace?: any }): Promise<any> {
+  if (workspace !== undefined) return workspaceAccess.run(workspace, () => applyAction({ projectRoot, target, action, input, revision, confirmed, via, indexer, env, checkouts }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const definition: any = definitionsFor(parsed.kind).find((item) => item.id === action);
