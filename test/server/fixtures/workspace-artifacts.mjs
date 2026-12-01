@@ -14,12 +14,21 @@ export async function isolateGit() {
   const environment = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-artifacts-env-")));
   await writeFile(path.join(environment, "gitconfig"), "");
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) delete process.env[name];
+  // Playwright finds its browsers under the home folder, so a script that a test starts with the private home still finds the ones installed for the real home.
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= playwrightBrowsers();
   Object.assign(process.env, {
     HOME: environment, GIT_CONFIG_GLOBAL: path.join(environment, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
     GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
   });
   delete process.env.CLAUDE_PLUGIN_DATA;
   return environment;
+}
+
+/** Where Playwright keeps its browsers for the real home on this platform. */
+function playwrightBrowsers() {
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
 }
 
 export const exists = (target) => access(target).then(() => true, () => false);
