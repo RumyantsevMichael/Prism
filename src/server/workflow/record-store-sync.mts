@@ -186,15 +186,41 @@ function sshEnvironment(env: NodeJS.ProcessEnv, settings: Record<string, any> = 
   return option ? { GIT_SSH_COMMAND: `${line} ${option}` } : {};
 }
 
-function gitEnvironment(extra: Record<string, string | undefined> = {}, settings: { sshCommand?: string; variant?: string } = {}): NodeJS.ProcessEnv {
+// Git's reading of a boolean variable such as GIT_PROTOCOL_FROM_USER: unset is the fallback, and a value Git would refuse allows nothing.
+function gitBoolean(value: string | undefined, fallback: boolean) {
+  if (value === undefined) return fallback;
+  const word = value.trim().toLowerCase();
+  if (["true", "yes", "on"].includes(word)) return true;
+  if (["false", "no", "off", ""].includes(word)) return false;
+  return /^-?\d+$/.test(word) ? Number(word) !== 0 : false;
+}
+
+/**
+ * The transports a store command may use, as GIT_ALLOW_PROTOCOL lists them: those of STORE_PROTOCOLS that the person's own policy also allows, so Prism never widens it.
+ * Their GIT_ALLOW_PROTOCOL decides when set; otherwise protocol.<name>.allow, then protocol.allow, then Git's default, which allows the network transports always and file only for a command that comes from the person, as GIT_PROTOCOL_FROM_USER says.
+ * settings holds the person's protocol.* settings by their configuration keys; a value Git does not know allows nothing.
+ */
+export function storeProtocols(env: NodeJS.ProcessEnv = process.env, settings: Record<string, string> = {}) {
+  const names = STORE_PROTOCOLS.split(":");
+  if (env.GIT_ALLOW_PROTOCOL !== undefined) {
+    const theirs = new Set(env.GIT_ALLOW_PROTOCOL.split(":"));
+    return names.filter((name) => theirs.has(name)).join(":");
+  }
+  return names.filter((name) => {
+    const policy = (settings[`protocol.${name}.allow`] ?? settings["protocol.allow"] ?? (name === "file" ? "user" : "always")).trim().toLowerCase();
+    return policy === "always" || (policy === "user" && gitBoolean(env.GIT_PROTOCOL_FROM_USER, true));
+  }).join(":");
+}
+
+function gitEnvironment(extra: Record<string, string | undefined> = {}, settings: { sshCommand?: string; variant?: string; protocols?: Record<string, string> } = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !INHERITED_OUT.test(name)));
   const ssh = sshEnvironment(env, settings);
   // The system attributes file, like the person's own and the store's, never decides which bytes a store command hands over.
   // A replace ref, which pack-objects and push ignore, would make the checks read other objects than the push sends, and a grafts file other parents than every other machine reads,
   // so every store command reads the real objects and parents instead: /dev/null, which Git for Windows also opens, holds no graft,
   // and FIXED_CONFIG turns off the advice Git gives about any grafts file it opens.
-  // Git reaches a store only by the transports a store may name, so a remote of any other transport, or a helper form such as ext::, starts no program of its name, whatever the person's protocol settings.
-  return { ...env, ...ssh, GIT_ALLOW_PROTOCOL: STORE_PROTOCOLS, GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
+  // Git reaches a store only by the transports a store may name that the person's own policy allows, so a remote of any other transport, or a helper form such as ext::, starts no program of its name.
+  return { ...env, ...ssh, GIT_ALLOW_PROTOCOL: storeProtocols(env, settings.protocols), GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
 }
 
 // The Git commands that reach a remote, and so may run SSH.
@@ -208,19 +234,22 @@ function commandOf(args: string[]) {
   return { settings, command: args[index] };
 }
 
-// The environment of one Git command in base, whose SSH command, when the command may reach a remote, is the person's core.sshCommand with the batch option added, if they set one.
-// Git reads core.sshCommand and ssh.variant from every configuration that applies in base, so the command reads them there, with its own -c settings, unless GIT_SSH_COMMAND and GIT_SSH_VARIANT already decide both.
+// The environment of one Git command in base, whose SSH command, when the command may reach a remote, is the person's core.sshCommand with the batch option added, if they set one, and whose transports are only those the person's protocol settings allow.
+// Git reads core.sshCommand, ssh.variant, and the protocol settings from every configuration that applies in base, so the command reads them there, with its own -c settings.
 async function commandEnvironment(base: string, args: string[], extra: Record<string, string | undefined>, connects: boolean): Promise<NodeJS.ProcessEnv> {
   const { settings, command } = commandOf(args);
-  if (!(connects || REMOTE_COMMANDS.has(command)) || (process.env.GIT_SSH_COMMAND && process.env.GIT_SSH_VARIANT)) return gitEnvironment(extra);
-  const listed = await git(base, [...settings, "config", "-z", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant)$"], { env: extra });
+  if (!(connects || REMOTE_COMMANDS.has(command))) return gitEnvironment(extra);
+  const listed = await git(base, [...settings, "config", "-z", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant|protocol\\.allow|protocol\\.[^.]+\\.allow)$"], { env: extra });
   const found: Record<string, string> = {};
   // Each entry is the key, a newline, and the value, and the last value of a key is the one Git uses.
   for (const entry of listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []) {
     const at = entry.indexOf("\n");
     if (at > 0) found[entry.slice(0, at)] = entry.slice(at + 1);
   }
-  return gitEnvironment(extra, { sshCommand: found["core.sshcommand"], variant: found["ssh.variant"] });
+  const protocols = Object.fromEntries(Object.entries(found).filter(([key]) => key.startsWith("protocol.")));
+  // GIT_SSH_COMMAND and GIT_SSH_VARIANT, when both are set, decide the SSH command over any setting.
+  const ssh = process.env.GIT_SSH_COMMAND && process.env.GIT_SSH_VARIANT ? {} : { sshCommand: found["core.sshcommand"], variant: found["ssh.variant"] };
+  return gitEnvironment(extra, { ...ssh, protocols });
 }
 
 // The sync uses Git only as an object store: it hashes a file's bytes with no filters, writes a blob's bytes as they are, and never runs add, checkout, reset, or status, so no ignore or attributes rule applies.

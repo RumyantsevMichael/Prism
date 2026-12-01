@@ -63,18 +63,45 @@ test("a record store named by an unknown transport is refused and no helper runs
   assert.equal(await exists(marker), false, "no helper ran");
 });
 
-test("store Git commands refuse every transport but the ones a store may name, whatever the environment allows", { skip: process.platform === "win32" }, async (context) => {
+// Set an environment variable for one test, restored after it.
+function setEnv(context, name, value) {
+  const before = process.env[name];
+  if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  context.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+}
+
+test("store Git commands refuse every transport but the ones a store may name, even where the person's settings allow more", { skip: process.platform === "win32" }, async (context) => {
   const { parent, marker } = await stubHelper(context);
-  const before = process.env.GIT_ALLOW_PROTOCOL;
-  process.env.GIT_ALLOW_PROTOCOL = "evil:ext";
-  context.after(() => { if (before === undefined) delete process.env.GIT_ALLOW_PROTOCOL; else process.env.GIT_ALLOW_PROTOCOL = before; });
+  setEnv(context, "GIT_ALLOW_PROTOCOL", undefined);
   for (const url of ["evil://host/x", "evil::anything", "ext::sh -c true"]) {
-    const listed = await runGit(parent, ["-c", "protocol.allow=always", "ls-remote", url]);
+    const listed = await runGit(parent, ["-c", "protocol.allow=always", "-c", "protocol.ext.allow=always", "ls-remote", url]);
     assert.equal(listed.ok, false, url);
     assert.match(listed.stderr, /not allowed/, url);
   }
+  setEnv(context, "GIT_ALLOW_PROTOCOL", "evil:ext:file");
+  for (const url of ["evil://host/x", "ext::sh -c true"]) assert.match((await runGit(parent, ["ls-remote", url])).stderr, /not allowed/, url);
   assert.equal(await exists(marker), false, "no helper ran");
   const bare = path.join(parent, "store.git");
   execFileSync("git", ["init", "-q", "--bare", bare]);
   for (const url of [bare, pathToFileURL(bare).href]) assert.equal((await runGit(parent, ["ls-remote", url])).ok, true, url);
+});
+
+test("store Git commands keep every transport the person's own policy refuses refused", { skip: process.platform === "win32" }, async (context) => {
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-store-protocols-")));
+  context.after(() => rm(parent, { recursive: true, force: true }));
+  const bare = path.join(parent, "store.git");
+  execFileSync("git", ["init", "-q", "--bare", bare]);
+  setEnv(context, "GIT_ALLOW_PROTOCOL", undefined);
+  setEnv(context, "GIT_PROTOCOL_FROM_USER", undefined);
+  assert.equal((await runGit(parent, ["ls-remote", bare])).ok, true, "Git's default allows a local remote");
+  for (const setting of ["protocol.file.allow=never", "protocol.file.allow=NEVER", "protocol.allow=never"]) {
+    assert.match((await runGit(parent, ["-c", setting, "ls-remote", bare])).stderr, /transport 'file' not allowed/, setting);
+  }
+  // A person's protocol.file.allow wins over protocol.allow, as in Git.
+  assert.equal((await runGit(parent, ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "ls-remote", bare])).ok, true);
+  setEnv(context, "GIT_PROTOCOL_FROM_USER", "0");
+  assert.match((await runGit(parent, ["ls-remote", bare])).stderr, /transport 'file' not allowed/, "file is allowed by default only for a command from the person");
+  setEnv(context, "GIT_PROTOCOL_FROM_USER", undefined);
+  setEnv(context, "GIT_ALLOW_PROTOCOL", "https:ssh");
+  assert.match((await runGit(parent, ["ls-remote", bare])).stderr, /transport 'file' not allowed/, "the person's GIT_ALLOW_PROTOCOL is never widened");
 });
