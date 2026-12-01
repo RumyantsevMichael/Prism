@@ -4,12 +4,12 @@ import { openPage, reviewUrl, skip, waitForView } from "./fixtures/kit-browser.m
 import { prepareAttention } from "./fixtures/places-attention.mjs";
 import { placesDemo } from "./fixtures/places-browser.mjs";
 
-// The answer beside a long question stays in view while the question scrolls, and a tall answer scrolls inside itself, so Send stays reachable.
+// The decision area scrolls as one: the question and the answer scroll together in the detail, and neither scrolls inside itself.
 
 // The detail keeps other items' sheets hidden beside the shown one, so the answer is the one outside a hidden sheet.
 const SHOWN = ".attention-detail .gate-answer:not([hidden] .gate-answer)";
-// Makes the question tall, scrolls the detail past the answer's place, and reports where the answer stands in the detail.
-const scrolledAnswer = (page) => page.evaluate((shown) => {
+// Makes the question and the answer tall, and reports which parts of the decision area scroll and whether Send can be scrolled into view.
+const scrolling = (page) => page.evaluate(async (shown) => {
   const answer = document.querySelector(shown);
   const main = answer.closest(".gate-body").querySelector(".gate-main");
   const detail = answer.closest(".attention-detail");
@@ -18,37 +18,25 @@ const scrolledAnswer = (page) => page.evaluate((shown) => {
     paragraph.textContent = "A long context paragraph that keeps the question tall, so the detail scrolls. ".repeat(4);
     main.append(paragraph);
   }
-  detail.scrollTop = detail.scrollHeight;
-  const box = answer.getBoundingClientRect();
+  answer.querySelector("prism-field").value = "A line of a long answer.\n".repeat(60);
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const scrollers = [detail, ...detail.querySelectorAll("*")].filter((node) => !node.closest("[hidden]") && /(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1 && !node.closest("prism-field"));
+  const submit = answer.querySelector("[data-apply]");
+  submit.scrollIntoView({ block: "nearest", behavior: "instant" });
+  await new Promise((resolve) => requestAnimationFrame(resolve));
   const frame = detail.getBoundingClientRect();
-  return { position: getComputedStyle(answer).position, top: box.top - frame.top, inside: box.top >= frame.top && box.bottom <= frame.bottom };
+  const button = submit.getBoundingClientRect();
+  return { position: getComputedStyle(answer).position, scrollers: scrollers.map((node) => node.className), send: button.top >= frame.top - 1 && button.bottom <= frame.bottom + 1 };
 }, SHOWN);
 
-test("beside a long question the answer stays in view as the detail scrolls, and a tall answer scrolls inside itself to its Send button", { skip, timeout: 60000 }, async (context) => {
+test("the decision area scrolls as one, with the question and the answer together, and Send stays reachable", { skip, timeout: 60000 }, async (context) => {
   const { base, browser } = await placesDemo(context, { prepare: prepareAttention });
-  const page = await openPage(browser, reviewUrl(base, "attention"), { viewport: { width: 1440, height: 900 } });
-  await waitForView(page);
-  await page.locator(`${SHOWN} .gate-answer-form [data-apply]`).waitFor();
-  const wide = await scrolledAnswer(page);
-  assert.equal(wide.position, "sticky");
-  assert.ok(wide.inside, "the answer stays inside the scrolled detail");
-  assert.ok(wide.top < 60, `the answer stands at the detail's top, not ${wide.top}px down`);
-  const tall = await page.evaluate((shown) => {
-    const answer = document.querySelector(shown);
-    const detail = answer.closest(".attention-detail");
-    answer.querySelector("prism-field").value = "A line of a long answer.\n".repeat(60);
-    const submit = answer.querySelector("[data-apply]");
-    submit.scrollIntoView({ block: "nearest" });
-    const box = answer.getBoundingClientRect();
-    const frame = detail.getBoundingClientRect();
-    const button = submit.getBoundingClientRect();
-    return { scrolls: answer.scrollHeight > answer.clientHeight, inside: box.top >= frame.top && box.bottom <= frame.bottom, send: button.top >= frame.top && button.bottom <= frame.bottom };
-  }, SHOWN);
-  assert.deepEqual(tall, { scrolls: true, inside: true, send: true }, "a tall answer fits the detail, scrolls itself, and reaches Send");
-  await page.close();
-  const narrow = await openPage(browser, reviewUrl(base, "attention"), { viewport: { width: 820, height: 900 } });
-  await waitForView(narrow);
-  await narrow.locator(`${SHOWN} .gate-answer-form [data-apply]`).waitFor();
-  assert.equal((await scrolledAnswer(narrow)).position, "static", "where the answer sits below the question it scrolls with it");
-  assert.deepEqual([...page.errors, ...narrow.errors], []);
+  for (const width of [1440, 820]) {
+    const page = await openPage(browser, reviewUrl(base, "attention"), { viewport: { width, height: 900 } });
+    await waitForView(page);
+    await page.locator(`${SHOWN} .gate-answer-form [data-apply]`).waitFor();
+    assert.deepEqual(await scrolling(page), { position: "static", scrollers: ["attention-detail"], send: true }, `at ${width}px only the detail scrolls`);
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  }
 });

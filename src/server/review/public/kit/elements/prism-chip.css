@@ -80,6 +80,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.text::after {
+  content: "";
+  display: block;
+}
+
 /* A leading glyph keeps its size while the label shortens. */
 .start:not([hidden]) {
   display: inline-flex;
@@ -95,6 +101,12 @@
   text-overflow: ellipsis;
   font-weight: var(--prism-font-weight-regular);
   font-variant-numeric: tabular-nums;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.meta::after {
+  content: "";
+  display: block;
 }
 
 /* The label shortens first, so short secondary text such as a count stays whole; only once the label has no room left does the secondary text shorten inside its part, ending in an ellipsis within the chip rather than running past it. */

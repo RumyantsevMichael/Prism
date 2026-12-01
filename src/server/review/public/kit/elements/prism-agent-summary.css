@@ -33,6 +33,12 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.count::after {
+  content: "";
+  display: block;
+}
+
 /* The badges keep their size, and only the count's words shorten. */
 .marks {
   display: inline-flex;
