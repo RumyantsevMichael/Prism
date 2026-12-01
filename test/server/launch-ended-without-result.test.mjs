@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { INITIATIVE, launchFixture, waitFor } from "./fixtures/launched-sessions.mjs";
+import { INITIATIVE, launchFixture, processesNaming, waitFor } from "./fixtures/launched-sessions.mjs";
 import { chunk, geminiWithReplies, toolCall } from "./fixtures/acp-replies.mjs";
 
 // headless-run-questions §3 to §7: when a launched run ends normally without a result, on any host, Claude Code, Codex, or an ACP
@@ -15,6 +17,21 @@ delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
+// A test can end a run while a listing reads that run's result marks: the hook runs once, after the next lstat of a results file,
+// and that lstat answers as the file stood before the hook ran.
+const lstatOf = fs.promises.lstat;
+let onResultMarks = null;
+fs.promises.lstat = async function (target, ...rest) {
+  const read = await lstatOf.call(this, target, ...rest).then((info) => ({ info }), (error) => ({ error }));
+  const hook = onResultMarks;
+  if (hook && path.basename(String(target)) === "results.json") {
+    onResultMarks = null;
+    await hook();
+  }
+  if (read.error) throw read.error;
+  return read.info;
+};
+syncBuiltinESMExports();
 const sessions = () => import("../../dist/server/session/launched-sessions.mjs");
 const hosts = () => import("../../dist/server/session/launch-hosts.mjs");
 const stateModule = () => import("../../dist/server/workflow/state.mjs");
@@ -263,4 +280,23 @@ test("§4 an ACP run that fails on its stop reason, or that a stop cancels, keep
   assert.equal((await stopLaunch({ id: running, env: held.env })).state, "stopped");
   assert.equal((await held.ended(running)).state, "stopped");
   assert.equal((await noResultGates(held.root)).length, 0);
+});
+
+test("§5 a listing that reads the result marks before the run ends and the record after its supervisor exited shows the run ended without a result, not finished", { skip: posixOnly }, async (t) => {
+  const fixture = await launchFixture(t, { plans: { claude: [{ hold: "release" }] } });
+  const id = await launch(fixture, "claude-code");
+  await settled(fixture, id, ["running"]);
+  const supervisor = path.join(fixture.app, "launches", id);
+  let ended = false;
+  onResultMarks = async () => {
+    // The run ends, and its supervisor checks its result and exits, after the listing read the marks and before it confirms the record.
+    await fixture.release();
+    await waitFor(async () => processesNaming(supervisor).length === 0, { what: "the run's supervisor to exit" });
+    ended = true;
+  };
+  t.after(() => { onResultMarks = null; });
+  const view = await viewOf(fixture, id);
+  assert.ok(ended, "the run ended while the listing read its result marks");
+  assert.equal(view.state, "ended-without-result");
+  assert.equal((await noResultGates(fixture.root)).length, 1);
 });
