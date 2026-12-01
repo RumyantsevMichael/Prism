@@ -35,6 +35,11 @@
   cursor: grabbing;
 }
 
+/* A head that opens the strip rounds with the island's corner, as a first tab does. */
+:host([first]) .group {
+  border-start-start-radius: var(--prism-doc-tab-corner);
+}
+
 /* The group's name is text in the group's color, not a tab: it has no tab's surface, so it reads as the label of the tabs after it. */
 .head {
   display: flex;

@@ -76,6 +76,8 @@
   --prism-doc-tab-group-width: 180px;
   /* The room a tab keeps at its start, as wide as its close button, for the title to sit between equal ends and for an icon later. */
   --prism-doc-tab-slot: var(--prism-control-height-sm);
+  /* The first tab rounds its top start corner along the inside of the island it opens, so its surface and accent edge follow the island's corner. */
+  --prism-doc-tab-corner: max(0px, calc(var(--prism-radius-island) - var(--prism-stroke)));
   --prism-palette-width: 800px;
   /* A dialog of fixed height, such as Settings, keeps this height whichever of its sections shows, so its edges stay put. */
   --prism-dialog-height: 600px;
