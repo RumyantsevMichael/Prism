@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { skip } from "./fixtures/kit-browser.mjs";
-import { repainted, settled } from "./fixtures/wait.mjs";
+import { pause, repainted, settled } from "./fixtures/wait.mjs";
 import { choosePlace, eventually, groupHeadings, item, itemNames, open, placesDemo, settledOn, shownRef, sidebar } from "./fixtures/places-browser.mjs";
 
 // Requirements: docs/requirements/review-app-places.md §41, §42, §43, §44, and §47.
@@ -106,7 +106,7 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   const hovered = ["Harden request retries:marked", "Export activity reports:source", "Index activity for search:dimmed", "Retire the legacy exporter:dimmed"];
   assert.deepEqual(await settled(marks, hovered), hovered);
   await related.locator(".roadmap-related-entry").hover();
-  await page.waitForTimeout(400);
+  await pause(400, "the hover card hides 150 ms after the pointer leaves both it and the icon, so the marks must outlast that");
   assert.deepEqual(await marks(), hovered, "the marks stay while the pointer rests on the hover card");
   await page.mouse.move(0, 0);
   await related.waitFor({ state: "hidden" });
