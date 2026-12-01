@@ -75,10 +75,22 @@ const NO_PROMPT_CONFIG = ["-c", "core.askPass=", "-c", "credential.interactive=f
 // their own GIT_ALLOW_PROTOCOL when it is set, else protocol.<name>.allow, else protocol.allow, else Git's default, always for the network transports and user for file.
 const TRANSPORTS = ["https", "http", "ssh", "git", "file"];
 const DEFAULT_POLICY: Record<string, string> = { https: "always", http: "always", ssh: "always", git: "always", file: "user" };
-// Git's boolean spellings of GIT_PROTOCOL_FROM_USER, under which a user policy allows a transport; an unset variable allows it too.
+// GIT_PROTOCOL_FROM_USER as Git reads a boolean, under which a user policy allows a transport: unset allows it, true, yes, and on in any letter case
+// and a nonzero integer as strtoimax reads it with base 0 and an optional k, m, or g factor, such as 2, 0x1, 010, or 1k, allow it,
+// and false, no, off, an empty value, zero, and any value that Git refuses as a boolean, such as abc, 1.0, or 2147483648, do not.
 const fromUser = () => {
   const value = process.env.GIT_PROTOCOL_FROM_USER;
-  return value === undefined || /^(?:1|true|yes|on)$/i.test(value.trim());
+  if (value === undefined) return true;
+  if (/^(?:true|yes|on)$/i.test(value)) return true;
+  if (value === "" || /^(?:false|no|off)$/i.test(value)) return false;
+  const number = /^[ \t\n\v\f\r]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$/.exec(value);
+  if (!number) return false;
+  const factor = { "": 1n, k: 1024n, m: 1024n ** 2n, g: 1024n ** 3n }[number[3].toLowerCase() as "" | "k" | "m" | "g"];
+  const digits = number[2];
+  const magnitude = /^0[xX]/.test(digits) ? BigInt(digits) : digits.length > 1 && digits[0] === "0" ? BigInt(`0o${digits.slice(1)}`) : BigInt(digits);
+  // Git refuses a value outside an int, before or after its factor, as no boolean.
+  if (magnitude * factor > 2147483647n) return false;
+  return magnitude !== 0n;
 };
 
 /**
@@ -95,10 +107,13 @@ async function allowedTransports(folder: string): Promise<string | null> {
   // Each entry is the key, a newline, and the value, and the last value of a key is the one Git uses.
   for (const entry of listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []) {
     const at = entry.indexOf("\n");
+    // A key without a value is no policy Git accepts, so it refuses the transport.
     if (at > 0) found[entry.slice(0, at)] = entry.slice(at + 1);
+    else if (at < 0) found[entry] = "";
   }
   return TRANSPORTS.filter((name) => {
-    const policy = found[`protocol.${name}.allow`] ?? found["protocol.allow"] ?? DEFAULT_POLICY[name];
+    // Git reads always, user, and never in any letter case and refuses the transport for any other value.
+    const policy = (found[`protocol.${name}.allow`] ?? found["protocol.allow"] ?? DEFAULT_POLICY[name]).toLowerCase();
     return policy === "always" || (policy === "user" && fromUser());
   }).join(":");
 }
@@ -118,15 +133,24 @@ const transportsFor = (folder: string) => (latestTransports ? latestTransports.t
 const envOf = async (folder: string, extra: Record<string, string> = {}, transports?: string) => ({ ...NO_PROMPT_ENV, GIT_ALLOW_PROTOCOL: transports ?? await transportsFor(folder), ...extra });
 
 // Git reads any value with <scheme>:// as a URL of that transport and starts git-remote-<scheme> for a scheme it does not know, and splits an scp form at its first ':',
-// so a network remote of a code clone is only one of two forms whose host Prism and Git read alike, and no other remote ever shares, starts, or takes over a clone:
-// a URL <scheme>://[<user>@]<host>[:<port>]/<path> of https, http, ssh, or git whose authority holds at most one '@' and whose host is letters, digits, dots, and hyphens,
-// or the scp form [<user>@]<host>:<path> without '://', whose user holds none of '@', ':', '/', '\', '[', or whitespace,
-// whose host is two or more letters, digits, dots, and hyphens starting with a letter or digit, and whose path neither starts with ':' nor holds '@';
-// neither form holds a '\', '?', '#', or whitespace anywhere.
-const URL_FORM = /^(?:https?|ssh|git):\/\/(?:[^@/]*@)?[A-Za-z0-9.-]+(?::\d+)?\//i;
-const SCP_FORM = /^(?:[^@:/\\[]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:(?!:)[^@]+$/;
-const networkRemote = (remote: unknown): remote is string =>
-  typeof remote === "string" && !/[\\?#\s]/.test(remote) && (URL_FORM.test(remote) || (!remote.includes("://") && SCP_FORM.test(remote)));
+// so a network remote of a code clone is only one of two forms, each of whose parts holds only characters that Git, ssh, curl, and the URL parser that names the clone read alike,
+// and no other remote ever shares, starts, or takes over a clone:
+// a URL <scheme>://[<user>[:<password>]@]<host>[:<port>]/<path> whose scheme is https, http, ssh, or git in lower case, as Git reads only those spellings as its own transports,
+// with no user in a git URL, whose whole authority Git looks up as its host,
+// or the scp form [<user>@]<host>:<path>, which holds no '://' and whose host is two or more characters, so Git splits it at its only ':'.
+// A user or password is letters, digits, '.', '_', '~', '+', and '-', a host is letters, digits, dots, and hyphens starting with a letter or digit, a port is digits,
+// and a path is those of a user and '/', none of whose segments is '.' or '..', which Git sends to the host as spelled while the URL parser removes them;
+// so no '%', bracket, second '@', control character, whitespace, or character outside ASCII appears in a network remote.
+const USER = "[A-Za-z0-9._~+-]+";
+const HOST = "[A-Za-z0-9][A-Za-z0-9.-]*";
+const PATH = "[A-Za-z0-9._~+/-]+";
+const URL_FORM = new RegExp(`^(?:(?:https?|ssh)://(?:${USER}(?::${USER})?@)?|git://)${HOST}(?::[0-9]+)?/(${PATH})$`);
+const SCP_FORM = new RegExp(`^(?:${USER}@)?[A-Za-z0-9][A-Za-z0-9.-]+:(${PATH})$`);
+const networkRemote = (remote: unknown): remote is string => {
+  if (typeof remote !== "string") return false;
+  const path = URL_FORM.exec(remote)?.[1] ?? (remote.includes("://") ? undefined : SCP_FORM.exec(remote)?.[1]);
+  return path !== undefined && !path.split("/").some((segment) => segment === "." || segment === "..");
+};
 
 // Every Git command of a clone that has not ended yet, with the folder it runs in, so an app that closes waits for those in its own code folder,
 // since Windows refuses to remove or rename a folder or a file that a running Git process holds.
