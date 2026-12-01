@@ -187,7 +187,7 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
         let missing = 0;
         const ended = setInterval(() => {
           let result: any = null;
-          try { result = JSON.parse(readFileSync(`${pidFile}.exit`, "utf8")); } catch {}
+          try { result = parseStoreJson(readFileSync(`${pidFile}.exit`, "utf8")); } catch {}
           if (result) {
             for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
             exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
