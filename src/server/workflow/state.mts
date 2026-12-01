@@ -14,7 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
-import { agentRecorder, gateKindOf, hasRecordedResolution, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, gateKindOf, hasRecordedResolution, hasResolutionRecord, predatesAsking, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -1297,9 +1297,15 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     if (!isRecord(gate) || gate.answer) continue;
     const key = { initiative, gate: gate.id };
     const record = await readResolutionRecord(projectRoot, key);
-    // A resolution already kept under this id belongs to an earlier asking, which the closing would read as its own, so the update is refused and nothing is written.
-    if (await hasRecordedResolution(projectRoot, key)) {
-      throw error("invalid_changes", `The gate ${gate.id} already has a recorded resolution from a question that ended earlier under its id, so an agent cannot close it without an answer; ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
+    // A closing reads as the resolution kept under its id, so it is refused where that resolution names a stronger resolver than an agent:
+    // one of this asking may be the person's answer still on its way through a store sync, and one of an earlier asking would read as the person's answer.
+    // An agent's closing kept under the id, of this asking or an earlier one, leaves the gate reading as an agent's closing either way.
+    if (hasResolutionRecord(record) && record.resolver !== "agent") {
+      const earlier = predatesAsking(record, gate);
+      throw error("invalid_changes", earlier
+        ? `The gate ${gate.id} holds a ${record.resolver} resolution recorded at ${record.at}, before this gate was asked, from an earlier question under its id; an agent's closing would read as it, so Prism refuses it and keeps that record. The person can answer or withdraw the gate in a review app, which reads as their own action, or ask the question again with a gateOperations ask, which gives it a new id.`
+        : `The gate ${gate.id} already has a ${record.resolver} resolution of this asking, which a store sync may have brought before the gate's answer, so an agent cannot close it without an answer; read the gate's resolution with get_coordination_state, or ask the question again with a gateOperations ask, which gives it a new id.`,
+        { gate: gate.id });
     }
     const kind = gateKindOf(gate, { workItems, record });
     const resolver = decided.has(gate.id) ? "policy" : "agent";

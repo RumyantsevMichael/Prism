@@ -116,7 +116,8 @@ export function reviewAppRecorder(entry: any) {
 }
 
 // A record is a resolution once it names a resolver Prism knows; a record that only asks, as a sandbox ask does, holds no resolution yet.
-const hasResolution = (record: any) => isRecord(record) && typeof record.resolver === "string" && RESOLVERS.includes(record.resolver);
+export const hasResolutionRecord = (record: any) => isRecord(record) && typeof record.resolver === "string" && RESOLVERS.includes(record.resolver);
+const hasResolution = hasResolutionRecord;
 
 /** A gate's resolution record as written, or null when it is missing, unreadable, or of another schema. */
 export async function readResolutionRecord(projectRoot: string, key: ResolutionKey) {
@@ -286,10 +287,37 @@ export function withWords(resolution: any, recorded: boolean, options: { autonom
   return { ...resolution, recorded, words: resolutionWords(resolution, options) };
 }
 
-/** A gate's resolution as a tool result gives it: its record where Prism kept one, else as clause by clause its gate reads, or null for an open gate. */
+const instant = (value: any) => (typeof value === "string" ? Date.parse(value) : Number.NaN);
+/** Whether a record was written before its gate was asked, so it can only be an earlier asking's under the same id. */
+export const predatesAsking = (record: any, gate: any) => instant(record?.at) < instant(gate?.askedAt);
+
+/**
+ * Whether a recorded resolution belongs to the asking of the gate it is read for, rather than to an earlier asking under the same id that a store sync
+ * or a failed update left behind. Where the gate itself holds the person's review app action, an answer or a withdrawal with its history entry,
+ * only that action's resolution is this asking's; an agent's closing kept from before the gate was asked is an earlier asking's;
+ * and any other record stands, since a resolution that another machine wrote reads exactly as it was written.
+ * A record set aside stays as it was, since records are history, and the gate reads as its own fields say, which never names a stronger resolver than the record.
+ */
+export function belongsToAsking(record: any, gate: any, { key, history = [] }: { key?: ResolutionKey; history?: any[] } = {}) {
+  if (!hasResolution(record)) return false;
+  if (!isRecord(gate)) return true;
+  const entry = isRecord(record.evidence) ? text(record.evidence.entry) : null;
+  const sameEntry = (id: any) => !text(id) || !entry || text(id) === entry;
+  if (isRecord(gate.answer)) {
+    return record.resolver === "review-app" && record.outcome === "answered" && (record.choice ?? null) === (gate.answer.choice ?? null) && sameEntry(gate.answer.entry);
+  }
+  const target = key ? resolutionTarget(key) : null;
+  const withdrawal = target && gate.reason === WITHDRAWN_REASON && typeof gate.closedAt === "string"
+    ? (Array.isArray(history) ? history : []).findLast((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === target && !(instant(item.at) < instant(gate.askedAt)))
+    : null;
+  if (withdrawal) return record.resolver === "review-app" && record.outcome === "closed" && sameEntry(withdrawal.id);
+  return !(record.resolver === "agent" && predatesAsking(record, gate));
+}
+
+/** A gate's resolution as a tool result gives it: its record where Prism kept one for this asking, else as clause by clause its gate reads, or null for an open gate. */
 export async function gateResolution(projectRoot: string, key: ResolutionKey, gate: any, { kind, history = [], autonomyEntries = [], record = undefined }: { kind: string; history?: any[]; autonomyEntries?: any[]; record?: any }) {
   const written = record === undefined ? await readResolutionRecord(projectRoot, key) : record;
-  if (hasResolution(written)) {
+  if (belongsToAsking(written, gate, { key, history })) {
     const { schemaVersion: _, ...resolution } = written;
     return withWords(resolution, true, { autonomyEntries });
   }
