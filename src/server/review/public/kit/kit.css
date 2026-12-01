@@ -85,8 +85,10 @@ samp {
   color: var(--prism-color-ink-strong);
 }
 
+/* A link reads by its color and carries no underline at rest; a document's prose keeps one, since its links sit inside running text. */
 a {
   color: var(--prism-color-accent-text);
+  text-decoration: none;
   text-decoration-color: color-mix(in srgb, var(--prism-color-accent) 35%, transparent);
   text-underline-offset: 0.2em;
 }

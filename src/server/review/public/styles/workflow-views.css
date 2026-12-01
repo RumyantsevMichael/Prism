@@ -2349,3 +2349,46 @@
 .initiative-runs-agents {
   margin: 0;
 }
+
+/* The hover card of a Needs or Unblocks icon: what it names, a row per initiative with its state, and how to keep them marked. */
+.roadmap-related-body {
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  max-width: 420px;
+}
+
+.roadmap-related-head,
+.roadmap-related-hint {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.roadmap-related-list {
+  display: grid;
+  margin-inline: calc(-1 * var(--prism-space-2));
+}
+
+.roadmap-related-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
+  text-decoration: none;
+}
+
+.roadmap-related-entry:hover,
+.roadmap-related-entry:focus-visible {
+  background: var(--prism-color-hover);
+  color: var(--prism-color-accent-text);
+}
+
+.roadmap-related-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
