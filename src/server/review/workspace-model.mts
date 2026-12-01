@@ -1974,7 +1974,8 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
   // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
   if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
-  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
+  // A code file's crumb names it by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
@@ -2037,6 +2038,12 @@ function bandRank(roadmap: any, id: string) {
 
 // A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
 const CODE_FILE_REF = /^code:[^:/]+:./;
+
+/** The label of a code file's address, code:<repository>:<path>: its repository, folders, and name joined by ` › `. */
+function codeFileLabel(ref: string) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" › ");
+}
 
 // The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
 async function codeNarrowingLabel(projectRoot: string, parsed: any) {
