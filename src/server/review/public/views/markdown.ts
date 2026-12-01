@@ -49,7 +49,8 @@ function decode(value: any) {
 }
 
 // A store artifact's links come resolved from the server as { href, target, resolved }, by the href as written:
-// target store:<location> or code:<repository>:<path> of what it opens, resolved null for a code file no checkout on this machine holds, and false for a link that names nothing.
+// target store:<location> or code:<repository>:<path> of what it opens, resolved null for a code file no checkout on this machine holds, and false for a link that names nothing,
+// or, with reason ambiguous, for a link that names an artifact several scopes hold, listed by location in candidates.
 function storeLink(label: string, href: any, options: any) {
   const found = options.links?.get(decode(href));
   if (found === undefined) return null;
@@ -57,15 +58,19 @@ function storeLink(label: string, href: any, options: any) {
   if (found.resolved === null) {
     return `<span class="doc-link-unresolved" data-link="unavailable">${label}<prism-chip tip="${escapeHtml(decode(href))} names a code file that no checkout of its repository on this machine holds">not available on this machine</prism-chip></span>`;
   }
+  if (found.reason === "ambiguous") {
+    const places = (found.candidates ?? []).join(", ");
+    return `<span class="doc-link-unresolved" data-link="ambiguous">${label}<prism-chip tone="warning" tip="${escapeHtml(decode(href))} names an artifact that several scopes hold: ${escapeHtml(places)}">link names several</prism-chip></span>`;
+  }
   if (!found.resolved || !found.target) {
     return `<span class="doc-link-unresolved" data-link="unresolved">${label}<prism-chip tone="warning" tip="${escapeHtml(decode(href))} names no artifact in the record store and no file">link not found</prism-chip></span>`;
   }
   return `<a href="./review?artifact=${encodeURIComponent(found.target)}" data-doc-link="${escapeHtml(found.target)}"${anchor ? ` data-doc-anchor="${escapeHtml(anchor)}"` : ""}>${label}</a>`;
 }
 
-/** Markdown options' links from a store artifact's read: a map from each link's href to its { target, resolved }, or null without links. */
+/** Markdown options' links from a store artifact's read: a map from each link's href to its { target, resolved, reason, candidates }, or null without links. */
 export function linkTargets(links: any) {
-  return Array.isArray(links) ? new Map(links.map((item) => [item.href, { target: item.target ?? null, resolved: item.resolved === undefined ? false : item.resolved }])) : null;
+  return Array.isArray(links) ? new Map(links.map((item) => [item.href, { target: item.target ?? null, resolved: item.resolved === undefined ? false : item.resolved, reason: item.reason ?? null, candidates: item.candidates ?? null }])) : null;
 }
 
 // External links open in a new tab; in-document anchors scroll; repository paths open as review tabs when the review knows them.

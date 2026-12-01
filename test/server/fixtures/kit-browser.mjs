@@ -69,9 +69,9 @@ export async function demoProject(context, seed = "seed.mjs") {
 }
 
 /** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
-export async function serveProject(context, projectRoot) {
+export async function serveProject(context, projectRoot, { openBrowser = async () => false } = {}) {
   const { startReviewServer } = await reviewServer();
-  const review = await startReviewServer({ projectRoot, openBrowser: async () => false });
+  const review = await startReviewServer({ projectRoot, openBrowser });
   let closed = false;
   const close = async () => {
     if (!closed) {
@@ -102,21 +102,46 @@ export async function launch(context) {
   return browser;
 }
 
-/** Opens a page that records browser errors; `blockOtherHosts` makes every host but 127.0.0.1 unreachable. */
-export async function openPage(browser, url, { colorScheme = "light", reducedMotion = "no-preference", viewport = { width: 1280, height: 800 }, blockOtherHosts = false } = {}) {
+// Chromium fails every request in flight, loopback ones too, when the operating system reports a network change, as a Windows runner's adapters sometimes do.
+// A page whose scripts failed that way never starts, through no fault of the page, so it loads again.
+export const NETWORK_CHANGE_REASONS = new Set(["net::ERR_NETWORK_CHANGED"]);
+const NETWORK_CHANGE_LOADS = 3;
+
+/**
+ * Opens a page that records browser errors; `blockOtherHosts` makes every host but 127.0.0.1 unreachable.
+ * A load that a network change broke is repeated, up to three loads in all; `reloadReasons` names the failure reasons that count as one.
+ * `prepare` receives the browser context before the first load, to route its requests.
+ */
+export async function openPage(browser, url, { colorScheme = "light", reducedMotion = "no-preference", viewport = { width: 1280, height: 800 }, blockOtherHosts = false, reloadReasons = NETWORK_CHANGE_REASONS, prepare = null } = {}) {
   const context = await browser.newContext({ colorScheme, reducedMotion, viewport });
   if (blockOtherHosts) await context.route((target) => target.hostname !== "127.0.0.1", (route) => route.abort());
+  if (prepare) await prepare(context);
   const page = await context.newPage();
   page.errors = [];
+  page.loads = 0;
+  let networkChanged = false;
   page.on("pageerror", (error) => page.errors.push(error.message));
   // A failed load other than one a navigation cancelled is named in the test's output, with its resource and the browser's reason.
   page.on("requestfailed", (request) => {
     const reason = request.failure()?.errorText ?? "";
+    if (reloadReasons.has(reason)) networkChanged = true;
     if (reason !== "net::ERR_ABORTED") console.log(`# request failed: ${new URL(request.url()).pathname.replace(/^\/session\/[^/]+/, "")} ${reason}`);
   });
-  await page.goto(url);
-  await settle(page);
-  return page;
+  for (;;) {
+    networkChanged = false;
+    page.errors.length = 0;
+    page.loads += 1;
+    const last = page.loads >= NETWORK_CHANGE_LOADS;
+    try {
+      await page.goto(url);
+    } catch (error) {
+      if (last || ![...reloadReasons].some((reason) => error.message.includes(reason))) throw error;
+      continue;
+    }
+    await settle(page);
+    if (!networkChanged || last) return page;
+    console.log(`# a network change broke load ${page.loads} of ${url}; loading it again`);
+  }
 }
 
 /** Waits until the page has loaded, its fonts are ready, and a rendering view, if any, is no longer busy. */
@@ -137,15 +162,17 @@ export function reviewUrl(base, ref) {
   return `${base}/review?artifact=${encodeURIComponent(ref)}`;
 }
 
+const HARNESSES = { "Claude Code": "claude-code", Codex: "codex" };
 /**
  * Writes a claim record for a slice of a project, as a Prism server writes one: live for `minutesLeft`, or lapsed `minutesLeft` minutes ago when it is negative.
+ * A host of Claude Code or Codex is written as the harness identifier this release records, and any other host as the host an earlier release wrote from its client's name.
  * Write it before the project's review server starts, since the server caches what it read.
  */
 export async function writeClaim(projectRoot, initiative, slug, { label = "Claude on build-2", host = null, model = null, session = null, holder = null, activity = "implementation", minutesLeft = 41, minutesClaimed = 20 } = {}) {
   const { mkdir, writeFile } = await import("node:fs/promises");
   const now = Date.now();
   const at = (minutes) => new Date(now + minutes * 60000).toISOString();
-  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? { host } : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
+  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? (Object.hasOwn(HARNESSES, host) ? { harness: HARNESSES[host] } : { host }) : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
   const folder = path.join(projectRoot, ".prism", "initiatives", initiative, "claims");
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, `${slug}.json`), `${JSON.stringify(claim, null, 2)}\n`);

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { lstat, realpath, stat } from "node:fs/promises";
+import { lstat, readlink, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import {
   expired,
   GATE_ID_PATTERN,
   gateFacts,
+  confirmedLaunchRecord,
   lastRunStatus,
   launchCoordinator,
   launchFolder,
@@ -199,8 +200,8 @@ export async function migrationReadRoots(checkout: string, host: string, env: No
   const home = os.homedir();
   const hostHome = host === "codex" ? (env.CODEX_HOME || path.join(home, ".codex")) : (env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"));
   const roots: string[] = [];
-  const install = executable ? await installFolder(executable) : null;
-  for (const candidate of [PRISM_ROOT, path.join(hostHome, "plugins", "cache"), ...(install ? [install] : [])]) {
+  const install = executable && path.isAbsolute(executable) ? await installFolders(executable) : [];
+  for (const candidate of [PRISM_ROOT, path.join(hostHome, "plugins", "cache"), ...install]) {
     let real;
     try {
       real = await realpath(candidate);
@@ -216,20 +217,39 @@ export async function migrationReadRoots(checkout: string, host: string, env: No
 }
 
 /**
- * The folder that holds the host's own program, which its sandbox runs again inside itself on Linux: for a program that a package manager installed,
- * the scope folder above its package, which also holds its platform binary, and otherwise the folder of the program itself, or null when it cannot be read.
+ * The folders that hold the host's own program and every link to it, which its sandbox runs again inside itself: macOS starts it again from the path Prism started it from
+ * and must read each link on the way, as Codex's own installer links ~/.local/bin/codex through a `current` folder link, and Linux starts it from its real file.
+ * They are the folder of each link met while the path resolves one link at a time, folder links within it included, and the folder of the real file, which for a program
+ * that a package manager installed is the scope folder above its package, which also holds its platform binary; none when the program cannot be read.
  */
-async function installFolder(executable: string) {
+async function installFolders(executable: string) {
+  const folders = new Set<string>();
+  let current = path.resolve(executable);
+  // A chain longer than this is a loop, which the real path below refuses as well.
+  for (let hops = 0; hops < 40; hops += 1) {
+    const parts = current.split(path.sep);
+    let link = -1;
+    for (let index = 1; index < parts.length && link < 0; index += 1) {
+      const prefix = parts.slice(0, index + 1).join(path.sep) || path.sep;
+      if ((await lstat(prefix).catch(() => null))?.isSymbolicLink()) link = index;
+    }
+    if (link < 0) break;
+    const holder = parts.slice(0, link).join(path.sep) || path.sep;
+    folders.add(holder);
+    const target = await readlink(parts.slice(0, link + 1).join(path.sep)).catch(() => null);
+    if (target === null) return [];
+    current = path.resolve(holder, target, ...parts.slice(link + 1));
+  }
   let real;
   try {
     real = await realpath(executable);
   } catch {
-    return null;
+    return [];
   }
   const parts = real.split(path.sep);
   const modules = parts.lastIndexOf("node_modules");
-  if (modules >= 0 && parts[modules + 1]?.startsWith("@")) return parts.slice(0, modules + 2).join(path.sep);
-  return path.dirname(real);
+  folders.add(modules >= 0 && parts[modules + 1]?.startsWith("@") ? parts.slice(0, modules + 2).join(path.sep) : path.dirname(real));
+  return [...folders];
 }
 
 async function launchSession({ checkout, subject, host, coordinator, access = "full", readRoots = [], answeredGate = null, env }: { checkout: string; subject: LaunchSubject; host: string; coordinator: any; access?: string; readRoots?: string[]; answeredGate?: string | null; env: NodeJS.ProcessEnv }) {
@@ -411,6 +431,23 @@ async function launchOf(env: NodeJS.ProcessEnv, id: string, { projectRoot, initi
   if (!record || record.initiative !== initiative) return null;
   if (record.store !== (await storeLocation(await realpath(projectRoot)))) return null;
   return { folder, record };
+}
+
+/**
+ * The host of the launch that env.PRISM_LAUNCH names, when its record on this machine is of the record store of projectRoot and of the
+ * initiative given, or of any initiative when initiative is null; otherwise null. A claim takes it as a fact about the session's harness.
+ */
+export async function launchHost({ projectRoot, initiative, env = process.env }: { projectRoot: string; initiative: string | null; env?: NodeJS.ProcessEnv }) {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id) || typeof projectRoot !== "string") return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record || (initiative !== null && record.initiative !== initiative)) return null;
+    if (record.store !== (await storeLocation(await realpath(projectRoot)))) return null;
+    return typeof record.host === "string" ? record.host : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -750,7 +787,10 @@ async function pageViewer(projectRoot: string, at: number) {
     // The gate record is read before the result marks, which settleRunResult writes first, so a marked no-result gate always has its mark here.
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
-    return launchView(record, { now: at, gates: gateFacts(gates, await pending(record.initiative), noResultGates(results)), permission: (await launchRequests(folder, record, at))[0] ?? null, results });
+    const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
+    const permission = (await launchRequests(folder, record, at))[0] ?? null;
+    // The record was read before these reads, so a run whose supervisor recorded its end and exited meanwhile is read again rather than shown as lost.
+    return launchView(await confirmedLaunchRecord(folder, record), { now: at, gates: facts, permission, results });
   };
   return { checkout, store, viewOf };
 }

@@ -15,7 +15,9 @@ import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCal
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callIsMainAgent, callSessionId, claimHolder, claimHost, configureClaims, harnessName, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
+import { launchHost } from "./session/launched-sessions.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
 import { planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
 import {
@@ -45,6 +47,7 @@ import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs
 import { InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
 import { RoadmapError, getRoadmap, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
 import { artifactAtLocation, getArtifact, updateArtifact } from "./workflow/store-artifacts.mjs";
+import { WorkItemError, getWorkItem, updateWorkItem } from "./workflow/work-items.mjs";
 import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
@@ -63,7 +66,7 @@ import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
-import { callAgent, callAgentRole, currentCallAgent, withCallAgent } from "./workflow/call-agent.mjs";
+import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
 import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
 import { acpLaunch, acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
@@ -237,17 +240,33 @@ function requestedTabs(argumentsValue: any) {
 }
 
 // An agent may name the tab group its presented tabs join, such as the piece of work they belong to.
-// A named group also names the presenting agent, so the review app shows who opened it: the holder finds the agent's claim, and the model is
+// A named group also names the presenting agent, so the review app shows who opened it: the holder finds the agent's claim, the host is the label
+// of the harness that the call's checked facts name, where a launch of any initiative of the checkout's store counts, and the model is
 // recorded only when the call is positively the session's main agent's, as a claim records it.
-async function requestedGroup(argumentsValue: any) {
+async function requestedGroup(argumentsValue: any, projectRoot: string) {
   if (!Object.hasOwn(argumentsValue, "group")) return {};
   if (argumentsValue.group === null || argumentsValue.group === undefined) return { group: argumentsValue.group };
   const holder = claimHolder();
   const model = callIsMainAgent() ? await readAgentModel(holder).catch(() => null) : null;
-  return { group: argumentsValue.group, by: { holder, ...(claimHost() ? { host: claimHost() } : {}), ...(model ? { model } : {}) } };
+  const host = harnessLabel(await callHarness(projectRoot, null));
+  return { group: argumentsValue.group, by: { holder, ...(host ? { host } : {}), ...(model ? { model } : {}) } };
+}
+
+/**
+ * The checked facts of one tool call, run inside the call's session: Prism's Claude Code hook recorded its tool use, Prism's session-facts hook
+ * saw the Codex session its metadata names, and the launch that PRISM_LAUNCH names; harness gives the one harness they agree on, or null.
+ */
+async function callFacts(meta: any) {
+  const claudeCode = (await toolUseRecorded(meta).catch(() => false)) ? "claude-code" : null;
+  const session = callSessionId(meta);
+  const codex = session && (await codexSessionSeen(holderOf(session)).catch(() => false)) ? "codex" : null;
+  return { harness: async (root: string, initiative: string | null) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
 }
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
+// A presentation whose browser open failed leaves the person only the URL, and a tab opened from it can only read.
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+
 function reviewContent(url: string, review: any) {
   const fallback = review.privateServer?.();
   return fallback
@@ -414,9 +433,13 @@ function stateErrorData(error: any) {
   if (error?.code === "artifact_folder_invalid" && ["RecordStoreError", "ArtifactError"].includes(error?.name)) {
     return { code: error.code, key: error.key, folder: error.folder, ...(error.component === undefined ? {} : { component: error.component }) };
   }
-  // A refused artifact read or update names the current version, the scopes that hold a path, the scope that already holds it, the edit that did not apply, the name that breaks the artifact name form, or the declared components.
+  // A refused artifact read or update names the current version, the scopes that hold a path, the scope that already holds it, the edit that did not apply, the name that breaks the artifact name form, the declared components, a Draft ADR's options and findings, or the work items whose shaping an approval waits on.
   if (error?.name === "ArtifactError") {
-    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
+    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
+  }
+  // A refused work item update names the item, the decision that closed it, the current revision of its shaping record, the stage or pending proposal that refused a merge or split, its open questions, or what a split left out.
+  if (error instanceof WorkItemError) {
+    return { code: error.code, ...Object.fromEntries(["errors", "currentRevision", "item", "decision", "unmet", "stage", "proposal", "questions", "missing"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? (error[key] as any[]).slice(0, 100) : error[key]])) };
   }
   if (error instanceof RepositoryIntelligenceSelectionError) {
     return { code: error.code, provider: error.provider, recoverable: error.recoverable };
@@ -430,9 +453,9 @@ function stateErrorData(error: any) {
   }
   // A refused component declaration or design names the entry, components, dependency, cycle, slice, or crossing paths it is about,
   // an unfinished scope names the leaves it waits on, a blocked ship names each scope and its blocked dependents, an unconfirmed ship its gate and what changed after it was asked, a ship that an open approval stops each ADR and its gates,
-  // a ship with open work names its gates, claims, and proposals, and a refused change to a shipped initiative names it and its ship time.
+  // a ship with open work names its gates, claims, and proposals, a refused change to a shipped initiative names it and its ship time, design refused for an emerging item names the item and its unmet conditions, and a proposal whose root leaves its roadmap entry names the requirements gained and dropped.
   if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
-    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
   }
   if (error?.name !== "CoordinationStateError") {
     // A refused deferral keeps every problem, because the caller needs each finding's reason to correct the request.
@@ -582,8 +605,9 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
       value = { status: "deferred", gateIds: value.gateIds, client: clientName, maxWaitMinutes };
     }
   } else if (unsupported) {
-    // A gate the person withdrew is told at once, even where the host cannot wait.
-    value = await peekWithdrawn({ projectRoot, ...source, gateIds }) ?? { status: "unsupported_host", gateIds, client: clientName, reason: unsupported };
+    // A gate the person already answered or withdrew is told at once, even where the host cannot wait.
+    const peeked = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 0.0001, settleMs: 0, knownEntries: undefined, signal: undefined, onProgress: undefined, holdAskers: false }).catch(() => null);
+    value = peeked?.status === "answered" ? peeked : await peekWithdrawn({ projectRoot, ...source, gateIds }) ?? { status: "unsupported_host", gateIds, client: clientName, reason: unsupported };
   } else {
     const controller = new AbortController();
     if (requestId !== undefined) pendingWaits.set(requestId, controller);
@@ -1372,6 +1396,18 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
       : [];
     return { content: [{ type: "text", text: JSON.stringify(value) }, ...marks], structuredContent: value };
   }
+  if (name === "get_work_item" || name === "update_work_item") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    let value;
+    try {
+      value = name === "get_work_item" ? await getWorkItem(input) : await updateWorkItem(input);
+    } catch (error) {
+      // A citation of a requirement file that breaks its format is refused as update_roadmap refuses it.
+      if (!(error instanceof ArtifactCitationError)) throw error;
+      return { content: [{ type: "text", text: error.message }], structuredContent: { code: error.code, message: error.message, artifacts: error.artifacts }, isError: true };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
   if (name === "get_artifact" || name === "update_artifact") {
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
@@ -1404,8 +1440,8 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     return { content: [{ type: "text", text: reviewContent(url, review) }], structuredContent: { url, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
   if (name === "present_review") {
-    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue));
-    return { content: [{ type: "text", text: reviewContent(opened.url, review) }], structuredContent: { ...opened, ...await reviewSessionContent(review), ...privateServerContent(review) } };
+    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue, review.projectRoot));
+    return { content: [{ type: "text", text: `${reviewContent(opened.url, review)}${opened.openFailed ? `\n${OPEN_FAILED_TEXT}` : ""}` }], structuredContent: { ...opened, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
   if (name === "list_reviewable_artifacts") {
     const artifacts = await listArtifacts(review.projectRoot);
@@ -1449,9 +1485,9 @@ input.on("line", async (line) => {
     if (request.method === "initialize") {
       clientName = typeof request.params?.clientInfo?.name === "string" ? request.params.clientInfo.name : null;
       clientVersion = typeof request.params?.clientInfo?.version === "string" ? request.params.clientInfo.version : null;
-      // The harness the client names itself is what each claim this server takes records as its host.
+      // Gate askers name the asking session by the name the client gives itself; a claim records that name apart, as written, and never as its harness.
       clientHarness = harnessName(request.params?.clientInfo);
-      configureClaims({ host: clientHarness });
+      configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
@@ -1474,7 +1510,8 @@ input.on("line", async (line) => {
         const agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
-        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))))));
+        const facts = await callFacts(meta);
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.

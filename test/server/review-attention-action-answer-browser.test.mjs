@@ -21,7 +21,7 @@ const pick = async (page, text) => {
 };
 
 const SHEET = ".attention-sheet:not([hidden])";
-const answerOf = (page) => page.locator(`${SHEET} .gate-answer`);
+const answerOf = (page) => page.locator(`${SHEET} .gate-answer-form`);
 const shownText = (locator) => locator.evaluate((element) => element.innerText.replace(/\s+/g, " ").trim());
 const submitOf = (answer) => answer.locator("prism-button[data-apply]");
 
@@ -122,7 +122,8 @@ test("an answer being written survives another answer of the same initiative: th
   await row.locator("prism-choice-option").nth(1).click();
   const note = row.locator('prism-field[data-field="note"] textarea');
   await note.fill("Split the parser.");
-  await note.evaluate((element) => element.setSelectionRange(5, 5));
+  // The answer form may draw itself again after the fill, replacing the note, so the cursor is placed in the note that has focus at that moment, found and moved in one step.
+  await page.evaluate(() => document.activeElement.setSelectionRange(5, 5));
   // Another tab answers the initiative's other question, which changes the initiative's record and so the revision this card read.
   const other = await page.evaluate(async (own) => {
     const initiative = own.split("/")[0];
@@ -145,8 +146,89 @@ test("an answer being written survives another answer of the same initiative: th
   const submit = answerOf(page).locator("prism-button[data-apply]");
   assert.deepEqual([await shownText(submit), await submit.getAttribute("variant")], ["Request changes", "danger"], "the picked answer is kept too");
   await submit.click();
-  await settled(() => page.locator(`.gate-answer[data-answer-target="${target}"]`).count(), 0);
-  assert.equal(await page.locator(`.gate-answer[data-answer-target="${target}"]`).count(), 0, "the answer was recorded although the revision changed after the card read it");
+  await settled(() => page.locator(`.gate-answer-form[data-answer-target="${target}"]`).count(), 0);
+  assert.equal(await page.locator(`.gate-answer-form[data-answer-target="${target}"]`).count(), 0, "the answer was recorded although the revision changed after the card read it");
   assert.equal(await page.locator(".attention-detail .action-error:not([hidden])").count(), 0);
+  assert.deepEqual(page.errors, []);
+});
+
+// Attention is built out of sight and replaces the page once drawn, so a person who moves the cursor or types while it is built keeps where they are then,
+// not where they were when the build started.
+test("a cursor the person moves while Attention is drawn again stays where they moved it, and a letter they type meanwhile is kept", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Review the change map");
+  const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  const target = await answerOf(page).getAttribute("data-answer-target");
+  await row.locator("prism-choice-option").nth(1).click();
+  const note = row.locator('prism-field[data-field="note"] textarea');
+  await note.fill("Split the parser.");
+  // The answer form may draw itself again after the fill, replacing the note, so the cursor is placed in the note that has focus at that moment, found and moved in one step.
+  await page.evaluate(() => document.activeElement.setSelectionRange(5, 5));
+  // Once the new view starts to be built beside the page, the person moves the cursor to after "Sp" and types there.
+  await page.evaluate(() => {
+    const observer = new MutationObserver((records) => {
+      if (!records.some((record) => [...record.addedNodes].some((node) => node.classList?.contains("artifact-stage")))) return;
+      observer.disconnect();
+      const control = document.activeElement;
+      control.setSelectionRange(2, 2);
+      control.setRangeText("l", 2, 2, "end");
+      control.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "l" }));
+      window.movedWhileBuilt = true;
+    });
+    observer.observe(document.getElementById("workspace"), { childList: true });
+  });
+  const status = await page.evaluate(async (own) => {
+    const initiative = own.split("/")[0];
+    const attention = await (await fetch("./api/entity?ref=attention")).json();
+    const gate = attention.data.needsYou.find((item) => item.type === "gate" && `gate:${item.initiative?.id}/${item.id}` !== own && `gate:${item.initiative?.id}` === initiative);
+    const headers = { "Content-Type": "application/json", "X-Prism-Write": sessionStorage.getItem("prism-write-session") };
+    const listing = await (await fetch(`./api/actions?target=${encodeURIComponent(`gate:${gate.initiative.id}/${gate.id}`)}`, { headers })).json();
+    const action = listing.actions.find((item) => item.id === "gate.answer");
+    return (await fetch("./api/actions/apply", { method: "POST", headers, body: JSON.stringify({ action: "gate.answer", target: action.target, input: { note: "Approve it now." }, revision: action.revision }) })).status;
+  }, target);
+  assert.equal(status, 200);
+  await settled(() => page.evaluate(() => window.movedWhileBuilt === true), true);
+  await settled(() => page.locator(".attention-group[aria-labelledby='attention-group-answered'] prism-inbox-item").count(), (count) => count > 0);
+  await settled(() => page.locator("#workspace > .artifact-stage").count(), 0);
+  await repainted(page);
+  const kept = await page.evaluate(() => {
+    const active = document.activeElement;
+    return { tag: active?.localName, value: active?.value, at: [active?.selectionStart, active?.selectionEnd], field: active?.closest("prism-field")?.dataset.field };
+  });
+  assert.deepEqual(kept, { tag: "textarea", value: "Spllit the parser.", at: [3, 3], field: "note" }, "the note keeps the letter typed and the cursor after it");
+  assert.deepEqual(page.errors, []);
+});
+
+test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Should a report download");
+  const answer = answerOf(page);
+  const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  await row.locator("prism-choice-option").first().click();
+  await repainted(page);
+  // Every frame from the press until the page is drawn again is read, so a refusal that showed for a moment is caught.
+  await page.evaluate(() => {
+    window.seen = [];
+    const record = () => {
+      const sheet = document.querySelector(".attention-sheet:not([hidden])");
+      window.seen.push(sheet?.innerText ?? "");
+      if (window.seen.length < 120) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await submitOf(answer).click();
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
+  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const banner = page.locator(`${SHEET} prism-banner.gate-sent`);
+  assert.equal(await banner.getAttribute("heading"), "Answer sent");
+  assert.match(await shownText(banner), /^Answer sent Require a fresh login\. /, "the confirmation names the answer");
+  const item = page.locator(`prism-inbox-item[value="${picked}"]`);
+  assert.equal(await item.getAttribute("icon"), "check");
+  assert.equal(await item.evaluate((element) => element.hasAttribute("fresh")), true, "the moved row glows once");
+  assert.equal(await item.locator("prism-spinner").count(), 1, "the row waits for its agent with a spinner");
+  const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 120).then(() => page.evaluate(() => window.seen));
+  assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);
 });

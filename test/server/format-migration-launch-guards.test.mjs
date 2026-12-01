@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -25,6 +25,11 @@ const running = (call, run) => waitFor(async () => {
 }, { what: `the run ${run} to run` });
 const launchRecord = async (hosts, id) => JSON.parse(await readFile(path.join(hosts.app, "launches", id, "launch.json"), "utf8"));
 const PRISM_ROOT = await realpath(fileURLToPath(new URL("../..", import.meta.url)));
+const entryOf = async (call) => (await call("check_artifacts", {})).value.artifacts.find((artifact) => artifact.path === PATHS.requirements);
+const findRunFile = async (folder, id) => {
+  for (const entry of await readdir(folder, { withFileTypes: true, recursive: true })) if (entry.isFile() && entry.name === `${id}.json`) return path.join(entry.parentPath ?? entry.path, entry.name);
+  throw new Error(`no record file of ${id} under ${folder}`);
+};
 const RUN_TOOLS = ["get_migration_run", "get_artifact", "propose_migration", "finish_migration_run", "fail_migration_run"];
 
 test("a run's Claude Code session works in its own folder with no built-in tool and only the run's Prism tools, adds no folder, and denies the checkout", { skip: posixOnly }, async (context) => {
@@ -75,6 +80,8 @@ test("a run's Codex thread runs under a read-only permission profile, readable o
   assert.deepEqual(Object.keys(thread.params.config.mcp_servers), ["prism-run"]);
   assert.equal(thread.params.config.mcp_servers["prism-run"].env.PRISM_MIGRATION_RUN, run);
   assert.equal(thread.params.config.mcp_servers["prism-run"].env.PRISM_MIGRATION_PROJECT, await realpath(root));
+  // Under never, Codex refuses a call that it would ask about, such as finish_migration_run, which is marked destructive, so the run's own server approves its tools.
+  assert.equal(thread.params.config.mcp_servers["prism-run"].default_tools_approval_mode, "approve");
   assert.equal("approvalsReviewer" in thread.params, false, "no automatic reviewer lets a command out of the sandbox");
   const turn = await waitFor(() => hosts.inputs(started.pid).find((message) => message.method === "turn/start") ?? null, { what: "the turn start" });
   assert.equal("sandboxPolicy" in turn.params, false, "the turn keeps the thread's profile");
@@ -209,10 +216,41 @@ test("a newer nonconforming version of an artifact ends its open run and stops i
   const ended = await readRun(call, first);
   assert.equal(ended.status, "failed");
   assert.match(ended.failure.reason, /changed into a newer version that breaks its format/);
+  assert.ok(ended.failure.reason.endsWith(`The run ${second} migrates it now.`), "the ended run names the run that took over");
   await running(call, second);
   await waitFor(async () => (await launchRecord(hosts, before.launch.id)).runs.at(-1).endedAt ? true : null, { what: "the first run's session to stop", ms: 20000 });
   await call("check_artifacts", {});
   assert.equal(hosts.runs("claude").length, 2, "no third session starts");
+});
+
+test("a run at an earlier format version ends when the check holds its artifact to a newer one, so the new version's run can propose it", { skip: posixOnly }, async (context) => {
+  const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
+  const current = await runFor(call, PATHS.requirements);
+  // The run that an earlier Prism started for the format version below the current one asks its question, and the current version's run is not recorded yet.
+  const file = await findRunFile(path.join(root, ".prism"), current);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  const earlier = "run-00000000000000e1";
+  await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
+  await rm(file);
+  await waitFor(async () => (await entryOf(call))?.migration?.run === current || null, { what: "the current version's run" });
+  const ended = await readRun(call, earlier);
+  assert.equal(ended.status, "failed");
+  assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
+});
+
+test("a run at an earlier format version that ends beside the newer version's open run names that run", { skip: posixOnly }, async (context) => {
+  const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
+  const current = await runFor(call, PATHS.requirements);
+  // The current version's run is already open, as it is when a newer Prism recorded it before this check ends the earlier Prism's run.
+  const file = await findRunFile(path.join(root, ".prism"), current);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  const earlier = "run-00000000000000e2";
+  await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
+  await call("check_artifacts", {});
+  const ended = await readRun(call, earlier);
+  assert.equal(ended.status, "failed");
+  assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
+  assert.equal((await entryOf(call)).migration.run, current, "no other run starts");
 });
 
 test("a run whose session's supervisor is gone fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {
@@ -260,4 +298,26 @@ test("two machines that see one waiting run in a synced store launch it once", {
   await waitFor(async () => (await readRun(callA2, run)).status === "running" || null, { what: "the run to launch", ms: 60000 });
   await pause(3000, "the check is that no second session starts, which no event marks");
   assert.equal(hostsA.runs("claude").length + hostsB.runs("claude").length, 1, "one session of the run starts");
+});
+
+test("a Codex run reads the folder of each link to Codex and of its real program, since its sandbox runs Codex again, and never the checkout", { skip: posixOnly }, async (context) => {
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-codex-install-")));
+  context.after(() => rm(parent, { recursive: true, force: true }));
+  // Codex's own installer links a PATH folder's codex to the program through a `current` folder link, as ~/.local/bin/codex reaches packages/standalone/releases/<version>.
+  const linked = path.join(parent, "bin");
+  const standalone = path.join(parent, "packages", "standalone");
+  const own = path.join(standalone, "releases", "1.0.0", "bin");
+  const checkout = path.join(parent, "project");
+  await mkdir(linked, { recursive: true });
+  await mkdir(own, { recursive: true });
+  await mkdir(checkout, { recursive: true });
+  await writeFile(path.join(own, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+  await symlink(path.join("releases", "1.0.0"), path.join(standalone, "current"));
+  await symlink(path.join(standalone, "current", "bin", "codex"), path.join(linked, "codex"));
+  const { migrationReadRoots } = await import("../../dist/server/session/launched-sessions.mjs");
+  const roots = await migrationReadRoots(checkout, "codex", { CODEX_HOME: path.join(parent, "codex-home") }, path.join(linked, "codex"));
+  assert.ok(roots.includes(linked), `the PATH folder is readable: ${roots.join(", ")}`);
+  assert.ok(roots.includes(standalone), `the folder that holds the current link is readable: ${roots.join(", ")}`);
+  assert.ok(roots.includes(own) || roots.some((root) => own.startsWith(`${root}${path.sep}`)), `the real program's folder is readable: ${roots.join(", ")}`);
+  assert.equal(roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`)), false, "no readable folder holds the checkout");
 });

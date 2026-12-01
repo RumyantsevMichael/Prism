@@ -920,16 +920,33 @@ test("opens the system browser when it presents a review", async (context) => {
   if (process.platform !== "win32") assert.equal(await waitForMarker(browser.marker), "opened");
 });
 
+test("present_review tells the agent when no browser opener took the URL", { skip: process.platform === "win32" && "it fails the browser through open and xdg-open stubs on PATH, and Windows opens the browser through rundll32" }, async (context) => {
+  const root = await projectFixture(context, "present-without-browser", "artifact.md");
+  const browser = await browserStub(context);
+  // Both stubs fail as xdg-open does on a machine with no browser, after recording that they ran.
+  for (const command of ["open", "xdg-open"]) await writeFile(path.join(path.dirname(browser.marker), command), "#!/bin/sh\nprintf opened > \"$PRISM_BROWSER_MARKER\"\nexit 3\n");
+  const mcp = mcpProcess(context, root, undefined, browser.environment);
+
+  await initialize(mcp);
+  const review = await callTool(mcp, 2, "present_review", { projectRoot: root, artifact: "docs/artifact.md" });
+
+  assert.equal(await waitForMarker(browser.marker), "opened", "Prism tried the opener");
+  assert.equal(review.result.structuredContent.opened, false);
+  assert.equal(review.result.structuredContent.openFailed, true);
+  assert.match(review.result.content[0].text, /could not open the user's browser on this machine/);
+  assert.match(review.result.content[0].text, /can only read/);
+});
+
 test("present_review gathers the presented tabs into the tab group the agent names", async (context) => {
   const root = await projectFixture(context, "present-group", "artifact.md");
   const browser = await browserStub(context);
   const mcp = mcpProcess(context, root, undefined, browser.environment);
 
-  // The group records the agent that opened it with the harness its client names, and never the session that holds its claims.
+  // The group records the agent that opened it, and never the session that holds its claims; a client that only names itself names no harness.
   mcp.send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "some-harness", title: "Some Harness" } } });
   assert.equal((await mcp.next()).id, 1);
   const review = await callTool(mcp, 2, "present_review", { projectRoot: root, artifact: "docs/artifact.md", group: "Retry requests" });
-  assert.deepEqual(review.result.structuredContent.groups, [{ name: "Retry requests", tabs: ["docs/artifact.md"], collapsed: false, opener: { agent: true, host: "Some Harness" } }]);
+  assert.deepEqual(review.result.structuredContent.groups, [{ name: "Retry requests", tabs: ["docs/artifact.md"], collapsed: false, opener: { agent: true } }]);
   const refused = await callTool(mcp, 3, "present_review", { projectRoot: root, artifact: "docs/artifact.md", group: "x".repeat(61) });
   assert.match(JSON.stringify(refused), /tab group name/);
 });

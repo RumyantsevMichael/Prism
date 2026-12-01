@@ -19,6 +19,8 @@ const middle = (node: any) => {
 };
 
 export class PrismDocTabs extends Base {
+  declare arrows: any;
+  declare revealed: any;
   declare dropped: any;
   declare ends: any;
   declare resizes: any;
@@ -29,6 +31,7 @@ export class PrismDocTabs extends Base {
     options: [
       { name: "label", values: ["text"], default: "", description: "The tablist's accessible name." },
       { name: "setTabs(tabs, { groups })", values: ["method"], default: "", description: "Gives the strip its tabs as [{ value, label, text, tip, selected, preview, agent, missing, code, group }] in order, with a group's tabs side by side, and its groups as [{ name, collapsed, tone, opener }], where opener { text, element } names who opened the group and gives the small avatar its head shows before the name, and where a group without a tone takes its name's tone unless an earlier group has it, and then the next free one, keeping the element and the focus of each tab that stays." },
+      { name: "overflowing", values: ["boolean"], default: "false", description: "Set by the strip while its tabs do not fit: two arrows at its end scroll the tabs back and on, each enabled while tabs wait on its side." },
       { name: "prism-select", values: ["event"], default: "", description: "A click, Enter, or Space on a tab; detail.value names its page." },
       { name: "prism-tab-keep", values: ["event"], default: "", description: "A double click on a tab, or Ctrl+Enter or Cmd+Enter on the focused tab; detail.value names its page." },
       { name: "prism-tab-close", values: ["event"], default: "", description: "The close button or a middle click on a tab; detail.value names its page." },
@@ -84,6 +87,46 @@ export class PrismDocTabs extends Base {
     this.addEventListener("scroll", () => this.fade(), { passive: true });
   }
 
+  // The two arrows at the strip's end, which scroll the tabs by most of a strip when they do not fit; the arrow keys, Home, and End already reach every tab,
+  // so the arrows are a pointer's way only and stay out of the Tab order and the tab list's accessibility tree.
+  buildArrows() {
+    const arrows = this.ownerDocument.createElement("span");
+    arrows.className = "prism-doc-tabs-arrows";
+    arrows.setAttribute("aria-hidden", "true");
+    arrows.hidden = true;
+    for (const [direction, icon, tip] of [[-1, "chevron-left", "Scroll the tabs back"], [1, "chevron-right", "Scroll the tabs on"]] as const) {
+      const button = this.ownerDocument.createElement("prism-button");
+      for (const [name, value] of [["variant", "ghost"], ["shape", "square"], ["size", "sm"], ["icon", icon], ["label", tip], ["tip", tip]]) button.setAttribute(name, value);
+      button.dataset.scroll = String(direction);
+      button.addEventListener("pointerdown", (event) => event.stopPropagation());
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.scrollTabs(direction);
+      });
+      // A pointer press leaves no focus on the arrow, so the keyboard stays where it was.
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      arrows.append(button);
+    }
+    return arrows;
+  }
+
+  // The arrows stay the strip's last child whatever the page or a drag does to its tabs.
+  keepArrowsLast() {
+    this.arrows ??= this.buildArrows();
+    if (this.lastElementChild !== this.arrows) this.append(this.arrows);
+  }
+
+  // The width that the arrows take from the strip's end while they show.
+  arrowsWidth() {
+    return this.arrows && !this.arrows.hidden ? this.arrows.offsetWidth : 0;
+  }
+
+  scrollTabs(direction: number) {
+    const step = Math.max(this.clientWidth - this.arrowsWidth(), 0) * 0.8;
+    const smooth = !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    this.scrollBy({ left: direction * step, behavior: smooth ? "smooth" : "auto" });
+  }
+
   connectedCallback() {
     setAttribute(this, "role", "tablist");
     setAttribute(this, "aria-orientation", "horizontal");
@@ -91,8 +134,12 @@ export class PrismDocTabs extends Base {
     this.resizes ??= globalThis.ResizeObserver ? new ResizeObserver(() => this.reveal()) : null;
     this.resizes?.observe(this);
     // Every change of order, group, or what a collapse hides moves where a group ends, so the strip marks the ends whenever its tabs change.
-    this.ends ??= new MutationObserver(() => this.markGroupEnds());
+    this.ends ??= new MutationObserver(() => {
+      this.keepArrowsLast();
+      this.markGroupEnds();
+    });
     this.ends.observe(this, { childList: true, subtree: true, attributes: true, attributeFilter: ["group", "hidden"] });
+    this.keepArrowsLast();
     this.markGroupEnds();
     this.sync();
   }
@@ -246,7 +293,11 @@ export class PrismDocTabs extends Base {
     this.sync();
     // A tab closed from the keyboard takes the focus with it, so the focus moves to the selected tab.
     if (hadFocus && !this.holds(deepActiveElement(this.ownerDocument))) (this.current() as any)?.focus({ preventScroll: true });
-    this.reveal();
+    // The strip scrolls to the selected tab only when another tab is selected, so new tabs or titles for the same selection leave it where the person scrolled it.
+    const selected = (this.selectedTab() as any)?.value ?? null;
+    if (selected !== this.revealed) this.reveal();
+    else this.fade();
+    this.revealed = selected;
   }
 
   current() {
@@ -281,16 +332,28 @@ export class PrismDocTabs extends Base {
       // The strip is the tabs' offset parent, so a tab's offset is its place in the strip's scrolled content.
       const start = (item as any).offsetLeft;
       const end = start + (item as any).offsetWidth;
+      const room = this.clientWidth - this.arrowsWidth();
       if (start < this.scrollLeft) this.scrollLeft = start;
-      else if (end > this.scrollLeft + this.clientWidth) this.scrollLeft = end - this.clientWidth;
+      else if (end > this.scrollLeft + room) this.scrollLeft = end - room;
     }
     this.fade();
   }
 
-  // The strip fades at an end where more tabs wait beyond it.
+  // The strip fades at its start where more tabs wait before it; when the tabs do not fit, the arrows show at its end,
+  // each one enabled only while there are tabs to scroll to on its side.
   fade() {
-    this.toggleAttribute("fade-start", this.scrollLeft > 1);
-    this.toggleAttribute("fade-end", this.scrollLeft + this.clientWidth < this.scrollWidth - 1);
+    this.keepArrowsLast();
+    const arrows = this.arrows;
+    const overflowing = this.scrollWidth - this.arrowsWidth() > this.clientWidth + 1;
+    if (arrows.hidden === overflowing) arrows.hidden = !overflowing;
+    this.toggleAttribute("overflowing", overflowing);
+    const before = this.scrollLeft > 1;
+    const after = this.scrollLeft + this.clientWidth < this.scrollWidth - 1;
+    this.toggleAttribute("fade-start", before);
+    this.toggleAttribute("fade-end", after && !overflowing);
+    const [back, on] = arrows.children;
+    back.toggleAttribute("disabled", !before);
+    on.toggleAttribute("disabled", !after);
   }
 
   // The strip's units: each ungrouped tab, and each group as its head with its tabs, in order.

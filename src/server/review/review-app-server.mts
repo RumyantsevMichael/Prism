@@ -37,7 +37,8 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -120,7 +121,7 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
@@ -171,7 +172,9 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   // The workspaces a person added from a store URL, which stay listed until the person removes them, and when each one's own page was last opened.
   const added = await createAddedWorkspaces({ directory });
   // The repositories whose code content a person turned on, each with a blobless clone in the app folder's code/, which every workspace fetch also fetches.
-  const code = await createCodeClones({ directory });
+  // Any fetch that moves a clone's branch tips, whether the workspace's own or one that a Code request started, changes the Code place's answers,
+  // so the open pages of each workspace with that clone's code content on hear of it and redraw.
+  const code = await createCodeClones({ directory, onTipsMoved: (id: any) => workspaces.get(id)?.review?.notify("code", {}) });
   const addedUsage = new Map();
   let openGrantedAt = -Infinity;
   // Recency is a counter rather than a clock, so projects touched within one millisecond keep their order.
@@ -184,6 +187,8 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   let closing: any = null;
   // One write session store serves every checkout's page, so a tab that switches checkouts keeps its write session.
   let writeSessions: any = null;
+  // Opens a tab that can write for a read-only tab that asks, in the person's browser on this computer, which is the only one this app serves.
+  let openWriteTab: any = null;
   // Every project's page is served from this one origin, so a browser holds one shared event stream for all its tabs, whatever project each shows.
   // A tab that joins or leaves the shared stream changes how many pages each workspace has connected, which its fetch timer follows.
   const hub = createViewerHub({ onChange: () => { for (const view of workspaces.values()) view.review.reportViewers(); } });
@@ -354,7 +359,7 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
 
   function dropView(view: any) {
     view.review.closeViewers();
-    view.watch.stop();
+    void view.watch.stop();
     workspaces.delete(view.id);
     pendingNotices.delete(view.id);
   }
@@ -370,7 +375,10 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   // The one review of a workspace, read through root, with the fetch timer that its connected pages drive.
   function makeView({ id, kind, identity, urls, root }: { id: string; kind: any; identity: string; urls: any; root: string }) {
     const view: any = { id, kind, identity, urls, usedAt: addedUsage.get(id) ?? 0, review: null, watch: null, storeRoot: null, get root() { return this.review!.projectRoot; } };
-    view.watch = watchWorkspace({ base: () => syncedClone(view), label: () => remoteLabel(view.urls[0]) ?? view.identity, intervalMs: workspaceFetchMs, maxMs: workspaceFetchMaxMs, fetchCode: () => code.fetchAll(view.id) });
+    view.watch = watchWorkspace({ base: () => syncedClone(view), label: () => remoteLabel(view.urls[0]) ?? view.identity, intervalMs: workspaceFetchMs, maxMs: workspaceFetchMaxMs, fetchCode: async () => {
+      // A fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
+      await code.fetchAll(view.id);
+    } });
     view.review = createProjectReview({ projectRoot: root, baseUrl: `http://127.0.0.1:${port}${viewerPrefix()}/w/${view.id}`, instance, appVersion: pluginVersion,
       onViewer: (sendNotice: any) => {
         view.usedAt = ++sequence;
@@ -386,20 +394,22 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
         }
       },
       evidenceStore: () => evidenceStoreOf(currentProject(view)), intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)), writeSessions, hub,
+      openWriteTab: (url: string, reason: string | null) => openWriteTab(url, reason),
       workspace: { id: view.id, describe: () => describeWorkspace(view), sync: async () => await syncedClone(view) ? view!.watch.state() : null, viewers: (count: number) => view!.watch.viewers(count),
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
           folder: codeFolder,
           state: (repository: string) => code.state(view.id, repository),
           tree: (repository: string, folder: string) => code.tree(view.id, repository, folder),
-          compare: (repository: string, base: string) => code.compare(view.id, repository, (base as any)),
+          branches: (repository: string, owned: Iterable<string>, { waitMs = 0 }: { waitMs?: number } = {}) => code.branches(view.id, repository, owned, { freshMs: workspaceFetchMs, waitMs }),
           file: (repository: string, at: any) => code.file(view.id, repository, at),
           defaultFile: (repository: string, file: string) => code.defaultFile(view.id, repository, file),
           defaultFiles: (repository: string) => code.defaultFiles(view.id, repository),
           reachable: (repository: string, commit: string) => code.reachable(view.id, repository, commit),
           branchesHolding: (repository: string, commit: string) => code.branchesHolding(view.id, repository, commit),
           blobs: (repository: string, commit: string, paths: string[]) => code.blobs(view.id, repository, commit, paths),
-          components: (repository: string) => code.components(view.id, repository)
+          components: (repository: string) => code.components(view.id, repository),
+          contents: (repository: string) => code.contents(view.id, repository)
         } } });
     workspaces.set(view.id, view);
     return view;
@@ -1135,6 +1145,7 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
   }
   // Only a successor that reuses the viewer credential accepts the write sessions its predecessor issued; any other start accepts none.
   writeSessions = await createWriteSessions({ directory, restore: bound });
+  openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
   // A cold restart tries the last bound port, so the browser keeps the origin's permissions and storage, while the viewer credential is always new.
   const last = bound ? null : await readLastPort(directory);
   if (last) {
@@ -1208,13 +1219,17 @@ async function serveReviewApp({ directory, pluginVersion = null, startedBy = "pl
       // Every session's process exits before the lock is released, so no store write of theirs outlives the server.
       await sessions.close();
       await Promise.race([Promise.allSettled([...controlAnswers]), new Promise((resolve) => setTimeout(resolve, ANSWER_FLUSH_MS))]);
+      const fetches = [];
       for (const view of workspaces.values()) {
-        view.watch.stop();
+        fetches.push(view.watch.stop());
         view.review.closeViewers();
       }
       hub.close();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      // The app ends once its fetches and the Git commands of its code clones have ended, so no Git process it started still holds a file that its caller removes, which Windows refuses.
+      await Promise.all(fetches);
+      await code.close();
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
         // A move is recorded before the lock is released, so the server that takes the lock next finds it.

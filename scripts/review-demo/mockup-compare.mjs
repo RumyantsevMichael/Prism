@@ -3,8 +3,8 @@ import "../hostless-path.mjs";
 // Compare the demo review app with the approved UI kit mockup, scene by scene, as side-by-side screenshots.
 // Each mockup scene is put into the same state in the app: the same kind of page, the same menu, popover, palette query, or side panel, at the same window size, theme, and density.
 // Usage: node scripts/review-demo/mockup-compare.mjs --out <directory> [--scenes attention,roadmap,topbar,slice,palette,drawer,agents,archived,settings-harnesses,...] [--widths 1440,820,390] [--themes light,dark] [--densities compact,comfortable] [--mockup <file>]
-// The roadmap scene compares the agents menu, the agents scene the Agents page, and the archived scene its Archived choice, with the approved pictures of their mockups, which exist at 1440 pixels in both themes
-// and at 390 pixels in the light theme; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
+// The roadmap scene compares the agents menu and the archived scene the Agents page's Archived choice with the approved pictures of their mockups, which exist at 1440 pixels in both themes
+// and at 390 pixels in the light theme; the agents scene compares the Agents page with its pictures at 1440 and 390 pixels in both themes; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
 // The harness setup scenes, from settings-harnesses to update-toast, compare the Harnesses section, the advising Settings button, and the update toast with the approved
 // pictures in scripts/review-demo/mockups/harness-setup/, at 1440 pixels in both themes and at 390 pixels in the light theme, answering the harness routes in the browser.
 // A run of any of these seeds the demo with agents at work, which the other scenes then show too.
@@ -145,8 +145,9 @@ const SCENES = {
   agents: {
     caption: "The Agents page with every group",
     ref: "agents",
-    // The approved mockup of this page is a set of pictures, taken at twice the pixel density, rather than a frame of the kit mockup.
-    picture: (width, theme) => archivePicture(`archive-page-${width}-${theme}.png`),
+    // The approved mockup of this page is a set of pictures, taken at twice the pixel density, rather than a frame of the kit mockup:
+    // the agent-facts pictures, which name each agent by its own name and link its work item, at 1440 and 390 pixels in both themes.
+    picture: (width, theme) => agentPicture(`agents-proposed-${width}-${theme}.png`, "agent-facts"),
     open: (page) => page.locator("#artifact [data-agent]").first().waitFor({ timeout: 10000 })
   },
   "settings-harnesses": harnessScene("settings-harnesses", "Settings at Harnesses: a change to align, one to install, and one harness aligned", { open: openHarnesses }),
@@ -266,6 +267,9 @@ async function shootApp(browser, project, { scene, width, theme }) {
     url.searchParams.set("artifact", SCENES[scene].ref);
     await page.goto(url.href);
     await page.waitForSelector('#artifact[aria-busy="false"]', { timeout: 15000 });
+    // The demo tab can only read, and the mockups show the page without notices, so the read-only banner is dismissed before the shot.
+    const readOnly = page.locator("#read-only:not([hidden])").getByRole("button", { name: "Dismiss" });
+    if (await readOnly.count()) await readOnly.click();
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(500);
   };

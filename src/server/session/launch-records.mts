@@ -138,6 +138,19 @@ export function voidToken(record: any, token: string) {
 export const ANSWERED_GATE_PATTERN = /^(gate|approval)-[0-9a-f]{8,32}$/;
 
 export async function readLaunchRecord(folder: string) {
+  return confirmedLaunchRecord(folder, await readRecordFile(folder));
+}
+
+/**
+ * The record again once its last run reads as lost, or the record itself: a supervisor records its run's end before it exits,
+ * so a record read just before that write and checked just after the exit would show an ended run as lost.
+ */
+export async function confirmedLaunchRecord(folder: string, record: any) {
+  if (!record || lastRunStatus(record) !== "lost") return record;
+  return (await readRecordFile(folder)) ?? record;
+}
+
+async function readRecordFile(folder: string) {
   try {
     const info = await lstat(path.join(folder, RECORD_FILE));
     if (!info.isFile()) return null;
@@ -448,7 +461,7 @@ export function launchView(record: any, { now = Date.now(), gates = null, permis
   }, 0);
   const ended = [...record.runs].reverse().find((run) => run.endedAt);
   const exit = status === "lost" ? null : ended?.exit ? { code: ended.exit.code ?? null, signal: ended.exit.signal ?? null } : null;
-  const command = status === "running" ? null : resumeCommandOf(record.host, record.hostSessionId);
+  const command = status === "running" ? null : resumeCommandOf(record.host, record.hostSessionId, process.env, { access: record.access ?? "full" });
   const last = record.runs.at(-1);
   const end = status === "ended" || status === "lost" ? lastEnd(record, status) : Number.NaN;
   const holder = typeof record.hostSessionId === "string" ? sessionHolder({ CLAUDE_CODE_SESSION_ID: record.hostSessionId }) : null;

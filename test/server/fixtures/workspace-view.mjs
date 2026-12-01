@@ -162,12 +162,31 @@ export async function storeCheckout(context, where, name, store, options = {}) {
   return root;
 }
 
+/** A clone of a bare remote at a new folder in the place, made over Git's transport as another machine's clone is; it returns the folder. */
+// A clone from a local path copies the remote's object folder file by file, and that folder holds the quarantine of a push still being received,
+// which Git removes once the push lands, so a background store push from this machine's servers could make the clone fail mid-copy.
+export function anotherMachineClone(where, bare) {
+  const work = path.join(where.parent, `push-${randomBytes(4).toString("hex")}`);
+  git(where.parent, "clone", "-q", "--no-local", bare, work);
+  return work;
+}
+
 /** Write a store file straight into a bare remote's main branch, as another machine's push would. */
 export async function pushToRemote(where, bare, files, message = "another machine") {
-  const work = path.join(where.parent, `push-${randomBytes(4).toString("hex")}`);
-  git(where.parent, "clone", "-q", bare, work);
+  const work = anotherMachineClone(where, bare);
   await commitFiles(work, files, message);
-  git(work, "push", "-q", "origin", "HEAD:main");
+  // This machine's servers push their own store writes in the background, so one can land between the clone and the push.
+  // Another machine then does what Git asks of it: it rebases its commit onto the remote's new work, keeping its own version of a file both changed, and pushes again.
+  // A push that lands while the remote updates main for another push is refused as a failed ref lock rather than a non-fast-forward, and is handled the same way.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      git(work, "push", "-q", "origin", "HEAD:main");
+      break;
+    } catch (error) {
+      if (attempt >= 10 || !/\[(?:remote )?rejected\]|fetch first|non-fast-forward|cannot lock ref/.test(`${error.stderr ?? ""}${error.message}`)) throw error;
+      git(work, "pull", "-q", "--rebase", "-X", "theirs", "origin", "main");
+    }
+  }
   await rm(work, { recursive: true, force: true });
 }
 

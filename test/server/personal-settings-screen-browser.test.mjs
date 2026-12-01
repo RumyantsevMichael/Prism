@@ -12,7 +12,9 @@ import { settled } from "./fixtures/wait.mjs";
 // Settings gains a Personal section where the person changes their own settings, which stay on this machine.
 
 const FILE = "personal-settings.json";
-const READ_ONLY = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
+// A tab opened without a grant names the review link as the reason it can only read.
+// The banner's own button offers the tab that can make changes, so its words end with the reason.
+const READ_ONLY = "This tab can only read. It was opened from a review link, and only a tab that Prism opens itself can make changes.";
 const NOTE = "These settings stay on this machine and apply to every project and every host you run Prism in. A change here reaches no one else.";
 const SAVED = "Saved on this machine. This change reaches no one else.";
 const GROUPS = [
@@ -154,9 +156,12 @@ test("clause 23: opening Settings again shows a value an agent changed meanwhile
 test("clauses 18, 19: a tab without a write session shows the Personal choices at their values but disabled, with the read-only notice, and saves nothing", { skip, timeout: 60000 }, async (context) => {
   const { page, directory } = await fixture(context, { lines: ["Review browser: external"], writable: false, width: 390 });
   await openPersonal(page);
-  const notice = personal(page).getByRole("note").filter({ hasText: "This tab can only read." });
-  assert.equal(await notice.count(), 1, "the section shows the review app's read-only notice");
-  assert.equal((await notice.innerText()).replace(/\s+/g, " ").trim(), READ_ONLY);
+  // The page's read-only banner, across the top of the page, says why the tab can only read; the section holds no notice of its own.
+  const notice = page.locator("#read-only");
+  assert.equal(await personal(page).getByText("This tab can only read.").count(), 0, "the section shows no read-only notice of its own");
+  assert.equal(await settled(() => notice.isVisible(), true), true, "the page shows the read-only banner");
+  const words = async () => (await notice.innerText()).replace(/\s+/g, " ").replace(/ Dismiss$/, "").trim();
+  assert.equal(await settled(words, READ_ONLY), READ_ONLY);
   for (const [name, options] of GROUPS) {
     const radios = group(page, name).getByRole("radio");
     assert.equal(await radios.count(), options.length, `${name} still lists its values`);

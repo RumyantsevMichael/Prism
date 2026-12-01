@@ -281,7 +281,7 @@ A change to a screen that the UI kit mockup shows is done only when the rendered
 node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 ```
 
-It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/` and, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open, the Agents page, and the Agents page showing Archived with one session's details open) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
+It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
 Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
@@ -300,6 +300,22 @@ A geometry value that differs by more than 2 pixels is a difference, and so is a
 `--scenes`, `--widths`, `--themes`, and `--parts` narrow the run to comma-separated values, `--mockup <file>` reads another mockup, and `--app-mockup <file>` renders that mockup in place of the app, so the comparison can check itself.
 It exits 0 when no pair differs, 1 when one does, after printing each difference, and 2 with a message for a missing `--out`, an unknown scene, part, width, or theme, an unreadable mockup, or no Playwright.
 A slice that changes a screen that a scene shows is done only when its frozen tests run this comparison for its scenes and parts at 390, 820, and 1440 pixels, it passes, and the implementer has run it in both themes, looked at every pair it wrote, and names in the pull request each difference that the outline does not measure.
+
+The Code place mockups in `scripts/review-demo/mockups/code-place/` have their own comparison, since the places demo registers no repository and so shows no Code place:
+
+```bash
+node scripts/review-demo/code-compare.mjs --out /tmp/code-compare
+```
+
+It builds its own Code demo workspace with `codePlaceWorkspace` from `test/server/fixtures/code-place.mjs`, the workspace that the Code place's frozen tests share: a record store that registers `api`, `infra`, `mobile`, and `web`, with code content on for all but `mobile`, and slices verified on pushed branches of `api`.
+Building it takes about ten seconds, and it is removed when the comparison ends.
+The claims of its verified slices last 30 minutes, which the comparison stays well within.
+For each scene in `scenes.json`, `all` and `work-picked` at 1440 pixels in light and dark and `tree`, `file`, and `drawer` at 390 pixels in light, it injects the kit markup of `content.mjs` into that workspace's review app, with the short host name of this machine as the claim label, and puts the app's own Code page into the same state at the same window width and theme.
+It writes `<scene>-<width>-<theme>.png` with the mockup on the left, the app on the right, and the differences below them, `<scene>-<width>-<theme>.json` with both outlines and their differences, a `report.json` of every pair, and an `index.html` that shows each pair beside its approved picture.
+An outline reads the sidebar's headings and counts, its rows in order with their glyphs, labels, flags, avatars, and counts, the quiet note, the Files control and its choice, the scope line, the files tree's rows with depth, icon, label, flags, badges, and marks, the file head, the version chips with their labels, counts, and pressed state, the conflict notes, the difference rows with their marks and numbers, the back button, and the boxes of the sidebar, the tree pane, and the file pane.
+A box that differs by more than 2 pixels is a difference, and so is any other value that differs.
+`--scenes`, `--widths`, and `--themes` narrow the run to comma-separated values, and `--mockups <folder>` reads the scenes, pictures, and markup from another folder.
+It exits 0 when no pair differs, 1 when one does, after printing each difference as `<scene> <width> <theme>: <difference>`, and 2 with a message for a missing `--out`, an unknown scene, width, or theme, unreadable mockups, or no Playwright.
 
 With both manifests present the CLI validates the marketplace one.
 To validate `plugin.json` in isolation, copy the plugin into a scratch directory without `marketplace.json` and validate that.

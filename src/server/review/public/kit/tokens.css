@@ -4,6 +4,7 @@
    A theme may also restate the island and glass values below, so a flat theme sets the gap and radius to 0.
    Compact sizes sit on :root, and [data-density="comfortable"] raises them; any element with data-theme or data-density sets them for its subtree.
    The six phase colors are the six stops of the mark's spectrum, shaded per theme for contrast, in workflow order.
+   Ink is the text of every resting surface, and ink-strong is the text of whatever needs attention, such as a selected, hovered, open, current, or unread item; the dark theme softens ink and keeps ink-strong at full contrast, and the light theme gives both one value.
    Claim colors tell people from agents: a person has one of four soft hues, an agent has the accent hue.
    The fonts ship beside this file: Geist (UI) and Geist Mono (code), both under the SIL Open Font License 1.1. */
 
@@ -130,7 +131,10 @@
   --prism-duration-slow: 240ms;
   --prism-duration-blink: 1000ms;
   --prism-duration-pulse: 2800ms;
+  --prism-duration-loader: 1800ms;
+  --prism-loader-delay: 150ms;
   --prism-tooltip-delay: 400ms;
+  --prism-tooltip-grace: 600ms;
   --prism-easing-standard: cubic-bezier(0.2, 0, 0, 1);
   --prism-easing-enter: cubic-bezier(0, 0, 0, 1);
   --prism-easing-exit: cubic-bezier(0.3, 0, 1, 1);
@@ -162,6 +166,7 @@
   --prism-color-hover: #e5e4ee;
   --prism-color-selected: #ebe8fd;
   --prism-color-ink: #131219;
+  --prism-color-ink-strong: #131219;
   --prism-color-ink-muted: #5a5867;
   --prism-color-ink-faint: #8d8b9a;
   --prism-color-line: #e6e5ec;
@@ -264,7 +269,8 @@
   --prism-color-raised: #1b1b23;
   --prism-color-hover: #202029;
   --prism-color-selected: #29234d;
-  --prism-color-ink: #ececf3;
+  --prism-color-ink: #cfcedb;
+  --prism-color-ink-strong: #ececf3;
   --prism-color-ink-muted: #a09eb0;
   --prism-color-ink-faint: #6e6c80;
   --prism-color-line: #25252e;
@@ -335,7 +341,7 @@
   --prism-color-phase-shipped-fill: #ffd37a;
   --prism-color-diagram-paper: #121218;
   --prism-color-canvas-dot: #3a3947;
-  --prism-color-diagram-ink: #ececf3;
+  --prism-color-diagram-ink: #cfcedb;
   --prism-color-diagram-line: #9d9bb2;
   --prism-color-diagram-surface: #1f1e2b;
   --prism-color-diagram-surface-2: #282638;
@@ -407,5 +413,6 @@
     --prism-duration-slow: 0ms;
     --prism-duration-blink: 0ms;
     --prism-duration-pulse: 0ms;
+    --prism-duration-loader: 0ms;
   }
 }

@@ -315,7 +315,7 @@ test("a group an agent opened shows the claim that agent held, or its harness an
   await useAppDirectory(context);
   const root = await demoProject(context);
   if (!process.env.PLUGIN_DATA) process.env.PLUGIN_DATA = path.join(path.dirname(root), "data");
-  await writeClaim(root, "retry-hardening", "timeout-retries", { label: "Dana on studio", host: "Some Harness", model: "a-model", holder: "session-1111111111111111", minutesLeft: 24 });
+  await writeClaim(root, "retry-hardening", "timeout-retries", { label: "Dana on studio", host: "Codex", model: "a-model", holder: "session-1111111111111111", minutesLeft: 24 });
   const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
   const review = await startReviewServer({ projectRoot: root, openBrowser: async () => false });
   context.after(() => review.close());
@@ -334,7 +334,7 @@ test("a group an agent opened shows the claim that agent held, or its harness an
     return { tag: claim.tagName, live: claim.querySelector("prism-avatar").hasAttribute("live"), inLead: lead.left <= avatar.left && avatar.right <= lead.right, beforeName: avatar.right <= host.shadowRoot.querySelector(".name").getBoundingClientRect().left, label: host.shadowRoot.querySelector(".head").getAttribute("aria-label") };
   });
   assert.deepEqual(shown, { tag: "PRISM-CLAIM", live: true, inLead: true, beforeName: true, label: "Retry requests, group of 2 tabs, opened by Some Harness · a-model, implementing Retry timed-out requests until a total deadline" });
-  assert.match(await head("Retry requests").locator("prism-claim").getAttribute("tip"), /Dana on studio · Some Harness · a-model · implementation · 2\d min left/);
+  assert.match(await head("Retry requests").locator("prism-claim").getAttribute("tip"), /Dana on studio · Codex · a-model · implementation · 2\d min left/);
   const other = await head("Unclaimed").evaluate((host) => {
     const avatar = host.querySelector('[slot="opener"]');
     return { tag: avatar.tagName, kind: avatar.getAttribute("kind"), tip: avatar.getAttribute("tip") };
@@ -355,7 +355,8 @@ test("a named tab group shows its head before its tabs, collapses, takes and let
   await put({ openTabs: ["attention", "roadmap", "requirements", "decisions", "glossary"], activeTab: "roadmap", groups: [{ name: "Retry requests", tabs: ["requirements", "decisions"] }] });
   const page = await openPage(browser, `${base}/review`, { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
-  const layout = () => page.evaluate(() => [...document.querySelector("#open-tabs").children].map((node) => node.tagName === "PRISM-DOC-TAB-GROUP" ? `[${node.getAttribute("name")}:${node.getAttribute("count")}${node.hasAttribute("collapsed") ? ":c" : ""}]` : `${node.getAttribute("value")}${node.getAttribute("group") ? "+" : ""}${node.hidden ? "(h)" : ""}`));
+  // The strip's scroll arrows are its own part, not a tab.
+  const layout = () => page.evaluate(() => [...document.querySelector("#open-tabs").children].filter((node) => !node.classList.contains("prism-doc-tabs-arrows")).map((node) => node.tagName === "PRISM-DOC-TAB-GROUP" ? `[${node.getAttribute("name")}:${node.getAttribute("count")}${node.hasAttribute("collapsed") ? ":c" : ""}]` : `${node.getAttribute("value")}${node.getAttribute("group") ? "+" : ""}${node.hidden ? "(h)" : ""}`));
   const waitFor = async (check, message) => {
     const last = await reading(() => session(base), check);
     // A failure names the session and the strip as they ended, so a failure under load says which step did not land.

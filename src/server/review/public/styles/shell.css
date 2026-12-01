@@ -202,13 +202,6 @@ body {
 }
 
 
-.nav {
-  display: flex;
-  flex-direction: column;
-  gap: var(--prism-space-2);
-  min-width: 0;
-}
-
 /* A count at the end of a row, such as an initiative's shipped slices out of all, stays short and lines up. */
 .nav-meta {
   flex: none;
@@ -335,6 +328,22 @@ body {
   margin: 0 auto;
   padding: var(--prism-space-7) var(--prism-space-8) var(--prism-space-8);
   overflow-wrap: anywhere;
+}
+
+/* A page loading in place of another hides the other's view at once, and its loader stands in the middle of the page area. */
+.artifact-view[data-switching] {
+  height: 100%;
+}
+
+/* Hidden whatever display a page's own view gives itself, as the hidden attribute is. */
+.artifact-view[data-switching] > :not(.page-loader) {
+  display: none !important;
+}
+
+.page-loader {
+  display: grid;
+  place-items: center;
+  height: 100%;
 }
 
 /* A view being built lies over the page at the page's width, out of sight and out of the scrolling range, until it replaces the page whole. */
@@ -483,10 +492,6 @@ body {
   overflow: auto;
 }
 
-.settings-sections > .prism-group-heading:first-child {
-  margin-top: 0;
-}
-
 .settings-body {
   min-width: 0;
   min-height: 0;
@@ -500,6 +505,10 @@ body {
 }
 
 .settings-section[hidden] {
+  display: none;
+}
+
+.settings-row[hidden] {
   display: none;
 }
 
@@ -1337,4 +1346,9 @@ body {
 .open-documents {
   flex: none;
   width: 100%;
+}
+
+/* The Code sidebar's quiet note ends with a link, Show them or Hide them, whose two words stay together on one line. */
+.prism-foot-note-link {
+  white-space: nowrap;
 }

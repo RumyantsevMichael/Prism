@@ -165,12 +165,38 @@ export function countsOf(entries: any[], now = Date.now()) {
 
 const KIND_ICONS = { launch: "play", claim: "agent", expired: "clock" };
 
-function titleHtml(entry: any, ctx: any) {
+/** The name the Agent column gives an entry: the name its agent's client gave itself, else its claim's label, else Launched session. */
+export function agentName(entry: any) {
+  return entry.client || entry.label || (entry.kind === "launch" ? "Launched session" : entry.name || "Agent");
+}
+
+// The line under the agent's name: a launch's start, last exit, and runs, or the label of a claim whose client named it.
+function agentFacts(entry: any) {
+  if (entry.kind === "launch") return launchFacts(entry.launch);
+  return entry.client && entry.label ? entry.label : "";
+}
+
+// A link that opens an artifact the page holds, or its text alone when the page holds no such artifact.
+function artifactLink(ref: any, text: any, ctx: any) {
+  return ref && ctx.hasArtifact(ref) ? `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(text ?? "")}</a>` : `<span>${escapeHtml(text ?? "")}</span>`;
+}
+
+function titleHtml(entry: any) {
   const icon = entry.kind === "launch" ? KIND_ICONS.launch : entry.group === "expired" ? KIND_ICONS.expired : KIND_ICONS.claim;
-  const ref = entry.kind === "launch" ? (entry.launch?.migrationRun ? `migration-run:${entry.launch.migrationRun}` : `initiative:${entry.initiative?.id}`) : entry.slice?.ref ?? `initiative:${entry.initiative?.id}`;
-  const facts = entry.kind === "launch" ? launchFacts(entry.launch) : "";
-  const link = ref && ctx.hasArtifact(ref) ? `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(entry.name ?? "")}</a>` : `<span>${escapeHtml(entry.name ?? "")}</span>`;
-  return `<prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${link}${facts ? `<span class="prism-lib-cell is-detail">${escapeHtml(facts)}</span>` : ""}</span>`;
+  const facts = agentFacts(entry);
+  return `<prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text"><span class="prism-lib-name">${escapeHtml(agentName(entry))}</span>${facts ? `<span class="prism-lib-cell is-detail">${escapeHtml(facts)}</span>` : ""}</span>`;
+}
+
+// What an entry works on: a link to its work item, a format migration run's for its session and else its initiative's, and under it how a
+// failed launch ended, the activity with a link to the slice, or a launch's reason.
+function workHtml(entry: any, ctx: any, now: number) {
+  const migration = entry.kind === "launch" && entry.launch?.migrationRun;
+  const item = migration ? artifactLink(`migration-run:${migration}`, entry.name, ctx) : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
+  let detail = "";
+  if (entry.kind === "launch" && entry.state === "failed") detail = escapeHtml(workText(entry, now));
+  else if (entry.slice) detail = [entry.activity ? escapeHtml(entry.activity) : "", entry.slice.title ? artifactLink(entry.slice.ref, entry.slice.title, ctx) : ""].filter(Boolean).join(" · ");
+  else detail = escapeHtml(entry.reason ?? "");
+  return `${item}${detail ? `<span class="prism-lib-cell is-detail">${detail}</span>` : ""}`;
 }
 
 // A claim's link to its holder's session, which opens in a new tab and only for the person whose session it is.
@@ -331,6 +357,7 @@ export async function render(container: any, entity: any, ctx: any) {
     };
     const host = cell();
     const work = cell();
+    work.classList.add("is-lines");
     const badgeCell = cell();
     const time = cell();
     const clock = document.createElement("span");
@@ -381,9 +408,9 @@ export async function render(container: any, entity: any, ctx: any) {
     const { entry } = row;
     const [words, tone] = stateOf(entry);
     const html = {
-      title: titleHtml(entry, ctx),
+      title: titleHtml(entry),
       host: escapeHtml(hostText(entry)),
-      work: escapeHtml(workText(entry, now)),
+      work: workHtml(entry, ctx, now),
       badge: badge(words, tone),
       action: actionHtml(entry, !readOnly)
     };

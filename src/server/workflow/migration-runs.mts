@@ -8,14 +8,17 @@ import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 
 // Format migration runs: Prism starts one run by itself for each set of nonconforming requirement files, ADRs, or glossaries of one type in one scope,
-// the run's session proposes one format migration per artifact of the set, and finishing the run applies all of them or none, or asks the person once.
+// the run's session proposes one format migration per artifact of the set, and finishing the run applies each ready group of linked migrations on its own and asks the person once about the rest,
+// so a failure holds back only its own group and a run can end partly applied.
 // A run is a record of its own under format-migrations/, beside no roadmap entry, initiative, slice, claim, or gate.
 // Prism launches each run's session itself, on this machine, as a launched session of the checkout whose prompt is the migrate-artifact skill and the run's id alone.
 
 export const RUN_ID = /^run-[0-9a-f]{16}$/;
-export const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed"]);
+export const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed", "partly-applied"]);
 export const OPEN_STATUSES = new Set(["starting", "running", "continuing"]);
-const ENDED = new Set(["applied", "failed"]);
+/** The statuses that end a run, after which it takes no further call. */
+export const ENDED_STATUSES = new Set(["applied", "failed", "partly-applied"]);
+const ENDED = ENDED_STATUSES;
 const REASON_MAX = 500;
 const MIGRATED_TYPES = new Set(["requirements", "adr", "glossary"]);
 const ASKED_AGAIN = "The run asked again after the person answered.";
@@ -162,6 +165,18 @@ export function setRunLauncher(value: any) {
 // ---- Launching ----
 
 const LAUNCH_ENDED = "The run's session ended before the run finished: ";
+const REFUSED = "Prism refused the session's last proposal: ";
+
+/** Keep a refusal of a proposal on its run while the run is open, as { code, message, at }, so the run's failure can name it when its session ends. */
+export async function recordRefusal(projectRoot: any, id: any, error: any) {
+  if (["migration_run_unknown", "migration_run_closed"].includes(error.code)) return;
+  const root = await realpath(projectRoot);
+  await withRunLock(root, id, async () => {
+    const record = await readRun(root, id);
+    if (!record || !OPEN_STATUSES.has(record.status)) return;
+    await writeRun(root, { ...record, refusal: { code: error.code, message: String(error.message), at: new Date().toISOString() } });
+  });
+}
 // The statuses from which a launch that started its host makes the run running.
 const LAUNCHED_FROM = new Set(["starting", "waiting-for-host"]);
 
@@ -231,8 +246,9 @@ async function recordLaunch(root: any, id: any, { launch, status = null, reason 
   });
 }
 
-// Fail an open run, applying nothing, unless a later session of the run took over from the one that names launch.
-async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null }: any = {}) {
+// Fail what an open run has not applied, unless a later session of the run took over from the one that names launch; what applied stays applied.
+// With finish, each set artifact without a proposal fails with the reason, and the run is then finished as finish_migration_run finishes it.
+async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
@@ -240,7 +256,30 @@ async function failOpenRun(root: any, id: any, reason: any, { launch = null, end
     // A session that ended before the run continued is not the session the continuation runs, so its late report fails nothing.
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
     const now = new Date().toISOString();
-    const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
+    if (finish) {
+      const unproposed = record.set.artifacts.filter((artifact: any) => !artifact.outcome && !proposalOf(record, artifact));
+      let own = reason;
+      if (unproposed.length && record.refusal?.message) {
+        // A session that ended without a proposal for every artifact most likely stopped at what Prism refused, so the refusal leads its reason,
+        // shortened so that the session's own end still fits.
+        const refusal = failureReason(record.refusal.message);
+        const room = Math.max(80, REASON_MAX - REFUSED.length - failureReason(reason).length - 1);
+        own = `${REFUSED}${refusal.length <= room ? refusal : `${refusal.slice(0, room - 1)}…`} ${reason}`;
+      }
+      const failed = failArtifacts(record, unproposed, failureReason(own), now);
+      try {
+        const finished = await finishedRecord(root, failed);
+        await writeRun(root, finished);
+        return finished;
+      } catch (error: any) {
+        // A store that refuses a write leaves what did not apply failed with that refusal, as any other end of its session would.
+        const progress = (await readRun(root, id)) ?? failed;
+        const next = concluded(failUnsettled(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now), now);
+        await writeRun(root, next);
+        return next;
+      }
+    }
+    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
@@ -275,12 +314,13 @@ export async function launchMigrationRun(projectRoot: any, id: any, { env = proc
 export const launchRunSession = ({ projectRoot, run }: any) => launchMigrationRun(projectRoot, run.id);
 
 /**
- * The end of a run's session, by its exit, a host error, or a stop: a run that is still starting, running, or continuing fails with the session's last reason,
- * applying nothing, while a run that asks, waits, or ended keeps its status, and so does a run that continued after the session's endedAt.
+ * The end of a run's session, by its exit, a host error, or a stop: in a run that is still starting, running, or continuing, each set artifact without a proposal
+ * fails with the session's last reason, and the run is then finished as finish_migration_run finishes it, so each ready group applies and the rest asks the person;
+ * a run that asks, waits, or ended keeps its status, and so does a run that continued after the session's endedAt.
  */
 export async function sessionEnded(projectRoot: any, id: any, { launch = null, reason, endedAt = null }: any) {
   const root = await realpath(projectRoot);
-  return failOpenRun(root, id, `${LAUNCH_ENDED}${reason}`, { launch, endedAt });
+  return failOpenRun(root, id, `${LAUNCH_ENDED}${reason}`, { launch, endedAt, finish: true });
 }
 
 /**
@@ -294,7 +334,7 @@ export async function continueMigrationRun(projectRoot: any, id: any, { env = pr
   const record = await storeRefusing(() => withRunLock(root, id, async () => {
     const current = await storedRun(root, id);
     if (ENDED.has(current.status)) throw closed(current);
-    const next = { ...current, status: "continuing", reason: null, continuingAt: new Date().toISOString() };
+    const next = { ...current, status: "continuing", reason: null, refusal: null, continuingAt: new Date().toISOString() };
     await writeRun(root, next);
     return next;
   }));
@@ -315,9 +355,9 @@ export async function continueMigrationRun(projectRoot: any, id: any, { env = pr
 }
 
 /**
- * Run a failed run again: a new run with the cause rerun for the artifacts of the failed run's set that still break their format at their current version,
+ * Run a failed or partly applied run again: a new run with the cause rerun for the artifacts of the run's set that still break their format at their current version,
  * confirmed as a new run is and launched as launchMigrationRun launches it, apart from the call. `by` is who asked, { name, email }.
- * Returns { run } as get_migration_run does. A run that did not fail, or that a rerun already follows, is refused with run_not_failed,
+ * Returns { run } as get_migration_run does. A run that neither failed nor partly applied, or that a rerun already follows, is refused with run_not_failed,
  * and a set whose every artifact now conforms with migration_run_conforming.
  */
 export async function rerunMigration(projectRoot: any, id: any, by: any = null, { env = process.env }: any = {}) {
@@ -326,8 +366,9 @@ export async function rerunMigration(projectRoot: any, id: any, by: any = null, 
   const record = await storeRefusing(() => withRecordLock(root, START_LOCK, async () => {
     const failed = await storedRun(root, id);
     const followed = (await allRuns(root)).some((run) => run.rerunOf === id);
-    if (failed.status !== "failed" || followed) {
-      throw fail("run_not_failed", `The format migration run ${id} ${failed.status !== "failed" ? `is ${failed.status}, and only a failed run runs again` : "already runs again in a later run"}.`, { run: id, status: failed.status });
+    const rerunnable = RERUNNABLE.has(failed.status);
+    if (!rerunnable || followed) {
+      throw fail("run_not_failed", `The format migration run ${id} ${!rerunnable ? `is ${failed.status}, and only a failed or partly applied run runs again` : "already runs again in a later run"}.`, { run: id, status: failed.status });
     }
     const artifacts = [];
     let formatVersion = failed.set.formatVersion;
@@ -359,9 +400,12 @@ export async function rerunMigration(projectRoot: any, id: any, by: any = null, 
   return { run: await storeRefusing(() => shownRun(root, record)) };
 }
 
+/** The statuses of a run that runs again: failed, and partly applied, which runs again for the files that did not apply. */
+export const RERUNNABLE = new Set(["failed", "partly-applied"]);
+
 /**
  * Whether a later run follows a run: a rerun of it, or a later run of the same type that holds any artifact of its set,
- * so a failed run that a later run follows no longer waits on the person.
+ * so a failed or partly applied run that a later run follows no longer waits on the person.
  */
 export const followedRun = (runs: any, record: any) => followingRun(runs, record) !== null;
 
@@ -390,7 +434,7 @@ export async function answerMigrationRun(projectRoot: any, id: any, answers: any
   }));
 }
 
-/** Fail a run whose continuation after the person's answer could not start, applying nothing, unless it ended meanwhile; returns the run's record. */
+/** Fail what a run whose continuation after the person's answer could not start has not applied, unless it ended meanwhile; returns the run's record. */
 export async function failContinuation(projectRoot: any, id: any, reason: any) {
   const root = await realpath(projectRoot);
   return failOpenRun(root, id, `${CONTINUATION_FAILED}${reason}`);
@@ -436,7 +480,8 @@ async function startRuns(projectRoot: any, checked: any) {
   let superseded: any[] = [];
   const started = await withRecordLock(root, START_LOCK, async () => {
     let runs = await allRuns(root);
-    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version ends, so the new run of its set takes over.
+    // An artifact has at most one open run: a run whose artifact has a newer nonconforming version, or is checked against a newer format version, ends,
+    // so the new run of its set takes over, and the ended run names that run.
     superseded = await supersedeRuns(root, runs, checked);
     const ended = new Set(superseded.map((run) => run.id));
     runs = (await failOrphanedRuns(root, runs.filter((run) => !ended.has(run.id)))).filter((run) => !ended.has(run.id));
@@ -461,37 +506,54 @@ async function startRuns(projectRoot: any, checked: any) {
 
 const LIVE_STATUSES = new Set(["starting", "running", "waiting-for-host", "asking", "continuing"]);
 const SUPERSEDED = "An artifact of the run changed into a newer version that breaks its format, so a new run migrates that version: ";
+const NEWER_FORMAT = "Prism's format for the run's artifacts moved on, so a new run migrates them to format version ";
 // A run that is starting gets this long to launch its session before Prism takes its starter for gone.
 const START_LEASE_MS = 5 * 60 * 1000;
 const STARTER_GONE = "The run's session never started: the process that started the run ended before it launched the session.";
 const CONTINUATION_FAILED = "The run could not continue after the answer: ";
 const CONTINUATION_GONE = `${CONTINUATION_FAILED}the process that recorded the answer ended before it continued the run.`;
 
-// End a live run with a reason, applying nothing, unless it ended meanwhile; returns the ended record, or null.
+// End a live run with a reason, failing what it has not applied and keeping what applied, unless it ended meanwhile; returns the ended record, or null.
 async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !statuses.has(record.status)) return null;
     const now = new Date().toISOString();
-    const next = { ...record, status: "failed", failure: { reason: failureReason(reason), at: now }, endedAt: now, reason: null };
+    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
 }
 
-// The live runs that hold an artifact whose current version is another one that breaks the format: each ends, naming the artifacts, and its session stops.
+// The live runs that hold an artifact without an outcome whose current version is another one that breaks the format, or that the check now holds to a newer format version than the run's:
+// each ends, naming the artifacts and the run that now migrates them, and its session stops.
+// An artifact that already applied or failed in the run is settled there, so its newer version neither ends the run nor fails the run's other files.
 async function supersedeRuns(root: any, runs: any, checked: any) {
   const current = new Map();
-  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.formatVersion, artifact.path, labelOf(artifact.scope)]), artifact.version);
-  const ended = [];
+  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
+  const ending = [];
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
-    const changed = run.set.artifacts.filter((artifact: any) => {
-      const version = current.get(JSON.stringify([run.set.type, run.set.formatVersion, artifact.path, labelOf(artifact.scope)]));
-      return version !== undefined && version !== artifact.version;
-    });
-    if (!changed.length) continue;
-    const record = await endRun(root, run.id, `${SUPERSEDED}${changed.map(artifactName).join(", ")}.`);
+    const newer = (artifact: any) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
+    const changed = run.set.artifacts.filter((held: any) => !held.outcome)
+      .map((held: any) => ({ held, artifact: current.get(JSON.stringify([run.set.type, held.path, labelOf(held.scope)])) }))
+      .filter(({ held, artifact }: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version))
+      .map(({ artifact }: any) => artifact);
+    if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
+  }
+  if (!ending.length) return [];
+  // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them,
+  // and a run that stays open, such as one a newer Prism already recorded, names itself.
+  const ids = new Set(ending.map(({ run }) => run.id));
+  const staying = runs.filter((run: any) => !ids.has(run.id));
+  const sets = [...findMigrationSets(staying, checked).map((set: any) => ({ set, id: runIdOf(set) })), ...staying.filter((run: any) => LIVE_STATUSES.has(run.status)).map((run: any) => ({ set: run.set, id: run.id }))];
+  const ended = [];
+  for (const { run, changed, format } of ending) {
+    const names = changed.map(artifactName).join(", ");
+    const next = sets.filter(({ set }: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(({ id }: any) => id);
+    const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
+    const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
+    const record = await endRun(root, run.id, reason);
     if (record) ended.push(record);
   }
   return ended;
@@ -588,7 +650,8 @@ export async function settledRunStarts(projectRoot: any) {
 
 /**
  * The migration state of each checked artifact: { run, status, reason } of the latest run whose set holds it at its current version, else null,
- * with reason the run's failure or waiting reason and otherwise null; checked holds { path, scope, type, formatVersion, version }.
+ * with reason the run's failure or waiting reason and otherwise null, while an artifact that failed in that run is { run, status: failed, reason } with its own reason,
+ * whatever the run's status; checked holds { path, scope, type, formatVersion, version }.
  */
 export function migrationStates(runs: any, checked: any) {
   return checked.map((artifact: any) => {
@@ -596,6 +659,8 @@ export function migrationStates(runs: any, checked: any) {
       && run.set.artifacts.some((entry: any) => sameArtifact(entry, artifact) && entry.version === artifact.version));
     const latest = holding.at(-1);
     if (!latest) return null;
+    const own = latest.set.artifacts.find((entry: any) => sameArtifact(entry, artifact) && entry.version === artifact.version)?.outcome;
+    if (own?.status === "failed") return { run: latest.id, status: "failed", reason: typeof own.reason === "string" ? own.reason : null };
     return { run: latest.id, status: latest.status, reason: latest.failure?.reason ?? (typeof latest.reason === "string" ? latest.reason : null) };
   });
 }
@@ -621,11 +686,12 @@ export async function shownRun(root: any, record: any) {
     } catch (error) {
       if (!["artifact_missing", "artifact_ambiguous", "artifact_type_unknown"].includes(error?.code)) throw error;
     }
-    artifacts.push({ ...artifact, findings });
+    artifacts.push({ ...artifact, outcome: artifact.outcome ?? null, findings });
   }
+  const groups = groupIds(record.migrations);
   return {
     id: record.id, set: { ...record.set, artifacts }, format: await runFormat(record.set.type), cause: record.cause, status: record.status, startedAt: record.startedAt, endedAt: record.endedAt ?? null, launch: record.launch ?? null,
-    migrations: record.migrations.map(shownMigration), question: record.question ?? null, answers: record.answers ?? null, result: record.result ?? null, failure: record.failure ?? null
+    migrations: record.migrations.map((migration: any) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, outcome: migration.outcome ?? null })), question: record.question ?? null, answers: record.answers ?? null, result: record.result ?? null, failure: record.failure ?? null
   };
 }
 
@@ -715,12 +781,152 @@ export function requireOpen(record: any) {
   if (!OPEN_STATUSES.has(record.status)) throw closed(record);
 }
 
+// ---- Groups ----
+
+// The artifacts a migration writes, removes, or takes text from: its source and its target, each by scope label and path.
+const touched = (migration: any) => [migration.source, migration.target].map((artifact: any) => JSON.stringify([labelOf(artifact.scope), artifact.path]));
+const proposalOrder = (left: any, right: any) => String(left.proposedAt).localeCompare(String(right.proposedAt)) || String(left.id).localeCompare(String(right.id));
+
+/**
+ * A run's groups: each the smallest set of its proposals that holds a migration and every proposal that writes, removes, or takes text from an artifact
+ * that a member writes, removes, or takes text from, as [{ id, migrations }], with id the group's first migration by proposedAt and then by id, in that order.
+ */
+export function runGroups(migrations: any) {
+  const ordered = [...migrations].sort(proposalOrder);
+  const parent = ordered.map((_, index) => index);
+  const find = (index: number): number => parent[index] === index ? index : (parent[index] = find(parent[index]));
+  const owner = new Map();
+  for (const [index, migration] of ordered.entries()) {
+    for (const key of touched(migration)) {
+      if (owner.has(key)) {
+        const [left, right] = [find(owner.get(key)), find(index)];
+        if (left !== right) parent[Math.max(left, right)] = Math.min(left, right);
+      } else owner.set(key, index);
+    }
+  }
+  const groups = new Map();
+  for (const [index, migration] of ordered.entries()) {
+    const root = find(index);
+    if (!groups.has(root)) groups.set(root, { id: ordered[root].id, migrations: [] });
+    groups.get(root).migrations.push(migration);
+  }
+  return [...groups.values()];
+}
+
+const groupIds = (migrations: any) => new Map(runGroups(migrations).flatMap((group: any) => group.migrations.map((migration: any) => [migration.id, group.id])));
+const proposalOf = (record: any, artifact: any) => record.migrations.find((migration: any) => sameArtifact(migration.source, artifact)) ?? null;
+
+// The record with the given migrations, and the set artifacts they migrate, given an outcome; the artifact's outcome names its migration.
+// The run's result is null until a migration has an outcome, and then lists the applied migrations.
+function withOutcome(record: any, migrations: any, outcome: any) {
+  if (!migrations.length) return record;
+  const ids = new Set(migrations.map((migration: any) => migration.id));
+  return {
+    ...record,
+    result: record.result ?? [],
+    migrations: record.migrations.map((migration: any) => ids.has(migration.id) ? { ...migration, outcome } : migration),
+    set: {
+      ...record.set,
+      artifacts: record.set.artifacts.map((artifact: any) => {
+        const migration = migrations.find((item: any) => sameArtifact(item.source, artifact));
+        return migration && !artifact.outcome ? { ...artifact, outcome: { status: outcome.status, migration: migration.id, reason: outcome.reason ?? null, at: outcome.at } } : artifact;
+      })
+    }
+  };
+}
+
+const appliedOutcome = (at: any) => ({ status: "applied", at });
+const failedOutcome = (reason: any, at: any) => ({ status: "failed", reason, at });
+
+// The record with each given set artifact failed: with every group whose proposals write, remove, or take text from it, as their source, target, or separate source,
+// and the artifact itself, without a migration, when it has no proposal of its own.
+function failArtifacts(record: any, artifacts: any, reason: any, at: any) {
+  let next = record;
+  for (const artifact of artifacts) {
+    const key = JSON.stringify([labelOf(artifact.scope), artifact.path]);
+    for (const group of runGroups(next.migrations)) {
+      const open = group.migrations.filter((member: any) => !member.outcome);
+      if (open.some((member: any) => touched(member).includes(key))) next = withOutcome(next, open, failedOutcome(reason, at));
+    }
+    next = { ...next, set: { ...next.set, artifacts: next.set.artifacts.map((held: any) => sameArtifact(held, artifact) && !held.outcome ? { ...held, outcome: { status: "failed", migration: null, reason, at } } : held) } };
+  }
+  return next;
+}
+
+// The record with every migration and set artifact that has no outcome failed with the reason, and the applied ones kept.
+function failUnsettled(record: any, reason: any, at: any) {
+  const failed = withOutcome(record, record.migrations.filter((migration: any) => !migration.outcome), failedOutcome(reason, at));
+  return failArtifacts(failed, failed.set.artifacts.filter((artifact: any) => !artifact.outcome), reason, at);
+}
+
+/**
+ * The record ended once every set artifact has an outcome: applied when every one applied, failed when none applied, and partly-applied otherwise,
+ * with failure the one reason of every failed artifact, or each failed artifact's name and reason in the set's order; a run that still lacks an outcome is returned as it is.
+ */
+function concluded(record: any, at: any) {
+  const artifacts = record.set.artifacts;
+  if (!artifacts.every((artifact: any) => artifact.outcome)) return record;
+  const failed = artifacts.filter((artifact: any) => artifact.outcome.status === "failed");
+  const status = !failed.length ? "applied" : failed.length === artifacts.length ? "failed" : "partly-applied";
+  const reasons = new Set(failed.map((artifact: any) => artifact.outcome.reason));
+  const reason = reasons.size === 1 ? failed[0].outcome.reason : failed.map((artifact: any) => `${artifactName(artifact)}: ${artifact.outcome.reason}`).join(" ");
+  return { ...record, status, failure: failed.length ? { reason: failureReason(reason), at } : null, endedAt: at, reason: null };
+}
+
 // ---- Finishing ----
 
 /**
- * Finish a run: once every artifact of its set has a proposal, apply all its migrations when every asked point has an answer or none was asked,
- * ask the person once about every asked point when no question was asked yet, and fail the run when it asked once and still holds an unanswered point.
- * A stale source or target, or a target that the write check refuses, fails the run with that reason and applies nothing. Returns { run } as get_migration_run does.
+ * A run whose set artifacts each have a proposal or an outcome, finished: each group without an outcome applies on its own once every asked point of it has an answer
+ * or none was asked, and fails alone with its reason when the write check or a changed artifact refuses it; when groups still wait for answers,
+ * the run asks the person once about only their points, or, when it asked once already, each of them fails. Each applied group is written as it applies,
+ * so a later refusal of the store keeps it. The run ends once every set artifact has an outcome.
+ */
+async function finishedRecord(root: any, current: any) {
+  let record = current;
+  const answers = record.answers ?? {};
+  const pending = runGroups(record.migrations).map((group: any) => ({ ...group, migrations: group.migrations.filter((migration: any) => !migration.outcome) })).filter((group: any) => group.migrations.length);
+  const askedOf = (group: any) => group.migrations.flatMap((migration: any) => migration.points.filter((point: any) => point.asked !== null).map((point: any) => ({ migration, point })));
+  const waiting = pending.filter((group: any) => askedOf(group).some(({ point }: any) => !isRecord(answers[point.id])));
+  const ready = pending.filter((group: any) => !waiting.includes(group));
+  const { applyGroup, checkGroupRecords } = await import("./format-migrations.mjs");
+  await checkGroupRecords(root, record, ready.flatMap((group: any) => group.migrations));
+  const applied = new Set<string>(record.migrations.filter((migration: any) => migration.outcome?.status === "applied").map((migration: any) => migration.id));
+  for (const group of ready) {
+    const at = new Date().toISOString();
+    try {
+      const entries = await applyGroup(root, record, group.migrations, at, applied);
+      const applying = withOutcome(record, group.migrations, appliedOutcome(at));
+      record = { ...applying, result: [...applying.result, ...entries] };
+      for (const migration of group.migrations) applied.add(migration.id);
+    } catch (error) {
+      if (!runFailure(error)) throw error;
+      record = withOutcome(record, group.migrations, failedOutcome(failureReason(error.message), at));
+    }
+    await writeRun(root, record);
+  }
+  const now = new Date().toISOString();
+  if (waiting.length) {
+    if (record.question === null || record.question === undefined) {
+      const points = waiting.flatMap(askedOf).map(({ migration, point }: any) => {
+        const { id, kind, settled, asked: question, ...detail } = point;
+        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
+      });
+      record = { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
+    } else {
+      for (const group of waiting) record = withOutcome(record, group.migrations, failedOutcome(ASKED_AGAIN, now));
+    }
+  }
+  return concluded(record, now);
+}
+
+// The set artifacts that have neither a proposal nor an outcome.
+const unsettledArtifacts = (record: any) => record.set.artifacts.filter((artifact: any) => !artifact.outcome && !proposalOf(record, artifact));
+
+/**
+ * Finish a run: once every artifact of its set has a proposal or an outcome, apply each group of linked migrations on its own once every asked point of it has an answer
+ * or none was asked, ask the person once about only the groups with unanswered points when no question was asked yet, and fail each such group when the run asked once.
+ * A stale source or target, or a target that the write check refuses, fails only its group with that reason. The run ends applied, failed, or partly-applied
+ * once every set artifact has an outcome. Returns { run } as get_migration_run does.
  */
 export async function finishMigrationRun(input: any) {
   runInput(input, "finish_migration_run", ["run"]);
@@ -730,33 +936,11 @@ export async function finishMigrationRun(input: any) {
   const record = await storeRefusing(() => withRunLock(root, input.run, async () => {
     const current = await storedRun(root, input.run);
     requireOpen(current);
-    const missing = current.set.artifacts.filter((artifact: any) => !current.migrations.some((migration: any) => sameArtifact(migration.source, artifact)));
+    const missing = unsettledArtifacts(current);
     if (missing.length) {
       throw fail("migration_run_incomplete", `The format migration run ${current.id} has no proposal yet for ${missing.map(artifactName).join(", ")}: propose a format migration of each artifact of its set before finishing it.`, { run: current.id, artifacts: missing.map(({ path: file, scope }: any) => ({ path: file, scope })) });
     }
-    const asked = current.migrations.flatMap((migration: any) => migration.points.filter((point: any) => point.asked !== null).map((point: any) => ({ migration, point })));
-    const answers = current.answers ?? {};
-    const unanswered = asked.filter(({ point }: any) => !isRecord(answers[point.id]));
-    const now = new Date().toISOString();
-    let next;
-    if (!unanswered.length) {
-      const { applyRun } = await import("./format-migrations.mjs");
-      try {
-        const result = await applyRun(root, current, now);
-        next = { ...current, status: "applied", result, endedAt: now, reason: null };
-      } catch (error) {
-        if (!runFailure(error)) throw error;
-        next = { ...current, status: "failed", failure: { reason: failureReason(error.message), at: now }, endedAt: now, reason: null };
-      }
-    } else if (current.question === null || current.question === undefined) {
-      const points = asked.map(({ migration, point }: any) => {
-        const { id, kind, settled, asked: question, ...detail } = point;
-        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
-      });
-      next = { ...current, status: "asking", question: { points, askedAt: now }, reason: null };
-    } else {
-      next = { ...current, status: "failed", failure: { reason: ASKED_AGAIN, at: now }, endedAt: now, reason: null };
-    }
+    const next = await finishedRecord(root, current);
     await writeRun(root, next);
     return next;
   }));
@@ -771,9 +955,36 @@ const failureReason = (message: any) => {
   return text.length <= REASON_MAX ? text : `${text.slice(0, REASON_MAX - 1)}…`;
 };
 
-/** Fail a run with a reason of 1 to 500 characters, applying nothing: { run }, refused with migration_run_closed for a run that ended. */
+const FAILED_MAX = 200;
+
+// The set artifacts that fail_migration_run names, each a project-relative path or { path, scope, component } as propose_migration takes a source.
+function namedArtifacts(record: any, entries: any) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > FAILED_MAX) throw fail("invalid_input", `artifacts must be a list of 1 to ${FAILED_MAX} artifacts of the run's set, each a project-relative path or { path, scope, component }.`);
+  const found: any[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const given = typeof entry === "string" ? { path: entry } : entry;
+    if (!isRecord(given) || typeof given.path !== "string" || !given.path || Object.keys(given).some((key) => !["path", "scope", "component"].includes(key))
+      || (given.scope !== undefined && typeof given.scope !== "string") || (given.component !== undefined && typeof given.component !== "string")) {
+      throw fail("invalid_input", `artifacts[${index}] must be a project-relative path or { path, scope, component }.`);
+    }
+    const file = path.posix.normalize(given.path.replaceAll("\\", "/"));
+    const artifact = record.set.artifacts.find((held: any) => held.path === file
+      && (given.scope === undefined || (held.scope?.kind ?? null) === given.scope)
+      && (given.component === undefined || held.scope?.component === given.component));
+    if (!artifact) throw fail("invalid_input", `artifacts[${index}] ${given.path} is no artifact of the format migration run ${record.id}, whose set holds ${record.set.artifacts.map(artifactName).join(", ")}.`, { path: given.path });
+    if (artifact.outcome) throw fail("invalid_input", `artifacts[${index}] ${artifactName(artifact)} already ${artifact.outcome.status === "applied" ? "applied" : "failed"} in the format migration run ${record.id}.`, { path: given.path });
+    if (!found.includes(artifact)) found.push(artifact);
+  }
+  return found;
+}
+
+/**
+ * Fail what a run cannot migrate, with a reason of 1 to 500 characters: without artifacts, every migration and set artifact without an outcome fails and the applied ones stay;
+ * with artifacts, only the groups of the named artifacts, and each named artifact without a proposal on its own, fail, and once every other set artifact has a proposal
+ * or an outcome the run is finished as finish_migration_run finishes it. Returns { run }, refused with migration_run_closed for a run that ended.
+ */
 export async function failMigrationRun(input: any) {
-  runInput(input, "fail_migration_run", ["run", "reason"]);
+  runInput(input, "fail_migration_run", ["run", "reason", "artifacts"]);
   if (typeof input.reason !== "string" || input.reason.trim().length < 1 || input.reason.length > REASON_MAX) throw fail("invalid_input", `reason must be plain text of 1 to ${REASON_MAX} characters on why the run fails.`);
   const root = await realpath(input.projectRoot);
   await settledRunLaunches(root);
@@ -782,14 +993,22 @@ export async function failMigrationRun(input: any) {
     const current = await storedRun(root, input.run);
     if (ENDED.has(current.status)) throw closed(current);
     const now = new Date().toISOString();
-    const next = { ...current, status: "failed", failure: { reason: input.reason, at: now }, endedAt: now, reason: null };
+    let next;
+    if (input.artifacts === undefined) next = concluded(failUnsettled(current, input.reason, now), now);
+    else {
+      const failed = failArtifacts(current, namedArtifacts(current, input.artifacts), input.reason, now);
+      next = OPEN_STATUSES.has(failed.status) && !unsettledArtifacts(failed).length ? await finishedRecord(root, failed) : concluded(failed, now);
+    }
     await writeRun(root, next);
     return next;
   }));
   return { run: await storeRefusing(() => shownRun(root, record)) };
 }
 
-/** The ids of the format migrations whose run applied, and of an earlier Prism's single migrations that applied, whichever checkout applied them. */
+/**
+ * The ids of the format migrations that applied in any run, by their own outcome, or by their run's status for a run recorded before migrations had outcomes,
+ * and of an earlier Prism's single migrations that applied, whichever checkout applied them.
+ */
 export async function appliedMigrationIds(projectRoot: any) {
   const ids = new Set();
   for (const { id, bytes } of await listFormatMigrationRecords(projectRoot)) {
@@ -797,7 +1016,11 @@ export async function appliedMigrationIds(projectRoot: any) {
     try { record = parseStoreJson(bytes.toString("utf8")); } catch { continue; }
     if (!isRecord(record)) continue;
     if (RUN_ID.test(id)) {
-      if (record.status === "applied" && Array.isArray(record.migrations)) for (const migration of record.migrations) if (typeof migration?.id === "string") ids.add(migration.id);
+      if (!Array.isArray(record.migrations)) continue;
+      for (const migration of record.migrations) {
+        if (typeof migration?.id !== "string") continue;
+        if (isRecord(migration.outcome) ? migration.outcome.status === "applied" : record.status === "applied") ids.add(migration.id);
+      }
     } else if (typeof record.id === "string" && typeof record.appliedAt === "string") ids.add(record.id);
   }
   return ids;

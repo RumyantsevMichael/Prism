@@ -3,7 +3,7 @@ import { findingsList } from "./format-marks.js";
 
 // A format migration run's page: the run's status, cause, and start, its files, each migration's summary and statement map, and,
 // while the run asks, its one question with every point prefilled with Prism's recommendation and one answer for all of them;
-// after the run applied, what changed and why; after it failed, the reason and the rerun. Every text from a run, an artifact, or an agent is set as text.
+// after the run applied, what changed and why; after it failed, the reason and the rerun; after it partly applied, what changed, which files did not apply and why, and the rerun. Every text from a run, an artifact, or an agent is set as text.
 
 const e = escapeHtml;
 
@@ -24,7 +24,8 @@ const STATUS: Readonly<Record<string, [string, string]>> = Object.freeze({
   asking: ["Waits for your answers", "accent"],
   continuing: ["Applying your answers", "info"],
   applied: ["Applied", "success"],
-  failed: ["Failed", "danger"]
+  failed: ["Failed", "danger"],
+  "partly-applied": ["Partly applied", "warning"]
 });
 const CAUSE: Readonly<Record<string, string>> = Object.freeze({
   findings: "Prism started it because these files break their format.",
@@ -79,7 +80,7 @@ function head(container: any, run: any, ctx: any) {
   const subs = [
     pageSub(`Run ${code(run.id)} · started ${liveTime(run.startedAt)} · ${e(CAUSE[run.cause] ?? CAUSE.findings)}`),
     by ? pageSub(`Answered by <b>${e(by.name ?? by.email ?? "an unknown person")}</b> · ${liveTime(by.at)}${by.checkout ? ` · ${e(by.checkout)}` : ""}`, { detail: true }) : "",
-    run.endedAt ? pageSub(`${run.status === "failed" ? "Failed" : "Ended"} ${liveTime(run.endedAt)}`, { detail: true }) : ""
+    run.endedAt ? pageSub(`${run.status === "failed" ? "Failed" : run.status === "partly-applied" ? "Partly applied" : "Ended"} ${liveTime(run.endedAt)}`, { detail: true }) : ""
   ].filter(Boolean).join("");
   setPageSub(container, `<div class="prism-page-subs">${subs}</div>`, ctx);
 }
@@ -241,40 +242,44 @@ function fileCard(migration: any, run: any, mode: string, { openMap = false, dra
   </section>`;
 }
 
-function quietGroup(run: any, files: any[], mode: string, label: string) {
+function quietGroup(run: any, files: any[], mode: string, label: string, note = "Prism settled everything in these files itself.") {
   if (!files.length) return "";
-  const note = mode === "ask" ? "Prism settled everything in these files itself. They apply together with the rest when you send your answers." : "Prism settled everything in these files itself.";
   return `<prism-disclosure class="run-quiet" summary="${e(label)}"><p class="muted run-quiet-note">${e(note)}</p><div class="run-files">${files.map((migration) => fileCard(migration, run, mode)).join("")}</div></prism-disclosure>`;
 }
 
-// The files of a run that has no migration to show yet, or that failed or waits: each path with the rules it breaks now.
-function setRows(run: any) {
-  return `<section class="run-section" aria-labelledby="run-set"><h2 class="run-section-title" id="run-set">Files in the run <prism-badge tone="neutral">${run.artifacts.length}</prism-badge></h2>
-    <div class="prism-rows" role="list" aria-label="Files in the run">${run.artifacts.map((artifact: any) => {
+// The files of a run that has no migration to show yet, or that failed or waits: each path with the rules it breaks now,
+// and, where the run lists only the files that did not apply, each file's own reason first.
+function setRows(run: any, { artifacts = run.artifacts, title = "Files in the run", reasons = false }: any = {}) {
+  return `<section class="run-section" aria-labelledby="run-set"><h2 class="run-section-title" id="run-set">${e(title)} <prism-badge tone="neutral">${artifacts.length}</prism-badge></h2>
+    <div class="prism-rows" role="list" aria-label="${e(title)}">${artifacts.map((artifact: any) => {
       const rules = [...new Set((artifact.findings ?? []).map((finding: any) => finding.rule))];
-      const description = artifact.findings === null ? "No longer held where the run found it" : rules.length ? `Breaks ${rules.join(", ")}` : "Keeps its format now";
+      const state = artifact.findings === null ? "No longer held where the run found it" : rules.length ? `Breaks ${rules.join(", ")}` : "Keeps its format now";
+      const description = reasons && artifact.outcome?.reason ? `${artifact.outcome.reason} · ${state}` : state;
       return `<prism-row wrap icon="document" tone="neutral">${code(artifact.path)}<span slot="description">${e(description)}</span>${(artifact.findings ?? []).length ? `<span slot="detail">${findingsList(artifact.findings)}</span>` : ""}</prism-row>`;
     }).join("")}</div></section>`;
 }
 
 // ---- The states ----
 
+// The migrations of a run that already applied, each on its own.
+const appliedOf = (run: any) => run.migrations.filter((migration: any) => migration.outcome?.status === "applied");
+
 function askingPage(run: any, drafts: any) {
-  const withPoints = run.migrations.filter((migration: any) => askedOf(migration).length);
-  const quiet = run.migrations.filter((migration: any) => !askedOf(migration).length);
+  const withPoints = run.migrations.filter((migration: any) => !migration.outcome && askedOf(migration).length);
+  const applied = appliedOf(run);
   const settled = run.migrations.reduce((sum: number, migration: any) => sum + settledOf(migration).length, 0);
   const single = run.migrations.length === 1;
   return `${figures([
       [single ? "file in the run" : "files in the run", run.migrations.length, "", "layers"],
-      [quiet.length === 1 ? "applies without a question" : "apply without a question", quiet.length, "success", "check"],
+      [applied.length === 1 ? "file already applied" : "files already applied", applied.length, "success", "check"],
       [`${run.points === 1 ? "point asks" : "points ask"} you, in ${plural(withPoints.length, "file")}`, run.points, "accent", "question"],
       [settled === 1 ? "point Prism settled itself" : "points Prism settled itself", settled, "", "check-circle"]
     ])}
-    <prism-banner tone="info" heading="One answer settles the whole run"><p>Prism could not settle the points below on its own. Each already holds Prism's recommendation, so you change only what you disagree with. Prism then applies every file of the run together, or none of them.</p></prism-banner>
+    <prism-banner tone="info" heading="One answer settles the rest of the run"><p>Prism could not settle the points below on its own. Each already holds Prism's recommendation, so you change only what you disagree with. Prism then applies each file once its answers are in, and a file that fails holds back only itself.</p></prism-banner>
     <section class="run-section" aria-labelledby="run-asks"><h2 class="run-section-title" id="run-asks">Asks you <prism-badge tone="accent">${run.points}</prism-badge></h2>
       <div class="run-files">${withPoints.map((migration: any) => fileCard(migration, run, "ask", { openMap: single, drafts })).join("")}</div>
     </section>
-    ${quietGroup(run, quiet, "ask", `${plural(quiet.length, "file")} without a question`)}
+    ${quietGroup(run, applied, "result", `${plural(applied.length, "file")} already applied`, "Prism settled everything in these files itself and already applied them.")}
     <div class="run-answer-bar" data-answer-bar>
       <p class="gate-hint" aria-live="polite"><prism-icon name="check-circle" size="sm"></prism-icon><span class="gate-hint-text" data-hint></span></p>
       <p class="error run-error" role="alert" data-answer-error hidden></p>
@@ -304,14 +309,31 @@ function appliedPage(run: any) {
     ${single && quiet.length ? `<section class="run-section" aria-label="The migrated file"><div class="run-files">${fileCard(quiet[0], run, "result", { openMap: true })}</div></section>` : quietGroup(run, quiet, "result", `${plural(quiet.length, "file")} Prism settled alone`)}`;
 }
 
+// The rerun of a failed or partly applied run with its hint, or the later run that already follows it.
+function rerunBlock(run: any, ctx: any, hint: string) {
+  return run.followedBy
+    ? `<p class="muted run-rerun-note">A later run of these files follows this one: ${ctx.hasArtifact(`migration-run:${run.followedBy}`) ? `<a href="./review?artifact=${encodeURIComponent(`migration-run:${run.followedBy}`)}" data-artifact="${e(`migration-run:${run.followedBy}`)}">open the later run</a>` : e(run.followedBy)}.</p>`
+    : `<div class="run-rerun gate-actions"><p class="gate-hint muted"><span class="gate-hint-text">${e(hint)}</span></p><prism-button variant="primary" data-rerun>Run again</prism-button></div>`;
+}
+
 function failedPage(run: any, ctx: any) {
   const reason = run.failure?.reason ?? "The run failed without a reason.";
-  const rerun = run.followedBy
-    ? `<p class="muted run-rerun-note">A later run of these files follows this one: ${ctx.hasArtifact(`migration-run:${run.followedBy}`) ? `<a href="./review?artifact=${encodeURIComponent(`migration-run:${run.followedBy}`)}" data-artifact="${e(`migration-run:${run.followedBy}`)}">open the later run</a>` : e(run.followedBy)}.</p>`
-    : `<div class="run-rerun gate-actions"><p class="gate-hint muted"><span class="gate-hint-text">Running it again starts this format migration of the same files again, apart from every other task.</span></p><prism-button variant="primary" data-rerun>Run again</prism-button></div>`;
   return `<prism-banner tone="danger" heading="The run failed, so nothing changed"><p class="run-reason">${e(reason)}</p></prism-banner>
-    ${rerun}
+    ${rerunBlock(run, ctx, "Running it again starts this format migration of the same files again, apart from every other task.")}
     ${setRows(run)}`;
+}
+
+// A partly applied run: how many files now keep the format and why the others did not, each applied file as an applied run shows it,
+// then the files that did not apply with their own reasons, and the rerun of only those.
+function partlyAppliedPage(run: any, ctx: any) {
+  const reason = run.failure?.reason ?? "The run failed without a reason.";
+  const applied = appliedOf(run);
+  const done = run.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied").length;
+  const rest = run.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied");
+  return `<prism-banner tone="warning" heading="${e(`Partly applied: ${done} of ${plural(run.artifacts.length, "file")} now keep the format`)}"><p class="run-reason">${e(reason)}</p></prism-banner>
+    ${applied.length ? `<section class="run-section" aria-labelledby="run-applied"><h2 class="run-section-title" id="run-applied">Applied <prism-badge tone="success">${applied.length}</prism-badge></h2><div class="run-files">${applied.map((migration: any) => fileCard(migration, run, "result", { openMap: applied.length === 1 })).join("")}</div></section>` : ""}
+    ${setRows(run, { artifacts: rest, title: "Did not apply", reasons: true })}
+    ${rerunBlock(run, ctx, "Running it again starts this format migration again for the files that did not apply, apart from every other task.")}`;
 }
 
 function waitingPage(run: any) {
@@ -425,7 +447,7 @@ function bindAnswer(container: any, run: any, ctx: any, drafts: any) {
       return;
     }
     for (const key of Object.keys(drafts)) delete drafts[key];
-    ctx.showToast("Answers recorded. Prism continues the run with them and applies every file together, or none.");
+    ctx.showToast("Answers recorded. Prism continues the run with them and applies each file whose answers are in.");
     ctx.rerender();
   });
 }
@@ -450,6 +472,7 @@ export function render(container: any, entity: any, ctx: any) {
   const body = asking ? askingPage(run, drafts)
     : run.status === "applied" ? appliedPage(run)
       : run.status === "failed" ? failedPage(run, ctx)
+        : run.status === "partly-applied" ? partlyAppliedPage(run, ctx)
         : run.status === "waiting-for-host" ? waitingPage(run)
           : workingPage(run);
   container.innerHTML = `<div class="run-view" data-run="${e(run.status)}">${body}</div>`;
