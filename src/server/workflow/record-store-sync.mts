@@ -11,7 +11,7 @@ import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTarg
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
-import { withoutCredentials } from "./remote-url.mjs";
+import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
@@ -193,7 +193,8 @@ function gitEnvironment(extra: Record<string, string | undefined> = {}, settings
   // A replace ref, which pack-objects and push ignore, would make the checks read other objects than the push sends, and a grafts file other parents than every other machine reads,
   // so every store command reads the real objects and parents instead: /dev/null, which Git for Windows also opens, holds no graft,
   // and FIXED_CONFIG turns off the advice Git gives about any grafts file it opens.
-  return { ...env, ...ssh, GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
+  // Git reaches a store only by the transports a store may name, so a remote of any other transport, or a helper form such as ext::, starts no program of its name, whatever the person's protocol settings.
+  return { ...env, ...ssh, GIT_ALLOW_PROTOCOL: STORE_PROTOCOLS, GIT_TERMINAL_PROMPT: "0", GIT_MERGE_AUTOEDIT: "no", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", ...extra };
 }
 
 // The Git commands that reach a remote, and so may run SSH.
