@@ -71,7 +71,8 @@ test("a session's context does not work in the session's folder, so the person c
   assert.ok(contexts[0] !== null && contexts[0] !== root && !contexts[0].startsWith(`${root}${path.sep}`), `the context works in ${contexts[0]}, not in ${root}`);
 });
 
-test("a context's store sync in progress ends before the server exits", { skip: POSIX ? false : "the slow Git stand-in is a POSIX script" }, async (context) => {
+// Starts a server whose session context runs a store sync with a push that holds for three seconds, and answers once that push runs.
+async function pushing(context) {
   const { root } = await project(context, { store: true });
   const folder = await stateFolder(context);
   // A Git stand-in that, once the test creates its flag, writes a push's process id and holds the push for three seconds before it runs the real Git as that process.
@@ -93,9 +94,25 @@ test("a context's store sync in progress ends before the server exits", { skip: 
   const push = Number(await settled(() => readFile(marker, "utf8").catch(() => null), (value) => Number(value) > 0));
   assert.ok(push > 0, "the context's store sync started its push");
   reap(context, push);
+  return { discovery, session, push };
+}
+
+test("a context's store sync in progress ends before the server exits", { skip: POSIX ? false : "the slow Git stand-in is a POSIX script" }, async (context) => {
+  const { discovery, push } = await pushing(context);
   assert.equal((await control(discovery, "/control/shutdown", { method: "POST", body: { handoff: false } })).status, 200);
   await gone(discovery.pid);
   assert.equal(alive(push), false, "the push ended before the context and the server exited");
+});
+
+test("a context that an ended session is still stopping ends before the server exits", { skip: POSIX ? false : "the slow Git stand-in is a POSIX script" }, async (context) => {
+  const { discovery, session, push } = await pushing(context);
+  // The relay of an ending host session asks to end it and exits without waiting, so the server's stop begins while that context still stops.
+  const ended = control(discovery, `/control/sessions/${session}`, { method: "DELETE" }).catch(() => null);
+  await settled(async () => (await control(discovery, "/control/sessions")).body.sessions.length, 0);
+  assert.equal((await control(discovery, "/control/shutdown", { method: "POST", body: { handoff: false } })).status, 200);
+  await gone(discovery.pid);
+  assert.equal(alive(push), false, "the push ended before the context and the server exited");
+  await ended;
 });
 
 test("a start that lost to a running server never takes the lock that server's stop releases", async (context) => {

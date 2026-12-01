@@ -114,7 +114,7 @@ export function contextEnvironment(context: Hello["context"], directory: string,
 // that named the folder, and Windows refuses to remove or rename a folder that a running process works in, so the person could not delete
 // or move their project while the server runs. Neither reads its working folder, since the hello names the project.
 // On POSIX each leads a process group of its own, so a forced end also ends what it started; on Windows killGroup ends the whole tree.
-const CHILD_OPTIONS = { cwd: homedir(), detached: process.platform !== "win32", windowsHide: true } as const;
+const CHILD_OPTIONS = { cwd: homedir(), detached: process.platform !== "win32" } as const;
 
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
 const restarted = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: SERVER_RESTARTED, data: { code: "server_restarted" } } });
@@ -130,6 +130,8 @@ export type Move = { release: string; folder: string };
 export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
+  // Contexts whose stop began, as an ended session's does, until their processes have exited, which the server's own stop waits for too.
+  const endingContexts = new Set<Promise<void>>();
   // Each hook request from its arrival, with its process once it has one, so a closing server waits for every hook and ends each one it waited too long for.
   const hooks = new Map<Promise<unknown>, HookEntry>();
   // The releases other than this server's that each context's sessions were already told about, so each is told once per context.
@@ -160,7 +162,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   function startContext(key: string, hello: Hello) {
-    const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { ...CHILD_OPTIONS, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { ...CHILD_OPTIONS, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     const context: any = { key, child, sessions: new Set<string>(), pending: new Map<number, any>(), tokens: new Map<string, string>(), next: 0, ended: false };
     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     context.exited = exited;
@@ -275,11 +277,17 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
 
   // A context's process finishes its own cleanup, such as a store write in progress, once its input closes; one that has not exited
   // within CHILD_STOP_MS is ended with every process it started, so nothing it started still writes the server's folder once this settles.
-  async function stopContext(context: any) {
+  function stopContext(context: any): Promise<void> {
     if (contexts.get(context.key) === context) contexts.delete(context.key);
-    if (!context.ended) context.child.stdin.end();
-    const timer = setTimeout(() => { if (!context.ended) killGroup(context.child, "SIGKILL"); }, CHILD_STOP_MS);
-    try { await context.exited; } finally { clearTimeout(timer); }
+    context.stopping ??= (async () => {
+      if (!context.ended) context.child.stdin.end();
+      const timer = setTimeout(() => { if (!context.ended) killGroup(context.child, "SIGKILL"); }, CHILD_STOP_MS);
+      try { await context.exited; } finally { clearTimeout(timer); }
+    })();
+    const stopping: Promise<void> = context.stopping;
+    endingContexts.add(stopping);
+    void stopping.finally(() => endingContexts.delete(stopping));
+    return stopping;
   }
 
   async function message(id: string, body: any) {
@@ -474,7 +482,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       // Only the session-start facts hook tells a session of another release, as its own line of the context it adds.
       const releases = releasesOf(hello);
       if (releases && body.hook === "record-session-facts") env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases);
-      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { ...CHILD_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { ...CHILD_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
@@ -557,6 +565,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       if (entry.child && entry.child.exitCode === null && entry.child.signalCode === null) killGroup(entry.child, "SIGKILL");
     }
     await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
+    // A context that an ended session began to stop before this stop is no longer listed, so the stop waits for it here.
+    await Promise.allSettled([...endingContexts]);
   }
 
   return { answer, close, releases, count: () => sessions.size };
