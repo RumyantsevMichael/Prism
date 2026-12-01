@@ -3670,16 +3670,14 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
   // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
   const measure = remember || !Number.isFinite(width);
-  const shown = measure ? sidebar!.getBoundingClientRect().width : width;
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
   const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
 }
-// The gap after the sidebar, read once, since it only changes with the stylesheet.
-let sidebarGapPx: number | null = null;
+// The gap after the sidebar, which only a measure reads.
 function sidebarGap() {
-  sidebarGapPx ??= parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
-  return sidebarGapPx;
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
