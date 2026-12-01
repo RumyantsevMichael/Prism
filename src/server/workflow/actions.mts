@@ -24,6 +24,7 @@ import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-s
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
 import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
@@ -1377,7 +1378,7 @@ function readChanges(input: any, registered: Set<string>) {
   if (!exactKeys(input, ["changes"], ["changes"])) throw badRequest("The input takes one field, changes, a JSON text of the window's changes.");
   if (typeof input.changes !== "string" || input.changes.length > CHANGES_LIMIT) throw badRequest(`changes is a JSON text of at most ${CHANGES_LIMIT} characters.`);
   let changes: any;
-  try { changes = JSON.parse(input.changes); } catch { throw badRequest("changes is not valid JSON."); }
+  try { changes = parseStoreJson(input.changes); } catch { throw badRequest("changes is not valid JSON, or nests deeper than Prism reads."); }
   if (!exactKeys(changes, ["workspaceName", "project", "repositories"])) throw badRequest("changes is { workspaceName?, project?, repositories? }.");
   if (changes.workspaceName !== undefined && !(exactKeys(changes.workspaceName, ["revision", "value"], ["revision", "value"]) && typeof changes.workspaceName.revision === "string" && (typeof changes.workspaceName.value === "string" || changes.workspaceName.value === null))) {
     throw badRequest("workspaceName is { revision, value }, value the name as text or null.");
