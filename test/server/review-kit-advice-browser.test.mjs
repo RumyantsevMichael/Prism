@@ -64,7 +64,7 @@ test("§17 a status button's caption shows only while set, names the button, and
   assert.ok(Math.abs(plain.width - plain.height) <= 1, "without a caption a square button stays square");
   await gear.evaluate((element) => { element.setAttribute("caption", "Update Prism plugins"); element.setAttribute("caption-short", "Update plugins"); });
   await repainted(page);
-  assert.equal(await page.locator("#fixture").getByRole("button", { name: "Update Prism plugins", exact: true }).count(), 1, "the caption names the button in place of its label");
+  assert.equal(await page.locator("#fixture").getByRole("button", { name: "Settings: Update Prism plugins", exact: true }).count(), 1, "the label and the caption name the button");
   assert.equal(await page.locator("#fixture").getByRole("button", { name: "Settings", exact: true }).count(), 0);
   assert.ok(await gear.getByText("Update Prism plugins", { exact: true }).isVisible(), "the caption shows after the icon");
   assert.equal(await gear.getByText("Update plugins", { exact: true }).isVisible().catch(() => false), false, "the short form waits for a narrow window");
@@ -87,7 +87,7 @@ test("§17 in a narrow window a status button shows its short caption and keeps 
   const gear = page.locator("#gear");
   assert.ok(await gear.getByText("Update plugins", { exact: true }).isVisible());
   assert.equal(await gear.getByText("Update Prism plugins", { exact: true }).isVisible().catch(() => false), false);
-  assert.equal(await page.locator("#fixture").getByRole("button", { name: "Update Prism plugins", exact: true }).count(), 1);
+  assert.equal(await page.locator("#fixture").getByRole("button", { name: "Settings: Update Prism plugins", exact: true }).count(), 1);
   await mount(page, GEAR(' caption="Align Prism plugins"'));
   assert.ok(await page.locator("#gear").getByText("Align Prism plugins", { exact: true }).isVisible(), "without a short form the caption shows in a narrow window too");
 });
@@ -118,6 +118,7 @@ test("§17 with a caption a badge sits on the corner of the leading icon, and wi
   const page = await catalog(context);
   await mount(page, `<footer style="display:flex"><prism-button id="gear" variant="status" caption="2 suggested changes" tone="accent"><prism-icon name="settings" size="sm"></prism-icon><prism-badge slot="badge" solid size="sm">2</prism-badge></prism-button></footer>`);
   const gear = page.locator("#gear");
+  assert.equal(await page.locator("#fixture").getByRole("button", { name: "2 suggested changes", exact: true }).count(), 1, "without a label the caption alone names the button");
   const [button, icon, badge] = [await gear.boundingBox(), await gear.locator("prism-icon").boundingBox(), await gear.locator("prism-badge").boundingBox()];
   const centre = badge.x + badge.width / 2;
   assert.ok(centre >= icon.x && centre <= icon.x + icon.width + badge.width, `the badge's centre ${centre} sits by the icon at ${icon.x}..${icon.x + icon.width}`);

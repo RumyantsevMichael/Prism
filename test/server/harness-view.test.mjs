@@ -166,12 +166,12 @@ test("§13 §15 after an update the Settings button advises updating the older p
   await machine.setState("claude", readmeInstall(OLD));
   await machine.setState("codex", readmeInstall(RELEASE));
   const { page } = await opened(context, machine, { setup: { release: OLD, updatedFrom: null, dismissed: null, installed: {} } });
-  assert.equal(await gearNamed(page, "Update Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
   assert.ok(await shows(page, "Update Prism plugins"), "the caption shows beside the gear");
   await gear(page).hover();
   assert.equal(await tooltipReads(page, `Claude Code has release ${OLD}.`), `Claude Code has release ${OLD}.`, "the tip lists each advised harness, and not an aligned one");
   const narrow = await opened(context, machine, { setup: { release: OLD, updatedFrom: null, dismissed: null, installed: {} }, viewport: { width: 390, height: 844 } });
-  assert.equal(await gearNamed(narrow.page, "Update Prism plugins"), 1, "the name stays whole in a narrow window");
+  assert.equal(await gearNamed(narrow.page, "Settings: Update Prism plugins"), 1, "the name stays whole in a narrow window");
   assert.ok(await shows(narrow.page, "Update plugins"), "a narrow window shows the short form");
   assert.equal(await shows(narrow.page, "Update Prism plugins"), false, "a narrow window hides the long form");
 });
@@ -181,7 +181,7 @@ test("§14 §15 the advice opens Settings at Harnesses with its marker and line,
   await machine.setState("claude", readmeInstall(OLD));
   await machine.setState("codex", readmeInstall(OLD));
   const { page } = await opened(context, machine, { setup: { release: OLD, updatedFrom: null, dismissed: null, installed: {} } });
-  assert.equal(await gearNamed(page, "Update Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
   await gear(page).hover();
   const tip = `Claude Code has release ${OLD}. Codex has release ${OLD}.`;
   assert.equal(await tooltipReads(page, tip), tip);
@@ -211,7 +211,7 @@ test("§15 without an update a harness on another release is advised as aligning
   const machine = await harnessMachine(context);
   await machine.setState("claude", readmeInstall(OLD));
   const { page } = await opened(context, machine, { viewport: { width: 390, height: 844 } });
-  assert.equal(await gearNamed(page, "Align Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Align Prism plugins"), 1);
   assert.ok(await shows(page, "Align plugins"));
   await gear(page).click();
   const section = harnessesRegion(page);
@@ -243,12 +243,12 @@ test("§13 §14 two pieces of advice count on the gear, list both in its tip, an
   const machine = await harnessMachine(context);
   await machine.setState("claude", readmeInstall(OLD));
   const { page } = await opened(context, machine, { setup: { release: OLD, updatedFrom: null, dismissed: null, installed: {} } });
-  assert.equal(await gearNamed(page, "Update Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
   await page.evaluate(async () => {
     const advice = await import("./views/settings-advice.js");
     advice.setAdvice("store", { caption: "Sync records", short: "Sync", lines: ["The record store has changes to sync."], text: "Prism advises syncing this workspace's records.", dismiss: { tip: "Hides this advice.", run: async () => { window.storeDismissed = true; } } });
   });
-  assert.equal(await gearNamed(page, "2 suggested changes"), 1);
+  assert.equal(await gearNamed(page, "Settings: 2 suggested changes"), 1);
   assert.ok(await shows(page, "2 suggested changes"));
   assert.equal((await gear(page).locator("prism-badge").innerText()).trim(), "2", "the count shows in a badge on the gear");
   await gear(page).hover();
@@ -262,18 +262,18 @@ test("§13 §14 two pieces of advice count on the gear, list both in its tip, an
   await store.getByText("Prism advises syncing this workspace's records.").waitFor();
   await store.getByRole("button", { name: "Not now" }).click();
   assert.equal(await page.evaluate(() => window.storeDismissed), true, "Not now runs the piece's dismissal");
-  assert.equal(await gearNamed(page, "Update Prism plugins"), 1, "a dismissed piece leaves the other");
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1, "a dismissed piece leaves the other");
   await page.evaluate(async () => {
     const advice = await import("./views/settings-advice.js");
     advice.setAdvice("store", { caption: "Sync records", short: "Sync", lines: ["One line."], text: "Advice that cannot be dismissed.", dismiss: { tip: "Hides this advice.", run: async () => { throw new Error("The store could not record it."); } } });
   });
-  assert.equal(await gearNamed(page, "2 suggested changes"), 1);
+  assert.equal(await gearNamed(page, "Settings: 2 suggested changes"), 1);
   await store.getByRole("button", { name: "Not now" }).click();
   await page.locator("prism-toast[shown]").filter({ hasText: "The store could not record it." }).waitFor();
   assert.equal(await page.locator("prism-toast[shown]").getAttribute("tone"), "danger");
   assert.equal(await store.getByText("Advice that cannot be dismissed.").count(), 1, "a failed dismissal keeps the advice");
   await page.evaluate(async () => (await import("./views/settings-advice.js")).clearAdvice("store"));
-  assert.equal(await gearNamed(page, "Update Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
   assert.equal(await menuItem(page, "Record store").getByRole("img", { name: "Suggested change" }).count(), 0);
 });
 
@@ -287,13 +287,50 @@ test("§16 after an update the page shows one toast whose action opens Settings 
   await toast.getByRole("button", { name: "Update plugins" }).click();
   await harnessesRegion(page).waitFor();
   assert.equal(await page.locator("prism-toast[shown]").count(), 0, "the action hides the toast");
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await settle(page);
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1, "the advice stays after a reload");
+  await harnessesSection(page);
+  assert.equal(await page.locator("prism-toast[shown]").filter({ hasText: "Prism updated" }).count(), 0, "this browser saw the toast of this release once");
+});
+
+test("§16 where the browser's storage cannot be used the toast still shows, once while the page stays loaded", { skip, timeout: 120000 }, async (context) => {
+  const machine = await harnessMachine(context);
+  await machine.setState("claude", readmeInstall(OLD));
+  const folder = await stateFolder(context);
+  await seedSetup(folder, { release: OLD, updatedFrom: null, dismissed: null, installed: {} });
+  const discovery = await startApp(folder, machine.env);
+  const browser = await launch(context);
+  const blocked = await browser.newContext();
+  await blocked.addInitScript(() => {
+    const refuse = () => { throw new DOMException("The storage is blocked.", "SecurityError"); };
+    for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { configurable: true, get: refuse });
+  });
+  const page = await blocked.newPage();
+  page.errors = [];
+  page.on("pageerror", (error) => page.errors.push(error.message));
+  await page.goto(`${pageUrl(discovery)}#write=${encodeURIComponent(await writeSession(discovery))}`);
+  await settle(page);
+  const toast = page.locator("prism-toast[shown]").filter({ hasText: `Prism updated to release ${RELEASE}` });
+  await toast.waitFor();
+  await toast.getByRole("button", { name: "Update plugins" }).click();
+  const section = harnessesRegion(page);
+  await section.waitFor();
+  await rowOf(section, "Claude Code").getByRole("button", { name: `Align to release ${RELEASE}` }).waitFor();
+  await machine.setDialog({ code: 1 });
+  await rowOf(section, "Claude Code").getByRole("button", { name: `Align to release ${RELEASE}` }).click();
+  await section.getByRole("alert").filter({ hasText: "You cancelled the change" }).waitFor();
+  assert.equal(await page.locator("prism-toast[shown]").filter({ hasText: "Prism updated" }).count(), 0, "a read after a change brings no second toast");
+  assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1, "the page works without its storage");
+  assert.deepEqual(page.errors, []);
 });
 
 test("§16 without an update no toast shows, and a dismissed advice shows none after a reload", { skip, timeout: 120000 }, async (context) => {
   const machine = await harnessMachine(context);
   await machine.setState("claude", readmeInstall(OLD));
   const { page } = await opened(context, machine);
-  assert.equal(await gearNamed(page, "Align Prism plugins"), 1);
+  assert.equal(await gearNamed(page, "Settings: Align Prism plugins"), 1);
   assert.equal(await page.locator("prism-toast[shown]").filter({ hasText: "Prism updated" }).count(), 0, "no update, no toast");
   const updated = await harnessMachine(context);
   await updated.setState("claude", readmeInstall(OLD));
