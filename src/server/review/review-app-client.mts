@@ -94,7 +94,7 @@ export function controlRequest(discovery: any, method: string, route: string, bo
 // variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
 // of the starting session, whatever its name, reaches it or a run it launches.
 // Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_PID_FILE|PRISM_LAUNCH_COMMAND)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_COMMAND)$/i;
 
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
@@ -120,20 +120,18 @@ export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = proc
   return environment;
 }
 
-/** The variable naming the file in which an app started through the Windows script host writes its pid. */
-export const LAUNCH_PID_VARIABLE = "PRISM_LAUNCH_PID_FILE";
-
 // Windows gives a started process every inheritable handle of the process that starts it, not only the standard streams it names, and
 // Node always lets it inherit. A host such as Codex starts each hook and MCP server with its own output among those handles, so an app
 // started directly would hold the host's output open for as long as the app runs, and whatever reads that output to its end, such as a
-// script that runs `codex exec`, would wait forever. Windows Script Host's Run starts the app with none of the starter's handles, and the
-// app names its pid in a file, since Run does not. Where the script host cannot run, the app starts directly, as before.
+// script that runs `codex exec`, would wait forever. Windows Script Host's Run starts a small starter with none of this process's handles,
+// and the starter starts the app, names the app's pid in a file, since Run does not, and writes how the app exited beside it. Where the
+// script host cannot run, the app starts directly, as before.
 const PID_POLL_MS = 50;
 const PID_WAIT_MS = 30 * 1000;
 const EXIT_POLL_MS = 500;
 
-// The app started through the script host, as a stand-in for its child process: it has the app's pid once the app names it, ends the app
-// on kill, and emits exit when the app has exited, or when it never named itself.
+// The app started through the script host, as a stand-in for its child process: it has the app's pid once the starter names it, ends the
+// app on kill, and emits exit with the app's code once the starter writes it, or when the app is gone without one.
 function launchWithoutHandles(entry: string, env: Record<string, string>, direct: () => ChildProcess): ChildProcess {
   const app: any = new EventEmitter();
   app.pid = undefined;
@@ -169,7 +167,7 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${entry}"`, [LAUNCH_PID_VARIABLE]: pidFile }
+      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${pluginPath("dist", "server", "review", "start-detached.mjs")}" "${entry}" "${pidFile}"` }
     });
   } catch {
     fallBack();
@@ -185,11 +183,24 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
       try { pid = Number(readFileSync(pidFile, "utf8")); } catch {}
       if (Number.isSafeInteger(pid) && pid > 0) {
         clearInterval(read);
-        rmSync(pidFile, { force: true });
         app.pid = pid;
-        const alive = setInterval(() => { try { process.kill(pid, 0); } catch { exit(null, null); } }, EXIT_POLL_MS);
-        alive.unref();
-        timers.push(alive);
+        let missing = 0;
+        const ended = setInterval(() => {
+          let result: any = null;
+          try { result = JSON.parse(readFileSync(`${pidFile}.exit`, "utf8")); } catch {}
+          if (result) {
+            for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+            exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
+            return;
+          }
+          // A starter that was ended with the app writes nothing, so an app gone twice in a row without a written exit ended without a code.
+          let running = true;
+          try { process.kill(pid, 0); } catch { running = false; }
+          missing = running ? 0 : missing + 1;
+          if (missing >= 2) { rmSync(pidFile, { force: true }); exit(null, null); }
+        }, EXIT_POLL_MS);
+        ended.unref();
+        timers.push(ended);
       } else if (Date.now() > waitUntil) {
         exit(null, null);
       }
