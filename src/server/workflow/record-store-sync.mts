@@ -54,6 +54,18 @@ export function configureRecordSync(settings: Record<string, any> = {}) {
   if (settings.log !== undefined) log = settings.log;
 }
 
+/**
+ * Settle once every store sync that this process is running has ended, or after timeoutMs, so a process that ends leaves no Git command
+ * of its own in a store's clone: Windows refuses to remove a folder that a running process works in, and a sync ended partway could leave a Git lock behind.
+ */
+export async function recordSyncsEnded(timeoutMs: number) {
+  const pending = [...running.values()];
+  if (!pending.length) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([Promise.allSettled(pending), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+  clearTimeout(timer);
+}
+
 /** Cancel every debounced sync and forget fetch times, so a process or a test can finish. */
 export function cancelRecordSyncs() {
   for (const timer of scheduled.values()) clearTimeout(timer);

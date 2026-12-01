@@ -6,7 +6,7 @@ import path from "node:path";
 import { ConservationStore, conservationStore } from "../conservation/conservation-store.mjs";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
-import { markManagedStore } from "../workflow/record-store-sync.mjs";
+import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
 import { remoteLabel } from "../workflow/remote-url.mjs";
 import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
@@ -65,6 +65,8 @@ const NONCE_MS = 2 * 60 * 1000;
 const LOCK_RENEW_MS = 5 * 1000;
 const LOCK_STALE_MS = APP_LOCK_STALE_MS;
 const LOCK_TIMEOUT_MS = 1000;
+// How long a stopping app waits for a store sync already running before it releases its lock.
+const SYNC_END_MS = 10 * 1000;
 const OPEN_LEASE_MS = 10 * 1000;
 // A stopping server finishes writing the answers of the calls that ended for at most this long before it closes its connections.
 const ANSWER_FLUSH_MS = 2000;
@@ -103,13 +105,15 @@ async function listen(server: any, port: number) {
 }
 
 // Takes the app lock and keeps it until `stopped` settles; `held` rejects when another app holds it, and `released` settles once the lock file is gone.
+// A start that finds a running app holding the lock gives up at once rather than wait out the timeout, so a stop of that app, which its
+// caller means to leave no app running, is never followed by this start taking the lock it released.
 function holdLock(directory: string, stopped: any, onRenew: any) {
   let released: any;
   const held = new Promise<void>((resolve, reject) => {
     released = withFileLock(lockBase(directory), () => {
       resolve();
       return stopped;
-    }, undefined, { renew: true, abandonWhenUnrenewed: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
+    }, undefined, { renew: true, abandonWhenUnrenewed: true, yieldToHolder: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
     released.catch(reject);
   });
   return { held, released: () => released.catch(() => {}) };
@@ -1230,6 +1234,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       // The app ends once its fetches and the Git commands of its code clones have ended, so no Git process it started still holds a file that its caller removes, which Windows refuses.
       await Promise.all(fetches);
       await code.close();
+      // A store sync that a page's write started ends before the lock is released too, within a bound, for the same reason.
+      await recordSyncsEnded(SYNC_END_MS);
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
         // A move is recorded before the lock is released, so the server that takes the lock next finds it.

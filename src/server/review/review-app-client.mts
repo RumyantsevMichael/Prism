@@ -224,8 +224,18 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     }
   }
 
+  // Each lease keeps its latest registration in flight, so its release follows it: a release sent alongside would race it, and an app
+  // that took the registration last would keep the project live for a whole lease.
   async function renew(projectRoot: string) {
-    return call("PUT", `/control/projects/${leases.get(projectRoot).id}`, { projectRoot, ...storage });
+    const lease = leases.get(projectRoot);
+    const sent = call("PUT", `/control/projects/${lease.id}`, { projectRoot, ...storage });
+    lease.sent = sent.catch(() => {});
+    return sent;
+  }
+
+  async function releaseLease(lease: any) {
+    await lease.sent;
+    if (current) await controlRequest(current, "DELETE", `/control/projects/${lease.id}`);
   }
 
   // Each renewal names the project, so a replacement app learns every live project at the next renewal.
@@ -253,7 +263,7 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     if (!lease) return;
     leases.delete(projectRoot);
     clearInterval(lease.timer);
-    if (current) void controlRequest(current, "DELETE", `/control/projects/${lease.id}`).catch(() => {});
+    void releaseLease(lease).catch(() => {});
   }
 
   function present(projectRoot: string, { tabs, group, by, open }: { tabs: any; group: any; by: any; open: any }) {
@@ -281,8 +291,7 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     const released = [...leases.values()];
     leases.clear();
     for (const lease of released) clearInterval(lease.timer);
-    if (!current) return;
-    await Promise.allSettled(released.map((lease) => controlRequest(current, "DELETE", `/control/projects/${lease.id}`)));
+    await Promise.allSettled(released.map(releaseLease));
   }
 
   // A session's context launches no agent run itself: the app launches it, so every run starts from the one process that launches runs.

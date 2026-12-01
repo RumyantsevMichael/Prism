@@ -53,7 +53,7 @@ import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
 import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
 import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
-import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs } from "./workflow/record-store-sync.mjs";
+import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs, recordSyncsEnded } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { startChangeMapDerivation } from "./conservation/derived-change-map.mjs";
@@ -1587,6 +1587,9 @@ async function stop(reason: string) {
     await Promise.all([nativeSemanticRuntime.close(), reviewServers.close(), Promise.allSettled([...endingWaits])]);
     // A write that the cleanup finished has its sync handed off too.
     handOffRecordSyncs();
+    // A sync already running ends before the process does, within the grace period, so none of its Git commands outlives the process
+    // in a store clone that the personal server or its caller removes next, which Windows refuses while one runs there.
+    await recordSyncsEnded(CLOSE_GRACE_MS);
   } finally {
     await log.flush();
     process.exit(0);

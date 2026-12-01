@@ -8,6 +8,7 @@ import { errorFields, log } from "../log.mjs";
 import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { killGroup } from "../workflow/verification.mjs";
 import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
 import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 import { MOVE_NOTICE_MS } from "./release-move.mjs";
@@ -109,10 +110,11 @@ export function contextEnvironment(context: Hello["context"], directory: string,
   return environment;
 }
 
-// A working folder that is gone cannot hold a process, so a context then starts in the home folder, as the app itself does.
-async function workingFolder(cwd: string) {
-  return (await stat(cwd).then((info) => info.isDirectory(), () => false)) ? cwd : homedir();
-}
+// A context and a hook start in the home folder, as the app itself does, never in the session's folder: a context outlives the host session
+// that named the folder, and Windows refuses to remove or rename a folder that a running process works in, so the person could not delete
+// or move their project while the server runs. Neither reads its working folder, since the hello names the project.
+// On POSIX each leads a process group of its own, so a forced end also ends what it started; on Windows killGroup ends the whole tree.
+const CHILD_OPTIONS = { cwd: homedir(), detached: process.platform !== "win32", windowsHide: true } as const;
 
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
 const restarted = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: SERVER_RESTARTED, data: { code: "server_restarted" } } });
@@ -157,8 +159,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     return context.tools;
   }
 
-  function startContext(key: string, hello: Hello, cwd: string) {
-    const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { cwd, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  function startContext(key: string, hello: Hello) {
+    const child = spawn(process.execPath, [mcpPath, ...hello.context.arguments], { ...CHILD_OPTIONS, env: contextEnvironment(hello.context, directory), stdio: ["pipe", "pipe", "ignore"] });
     const context: any = { key, child, sessions: new Set<string>(), pending: new Map<number, any>(), tokens: new Map<string, string>(), next: 0, ended: false };
     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     context.exited = exited;
@@ -210,14 +212,10 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   async function contextOf(session: any) {
     let live = contexts.get(session.contextKey);
     if (!live || live.ended) {
-      const cwd = await workingFolder(session.hello.context.cwd);
-      // A session that ended while its folder was checked starts no context that nothing would end.
+      // An ended session starts no context that nothing would end.
       if (!sessions.has(session.id)) throw statusError(404, `No Prism session ${session.id}.`);
-      live = contexts.get(session.contextKey);
-      if (!live || live.ended) {
-        if (closing) throw stopping();
-        live = startContext(session.contextKey, session.hello, cwd);
-      }
+      if (closing) throw stopping();
+      live = startContext(session.contextKey, session.hello);
     }
     const context = live;
     context.sessions.add(session.id);
@@ -276,11 +274,11 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   // A context's process finishes its own cleanup, such as a store write in progress, once its input closes; one that has not exited
-  // within CHILD_STOP_MS is ended, so nothing it started still writes the server's folder once this settles.
+  // within CHILD_STOP_MS is ended with every process it started, so nothing it started still writes the server's folder once this settles.
   async function stopContext(context: any) {
     if (contexts.get(context.key) === context) contexts.delete(context.key);
     if (!context.ended) context.child.stdin.end();
-    const timer = setTimeout(() => { if (!context.ended) context.child.kill("SIGKILL"); }, CHILD_STOP_MS);
+    const timer = setTimeout(() => { if (!context.ended) killGroup(context.child, "SIGKILL"); }, CHILD_STOP_MS);
     try { await context.exited; } finally { clearTimeout(timer); }
   }
 
@@ -470,19 +468,18 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (typeof body.input !== "string") throw statusError(400, "The body's input is missing or of another type.");
     const file = pluginPath("dist", "hooks", `${body.hook}.mjs`);
     if (!HOOK_NAME.test(body.hook) || !(await stat(file).then((info) => info.isFile(), () => false))) throw statusError(404, `This Prism server has no hook ${body.hook}.`);
-    const cwd = await workingFolder(hello.context.cwd);
     if (closing) throw stopping();
     return new Promise((resolve, reject) => {
       const env = contextEnvironment(hello.context, directory);
       // Only the session-start facts hook tells a session of another release, as its own line of the context it adds.
       const releases = releasesOf(hello);
       if (releases && body.hook === "record-session-facts") env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases);
-      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { ...CHILD_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
       child.stdin.on("error", () => {});
-      const timer = setTimeout(() => child.kill(), HOOK_LIMIT_MS);
+      const timer = setTimeout(() => killGroup(child, "SIGTERM"), HOOK_LIMIT_MS);
       child.once("error", (error) => { stderr += error.message; });
       // A hook that a stop ended answers nothing, so its relay sees the broken connection it would see from a crash.
       child.once("close", (code) => {
@@ -557,7 +554,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     for (const call of calls()) call.resolve(lostConnection(call.id));
     for (const entry of hooks.values()) {
       entry.broken = true;
-      entry.child?.kill("SIGKILL");
+      if (entry.child && entry.child.exitCode === null && entry.child.signalCode === null) killGroup(entry.child, "SIGKILL");
     }
     await Promise.allSettled([...[...sessions.keys()].map(end), ...[...contexts.values()].map(stopContext), ...hooks.keys()]);
   }
