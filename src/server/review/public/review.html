@@ -132,6 +132,7 @@
         <prism-tree label="This computer's settings">
           <prism-tree-item value="prism-runs" label="Prism's own runs"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
           <prism-tree-item value="agents" label="Coding agents"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
+          <prism-tree-item value="harnesses" label="Harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon></prism-tree-item>
         </prism-tree>
         <h3 class="prism-group-heading"><span>Prism</span></h3>
         <prism-tree label="About Prism">
@@ -224,6 +225,11 @@
           <h3 id="settings-agents">Coding agents</h3>
           <p class="settings-hint coding-agents-lead">Claude Code and Codex run through Prism's own integrations. Prism launches every other agent here through the Agent Client Protocol.</p>
           <div id="settings-agents-list"></div>
+        </section>
+        <section class="settings-section" data-section="harnesses" aria-labelledby="settings-harnesses" hidden>
+          <h3 id="settings-harnesses">Harnesses</h3>
+          <p class="settings-hint harnesses-lead">Prism installs its plugin into these coding tools after you confirm each change outside the browser.</p>
+          <div id="settings-harnesses-list"></div>
         </section>
         <section class="settings-section" data-section="about" aria-labelledby="settings-about" hidden>
           <h3 id="settings-about">About Prism</h3>

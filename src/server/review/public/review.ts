@@ -21,6 +21,8 @@ import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
 import { createActionList, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
+import { createHarnesses } from "./views/harnesses.js";
+import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
@@ -419,11 +421,14 @@ const WRITE_SESSION_KEY = "prism-write-session";
 // A host's run options take at most a minute to read, so their request waits a little longer than that.
 const RUN_OPTIONS_DEADLINE_MS = 75000;
 
+// Where the browser's storage cannot be used, the tab keeps its write session for as long as the page stays loaded.
+let keptWriteSession: string | null = null;
+
 function writeSession() {
   try {
-    return sessionStorage.getItem(WRITE_SESSION_KEY);
+    return sessionStorage.getItem(WRITE_SESSION_KEY) ?? keptWriteSession;
   } catch {
-    return null;
+    return keptWriteSession;
   }
 }
 
@@ -494,7 +499,14 @@ async function takeWriteGrant() {
   try {
     const response = await appFetch("./api/write-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant }) });
     const answer = await response.json().catch(() => ({}));
-    if (response.ok && typeof answer.token === "string") sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
+    if (response.ok && typeof answer.token === "string") {
+      keptWriteSession = answer.token;
+      try {
+        sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
+      } catch {
+        // The tab keeps the session in keptWriteSession instead.
+      }
+    }
   } catch {
   }
 }
@@ -1277,6 +1289,46 @@ function showCodingAgents(shown: any) {
   return ready;
 }
 
+// The harnesses are read as the page loads, after each change, and each time their section is chosen, since a harness set up or changed
+// elsewhere changes the list; each read sets or clears the Settings advice, and the section shows once the first read has answered.
+let harnessesShown: (() => void) | null = null;
+const harnesses = createHarnesses({
+  root: document.getElementById("settings-harnesses-list"),
+  request: (route: string, options: any) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  shown: () => { if (harnessesShown) queueMicrotask(harnessesShown); },
+  onListing: (listing: any, { first }: { first: boolean }) => { if (first) showUpdateToast(listing); }
+});
+function showHarnesses(shown: () => void) {
+  harnessesShown = shown;
+  const ready = harnesses.ready();
+  void harnesses.refresh();
+  return ready;
+}
+
+// After the personal server first starts at a newer release, the page that loads offers to update the plugins once per release in each
+// browser, remembered in the browser's own storage, or once while the page stays loaded where that storage cannot be used.
+const UPDATE_TOAST_KEY = "prism.review.update-toast";
+let updateToastShown: string | null = null;
+function showUpdateToast(listing: any) {
+  if (listing?.offer !== true || listing.updatedFrom === null || listing.updatedFrom === undefined || typeof listing.release !== "string") return;
+  if (updateToastShown === listing.release) return;
+  try {
+    if (localStorage.getItem(UPDATE_TOAST_KEY) === listing.release) return;
+  } catch {
+    // The page then remembers the toast only while it stays loaded.
+  }
+  updateToastShown = listing.release;
+  try {
+    localStorage.setItem(UPDATE_TOAST_KEY, listing.release);
+  } catch {
+  }
+  (toast! as any).show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
+}
+
+let showSettingsSection: (name: string) => void = () => {};
+
 function startSettings() {
   const sections = document.getElementById("settings-sections");
   let current = "appearance";
@@ -1285,10 +1337,16 @@ function startSettings() {
     current = name;
     const ready = name === "prism-runs" ? showPrismRuns(() => { if (current === "prism-runs") showSection("prism-runs"); })
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
+      : name === "harnesses" ? (chosen ? showHarnesses(() => { if (current === "harnesses") showSection("harnesses"); }) : harnesses.ready())
       : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
+  };
+  // Opening Settings at a section chooses it again, so a section that reads its listing reads it once more.
+  showSettingsSection = (name: string) => {
+    if (current === name) current = "";
+    showSection(name);
   };
   // On a phone Settings shows the list of sections or one section; choosing a section opens it, and All settings goes back to the list.
   const panes = settingsDialog!.querySelector<HTMLElement>(".settings")!;
@@ -1304,7 +1362,9 @@ function startSettings() {
     panes.dataset.pane = "list";
     sections!.querySelector<HTMLElement>("prism-tree-item[selected]")?.focus();
   });
-  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings());
+  // With advice the button opens Settings at the first advised section.
+  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings(firstAdvised()));
+  startSettingsAdvice({ dialog: settingsDialog!, button: document.getElementById("settings-button")!, toast: (message, options) => showToast(message, options) });
   const root = document.documentElement;
   const theme = document.getElementById("settings-theme");
   const density = document.getElementById("settings-density");
@@ -1342,15 +1402,18 @@ function startSettings() {
   });
 }
 
-function openSettings() {
+// Opens Settings on its list of sections, or, with `section`, at that section, also on a phone.
+function openSettings(section: string | null = null) {
   const store = document.getElementById("store-status");
   document!.getElementById("settings-store-name")!.textContent = store!.hidden ? "No record store" : store!.getAttribute("data-name") || "Record store";
   document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
   document!.getElementById("settings-store-open")!.hidden = store!.hidden;
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
   if (settingsDialog!.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {});
-  // On a phone Settings opens on its list of sections.
-  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
+  if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
+  if (section) showSettingsSection(section);
+  // On a phone Settings opens on its list of sections, or on the section it was opened at.
+  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
@@ -1477,8 +1540,8 @@ function showAboutVersion(version: any) {
   if (shown) shown.textContent = typeof version === "string" && version ? version : "not known";
 }
 
-function showToast(message: any, { tone = "neutral" }: any = {}) {
-  (toast! as any).show?.(message, { tone });
+function showToast(message: any, { tone = "neutral", action = undefined }: any = {}) {
+  (toast! as any).show?.(message, { tone, action });
 }
 
 function setDiagramScale(section: any, scale: any) {
@@ -3301,6 +3364,8 @@ function watchDrawerWidth() {
 async function initialize() {
   await takeWriteGrant();
   showLeftNotice();
+  // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
+  void harnesses.refresh();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
   if (index.workspace === null && !index.projectRoot) {
@@ -3598,7 +3663,7 @@ async function initialize() {
       // Ctrl+, or Meta+, opens Settings, as the gear's tooltip says, and closes it again.
       event.preventDefault();
       if ((settingsDialog! as any).isOpen) (settingsDialog! as any).close();
-      else openSettings();
+      else openSettings(firstAdvised());
     } else if (event.key === "[" && !typing && !overlayOpen() && wideWindow.matches && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSidebarCollapsed(!shell!.classList.contains("sidebar-collapsed"));
