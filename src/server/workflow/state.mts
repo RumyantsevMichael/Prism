@@ -742,6 +742,8 @@ function decidedGate(operation: any, index: number, autonomy: string) {
 // Only the review browser records answers, so agent updates may keep an answer but never add or change one,
 // and a gate that has an answer stays as the person was shown it: an update may drop it, which closes it, but changes nothing else about it.
 // What a correctness gate records the initiative stood at is Prism's own, so only the ask operation that opens the gate records it.
+const IDENTITY_KEYS = ["askedAt", "kind"];
+
 function assertAnsweredGatesUnchanged(before: any, after: any, opened: any) {
   const previous = new Map<string, any>(before.filter(isRecord).map((gate: any) => [gate.id, gate]));
   const asked = new Set(opened.map((gate: any) => gate.id));
@@ -753,6 +755,11 @@ function assertAnsweredGatesUnchanged(before: any, after: any, opened: any) {
     }
     if (earlier?.answer !== undefined && canonicalJson(earlier) !== canonicalJson(gate)) {
       throw error("invalid_changes", `The user gate ${gate.id} has an answer, so it stays as the person was shown it: drop it from pending to close it, or ask a new question with a gateOperations ask.`);
+    }
+    // When a gate was asked and its kind decide which resolution under its id is this asking's and which resolvers may end it, so only the ask that opened it sets them.
+    const moved = earlier ? IDENTITY_KEYS.find((key) => canonicalJson(earlier[key] ?? null) !== canonicalJson(gate[key] ?? null)) : undefined;
+    if (moved) {
+      throw error("invalid_changes", `The user gate ${gate.id} keeps the ${moved} that its ask recorded, since Prism reads how it ended by it; ask a new question with a gateOperations ask, which gives it a new id and time.`, { gate: gate.id, field: moved });
     }
     if (canonicalJson(gate.standing ?? null) !== canonicalJson(earlier?.standing ?? null)) {
       throw error("invalid_changes", `The user gate ${gate.id} would record what the initiative stood at, which only Prism records when a gateOperations ask opens a correctness gate.`);
