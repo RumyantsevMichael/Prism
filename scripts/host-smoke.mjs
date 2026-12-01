@@ -429,7 +429,6 @@ async function configReadDiagnosis(project, environment) {
 }
 
 const runners = { claude, codex, "codex-turn": codexTurn };
-if (process.platform === "win32" && hosts.includes("claude")) execFileSync(process.execPath, [path.join(checkout, "scripts", "windows-handle-probe.mjs")], { stdio: "inherit", windowsHide: true });
 let failed = false;
 try {
   const setup = await fixture();
