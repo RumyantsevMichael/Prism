@@ -89,18 +89,17 @@ test("in a chain of branches with merges, no count walks a branch's whole histor
     assert.equal(facts.merges[branch.tip], Number(git(folder, "rev-list", "--count", "--merges", branch.commit, "^main")), `${branch.name}'s merges that main lacks`);
   }
   assert.deepEqual(["withmerge", "ontop", "ontop2", "c00", "c01", "c19"].map((name) => nameOf(facts.nearest[tipOf(name)])), [null, "withmerge", "ontop", "ontop2", "c00", "c18"]);
-  const counts = commands.filter((command) => command.args[0] === "rev-list" && command.args.includes("--count"));
-  assert.ok(counts.length > 0);
-  for (const command of counts) assert.ok(command.args.some((arg) => arg.startsWith("^")), `rev-list ${command.args.slice(1).join(" ")} excludes a commit, so it never counts a whole history`);
   for (const name of ["ontop", "ontop2", "c00", "c10", "c19"]) {
     const nearestTip = facts.tips[facts.nearest[tipOf(name)]];
-    const own = counts.filter((command) => command.args.includes(facts.tips[tipOf(name)]));
-    assert.ok(own.length > 0 && own.every((command) => command.args.includes(`^${nearestTip}`)), `each count of ${name} excludes its nearest tip`);
+    assert.equal(facts.ownOfNearest[tipOf(name)], Number(git(folder, "rev-list", "--count", facts.tips[tipOf(name)], `^${nearestTip}`)), `${name}'s commits that its nearest tip lacks`);
   }
+  const counts = commands.filter((command) => command.args[0] === "rev-list" && command.args.includes("--count"));
+  assert.deepEqual(counts.map((command) => command.args.slice(1)), [], "every count against a nearest tip comes from the listing, so none walks a history again");
   const listings = commands.filter((command) => command.args[0] === "rev-list" && !command.args.includes("--count"));
-  assert.equal(listings.length, 1, "the merges and nearest tips of every branch come from one listing");
+  assert.equal(listings.length, 1, "the merges, nearest tips, and counts against them of every branch come from one listing");
   assert.ok(listings[0].streamed && listings[0].input.endsWith(`\n^${facts.tips[facts.mainTip]}\n`), "the listing is streamed and excludes main");
-  assert.equal(listings[0].taken, commits.length - 1, "each commit that main lacks is read once");
+  // The listing gives each commit a line of itself and its parents and a line of its author.
+  assert.equal(listings[0].taken, 2 * (commits.length - 1), "each commit that main lacks is read once");
 });
 
 test("branches that each merge one shared side history read it once, not once for each branch", async () => {
@@ -119,7 +118,8 @@ test("branches that each merge one shared side history read it once, not once fo
     assert.equal(facts.nearest[branch.tip], -1, `${branch.name}'s first-parent history reaches main at once`);
   }
   const walked = commands.filter((command) => command.args[0] === "rev-list");
-  assert.deepEqual(walked.map((command) => command.taken), [200 + 30], "one listing reads the side history and each merge once, and nothing else walks it");
+  // The listing gives each commit a line of itself and its parents and a line of its author.
+  assert.deepEqual(walked.map((command) => command.taken), [2 * (200 + 30)], "one listing reads the side history and each merge once, and nothing else walks it");
 });
 
 test("an author name longer than a streamed line keeps still counts as one person and names the newest commit", async () => {
@@ -146,18 +146,23 @@ test("a branch that shares no commit with any candidate has no base, fork, or fi
   assert.ok(commands.every((command) => command.args[0] !== "rev-list" || !command.args.includes("--count") || command.args.some((arg) => arg.startsWith("^"))), "no count of a whole history");
 });
 
-test("a branch's people are streamed from its author log, holding only its distinct names", async () => {
+test("a branch's people come from the listing or are streamed from its author log, holding only its distinct names", async () => {
   const long = "An author whose name is far longer than twenty characters";
+  // main (1); work (2 to 5) on main; and stacked (6, 7) on work's first commit, after which work moved on, so stacked's fork with work is no tip.
   const folder = repository("people", [
-    { ref: "main" }, { ref: "work", from: 1, author: long }, { ref: "work", from: 2, author: "Ann" }, { ref: "work", from: 3, author: long }, { ref: "work", from: 4, author: `${long}!` }
+    { ref: "main" }, { ref: "work", from: 1, author: long }, { ref: "work", from: 2, author: "Ann" }, { ref: "work", from: 3, author: long }, { ref: "work", from: 4, author: `${long}!` },
+    { ref: "stacked", from: 2, author: long }, { ref: "stacked", from: 6, author: "Bo" }
   ]);
   const { run, commands } = recordingGit(folder);
   const facts = await readBranchFacts(run);
   const model = await readBranches(run, facts, new Set());
-  assert.deepEqual(model.branches.find((branch) => branch.name === "work").people, { last: `${long}!`, count: 3 });
-  const log = commands.find((command) => command.args[0] === "log");
-  assert.ok(log.streamed, "the author log is read line by line");
-  assert.equal(log.taken, 4);
+  const byName = new Map(model.branches.map((branch) => [branch.name, branch]));
+  assert.deepEqual(byName.get("work").people, { last: `${long}!`, count: 3 }, "work's people since main come from the listing");
+  assert.deepEqual([byName.get("stacked").base, byName.get("stacked").people], ["work", { last: "Bo", count: 2 }], "stacked's people since its fork with work come from its own log");
+  const logs = commands.filter((command) => command.args[0] === "log");
+  assert.equal(logs.length, 1, "only the branch whose commits since its fork the listing cannot tell reads an author log");
+  assert.ok(logs[0].streamed, "the author log is read line by line");
+  assert.equal(logs[0].taken, 2);
 });
 
 test("the ranking places a chain of 20000 branches giving way after at most 500 branches, even within the chain", async () => {
