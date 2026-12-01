@@ -27,8 +27,8 @@ const TREE_LABEL = "Files of every repository";
 const WRITE_SESSION_KEY = "prism-write-session";
 
 // Where each side keeps the parts the outline reads; everything inside them is read by element, attribute, and text.
-const MOCKUP_SIDE = { treePane: ".cv-tree-pane", filePane: ".cv-view", scope: ".cv-scope", head: ".cv-file-head", path: ".cv-path", notes: ".cv-overlap", back: ".cv-back" };
-const APP_SIDE = { treePane: ".code-place-files", filePane: "section.code-place-file", scope: ".code-place-scope", head: ".code-place-head", path: ".code-place-path", notes: 'prism-inline-note[tone="warning"]', back: "[data-code-back]" };
+const MOCKUP_SIDE = { treePane: ".cv-tree-pane", filePane: ".cv-view", scope: ".cv-scope", head: ".cv-file-head", name: ".cv-name", notes: ".cv-overlap", back: ".cv-back", row: ".cv-row", number: ".cv-num", mark: ".cv-mark", strip: ".cv-strip" };
+const APP_SIDE = { treePane: ".code-place-files", filePane: "section.code-place-file", scope: ".code-place-scope", head: ".code-place-head", name: ".code-place-name", notes: 'prism-inline-note[tone="warning"]', back: "[data-code-back]", row: "prism-code[rows] .prism-code-row", number: ".prism-code-number", mark: ".prism-code-mark", strip: "prism-scroll-map" };
 
 function fail(message) {
   process.stderr.write(`code-compare: ${message}\n`);
@@ -111,18 +111,22 @@ export function outline(side) {
   const filePane = firstShown(main, side.filePane);
   const head = filePane ? firstShown(filePane, side.head) : null;
   const group = filePane ? firstShown(filePane, '[aria-label="Versions of this file"]') : null;
+  // The head's badges are its component chips, not the version chips of its group.
+  const strip = filePane ? firstShown(filePane, side.strip) : null;
   const file = head ? {
-    head: { path: text(head.querySelector(side.path)), badges: [...head.querySelectorAll("prism-chip")].map(badge) },
+    head: { name: text(head.querySelector(side.name)), badges: [...head.querySelectorAll("prism-chip")].filter((chip) => !group?.contains(chip)).map(badge) },
     versions: group ? [...group.querySelectorAll("prism-chip")].map((chip) => {
       const { name: label, meta: counts } = chipText(chip);
       const start = chip.querySelector('[slot="start"]');
       return { label, counts, start: start?.tagName === "PRISM-AVATAR" ? avatar(start) : glyph(start), pressed: chip.getAttribute("pressed") === "true" };
     }) : [],
     notes: shown(filePane, side.notes).map(text),
-    difference: [...filePane.querySelectorAll("table.line-diff tr")].filter(visible).map((tr) => {
-      const cells = [...tr.cells];
-      return { op: (tr.className.match(/diff-(\w+)/) ?? [])[1] ?? "", before: text(cells[0]), after: text(cells[1]), mark: text(cells[2]?.querySelector(".diff-mark")) };
-    })
+    difference: [...filePane.querySelectorAll(side.row)].filter(visible).map((row) => {
+      const numbers = [...row.querySelectorAll(side.number)];
+      return { op: row.dataset.op ?? "", before: text(numbers[0]), after: text(numbers[1]), mark: text(row.querySelector(side.mark)), conflict: row.hasAttribute("data-conflict") };
+    }),
+    // The strip's marks in order, without the box of the part in view.
+    strip: strip ? [...strip.children].map((node) => node.dataset.kind).filter((kind) => kind && kind !== "view") : []
   } : null;
   const back = firstShown(main, side.back);
 
@@ -162,6 +166,7 @@ export function compareOutlines(mockup, app, { scene, width, theme }) {
     list("version chip", mockup.file.versions, app.file.versions, (chip) => `"${chip?.label}"`);
     list("conflict note", mockup.file.notes, app.file.notes);
     list("difference row", mockup.file.difference, app.file.difference);
+    list("strip mark", mockup.file.strip, app.file.strip);
   }
   if (mockup.back !== app.back) differ("back button", show(mockup.back), show(app.back));
   for (const key of Object.keys(mockup.geometry)) {
@@ -323,7 +328,7 @@ async function readApp(browser, workspace, token, job) {
     }
     await item(OPEN_FILE).locator(":scope > a").first().click();
     await page.getByRole("group", { name: "Versions of this file" }).waitFor({ timeout: 30000 });
-    await page.locator("#artifact table.line-diff").first().waitFor({ timeout: 30000 });
+    await page.locator("#artifact prism-code[rows]").first().waitFor({ timeout: 30000 });
     if (job.mode === "tree") {
       await page.locator("[data-code-back]").click();
       await tree.waitFor({ timeout: 20000 });
