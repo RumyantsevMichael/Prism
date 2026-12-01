@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { access, lstat, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -95,7 +95,8 @@ function claimLaunch(directory: string, now = Date.now()) {
     return true;
   } catch {}
   try {
-    if (now - statSync(file).mtimeMs < LAUNCH_CLAIM_MS) return false;
+    // A relay starts again under its own claim, as when the server it started lost the race and exited.
+    if (readFileSync(file, "utf8") !== String(process.pid) && now - statSync(file).mtimeMs < LAUNCH_CLAIM_MS) return false;
     writeFileSync(file, String(process.pid));
   } catch {}
   return true;
