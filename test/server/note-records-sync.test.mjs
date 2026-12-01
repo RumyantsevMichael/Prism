@@ -3,13 +3,13 @@ import { rm } from "node:fs/promises";
 import test from "node:test";
 import { checkout, eventually, isolateGit, ok, server, syncedWorkspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
-// Contract clauses 4 and 14 of the notes on documents design: each change to a note is its own file, so state changes that two machines make before a sync both survive.
+// Contract clauses 4 and 15 of the notes on documents design: each change to a note is its own file, so state changes that two machines make before a sync both survive.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
 const PLAN = "docs/plans/billing/slice.md";
 
-test("clause 14: two machines that change one note's state before either syncs keep both changes, and both show the later one", async (context) => {
+test("clause 15: two machines that change one note's state before either syncs keep both changes, and both show the later one", async (context) => {
   const machines = await syncedWorkspace(context);
   const onA = await server(context, machines.a, await checkout(machines.a, "api"), { env: { CLAUDE_CODE_SESSION_ID: "aaaaaaaa-1111-4a8e-9d21-7f0c3b9e4a16" } });
   const written = await writeArtifact(onA, PLAN, "# Billing\n\nInvoices go out late.\n");

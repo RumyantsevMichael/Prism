@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { checkout, isolateGit, ok, refused, requirementFile, server, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
-// Contract clauses 1 to 26 of the notes on documents design: blocks, note records, carried-over comments, and the agent tools get_artifact and update_notes.
+// Contract clauses 1 to 28 of the notes on documents design, except the words of clauses 13 and 17, which note-words.test.mjs checks: blocks, note records, carried-over comments, and the agent tools get_artifact and update_notes.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -18,17 +18,17 @@ const DOC = [
   "Requirement: The system shall send invoices on the first day.", ""
 ].join("\n");
 const BLOCKS = [
-  { index: 0, kind: "heading", startLine: 1, endLine: 1, text: "# Billing" },
-  { index: 1, kind: "paragraph", startLine: 3, endLine: 4, text: "Status: Draft\nCreated: 2026-11-07" },
-  { index: 2, kind: "heading", startLine: 6, endLine: 6, text: "## Problem" },
-  { index: 3, kind: "paragraph", startLine: 8, endLine: 8, text: "Invoices go out late." },
-  { index: 4, kind: "item", startLine: 10, endLine: 11, text: "- First item.\n  Nested continuation." },
-  { index: 5, kind: "item", startLine: 12, endLine: 12, text: "- Second item." },
-  { index: 6, kind: "table", startLine: 14, endLine: 16, text: "| A | B |\n| - | - |\n| 1 | 2 |" },
-  { index: 7, kind: "code", startLine: 18, endLine: 20, text: "```js\nconst x = 1;\n```" },
-  { index: 8, kind: "quote", startLine: 22, endLine: 22, text: "> Quoted line." },
-  { index: 9, kind: "heading", startLine: 24, endLine: 25, text: "<a id=\"1\"></a>\n## 1. Send invoices" },
-  { index: 10, kind: "paragraph", startLine: 27, endLine: 27, text: "Requirement: The system shall send invoices on the first day." }
+  { index: 0, kind: "heading", startLine: 1, endLine: 1, text: "# Billing", shown: "Billing" },
+  { index: 1, kind: "paragraph", startLine: 3, endLine: 4, text: "Status: Draft\nCreated: 2026-11-07", shown: "Status: Draft Created: 2026-11-07" },
+  { index: 2, kind: "heading", startLine: 6, endLine: 6, text: "## Problem", shown: "Problem" },
+  { index: 3, kind: "paragraph", startLine: 8, endLine: 8, text: "Invoices go out late.", shown: "Invoices go out late." },
+  { index: 4, kind: "item", startLine: 10, endLine: 11, text: "- First item.\n  Nested continuation.", shown: "First item. Nested continuation." },
+  { index: 5, kind: "item", startLine: 12, endLine: 12, text: "- Second item.", shown: "Second item." },
+  { index: 6, kind: "table", startLine: 14, endLine: 16, text: "| A | B |\n| - | - |\n| 1 | 2 |", shown: "A B 1 2" },
+  { index: 7, kind: "code", startLine: 18, endLine: 20, text: "```js\nconst x = 1;\n```", shown: "const x = 1;" },
+  { index: 8, kind: "quote", startLine: 22, endLine: 22, text: "> Quoted line.", shown: "Quoted line." },
+  { index: 9, kind: "heading", startLine: 24, endLine: 25, text: "<a id=\"1\"></a>\n## 1. Send invoices", shown: "1. Send invoices" },
+  { index: 10, kind: "paragraph", startLine: 27, endLine: 27, text: "Requirement: The system shall send invoices on the first day.", shown: "Requirement: The system shall send invoices on the first day." }
 ];
 const SESSION_A = "6a0c1f2e-1111-4a8e-9d21-7f0c3b9e4a16";
 const SESSION_B = "6a0c1f2e-2222-4a8e-9d21-7f0c3b9e4a16";
@@ -48,7 +48,7 @@ const notesOf = async (prism, file = PLAN, extra = {}) => ok(await prism.call("g
 const update = (prism, operations, extra = {}) => prism.call("update_notes", { path: PLAN, operations, ...extra });
 const noteFolder = (store, location = PLAN_LOCATION) => path.join(store, "artifact-notes", ...location.split("/"));
 
-test("clauses 1, 2, and 20: get_artifact returns the blocks of a Markdown version, one block per heading, paragraph, top-level item, table, fence, and quote", async (context) => {
+test("clauses 1, 2, and 22: get_artifact returns the blocks of a Markdown version, one block per heading, paragraph, top-level item, table, fence, and quote", async (context) => {
   const { agentA } = await project(context);
   const read = await notesOf(agentA);
   assert.deepEqual(read.blocks, BLOCKS);
@@ -62,10 +62,10 @@ test("clause 1: any other store artifact, such as a diagram view, is one file bl
   const source = "@startuml\nclass Invoice\n@enduml\n";
   await writeArtifact(agentA, "docs/plans/billing/model.puml", source);
   const read = await notesOf(agentA, "docs/plans/billing/model.puml");
-  assert.deepEqual(read.blocks, [{ index: 0, kind: "file", startLine: 1, endLine: 3, text: "@startuml\nclass Invoice\n@enduml" }]);
+  assert.deepEqual(read.blocks, [{ index: 0, kind: "file", startLine: 1, endLine: 3, text: "@startuml\nclass Invoice\n@enduml", shown: "@startuml\nclass Invoice\n@enduml" }]);
 });
 
-test("clauses 4 to 8 and 13: an agent's note records its block, text, author, and time in a change file of its own, and reads back whole", async (context) => {
+test("clauses 4 to 8 and 14: an agent's note records its block, text, author, and time in a change file of its own, and reads back whole", async (context) => {
   const { place, agentA, version: current } = await project(context);
   const result = ok(await update(agentA, [{ op: "write", version: current, line: 11, text: "Say which item goes first.", mentions: [{ kind: "item", id: "billing" }, { kind: "item", id: "billing" }] }], { initiative: "billing" }));
   const id = result.results[0].note;
@@ -78,8 +78,9 @@ test("clauses 4 to 8 and 13: an agent's note records its block, text, author, an
   assert.equal(note.type, "comment");
   assert.equal(note.state, "open");
   assert.equal(note.version, current);
-  assert.deepEqual(note.block, { index: 4, kind: "item", text: "- First item.\n  Nested continuation." });
-  assert.deepEqual(note.placement, { status: "same", index: 4, line: 10 });
+  assert.deepEqual(note.block, { index: 4, kind: "item", text: "- First item.\n  Nested continuation.", shown: "First item. Nested continuation." });
+  assert.equal(note.words, null, "a note without words is about its whole block");
+  assert.deepEqual(note.placement, { status: "same", index: 4, line: 10, words: null });
   assert.equal(note.text, "Say which item goes first.");
   assert.equal(note.edited, false);
   assert.deepEqual(note.earlierTexts, []);
@@ -94,6 +95,7 @@ test("clauses 4 to 8 and 13: an agent's note records its block, text, author, an
   assert.equal(typeof note.author.name, "string");
   assert.ok(note.author.name.length > 0);
   assert.ok("harness" in note.author && "model" in note.author && "startedBy" in note.author);
+  assert.equal(typeof note.author.machine, "string");
   assert.ok(Number.isFinite(Date.parse(note.at)));
 });
 
@@ -104,7 +106,7 @@ test("clause 9: a mention names an item or a session, any number of them, and a 
   ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "x".repeat(4000) }]));
 });
 
-test("clauses 21 to 23: update_notes adds, replies, edits, and sets state, checks every operation first, and refuses stale versions, missing blocks, unknown notes, and other authors' edits", async (context) => {
+test("clauses 23 to 25: update_notes adds, replies, edits, and sets state, checks every operation first, and refuses stale versions, missing blocks, unknown notes, and other authors' edits", async (context) => {
   const { agentA, agentB, version: current } = await project(context);
   const first = ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "Late by how much?" }])).results[0].note;
   const reply = ok(await update(agentB, [{ op: "reply", note: first, text: "Two days on average." }])).results[0];
@@ -127,7 +129,7 @@ test("clauses 21 to 23: update_notes adds, replies, edits, and sets state, check
   refused(await agentA.call("update_notes", { path: "docs/plans/billing/missing.md", operations: [{ op: "write", version: current, line: 1, text: "Missing." }] }), "artifact_not_found");
 });
 
-test("clauses 16 and 17: an author's edit keeps the earlier text, and no operation deletes a note or reply", async (context) => {
+test("clauses 11 and 14: an author's edit keeps the earlier text, and no operation deletes a note or reply", async (context) => {
   const { agentA, version: current } = await project(context);
   const id = ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "First words." }])).results[0].note;
   ok(await update(agentA, [{ op: "edit", note: id, text: "Second words." }]));
@@ -139,7 +141,7 @@ test("clauses 16 and 17: an author's edit keeps the earlier text, and no operati
   for (const op of ["delete", "remove"]) assert.ok((await update(agentA, [{ op, note: id }])).error, `update_notes has no ${op}`);
 });
 
-test("clauses 10, 14, and 26: set_state records every change with who and when, also a repeated one, and anyone may change it", async (context) => {
+test("clauses 10, 15, and 28: set_state records every change with who and when, also a repeated one, and anyone may change it", async (context) => {
   const { agentA, agentB, version: current } = await project(context);
   const id = ok(await update(agentA, [{ op: "write", version: current, line: 27, text: "Which day?" }])).results[0].note;
   ok(await update(agentB, [{ op: "set_state", note: id, state: "addressed" }]));
@@ -152,7 +154,7 @@ test("clauses 10, 14, and 26: set_state records every change with who and when, 
   refused(await update(agentA, [{ op: "set_state", note: id, state: "closed" }]), "invalid_input");
 });
 
-test("clause 24: a session with an open note on a block is refused a second one there and told to reply, while another session may add its own", async (context) => {
+test("clause 26: a session with an open note on a block is refused a second one there and told to reply, while another session may add its own", async (context) => {
   const { agentA, agentB, version: current } = await project(context);
   const id = ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "One." }])).results[0].note;
   const error = refused(await update(agentA, [{ op: "write", version: current, line: 8, text: "Two." }]), "note_open_on_block");
@@ -165,7 +167,7 @@ test("clause 24: a session with an open note on a block is refused a second one 
   ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "A new point." }]));
 });
 
-test("clause 25: an agent's mention of a session is refused, in a note, a reply, and an edit", async (context) => {
+test("clause 27: an agent's mention of a session is refused, in a note, a reply, and an edit", async (context) => {
   const { agentA, version: current } = await project(context);
   const session = { kind: "session", id: "session-0123456789abcdef" };
   for (const message of [
@@ -179,7 +181,7 @@ test("clause 25: an agent's mention of a session is refused, in a note, a reply,
   refused(await update(agentA, [{ op: "edit", note: id, text: "Hey.", mentions: [session] }]), "agent_mention_session");
 });
 
-test("clauses 15 and 16: a note keeps its place by its text: same on a moved block, changed on a similar one, gone when nothing matches", async (context) => {
+test("clause 16: a note keeps its place by its text: same on a moved block, changed on a similar one, gone when nothing matches", async (context) => {
   const { agentA, version: current } = await project(context);
   const moved = ok(await update(agentA, [{ op: "write", version: current, line: 27, text: "On the requirement." }])).results[0].note;
   const edited = ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "On the problem." }])).results[0].note;
@@ -192,14 +194,14 @@ test("clauses 15 and 16: a note keeps its place by its text: same on a moved blo
   assert.equal(read.version, written.version);
   const byId = Object.fromEntries(read.notes.map((note) => [note.id, note]));
   const requirement = read.blocks.find((block) => block.text.startsWith("Requirement:"));
-  assert.deepEqual(byId[moved].placement, { status: "same", index: requirement.index, line: requirement.startLine });
+  assert.deepEqual(byId[moved].placement, { status: "same", index: requirement.index, line: requirement.startLine, words: null });
   const problem = read.blocks.find((block) => block.text.startsWith("Invoices"));
-  assert.deepEqual(byId[edited].placement, { status: "changed", index: problem.index, line: problem.startLine });
+  assert.deepEqual(byId[edited].placement, { status: "changed", index: problem.index, line: problem.startLine, words: null });
   assert.deepEqual(byId[edited].block.text, "Invoices go out late.", "the written text stays as it was");
-  assert.deepEqual(byId[lost].placement, { status: "gone", index: null, line: null });
+  assert.deepEqual(byId[lost].placement, { status: "gone", index: null, line: null, words: null });
 });
 
-test("clause 15: a changed match needs the same kind and at least 0.4 shared words, and of two exact matches the nearest to the written index wins", async (context) => {
+test("clause 16: a changed match needs the same kind and at least 0.4 shared words, and of two exact matches the nearest to the written index wins", async (context) => {
   const { agentA } = await project(context);
   const twice = "# Twice\n\nSame words here.\n\n## Between\n\nSame words here.\n";
   const first = await writeArtifact(agentA, "docs/plans/billing/twice.md", twice);
@@ -217,14 +219,14 @@ test("clause 15: a changed match needs the same kind and at least 0.4 shared wor
   assert.equal(kindRead.notes.find((item) => item.id === headingNote).placement.status, "gone");
 });
 
-test("clause 16: a note on a diagram is changed on any later version of the file and never gone", async (context) => {
+test("clause 18: a note on a diagram is changed on any later version of the file and never gone", async (context) => {
   const { agentA } = await project(context);
   const file = "docs/plans/billing/model.puml";
   const first = await writeArtifact(agentA, file, "@startuml\nclass Invoice\n@enduml\n");
   const id = ok(await agentA.call("update_notes", { path: file, operations: [{ op: "write", version: first.version, line: 2, text: "Add the payer." }] })).results[0].note;
   await writeArtifact(agentA, file, "@startuml\nclass Bill\nclass Payer\n@enduml\n", { expectedVersion: first.version });
   const note = (await notesOf(agentA, file)).notes.find((item) => item.id === id);
-  assert.deepEqual(note.placement, { status: "changed", index: 0, line: 1 });
+  assert.deepEqual(note.placement, { status: "changed", index: 0, line: 1, words: null });
 });
 
 test("clauses 11 and 12: notes move with their artifact, and a damaged or foreign file is left out of every read", async (context) => {
@@ -251,7 +253,7 @@ test("clause 10: an artifact holds at most 1000 notes", async (context) => {
     const at = new Date(Date.UTC(2026, 10, 7) + index * 1000).toISOString();
     const folder = path.join(noteFolder(place.store), id);
     await mkdir(folder, { recursive: true });
-    const first = { kind: "note", location: PLAN_LOCATION, version: current, block: { index: 3, kind: "paragraph", text: "Invoices go out late." }, type: "comment", text: `Note ${index}.`, author, mentions: [], at };
+    const first = { kind: "note", location: PLAN_LOCATION, version: current, block: { index: 3, kind: "paragraph", text: "Invoices go out late.", shown: "Invoices go out late." }, words: null, type: "comment", text: `Note ${index}.`, author, mentions: [], at };
     await writeFile(path.join(folder, `${at.replace(/[:.]/g, "-")}-${index.toString(16).padStart(8, "0")}.json`), `${JSON.stringify(first)}\n`);
   }
   const read = await notesOf(agentA);
@@ -262,7 +264,7 @@ test("clause 10: an artifact holds at most 1000 notes", async (context) => {
   refused(await update(agentA, [{ op: "write", version: current, line: 27, text: "One too many." }]), "note_limit");
 });
 
-test("clauses 17 to 19: a comment from before notes is an open note at the block holding its line on its version, and one whose version is gone is shown gone with its line", async (context) => {
+test("clauses 19 to 21: a comment from before notes is an open note at the block holding its line on its version, and one whose version is gone is shown gone with its line", async (context) => {
   const { place, agentA } = await project(context);
   const file = "docs/requirements/billing.md";
   const first = await writeArtifact(agentA, file, requirementFile("Billing"));
@@ -292,7 +294,7 @@ test("clauses 17 to 19: a comment from before notes is an open note at the block
   const before = read.blocks.filter((block) => block.endLine < 29).at(-1);
   assert.equal(byId[`c-${onBlank}`].placement.index, before.index, "a blank line belongs to the nearest block before it");
   assert.equal(byId[`c-${lost}`].block, null);
-  assert.deepEqual(byId[`c-${lost}`].placement, { status: "gone", index: null, line: null });
+  assert.deepEqual(byId[`c-${lost}`].placement, { status: "gone", index: null, line: null, words: null });
   assert.deepEqual(byId[`c-${lost}`].carriedOver, { comment: lost, line: 9 });
   // A carried-over comment takes replies and state changes under its c- id.
   ok(await agentA.call("update_notes", { path: file, operations: [{ op: "reply", note: `c-${onRequirement}`, text: "Answered." }, { op: "set_state", note: `c-${onRequirement}`, state: "addressed" }] }));

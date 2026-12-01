@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
-import { answerGate, browserRequest, checkout, eventually, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { answerGate, browserRequest, checkout, eventually, git, isolateGit, ok, refused, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { CLAUDE_CLIENT, CLAUDE_SESSION } from "./fixtures/gate-askers.mjs";
 
-// Contract clauses 43 to 47 of the notes on documents design: an agent's question about a block is a decision gate kept with the artifact's notes.
+// Contract clauses 55 to 59 of the notes on documents design: an agent's question about a block is a decision gate kept with the artifact's notes.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -24,9 +24,9 @@ async function project(context) {
   const review = await reviewBrowser(context, api);
   return { place, prism, review, file: "docs/plans/billing/terms.md", location: "plans/billing/terms.md", version: written.version };
 }
-const ask = (prism, file, version, extra = {}) => prism.call("update_notes", { path: file, operations: [{ op: "ask", version, line: 8, ...QUESTION }], ...extra });
+const ask = (prism, file, version, extra = {}, operation = {}) => prism.call("update_notes", { path: file, operations: [{ op: "ask", version, line: 8, ...QUESTION, ...operation }], ...extra });
 
-test("clause 43: ask records a decision gate that names the artifact, its version, and the block's text, keeps it with the notes, and returns its id", async (context) => {
+test("clause 55: ask records a decision gate that names the artifact, its version, and the block's text, keeps it with the notes, and returns its id", async (context) => {
   const { prism, file, version } = await project(context);
   const result = ok(await ask(prism, file, version));
   const { note, gate } = result.results[0];
@@ -39,11 +39,21 @@ test("clause 43: ask records a decision gate that names the artifact, its versio
   assert.equal(found.gate.kind, "decision");
   assert.equal(found.gate.status, "pending");
   assert.equal(found.gate.answer, null);
-  assert.deepEqual(found.block, { index: 3, kind: "paragraph", text: "A request for payment." });
+  assert.deepEqual(found.block, { index: 3, kind: "paragraph", text: "A request for payment.", shown: "A request for payment." });
+  assert.equal(found.words, null);
   assert.equal(found.version, version);
 });
 
-test("clause 43: a question on an artifact that belongs to no initiative, such as the glossary, is still asked", async (context) => {
+test("clauses 23 and 55: a question may be about words within its block, which it keeps with their place", async (context) => {
+  const { prism, file, version } = await project(context);
+  const { note } = ok(await ask(prism, file, version, {}, { words: "payment" })).results[0];
+  const found = ok(await prism.call("get_artifact", { path: file })).notes.find((item) => item.id === note);
+  assert.deepEqual(found.words, { text: "payment", start: 14 });
+  assert.deepEqual(found.placement.words, { status: "kept", start: 14 });
+  refused(await ask(prism, file, version, {}, { line: 10, words: "refund" }), "words_not_found");
+});
+
+test("clause 55: a question on an artifact that belongs to no initiative, such as the glossary, is still asked", async (context) => {
   const { prism, review } = await project(context);
   await writeArtifact(prism, "docs/requirements/billing.md", requirementFile("Billing"));
   const asked = ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: "docs/requirements/billing.md", context: "Billing." }] }));
@@ -53,7 +63,7 @@ test("clause 43: a question on an artifact that belongs to no initiative, such a
   assert.ok(result.results[0].gate);
 });
 
-test("clause 44: Attention lists the question among the gates that need the person, with the block's text and its asker", async (context) => {
+test("clause 56: Attention lists the question among the gates that need the person, with the block's text and its asker", async (context) => {
   const { prism, review, file, version } = await project(context);
   const { gate } = ok(await ask(prism, file, version)).results[0];
   const item = await eventually(async () => (await browserRequest(review, "/api/entity?ref=attention")).body.data.needsYou.find((entry) => entry.id === gate), 30000, "the question on Attention");
@@ -62,7 +72,7 @@ test("clause 44: Attention lists the question among the gates that need the pers
   assert.equal(item.asker.known, true);
 });
 
-test("clauses 45 and 46: the person answers through gate.answer on the note-gate target, a waiting session gets the answer, and the note becomes addressed by that person", async (context) => {
+test("clauses 57 and 58: the person answers through gate.answer on the note-gate target, a waiting session gets the answer, and the note becomes addressed by that person", async (context) => {
   const { prism, review, file, location, version } = await project(context);
   const { note, gate } = ok(await ask(prism, file, version)).results[0];
   const waiting = prism.call("wait_for_user_gate", { artifact: file, gateIds: [gate], maxWaitMinutes: 1 });
@@ -79,7 +89,7 @@ test("clauses 45 and 46: the person answers through gate.answer on the note-gate
   assert.equal(found.gate.answer.choice, "no");
 });
 
-test("clause 47: a question that names an initiative offers a new orchestration session as a continuation, and one that names none offers no new session", async (context) => {
+test("clause 59: a question that names an initiative offers a new orchestration session as a continuation, and one that names none offers no new session", async (context) => {
   const { prism, review, file, location, version } = await project(context);
   const roadmap = ok(await prism.call("get_roadmap", {}));
   ok(await prism.call("update_roadmap", { expectedRevision: roadmap.revision ?? null, operations: [{ op: "add_initiative", id: "billing", title: "Billing", intent: "Send invoices on time.", band: "Next" }] }));

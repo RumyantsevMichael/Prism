@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import test from "node:test";
 import { browserRequest, checkout, git, isolateGit, ok, requirementFile, reviewBrowser, server, shapedEntry, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
-// Contract clauses 57 and 58 of the notes on documents design: work item reads return the open notes that mention the item, and an emerging item's comments hold people's notes and replies on its drafts.
+// Contract clauses 69 and 70 of the notes on documents design: work item reads return the open notes that mention the item, and an emerging item's comments hold people's notes and replies on its drafts.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -26,7 +26,7 @@ async function personReply(review, id, text) {
   return browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "note.reply", target, input: { text, mentions: "[]" }, revision: action.revision } });
 }
 
-test("clause 57: get_work_item returns every open note that mentions the item, with its artifact, and leaves out addressed ones", async (context) => {
+test("clause 69: get_work_item returns every open note that mentions the item, with its artifact, and leaves out addressed ones", async (context) => {
   const { prism, review, version } = await project(context);
   const roadmap = ok(await prism.call("get_roadmap", {}));
   ok(await prism.call("update_roadmap", { expectedRevision: roadmap.revision ?? null, operations: [{ op: "add_initiative", id: "billing", title: "Billing", intent: "Send invoices on time.", band: "Next" }] }));
@@ -41,7 +41,7 @@ test("clause 57: get_work_item returns every open note that mentions the item, w
   assert.equal(typeof item.notes[0].note.placement.index, "number");
 });
 
-test("clause 58: an emerging item's comments hold each note and reply a person wrote on its cited drafts after the record changed, and no agent's", async (context) => {
+test("clause 70: an emerging item's comments hold each note and reply a person wrote on its cited drafts after the record changed, and no agent's", async (context) => {
   const { prism, review, version } = await project(context);
   await shapedEntry(prism, review, { id: "billing", title: "Billing", intent: "Send invoices on time.", band: "Next", requirements: [`${FILE}#1`] });
   const before = ok(await prism.call("get_work_item", { item: "billing" }));

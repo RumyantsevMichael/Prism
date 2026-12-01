@@ -7,7 +7,7 @@ import { answerGate, browserRequest, checkout, git, isolateGit, ok, requirementF
 import { CLAUDE_CLIENT, CLAUDE_SESSION, actionOf, apply, askerFixture, askerServer, listing, result } from "./fixtures/gate-askers.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
-// Contract clauses 49 to 56 of the notes on documents design: a reply to an agent's note and a mention reach the sessions they point at, once, and the page shows whether they arrived.
+// Contract clauses 61 to 68, with clause 54, of the notes on documents design: a reply to an agent's note and a mention reach the sessions they point at, once, and the page shows whether they arrived.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -51,7 +51,7 @@ const holderOf = async (prism, version) => {
   return (await noteOf(prism, id)).author.session;
 };
 
-test("clauses 49 and 50: a person's reply to an agent's note reaches that session in its next Prism result, once", async (context) => {
+test("clauses 61 and 62: a person's reply to an agent's note reaches that session in its next Prism result, once", async (context) => {
   const { agentA, agentB, review, version } = await project(context);
   const id = ok(await agentA.call("update_notes", { path: PLAN, operations: [{ op: "write", version, line: 3, text: "Late by how much?" }] })).results[0].note;
   await delivered(agentA);
@@ -67,7 +67,7 @@ test("clauses 49 and 50: a person's reply to an agent's note reaches that sessio
   assert.equal(note.replies[0].deliveries[0].state, "delivered");
 });
 
-test("clause 50: a running gate wait of the session returns with status noted and the delivered reply", async (context) => {
+test("clause 62: a running gate wait of the session returns with status noted and the delivered reply", async (context) => {
   const { agentA, review, version } = await project(context);
   const asked = ok(await agentA.call("update_notes", { path: PLAN, operations: [{ op: "ask", version, line: 5, question: "Which item first?", context: "Order matters for the export.", options: [{ id: "first", label: "First", consequence: "First goes first." }], recommended: { option: "first", reason: "It is first." } }] })).results[0];
   const id = ok(await agentA.call("update_notes", { path: PLAN, operations: [{ op: "write", version, line: 3, text: "Late by how much?" }] })).results[0].note;
@@ -80,7 +80,7 @@ test("clause 50: a running gate wait of the session returns with status noted an
   assert.deepEqual(await delivered(agentA), [], "a delivery the wait returned is not shown again");
 });
 
-test("clause 53: a mention of a work item reaches each running session that claims it, once, and no other session", async (context) => {
+test("clause 65: a mention of a work item reaches each running session that claims it, once, and no other session", async (context) => {
   const { agentA, agentB, review, version } = await project(context);
   ok(await agentB.call("update_initiative", { initiative: "billing", expectedRevision: null, operations: [{ op: "create", slug: "billing", title: "Billing", requirements: ["docs/requirements/billing.md#1"] }, { op: "claim", slug: "billing" }] }));
   await delivered(agentA);
@@ -91,9 +91,21 @@ test("clause 53: a mention of a work item reaches each running session that clai
   assert.match(JSON.stringify(toB[0]), /Billing team, look here\./);
   assert.deepEqual(await delivered(agentB), []);
   assert.deepEqual(await delivered(agentA), [], "a session without a claim on the item gets nothing");
+  const reached = await settled(async () => ok(await agentA.call("get_artifact", { path: PLAN })).notes.find((note) => note.text === "Billing team, look here."), (note) => note?.deliveries?.some((entry) => entry.item === "billing" && entry.state === "reached"));
+  assert.ok(reached.deliveries.some((entry) => entry.item === "billing" && entry.state === "reached"), "the mention reached the session working on the item");
 });
 
-test("clause 54: a free note that answers no agent and mentions nothing creates no delivery", async (context) => {
+test("clause 65: a mention of a work item that no running session works on is kept for agents that start on it, and starts nothing", async (context) => {
+  const { agentA, review, version } = await project(context);
+  await delivered(agentA);
+  assert.equal((await personNote(review, version, 1, "For whoever picks this up.", [{ kind: "item", id: "billing" }])).status, 200);
+  assert.deepEqual(await delivered(agentA), []);
+  const note = ok(await agentA.call("get_artifact", { path: PLAN })).notes.find((item) => item.text === "For whoever picks this up.");
+  assert.deepEqual(note.deliveries.map((entry) => [entry.item, entry.state]), [["billing", "kept"]]);
+  assert.equal(note.deliveries.some((entry) => entry.session), false, "a work item mention creates no delivery to a session");
+});
+
+test("clause 66: a free note that answers no agent and mentions nothing creates no delivery", async (context) => {
   const { place, agentA, review, version } = await project(context);
   await delivered(agentA);
   assert.equal((await personNote(review, version, 1, "Just a thought.")).status, 200);
@@ -103,7 +115,7 @@ test("clause 54: a free note that answers no agent and mentions nothing creates 
   assert.ok(place);
 });
 
-test("clauses 49, 50, and 55: a person's mention of a session reaches that session, and its delivery state is shared through the note's files", async (context) => {
+test("clauses 61, 62, and 67: a person's mention of a session reaches that session, and its delivery state is shared through the note's files", async (context) => {
   const { place, agentA, agentB, review, version } = await project(context);
   const holderB = await holderOf(agentB, version);
   await delivered(agentB);
@@ -117,7 +129,7 @@ test("clauses 49, 50, and 55: a person's mention of a session reaches that sessi
   assert.ok(files.length >= 2, "the delivery is a file of the note's folder");
 });
 
-test("clauses 52 and 30: a mention of a session that no delivery can reach is recorded not-reached with the reason, and the note stays open", async (context) => {
+test("clauses 64 and 54: a mention of a session that no delivery can reach is recorded not-reached with the reason, and the note stays open", async (context) => {
   const { agentA, review, version } = await project(context);
   assert.equal((await personNote(review, version, 3, "Anyone there?", [{ kind: "session", id: "session-0123456789abcdef" }])).status, 200);
   const note = await settled(async () => ok(await agentA.call("get_artifact", { path: PLAN })).notes.find((item) => item.text === "Anyone there?"), (found) => found?.deliveries?.[0]?.state === "not-reached");
@@ -129,7 +141,7 @@ test("clauses 52 and 30: a mention of a session that no delivery can reach is re
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("clause 51: a reply to the note of a session that is not running resumes that session on this machine and never starts a new session", { skip: posixOnly }, async (context) => {
+test("clause 63: a reply to the note of a session that is not running resumes that session on this machine and never starts a new session", { skip: posixOnly }, async (context) => {
   const s = await askerFixture(context, { dialog: { code: 0 }, plans: { claude: [{ hold: "forever" }] } });
   const store = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notes-store-")));
   context.after(() => rm(store, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
@@ -149,7 +161,7 @@ test("clause 51: a reply to the note of a session that is not running resumes th
   assert.equal(s.starts().length, 1);
 });
 
-test("clause 56: a teammate's reply that a store sync brings starts nothing on this machine", { skip: posixOnly }, async (context) => {
+test("clause 68: a teammate's reply that a store sync brings starts nothing on this machine", { skip: posixOnly }, async (context) => {
   const s = await askerFixture(context, { dialog: { code: 0 } });
   const store = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notes-store-")));
   context.after(() => rm(store, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
