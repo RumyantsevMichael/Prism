@@ -121,7 +121,7 @@ function killTree(child) {
 function processReport() {
   try {
     if (process.platform === "win32") {
-      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|codex|claude|cmd|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
       return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
     }
     return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|codex|claude/.test(line)).join("\n");
@@ -429,6 +429,7 @@ async function configReadDiagnosis(project, environment) {
 }
 
 const runners = { claude, codex, "codex-turn": codexTurn };
+if (process.platform === "win32" && hosts.includes("claude")) execFileSync(process.execPath, [path.join(checkout, "scripts", "windows-handle-probe.mjs")], { stdio: "inherit", windowsHide: true });
 let failed = false;
 try {
   const setup = await fixture();
