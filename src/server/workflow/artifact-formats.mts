@@ -133,9 +133,10 @@ export function requirementOutline(text: any) {
     const match = /^(\d+)\.\s+\S/.exec(section.title);
     if (!match) return null;
     const field = (label: any) => section.body.map((item: any) => new RegExp(`^${label}:\\s*(.*?)\\s*$`).exec(item.value)?.[1]).find((value) => value !== undefined) ?? null;
-    return { number: Number(match[1]), disposition: field("Disposition") };
+    return { number: Number(match[1]), title: section.title.slice(match[0].length - 1).trim(), disposition: field("Disposition"), pattern: field("Pattern"), requirement: field("Requirement") };
   }).filter(Boolean);
-  return { status, sections: numbered };
+  const title = items.map((item: any) => !item.fenced && /^#\s+(.*?)\s*$/.exec(item.value)?.[1]).find(Boolean) ?? null;
+  return { status, title, sections: numbered };
 }
 
 // Version 2 of the requirement format adds requirements.shall: each Requirement: value holds at most one sentence that says shall.

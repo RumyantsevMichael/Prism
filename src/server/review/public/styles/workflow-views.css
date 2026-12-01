@@ -2305,3 +2305,21 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* The Requirements tab: a lead line, then one panel per requirements file with a row per requirement. */
+.slice-requirements {
+  display: grid;
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.slice-requirements-lead {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+}
+
+.slice-requirement-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}

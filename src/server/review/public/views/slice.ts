@@ -1,5 +1,5 @@
 import { chipState, currentIndexStatus } from "./indexing.js";
-import { artifactChip, badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, formatTime, keyValues, plural, requirementLinks } from "./util.js";
+import { artifactChip, badge, bindLinks, card, chip, documentTitle, emptyNote, emptyState, escapeHtml, formatTime, keyValues, plural, requirementLinks } from "./util.js";
 import { recordKind } from "./entities.js";
 import { statusBadge } from "./initiative.js";
 import { sliceRunTotalsHtml } from "./run-totals.js";
@@ -342,6 +342,30 @@ function ownClauses(view: any) {
   return new Map<number, any>(view.clauses.map((clause: any) => [Number(clause.number), { text: clause.text, tests: view.examplesWritten ? clause.examples?.length ?? 0 : null }]));
 }
 
+// The Requirements tab: each requirements file the slice builds on as one panel, named by its title above its path, with a row per cited requirement
+// that shows its number, title, statement, and pattern, and opens it in the side panel.
+function requirementCount(files: any[]) {
+  return files.reduce((sum: number, file: any) => sum + file.requirements.length, 0);
+}
+
+function requirementsPanel(files: any[], ctx: any) {
+  if (!files.length) return emptyState("No requirements", "This slice cites no approved requirements.");
+  const count = requirementCount(files);
+  const lead = `<p class="slice-requirements-lead">This slice builds on ${count === 1 ? "1 requirement" : `${count} requirements`} from ${files.length === 1 ? "1 file" : `${files.length} files`}.</p>`;
+  const panel = (file: any) => {
+    const title = file.title ?? documentTitle(file.file, ctx);
+    const open = ctx.hasArtifact(file.file) ? `<prism-button slot="tools" variant="ghost" size="sm" shape="square" icon="tabs" label="${escapeHtml(`Open ${title}`)}" tip="Open as a tab" data-artifact="${escapeHtml(file.file)}"></prism-button>` : "";
+    const rows = file.requirements.map((entry: any) => {
+      const name = entry.title ?? (file.readable ? "Not in this file" : "Could not be read");
+      const action = ctx.hasArtifact(file.file) ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open requirement ${entry.number} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(file.file)}" data-side-anchor="${entry.number}"></prism-button>` : "";
+      const withdrawn = entry.disposition && entry.disposition !== "Active" ? `<span slot="detail">${escapeHtml(entry.disposition)}</span>` : "";
+      return `<prism-row wrap reveal icon="document" tone="${entry.text ? "accent" : "warning"}" data-requirement="${escapeHtml(`${file.file}#${entry.number}`)}"><span class="slice-requirement-number">${entry.number}</span> ${escapeHtml(name)}${entry.text ? `<span slot="description">${inline(entry.text)}</span>` : ""}${withdrawn}${entry.pattern ? `<span slot="kind">${escapeHtml(entry.pattern)}</span>` : ""}${action}</prism-row>`;
+    }).join("");
+    return `<prism-panel class="slice-requirements-file" variant="card" level="3" heading="${escapeHtml(title)}" eyebrow="${escapeHtml(file.file)}">${open}<div class="prism-rows" role="list">${rows}</div></prism-panel>`;
+  };
+  return `<section class="slice-requirements" aria-label="Requirements">${lead}${files.map(panel).join("")}</section>`;
+}
+
 // Beside two or more views, a contents rail lists them by their questions, and the one in view is marked as the page scrolls.
 function viewsContents(list: any[]) {
   if (list.length < 2) return "";
@@ -416,20 +440,21 @@ function stepper(slice: string, data: any) {
   }).join("")}</prism-stepper>`;
 }
 
-const TABS = [["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"], ["change-map", "Change map", "grid"]];
+const TABS = [["requirements", "Requirements", "list"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"], ["change-map", "Change map", "grid"]];
 // The Files tab and the verified result replace the change map, so its tab is last and says it is deprecated.
 const DEPRECATED: Record<string, any> = { "change-map": "Replaced by the Files tab and the verified result; kept until existing slices no longer need it." };
 
 // The count a sub-tab carries: the views, the review ledger's open findings, and the slice folder's files.
-function tabCount(value: any, artifacts: any, views: any) {
+function tabCount(value: any, artifacts: any, views: any, requirements: any[] = []) {
   if (value === "views") return viewCount(views);
+  if (value === "requirements") return requirementCount(requirements);
   if (value === "review" && artifacts.review && !artifacts.review.invalid && artifacts.review.unresolved) return artifacts.review.unresolved;
   if (value === "files" && artifacts.files.length) return artifacts.files.length;
   return 0;
 }
 
-function tabHtml([value, label, icon]: any, selected: any, artifacts: any, views: any) {
-  const count = tabCount(value, artifacts, views);
+function tabHtml([value, label, icon]: any, selected: any, artifacts: any, views: any, requirements: any[] = []) {
+  const count = tabCount(value, artifacts, views, requirements);
   const deprecated = DEPRECATED[value];
   const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : deprecated ? ' <prism-badge slot="end" tone="neutral" variant="status">Deprecated</prism-badge>' : "";
   return `<prism-tab value="${value}"${selected ? " selected" : ""}${deprecated ? ` tip="${escapeHtml(deprecated)}"` : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
@@ -518,6 +543,7 @@ export async function render(container: any, entity: any, ctx: any) {
   else if (ctx.state.tab === "diagram") ctx.state.tab = "views";
   const tab = TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design";
   const panels: Record<string, any> = {
+    requirements: requirementsPanel(data.requirements ?? [], ctx),
     design: artifacts.narrative
       ? `<section class="view-section design-document" aria-label="Design">${designNotices(view)}${servedClauses(view, ctx, data.titles)}<prism-doc class="document-content" data-narrative><prism-spinner label="Loading the design"></prism-spinner></prism-doc></section>${unplannedCard(view, ctx)}`
       : `${emptyState("No design yet", "The slice has no design document yet.")}${unplannedCard(view, ctx)}`,
@@ -529,9 +555,9 @@ export async function render(container: any, entity: any, ctx: any) {
   };
   const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer on the Attention page."}</p>` : "";
   container.innerHTML = `${shippedHistoryHtml(data.shippedHistory)}
-    <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${requirementLinks(slice.requirements, ctx, { icon: "list" })}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
+    <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
     ${stepper(slice, data)}
-    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs sticky>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views)).join("")}</prism-tabs>
+    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs sticky>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views, data.requirements ?? [])).join("")}</prism-tabs>
     ${TABS.map(([value, label]) => `<div class="slice-tab-pane" role="tabpanel" aria-label="${label}" data-tab-panel="${value}"${value === tab ? "" : " hidden"}>${panels[value]}</div>`).join("")}
     <prism-dialog class="slice-details" heading="Details and settings" size="lg" data-slice-details>
       <section class="slice-details-facts" aria-label="Details">
@@ -608,6 +634,14 @@ export async function render(container: any, entity: any, ctx: any) {
     event.preventDefault();
     if (test) openFrozenTest(test.dataset.frozenTest, test.dataset.frozenLine ?? null, data, ctx);
     else void openLog(data.verification, data, ctx);
+  });
+  // A requirement row's button opens its file in the side panel at that requirement.
+  container.addEventListener("click", (event: any) => {
+    const button = event.target.closest?.("[data-side-artifact]");
+    if (!button || !container.contains(button) || !ctx.sidePanel) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void ctx.sidePanel.show(button.dataset.sideArtifact, button.dataset.sideAnchor ?? null);
   });
   // A Views contents link brings its view card to the top of the page.
   container.addEventListener("click", (event: any) => {
