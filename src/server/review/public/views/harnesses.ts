@@ -1,5 +1,5 @@
 import { escapeHtml } from "./util.js";
-import { readOnlyNotice } from "./actions.js";
+import { READ_ONLY_NOTICE, readOnlyNotice } from "./actions.js";
 import { clearAdvice, holdAdvice, setAdvice } from "./settings-advice.js";
 
 // The Harnesses section of Settings: every harness that GET api/harnesses lists, in its order, as a prism-row each with its name, its
@@ -87,7 +87,8 @@ export function createHarnesses({ root, request, writeHeaders, canWrite, shown =
   const results = new Map<string, any>();
 
   function html() {
-    if (!canWrite()) return readOnlyNotice();
+    // The page's read-only banner says why this tab cannot write; the section still says it offers no change here.
+    if (!canWrite()) return `${readOnlyNotice()}<p class="notice action-notice" role="note">${escapeHtml(READ_ONLY_NOTICE).replace("prism review", "<code>prism review</code>")}</p>`;
     if (!listing) return `<p class="action-error" role="alert">${escapeHtml(failure ?? "")}</p>`;
     const list = harnessesOf(listing);
     const changes = list.filter(offers);
