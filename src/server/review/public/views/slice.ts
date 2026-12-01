@@ -193,20 +193,48 @@ function indexNotice(view: any, status: any) {
   return `<div class="notice index-notice" data-index-notice>${indexReason(status)}</div>`;
 }
 
-// A slice of a split scope has no Contract of its own, so the page lists the scope's clauses its Changes serve.
+// A slice of a split scope has no Contract of its own, so the page lists the scope's clauses its Changes serve: one row per clause,
+// marked tested or not where examples were written, and a button that shows the clause's test examples under it.
 function servedClauses(view: any, ctx: any, titles: any = {}) {
   if (!view?.contract || !view.clauses.length) return "";
-  return `<div class="served-clauses"><p class="change-label">Contract clauses this slice serves, from ${artifactChip(view.contract.path, ctx, `${titles[view.contract.slice] ?? "Scope"} · Design`)}</p><ol>${view.clauses.map((clause: any) => `<li value="${clause.number}" class="design-clause" data-clause-number="${clause.number}">${inline(clause.text)}${clauseBadge(clause, view, ctx)}</li>`).join("")}</ol></div>`;
+  const row = (clause: any) => {
+    const tested = view.examplesWritten ? clause.examples.length > 0 : null;
+    const icon = tested === null ? "document" : tested ? "flask" : "warning";
+    const tone = tested === null ? "neutral" : tested ? "success" : "warning";
+    const examples = tested ? `<span slot="detail" hidden data-clause-examples="${clause.number}"><ul class="clause-examples">${clause.examples.map((item: any) => `<li><span class="example-text">${inline(item.example)}</span> ${artifactChip(item.file, ctx, item.test)}</li>`).join("")}</ul></span>` : "";
+    const action = tested === null ? "" : tested
+      ? `<prism-button slot="action" variant="ghost" size="sm" icon="plus" aria-expanded="false" data-clause-toggle="${clause.number}" text="${plural(clause.examples.length, "test")}"></prism-button>`
+      : `<prism-badge slot="action" variant="status" tone="warning">No test</prism-badge>`;
+    return `<prism-row wrap stack icon="${icon}" tone="${tone}" class="design-clause" data-clause-number="${clause.number}"><span class="clause-number">§${clause.number}</span> ${inline(clause.text)}${examples}${action}</prism-row>`;
+  };
+  const source = artifactChip(view.contract.path, ctx, `${titles[view.contract.slice] ?? "Scope"} · Design`).replace("<prism-chip", '<prism-chip slot="tools"');
+  return `<prism-panel class="served-clauses" variant="card" level="3" heading="Contract clauses this slice serves" eyebrow="From the scope's design">${source}<div class="prism-rows" role="list">${view.clauses.map(row).join("")}</div></prism-panel>`;
 }
 
+// What to check before the design is built, as one panel with a row per check: a planned file that is missing or another problem with Changes,
+// test examples written for an earlier version, a clause without a test, or a design with no test examples at all; each row's first sentence is its title.
 function designNotices(view: any) {
   if (!view) return "";
-  const notes = [];
-  if (view.stale.length) notes.push(`<div class="notice"><p>The test examples describe an earlier version of this design: ${view.stale.map(escapeHtml).join(" ")}</p></div>`);
-  if (view.gaps.length) notes.push(`<p>${badge(view.gaps.length === 1 ? "1 clause without a test" : `${view.gaps.length} clauses without a test`, "warning")} ${view.gaps.map((number: any) => `<a href="#" class="clause-link" data-clause="${number}">§${number}</a>`).join(", ")}</p>`);
-  if (view.changeProblems.length) notes.push(`<ul class="plain-list error">${view.changeProblems.map((problem: any) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul>`);
-  if (!view.examplesWritten && view.clauses.length) notes.push('<p class="muted">No test examples were written for this design, so the tests behind each clause are not shown.</p>');
-  return notes.length ? `<div class="design-notices">${notes.join("")}</div>` : "";
+  const split = (text: string) => {
+    const at = text.search(/\.\s+\S/);
+    return at < 0 ? [text.replace(/\.$/, ""), ""] : [text.slice(0, at), text.slice(at + 1).trim()];
+  };
+  const checks: any[] = [];
+  for (const problem of view.changeProblems) {
+    const [title, detail] = split(problem);
+    const missing = /does not exist$/.test(title);
+    checks.push({ icon: "warning", tone: "danger", title, detail: detail || (missing ? "Plan it as a new file, or correct the path." : ""), kind: missing ? "Missing file" : "Changes problem" });
+  }
+  for (const note of view.stale) {
+    const [title, detail] = split(note);
+    checks.push({ icon: "clock", tone: "warning", title, detail, kind: "Stale examples" });
+  }
+  for (const number of view.gaps) checks.push({ icon: "flask", tone: "info", title: `§${number} has no test`, detail: "No test example cites this clause.", kind: "No test", clause: number });
+  if (!view.examplesWritten && view.clauses.length) checks.push({ icon: "flask", tone: "neutral", title: "No test examples were written for this design", detail: "So the tests behind each clause are not shown.", kind: "No examples" });
+  if (!checks.length) return "";
+  const rows = checks.map((check) => `<prism-row wrap icon="${check.icon}" tone="${check.tone}"${check.clause ? ` data-clause="${check.clause}"` : ""}>${escapeHtml(check.title)}${check.detail ? `<span slot="description">${escapeHtml(check.detail)}</span>` : ""}${badge(check.kind, check.tone === "neutral" ? "neutral" : check.tone).replace("<prism-badge", '<prism-badge slot="kind"')}</prism-row>`).join("");
+  const heading = checks.length === 1 ? "1 thing to check before this design is built" : `${checks.length} things to check before this design is built`;
+  return `<prism-panel class="design-notices" variant="card" level="3" heading="${heading}" eyebrow="Design checks"><div class="prism-rows" role="list">${rows}</div></prism-panel>`;
 }
 
 function unplannedCard(view: any, ctx: any) {
@@ -634,6 +662,18 @@ export async function render(container: any, entity: any, ctx: any) {
     event.preventDefault();
     if (test) openFrozenTest(test.dataset.frozenTest, test.dataset.frozenLine ?? null, data, ctx);
     else void openLog(data.verification, data, ctx);
+  });
+  // A served clause's button shows or hides its test examples under it.
+  container.addEventListener("click", (event: any) => {
+    const button = event.target.closest?.("[data-clause-toggle]");
+    if (!button || !container.contains(button)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const examples = container.querySelector(`[data-clause-examples="${CSS.escape(button.dataset.clauseToggle)}"]`);
+    if (!examples) return;
+    examples.hidden = !examples.hidden;
+    button.setAttribute("aria-expanded", String(!examples.hidden));
+    button.setAttribute("icon", examples.hidden ? "plus" : "minus");
   });
   // A requirement row's button opens its file in the side panel at that requirement.
   container.addEventListener("click", (event: any) => {

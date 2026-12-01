@@ -217,15 +217,10 @@
   overflow-wrap: anywhere;
 }
 
-/* The notes above a slice's design stand apart from each other and from the design below them. */
+/* The design checks stand above a slice's design as one panel, apart from the design below them. */
 .design-notices {
-  display: grid;
-  gap: var(--prism-space-3);
+  display: block;
   margin-block-end: var(--prism-space-5);
-}
-
-.design-notices > * {
-  margin: 0;
 }
 
 .notice {
@@ -1766,15 +1761,30 @@
   overflow-wrap: anywhere;
 }
 
+/* The clauses a slice of a split scope serves: one panel above the design, a row per clause, its tests folded under it. */
 .served-clauses {
-  margin: var(--prism-space-3) 0 var(--prism-space-5);
-  padding: var(--prism-space-4) var(--prism-space-5);
-  border-radius: var(--prism-radius-md);
-  background: var(--prism-color-sunken);
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
-.served-clauses ol {
+.served-clauses .clause-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.clause-examples {
+  display: grid;
+  gap: var(--prism-space-2);
   margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-sunken);
+  list-style: none;
+}
+
+.clause-examples li {
+  overflow-wrap: anywhere;
 }
 
 .index-notice {
