@@ -2333,3 +2333,19 @@
   color: var(--prism-color-ink-muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* The initiative page's tabs each hold one pane; the Design and Views panes are the root slice's, drawn as its own page draws them. */
+.initiative-tab-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.initiative-tab-pane[hidden] {
+  display: none;
+}
+
+.initiative-runs-agents {
+  margin: 0;
+}

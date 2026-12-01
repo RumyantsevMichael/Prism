@@ -360,7 +360,7 @@ function fileLabel(file: string, folder: string) {
 }
 
 // The Views tab: each view of the slice folder as a card named by its question, and on a scope's page each planned slice's views under its title.
-function viewCount(views: any) {
+export function viewCount(views: any) {
   return (views?.own.length ?? 0) + (views?.slices ?? []).reduce((sum: any, group: any) => sum + group.views.length, 0);
 }
 
@@ -556,7 +556,74 @@ function pageActions(diagrams: any, ctx: any, details: any) {
   ctx.setPageActions([copy, side, more]);
 }
 
-export async function render(container: any, entity: any, ctx: any) {
+// The design and views panes' own links and buttons, on a slice page or embedded in its initiative's page: a view's clause opens the Design pane at that
+// clause when the page lists it, and else the contract's page; a view's tools open or copy it; a served clause shows its examples; and a contents link scrolls to its view.
+function bindDesignPane(container: any, views: any, ctx: any, highlightClause: (number: any) => boolean) {
+  // A view's clause opens the Design tab at that clause when the page lists it, and else the contract's page; its contract chip opens the contract's page.
+  bindViewLinks(container, (ref: any, number: any) => {
+    if (number && highlightClause(number)) return;
+    requestClause(ref, number);
+    ctx.openArtifact(ref);
+  });
+  container.addEventListener("click", (event: any) => {
+    const action = event.target.closest("[data-action]");
+    const card = action?.closest(".view-region");
+    if (!card || !container.contains(card)) return;
+    if (action.dataset.action === "open") ctx.openArtifact(card.dataset.view);
+    else if (action.dataset.action === "copy-view") {
+      const view = [...views.own, ...views.slices.flatMap((group: any) => group.views)].find((item) => item.path === card.dataset.view);
+      navigator.clipboard.writeText(view?.source ?? "").then(() => ctx.showToast("API specification copied."), () => ctx.showToast("The browser could not copy the specification."));
+    }
+  });
+  // A served clause's button shows or hides its test examples under it.
+  container.addEventListener("click", (event: any) => {
+    const button = event.target.closest?.("[data-clause-toggle]");
+    if (!button || !container.contains(button)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const examples = container.querySelector(`[data-clause-examples="${CSS.escape(button.dataset.clauseToggle)}"]`);
+    if (!examples) return;
+    examples.hidden = !examples.hidden;
+    button.setAttribute("aria-expanded", String(!examples.hidden));
+    button.setAttribute("icon", examples.hidden ? "plus" : "minus");
+  });
+  // A Views contents link brings its view card to the top of the page.
+  container.addEventListener("click", (event: any) => {
+    const link = event.target.closest?.("a[data-view-target]");
+    if (!link || !container.contains(link)) return;
+    event.preventDefault();
+    container.querySelector(`[data-view="${CSS.escape(link.dataset.viewTarget)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  });
+  container.addEventListener("click", (event: any) => {
+    const link = event.target.closest("[data-clause]");
+    if (!link || !container.contains(link) || link.dataset.viewClause) return;
+    event.preventDefault();
+    highlightClause(link.dataset.clause);
+  });
+}
+
+// The design document under its notices and served clauses, read after the page draws.
+async function loadNarrative(container: any, artifacts: any, view: any, ctx: any) {
+  const narrativeTarget = container.querySelector("[data-narrative]");
+  if (narrativeTarget) {
+    try {
+      const narrative = await ctx.fetchArtifact(artifacts.narrative);
+      narrativeTarget.innerHTML = ctx.renderMarkdown(narrative.content, artifacts.narrative);
+      // The page's title already names the slice, so the design's own title does not repeat it.
+      const titles = narrativeTarget.querySelectorAll("h1");
+      if (titles.length === 1) titles[0].remove();
+      if (view) decorateDesign(narrativeTarget, view, ctx);
+    } catch (error) {
+      narrativeTarget.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+    }
+  }
+}
+
+/**
+ * Draws a slice page, or with `embed` set to "design" or "views" only that tab's pane, as the initiative page shows its root slice's design and views:
+ * an embedded pane has no head, tabs, details, or page actions, and leaves the host page's tab state alone.
+ */
+export async function render(container: any, entity: any, ctx: any, { embed = null }: { embed?: "design" | "views" | null } = {}) {
   const data = entity.data;
   const slice = data.slice;
   const view = data.designView;
@@ -566,10 +633,10 @@ export async function render(container: any, entity: any, ctx: any) {
   const held = slice.claim || slice.expiredClaim ? { claim: slice.claim ?? slice.expiredClaim, scope: null } : data.coveringClaim ? { claim: data.coveringClaim.claim, scope: { slug: data.coveringClaim.slug, title: data.coveringClaim.title } } : null;
   const views = data.views ?? { own: [], slices: [], without: [] };
   // A clause link from another page opens the Design tab at that clause; a page last left on the Diagram tab opens on Views.
-  const clause = takeClause(`slice:${data.id}/${data.slug}`);
+  const clause = embed ? null : takeClause(`slice:${data.id}/${data.slug}`);
   if (clause) ctx.state.tab = "design";
-  else if (ctx.state.tab === "diagram") ctx.state.tab = "views";
-  const tab = TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design";
+  else if (!embed && ctx.state.tab === "diagram") ctx.state.tab = "views";
+  const tab = embed ?? (TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design");
   const panels: Record<string, any> = {
     requirements: requirementsPanel(data.requirements ?? [], ctx),
     design: artifacts.narrative
@@ -581,6 +648,22 @@ export async function render(container: any, entity: any, ctx: any) {
     "change-map": changeMapPanel(slice, artifacts, data, ctx),
     files: filesPanel(artifacts, ctx)
   };
+  if (embed) {
+    container.innerHTML = `<div class="slice-tab-pane" data-tab-panel="${embed}">${panels[embed]}</div>`;
+    bindLinks(container, ctx);
+    bindDesignPane(container, views, ctx, (number: any) => {
+      const target = container.querySelector(`.design-clause[data-clause-number="${CSS.escape(String(number))}"]`);
+      if (!target) return false;
+      target.scrollIntoView({ block: "center" });
+      target.classList.remove("is-target");
+      void target.offsetWidth;
+      target.classList.add("is-target");
+      return true;
+    });
+    if (embed === "design") await loadNarrative(container, artifacts, view, ctx);
+    else await mountViews(container, views, ctx);
+    return;
+  }
   const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer on the Attention page."}</p>` : "";
   container.innerHTML = `${shippedHistoryHtml(data.shippedHistory)}
     <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
@@ -638,22 +721,7 @@ export async function render(container: any, entity: any, ctx: any) {
     target.classList.add("is-target");
     return true;
   };
-  // A view's clause opens the Design tab at that clause when the page lists it, and else the contract's page; its contract chip opens the contract's page.
-  bindViewLinks(container, (ref: any, number: any) => {
-    if (number && highlightClause(number)) return;
-    requestClause(ref, number);
-    ctx.openArtifact(ref);
-  });
-  container.addEventListener("click", (event: any) => {
-    const action = event.target.closest("[data-action]");
-    const card = action?.closest(".view-region");
-    if (!card || !container.contains(card)) return;
-    if (action.dataset.action === "open") ctx.openArtifact(card.dataset.view);
-    else if (action.dataset.action === "copy-view") {
-      const view = [...views.own, ...views.slices.flatMap((group: any) => group.views)].find((item) => item.path === card.dataset.view);
-      navigator.clipboard.writeText(view?.source ?? "").then(() => ctx.showToast("API specification copied."), () => ctx.showToast("The browser could not copy the specification."));
-    }
-  });
+  bindDesignPane(container, views, ctx, highlightClause);
   // A frozen test, a failing test, and the run's log open in the side panel.
   container.addEventListener("click", (event: any) => {
     const test = event.target.closest("[data-frozen-test]");
@@ -663,18 +731,6 @@ export async function render(container: any, entity: any, ctx: any) {
     if (test) openFrozenTest(test.dataset.frozenTest, test.dataset.frozenLine ?? null, data, ctx);
     else void openLog(data.verification, data, ctx);
   });
-  // A served clause's button shows or hides its test examples under it.
-  container.addEventListener("click", (event: any) => {
-    const button = event.target.closest?.("[data-clause-toggle]");
-    if (!button || !container.contains(button)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const examples = container.querySelector(`[data-clause-examples="${CSS.escape(button.dataset.clauseToggle)}"]`);
-    if (!examples) return;
-    examples.hidden = !examples.hidden;
-    button.setAttribute("aria-expanded", String(!examples.hidden));
-    button.setAttribute("icon", examples.hidden ? "plus" : "minus");
-  });
   // A requirement row's button opens its file in the side panel at that requirement.
   container.addEventListener("click", (event: any) => {
     const button = event.target.closest?.("[data-side-artifact]");
@@ -683,32 +739,7 @@ export async function render(container: any, entity: any, ctx: any) {
     event.stopPropagation();
     void ctx.sidePanel.show(button.dataset.sideArtifact, button.dataset.sideAnchor ?? null);
   });
-  // A Views contents link brings its view card to the top of the page.
-  container.addEventListener("click", (event: any) => {
-    const link = event.target.closest?.("a[data-view-target]");
-    if (!link || !container.contains(link)) return;
-    event.preventDefault();
-    container.querySelector(`[data-view="${CSS.escape(link.dataset.viewTarget)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-  });
-  container.addEventListener("click", (event: any) => {
-    const link = event.target.closest("[data-clause]");
-    if (!link || !container.contains(link) || link.dataset.viewClause) return;
-    event.preventDefault();
-    highlightClause(link.dataset.clause);
-  });
-  const narrativeTarget = container.querySelector("[data-narrative]");
-  if (narrativeTarget) {
-    try {
-      const narrative = await ctx.fetchArtifact(artifacts.narrative);
-      narrativeTarget.innerHTML = ctx.renderMarkdown(narrative.content, artifacts.narrative);
-      // The page's title already names the slice, so the design's own title does not repeat it.
-      const titles = narrativeTarget.querySelectorAll("h1");
-      if (titles.length === 1) titles[0].remove();
-      if (view) decorateDesign(narrativeTarget, view, ctx);
-    } catch (error) {
-      narrativeTarget.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
-    }
-  }
+  await loadNarrative(container, artifacts, view, ctx);
   if (artifacts.review && !artifacts.review.invalid) await mountReviewLedger(container, artifacts.review, ctx);
   if (tab === "views") await mountViews(container, views, ctx);
   // The page shows once drawn, so its settings card's first listing is drawn before it does.
