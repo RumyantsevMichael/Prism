@@ -10,7 +10,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -102,6 +102,71 @@ async function stopServer(appFolder) {
   await controlRequest(discovery, "POST", "/control/shutdown", { handoff: false }).catch(() => {});
 }
 
+// A host command that runs past the limit, or exits while a process it started still holds its output open, fails its check with its own
+// output, the processes still running, and the personal server's log, rather than holding the smoke test until the job's own limit.
+const CLOSE_GRACE_MS = 15000;
+const OUTPUT_LIMIT = 16000;
+const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// An npm launcher starts the host's native program as its own child, so a kill ends the whole tree, which on Windows only taskkill reaches.
+function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (process.platform === "win32") {
+    try { execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); return; } catch {}
+  }
+  child.kill("SIGKILL");
+}
+
+// The node and host processes running now, with their parents and command lines, which name what a hung host still waits for.
+function processReport() {
+  try {
+    if (process.platform === "win32") {
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|codex|claude|cmd|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+    }
+    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|codex|claude/.test(line)).join("\n");
+  } catch (error) {
+    return `(no process list: ${error.message})`;
+  }
+}
+
+async function serverLog(appFolder) {
+  const folder = path.join(appFolder, "logs");
+  try {
+    const names = await readdir(folder);
+    const texts = await Promise.all(names.map(async (name) => `--- ${name}\n${(await readFile(path.join(folder, name), "utf8")).slice(-OUTPUT_LIMIT)}`));
+    return texts.join("\n");
+  } catch (error) {
+    return `(no server log in ${folder}: ${error.code ?? error.message})`;
+  }
+}
+
+async function runHost(name, command, args, options, appFolder) {
+  const child = start(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  const take = (chunk) => { output = (output + chunk).slice(-OUTPUT_LIMIT); };
+  child.stdout.on("data", take);
+  child.stderr.on("data", take);
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  let timedOut = false;
+  let processes = null;
+  const timer = setTimeout(() => { timedOut = true; processes = processReport(); killTree(child); }, TIMEOUT_MS);
+  const [code, signal] = await new Promise((resolve) => {
+    child.once("error", (error) => { take(`\n${error.message}`); resolve([null, null]); });
+    child.once("exit", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+  });
+  clearTimeout(timer);
+  const held = await Promise.race([closed.then(() => false), delay(CLOSE_GRACE_MS).then(() => true)]);
+  if (held) {
+    processes ??= processReport();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }
+  if (!timedOut && !held && code === 0) return output;
+  const why = timedOut ? `did not finish within ${TIMEOUT_MS / 1000} seconds` : held ? `exited with ${code ?? signal}, but a process it started still held its output open ${CLOSE_GRACE_MS / 1000} seconds later` : `exited with ${code ?? signal}`;
+  throw new Error(`${name} ${why}\n--- output\n${output}\n--- processes\n${processes ?? "(not listed)"}\n--- personal server log\n${await serverLog(appFolder)}`);
+}
+
 // Claude Code: install the checkout, then run one print-mode turn against a scripted model that calls the tool once.
 async function claude({ project, id }) {
   const bin = process.env.CLAUDE_BIN || "claude";
@@ -159,17 +224,10 @@ async function claude({ project, id }) {
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   try {
     const base = `http://127.0.0.1:${model.address().port}`;
-    await new Promise((resolve, reject) => {
-      const child = start(bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
-        cwd: project, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
-      });
-      let output = "";
-      child.stdout.on("data", (chunk) => { output += chunk; });
-      child.stderr.on("data", (chunk) => { output += chunk; });
-      const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT_MS);
-      child.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`claude exited with ${code}: ${output.slice(-2000)}`)); });
-    });
+    await runHost("claude", bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
+      cwd: project,
+      env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
+    }, appFolder);
   } finally {
     model.close();
   }
@@ -224,11 +282,11 @@ async function appServer(bin, cwd, env) {
   try {
     await request("initialize", { clientInfo: { name: "prism-host-smoke", version: "1" } });
   } catch (error) {
-    child.kill();
+    killTree(child);
     throw error;
   }
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
-  return { request, close: () => child.kill() };
+  return { request, close: () => killTree(child) };
 }
 
 // Codex: install the checkout into a private home.
@@ -329,21 +387,14 @@ async function codexTurn() {
     response.end();
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
-  const turnEnv = { ...env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
+  const turnEnv = { ...env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", PRISM_LOG_LEVEL: "debug", RUST_LOG: "codex_hooks=debug,codex_core::hooks=debug,codex_core=info,warn" };
   try {
     const base = `http://127.0.0.1:${model.address().port}/v1`;
     const config = path.join(env.CODEX_HOME, "config.toml");
     const existing = existsSync(config) ? await readFile(config, "utf8") : "";
     await writeFile(config, `model = "gpt-6-luna"\nopenai_base_url = ${JSON.stringify(base)}\n${existing}${trust}`);
     run(bin, ["login", "--with-api-key"], { env: turnEnv, input: "sk-prism-smoke", stdio: ["pipe", "pipe", "pipe"] });
-    await new Promise((resolve, reject) => {
-      const child = start(bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv, stdio: ["ignore", "pipe", "pipe"] });
-      let log = "";
-      child.stdout.on("data", (chunk) => { log = (log + chunk).slice(-4000); });
-      child.stderr.on("data", (chunk) => { log = (log + chunk).slice(-4000); });
-      const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT_MS);
-      child.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`codex exec exited with ${code}: ${log}`)); });
-    });
+    await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
   } finally {
     model.close();
   }
