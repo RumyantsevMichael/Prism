@@ -82,7 +82,7 @@ samp {
 
 ::selection {
   background: var(--prism-color-selected);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 a {
@@ -263,7 +263,7 @@ prism-toast[shown] {
   background: var(--prism-color-glass);
   backdrop-filter: blur(var(--prism-blur-glass)) saturate(var(--prism-saturate-glass));
   box-shadow: var(--prism-shadow-glass);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 prism-menu {
@@ -450,13 +450,13 @@ prism-segmented[wrap] > .prism-segment {
 }
 
 .prism-segment:hover:not(:disabled) {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-segment[aria-checked="true"] {
   border-color: var(--prism-color-line-control);
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }
 
@@ -963,17 +963,17 @@ prism-tree-item {
 
 .prism-tree-row:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 prism-tree-item[aria-expanded] > .prism-tree-row {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
 }
 
 prism-tree-item[selected] > .prism-tree-row {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
   box-shadow: var(--prism-shadow-lift);
 }
@@ -1022,7 +1022,7 @@ prism-tree-item[aria-expanded="true"]:focus-visible > .prism-tree-row {
 
 prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
 .prism-tree-row:hover > .prism-tree-start {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-tree-label {
@@ -1279,7 +1279,7 @@ prism-rail-item {
 
 .prism-rail-button:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-rail-button:focus-visible {
@@ -2303,7 +2303,7 @@ prism-disclosure {
 
 .prism-disclosure-toggle:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-disclosure-summary {
@@ -2773,7 +2773,7 @@ prism-stepper[orientation="vertical"] prism-step {
 }
 
 prism-stepper[orientation="vertical"] prism-step:not([phase])[state="done"] { --prism-step-fill: var(--prism-color-success); }
-prism-stepper[orientation="vertical"] prism-step:not([phase])[state="current"] { --prism-step-fill: var(--prism-color-accent); --prism-step-ink: var(--prism-color-ink); }
+prism-stepper[orientation="vertical"] prism-step:not([phase])[state="current"] { --prism-step-fill: var(--prism-color-accent); --prism-step-ink: var(--prism-color-ink-strong); }
 
 prism-stepper[orientation="vertical"] prism-step:not(:last-child)::after {
   content: "";
@@ -2980,7 +2980,7 @@ prism-breadcrumbs {
 
 .prism-breadcrumbs-item:last-child > .prism-breadcrumbs-link {
   min-width: 0;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
 }
 
@@ -3265,7 +3265,7 @@ prism-contents {
 
 .prism-contents-list a:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 /* The list clips its overflow, so the focus ring is drawn inside the link. */
@@ -3930,10 +3930,17 @@ prism-inbox-item {
 
 prism-inbox-item:hover {
   background: var(--prism-color-hover);
+  color: var(--prism-color-ink-strong);
+}
+
+/* An unread item still needs the person, so its text keeps the strongest ink. */
+prism-inbox-item[unread] {
+  color: var(--prism-color-ink-strong);
 }
 
 prism-inbox-item[selected] {
   border-color: var(--prism-color-line);
+  color: var(--prism-color-ink-strong);
   background: var(--prism-color-surface);
   box-shadow: var(--prism-shadow-lift);
 }
