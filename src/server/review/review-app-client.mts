@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
 import { access } from "node:fs/promises";
 import http from "node:http";
 import { EventEmitter } from "node:events";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
@@ -93,7 +94,7 @@ export function controlRequest(discovery: any, method: string, route: string, bo
 // variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
 // of the starting session, whatever its name, reaches it or a run it launches.
 // Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_PID_FILE|PRISM_LAUNCH_COMMAND)$/i;
 
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
@@ -119,31 +120,29 @@ export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = proc
   return environment;
 }
 
+/** The variable naming the file in which an app started through the Windows script host writes its pid. */
+export const LAUNCH_PID_VARIABLE = "PRISM_LAUNCH_PID_FILE";
+
 // Windows gives a started process every inheritable handle of the process that starts it, not only the standard streams it names, and
 // Node always lets it inherit. A host such as Codex starts each hook and MCP server with its own output among those handles, so an app
 // started directly would hold the host's output open for as long as the app runs, and whatever reads that output to its end, such as a
-// script that runs `codex exec`, would wait forever. PowerShell's Start-Process starts the app through the shell, which passes it no handle,
-// and prints its process id; the script reads its paths from variables that it removes first, so no path is quoted into a command line.
-const WINDOWS_LAUNCH = [
-  "$ErrorActionPreference = 'Stop'",
-  "$node = $env:PRISM_LAUNCH_NODE; $entry = $env:PRISM_LAUNCH_ENTRY; $folder = $env:PRISM_LAUNCH_FOLDER",
-  "Remove-Item Env:PRISM_LAUNCH_NODE, Env:PRISM_LAUNCH_ENTRY, Env:PRISM_LAUNCH_FOLDER",
-  "$app = Start-Process -FilePath $node -ArgumentList ('\"' + $entry + '\"') -WorkingDirectory $folder -WindowStyle Hidden -PassThru",
-  "[Console]::Out.Write($app.Id)"
-].join("\n");
+// script that runs `codex exec`, would wait forever. Windows Script Host's Run starts the app with none of the starter's handles, and the
+// app names its pid in a file, since Run does not. Where the script host cannot run, the app starts directly, as before.
+const PID_POLL_MS = 50;
+const PID_WAIT_MS = 30 * 1000;
 const EXIT_POLL_MS = 500;
 
-// The app started through the shell, as a stand-in for its child process: it has the app's pid once the shell names it, ends the app on
-// kill, and emits exit when the app has exited, or with the launcher's code when the launcher named no app.
-function launchThroughShell(entry: string, env: Record<string, string>): ChildProcess {
+// The app started through the script host, as a stand-in for its child process: it has the app's pid once the app names it, ends the app
+// on kill, and emits exit when the app has exited, or when it never named itself.
+function launchWithoutHandles(entry: string, env: Record<string, string>, direct: () => ChildProcess): ChildProcess {
   const app: any = new EventEmitter();
   app.pid = undefined;
   app.exitCode = null;
   app.signalCode = null;
-  let watch: NodeJS.Timeout | null = null;
-  const exit = (code: number | null, signal: string | null) => {
+  const timers: NodeJS.Timeout[] = [];
+  const exit = (code: number | null, signal: NodeJS.Signals | null) => {
     if (app.exitCode !== null || app.signalCode !== null) return;
-    if (watch) clearInterval(watch);
+    for (const timer of timers) clearInterval(timer);
     app.exitCode = code ?? (signal ? null : 0);
     app.signalCode = signal;
     app.emit("exit", code, signal);
@@ -153,28 +152,52 @@ function launchThroughShell(entry: string, env: Record<string, string>): ChildPr
     try { process.kill(app.pid, signal); return true; } catch { return false; }
   };
   app.unref = () => {};
-  const shell = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  // The launcher is detached, so it finishes the start even when this process exits first.
-  const launcher = spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(WINDOWS_LAUNCH, "utf16le").toString("base64")], {
-    cwd: homedir(),
-    detached: true,
-    stdio: ["ignore", "pipe", "ignore"],
-    windowsHide: true,
-    env: { ...env, PRISM_LAUNCH_NODE: process.execPath, PRISM_LAUNCH_ENTRY: entry, PRISM_LAUNCH_FOLDER: homedir() }
+  // A starter that cannot run, such as a script host that the machine's policy turns off, starts the app directly instead.
+  const fallBack = () => {
+    let child: ChildProcess;
+    try { child = direct(); } catch { exit(1, null); return; }
+    app.pid = child.pid;
+    child.once("exit", (code, signal) => exit(code, signal));
+    child.once("error", () => exit(1, null));
+  };
+  const pidFile = path.join(tmpdir(), `prism-launch-${randomUUID()}.pid`);
+  const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
+  let starter: ChildProcess;
+  try {
+    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("bin", "start-hidden.js")], {
+      cwd: homedir(),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${entry}"`, [LAUNCH_PID_VARIABLE]: pidFile }
+    });
+  } catch {
+    fallBack();
+    return app as ChildProcess;
+  }
+  let failed = false;
+  starter.once("error", () => { failed = true; });
+  starter.once("close", (code) => {
+    if (failed || code !== 0) { fallBack(); return; }
+    const waitUntil = Date.now() + PID_WAIT_MS;
+    const read = setInterval(() => {
+      let pid = NaN;
+      try { pid = Number(readFileSync(pidFile, "utf8")); } catch {}
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        clearInterval(read);
+        rmSync(pidFile, { force: true });
+        app.pid = pid;
+        const alive = setInterval(() => { try { process.kill(pid, 0); } catch { exit(null, null); } }, EXIT_POLL_MS);
+        alive.unref();
+        timers.push(alive);
+      } else if (Date.now() > waitUntil) {
+        exit(null, null);
+      }
+    }, PID_POLL_MS);
+    read.unref();
+    timers.push(read);
   });
-  let named = "";
-  launcher.stdout!.setEncoding("utf8").on("data", (chunk) => { named += chunk; });
-  launcher.once("error", () => exit(1, null));
-  launcher.once("close", (code, signal) => {
-    const pid = Number(named.trim());
-    if (code !== 0 || !Number.isSafeInteger(pid) || pid <= 0) { exit(code ?? 1, signal); return; }
-    app.pid = pid;
-    watch = setInterval(() => {
-      try { process.kill(pid, 0); } catch { exit(null, null); }
-    }, EXIT_POLL_MS);
-    watch.unref();
-  });
-  launcher.unref();
+  starter.unref();
   return app as ChildProcess;
 }
 
@@ -182,17 +205,19 @@ function launchThroughShell(entry: string, env: Record<string, string>): ChildPr
 // Shortly after a server handed off to a successor plugin, the successor's app starts in place of this release's.
 export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }: { directory: string; entry?: string }) {
   try {
-    if (process.platform === "win32") return launchThroughShell(entry, appEnvironment(directory));
-    const child = spawn(process.execPath, [entry], {
-      cwd: homedir(),
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: appEnvironment(directory)
-    });
-    child.on("error", () => {});
-    child.unref();
-    return child;
+    const direct = () => {
+      const child = spawn(process.execPath, [entry], {
+        cwd: homedir(),
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: appEnvironment(directory)
+      });
+      child.on("error", () => {});
+      child.unref();
+      return child;
+    };
+    return process.platform === "win32" ? launchWithoutHandles(entry, appEnvironment(directory), direct) : direct();
   } catch {
     return null;
   }
