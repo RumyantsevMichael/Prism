@@ -95,23 +95,25 @@
           "additionalProperties": false,
           "properties": {
             "name": { "description": "Product name.", "type": ["string", "null"] },
-            "description": { "description": "One-line description.", "type": ["string", "null"] }
+            "description": { "description": "What it does.", "type": ["string", "null"] }
           }
         },
         "tracker": {
           "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
-            "system": { "description": "Tracker.", "type": ["string", "null"] },
-            "labels": { "description": "Tracker labels.", "type": ["string", "null"] }
+            "kind": { "description": "Issue tracker: where bugs and follow-ups are filed.", "enum": ["github", "gitlab", "jira", "linear", "other", null] },
+            "address": { "description": "Project address: the https address of this project in the issue tracker.", "type": ["string", "null"] },
+            "labels": { "description": "Issue labels: the labels agents put on the issues they file, as a list.", "type": ["array", "string", "null"], "items": { "type": "string" } },
+            "system": { "description": "The tracker as earlier versions named it, read as a kind by its first word while no kind is held.", "type": ["string", "null"] }
           }
         },
         "commits": {
           "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
-            "scopes": { "description": "Commit scopes.", "type": ["string", "null"] },
-            "notes": { "description": "Commit notes.", "type": ["string", "null"] }
+            "scopes": { "description": "Commit scopes: the scopes agents may write in commit messages, as a list.", "type": ["array", "string", "null"], "items": { "type": "string" } },
+            "notes": { "description": "Commit rules.", "type": ["string", "null"] }
           }
         },
         "constraints": { "description": "Constraints: any number of lines.", "type": ["string", "null"] },

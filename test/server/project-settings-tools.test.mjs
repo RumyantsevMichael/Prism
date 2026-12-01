@@ -69,14 +69,14 @@ test("clauses 8, 9: every repository of the store reads the one project-wide val
   const api = await checkout(machine, "api", { "workflow.yaml": yamlConfig("api") });
   const web = await checkout(machine, "web", { "workflow.yaml": yamlConfig("web", "../store", "project:\n  tracker:\n    system: Jira\n") });
   const legacy = await checkout(machine, "docs", { "workflow.md": "## Workspace\n- Store: ../store\n- Repository: docs\n\n## Tracker\n- System: Linear\n" });
-  ok(await set(await server(context, machine, api), [{ op: "set", key: "project.tracker.system", value: "GitHub issues" }]));
+  ok(await set(await server(context, machine, api), [{ op: "set", key: "project.tracker.kind", value: "github" }]));
   const fromWeb = await read(await server(context, machine, web));
-  assert.equal(byKey(fromWeb)["project.tracker.system"].value, "GitHub issues");
-  assert.equal(byKey(fromWeb)["project.tracker.system"].source, "store");
+  assert.equal(byKey(fromWeb)["project.tracker.kind"].value, "github");
+  assert.equal(byKey(fromWeb)["project.tracker.kind"].source, "store");
   assert.ok(fromWeb.diagnostics.some((item) => item.code === "project_settings_in_store"), JSON.stringify(fromWeb.diagnostics));
   const fromLegacy = await read(await server(context, machine, legacy));
-  assert.equal(byKey(fromLegacy)["project.tracker.system"].value, "Linear", "a Markdown configuration reads its own value as before");
-  assert.equal(byKey(fromLegacy)["project.tracker.system"].source, "file");
+  assert.equal(byKey(fromLegacy)["project.tracker.kind"].value, "linear", "a Markdown configuration reads its own value as before");
+  assert.equal(byKey(fromLegacy)["project.tracker.kind"].source, "file");
 });
 
 test("clause 9: store sync carries a project-wide change to another machine that shares the store", { timeout: 120000 }, async (context) => {
@@ -86,7 +86,7 @@ test("clause 9: store sync carries a project-wide change to another machine that
   const first = await server(context, shared.a, a);
   ok(await set(first, [{ op: "set", key: "project.commits.scopes", value: "api, web, docs" }]));
   const second = await server(context, shared.b, b);
-  const value = await eventually(async () => byKey(await read(second))["project.commits.scopes"].value === "api, web, docs", 90000, "the other machine reads the change");
+  const value = await eventually(async () => JSON.stringify(byKey(await read(second))["project.commits.scopes"].value) === JSON.stringify(["api", "web", "docs"]), 90000, "the other machine reads the change");
   assert.ok(value);
 });
 

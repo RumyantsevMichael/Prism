@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { writeAtomically } from "./artifact-store.mjs";
 import { readComponents } from "./components.mjs";
 import { adoptPersonalSettings, PERSONAL_SETTINGS, recordedPersonalValue } from "./personal-settings.mjs";
-import { restoreProjectRecord, writeProjectRecord, type ProjectRecord } from "./project-settings-store.mjs";
+import { restoreProjectRecord, writeProjectRecord, type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
 import type { WorkflowConfig } from "./workflow-config.mjs";
 import { parseYamlConfig } from "./yaml-config.mjs";
 import { editYamlValue, type EditValue } from "./yaml-edit.mjs";
@@ -18,7 +18,7 @@ export interface ConversionDefinition {
   readonly kept: "repository" | "project";
   readonly section: string;
   readonly line: string | null;
-  readonly kind: "line" | "path" | "text" | "switch" | "components" | "sharedPaths";
+  readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths";
   readonly default: string | null | readonly string[];
 }
 type ComponentAnswer = { name: string; folder: string; testCommand: string | null; dependsOn: string[] };
@@ -30,7 +30,7 @@ export interface ConversionNote { section: string | null; text: string }
 export interface ConversionPlan {
   repository: string[];
   data: Record<string, any>;
-  store: { key: string; value: string }[];
+  store: { key: string; value: StoredValue }[];
   personal: Record<string, string>;
   notes: ConversionNote[];
 }
@@ -53,6 +53,8 @@ const ENTRY = /^\s*-\s+([^:]+):\s*(.*?)\s*$/;
 const label = (value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
 const isNone = (value: string) => value.trim() === "" || /^n\/a$/i.test(value.trim());
 const unquote = (value: string) => value.replace(/^(['"])(.*)\1$/, "$2").trim();
+// A System line that names a tracker kind exactly, with or without " issues", says no more than the kind, so only another text is kept in the notes too.
+const exactKind = (value: string) => /^(github|gitlab|jira|linear|other)( issues)?$/i.test(value.trim());
 
 interface MarkdownLine {
   text: string;
@@ -141,14 +143,14 @@ export function planConversion({ config, markdown, definitions, settings, record
   const annotated = new Set<number>();
   const data: Record<string, any> = {};
   const repository: string[] = [];
-  const store: { key: string; value: string }[] = [];
+  const store: { key: string; value: StoredValue }[] = [];
   const answers = new Map(settings.map((item) => [item.key, item]));
   const sectionLines = (section: string | null) => lines.flatMap((line, index) => section !== null && line.section === section && line.kind === "content" ? [index] : []);
 
   // A project-wide value goes to the store unless the store holds one, and a different one held there keeps the repository's lines as a conflict.
-  const toStore = (key: string, value: string | null, indexes: number[]) => {
+  const toStore = (key: string, value: StoredValue, indexes: number[]) => {
     if (record && Object.hasOwn(record.settings, key)) {
-      if (record.settings[key] !== value) for (const index of indexes) conflicting.add(index);
+      if (!isDeepStrictEqual(record.settings[key], value)) for (const index of indexes) conflicting.add(index);
       return;
     }
     if (value !== null) store.push({ key, value });
@@ -159,7 +161,7 @@ export function planConversion({ config, markdown, definitions, settings, record
     place(data, definition.key, value);
     repository.push(definition.key);
   };
-  const keep = (definition: ConversionDefinition, value: string | null, indexes: number[]) => {
+  const keep = (definition: ConversionDefinition, value: StoredValue, indexes: number[]) => {
     for (const index of indexes) mapped.add(index);
     if (definition.kept === "project" && hasStore) toStore(definition.key, value, indexes);
     else toFile(definition, value);
@@ -196,8 +198,9 @@ export function planConversion({ config, markdown, definitions, settings, record
       if (value === null && !isNone(raw.value)) annotated.add(index);
       continue;
     }
-    // The record store is written as the file gives it, since the answer shows it without credentials.
-    const value = isNone(raw.value) ? null : definition.key === "store" ? raw.value.trim() : answer?.source === "file" ? answer.value as string | null : raw.value.trim();
+    if (definition.key === "project.tracker.kind" && !isNone(raw.value) && !exactKind(raw.value)) annotated.add(index);
+    // The record store is written as the file gives it, since the answer shows it without credentials, and a kind or a list as the reader reads it.
+    const value = isNone(raw.value) ? null : definition.key === "store" ? raw.value.trim() : answer?.source === "file" ? answer.value as StoredValue : raw.value.trim();
     keep(definition, value, [index]);
   }
 

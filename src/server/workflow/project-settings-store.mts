@@ -4,14 +4,15 @@ import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig, withProjectValues } from "./workflow-config.mjs";
 
 // The project-wide settings of a workspace, kept once in its record store as one record for every repository and branch, which store sync carries to every machine.
-// The record holds each set value by its setting key and the history of its changes; its revision is the SHA-256 of its bytes, so every write changes it.
+// The record holds each set value by its setting key, a text or, for a list setting, a list of texts, and the history of its changes; its revision is the SHA-256 of its bytes, so every write changes it.
 
 const KEY = { kind: "project-settings" } as const;
 const HISTORY_LIMIT = 500;
 
-export type StoredValue = string | null;
+/** A setting's value in the record: a text, a list of texts for a list setting, or null. */
+export type StoredValue = string | string[] | null;
 export interface ProjectRecordChange { key: string; before: StoredValue; after: StoredValue; at: string; via: "agent" | "review-app" }
-export interface ProjectRecord { settings: Record<string, string>; history: ProjectRecordChange[] }
+export interface ProjectRecord { settings: Record<string, string | string[]>; history: ProjectRecordChange[] }
 
 export class ProjectRecordError extends Error {
   declare code: string;
@@ -30,8 +31,8 @@ function parse(bytes: Buffer): ProjectRecord {
   try { value = parseStoreJson(bytes.toString("utf8")); }
   catch { throw new ProjectRecordError("project_settings_invalid", "The record store's project-wide settings record is not valid JSON, so Prism neither reads nor changes it."); }
   const settings = value?.settings;
-  if (value === null || typeof value !== "object" || settings === null || typeof settings !== "object" || Array.isArray(settings) || !Object.values(settings).every((item) => typeof item === "string")) {
-    throw new ProjectRecordError("project_settings_invalid", "The record store's project-wide settings record does not hold a settings mapping of strings, so Prism neither reads nor changes it.");
+  if (value === null || typeof value !== "object" || settings === null || typeof settings !== "object" || Array.isArray(settings) || !Object.values(settings).every((item) => typeof item === "string" || (Array.isArray(item) && item.every((entry) => typeof entry === "string")))) {
+    throw new ProjectRecordError("project_settings_invalid", "The record store's project-wide settings record does not hold a settings mapping of strings and lists of strings, so Prism neither reads nor changes it.");
   }
   return { settings: { ...settings }, history: Array.isArray(value.history) ? value.history : [] };
 }
@@ -58,7 +59,7 @@ export async function writeProjectRecord(projectRoot: string, { expectedRevision
     for (const { key, value } of changes) {
       const before = Object.hasOwn(record.settings, key) ? record.settings[key] : null;
       if (value === null) delete record.settings[key];
-      else record.settings[key] = value;
+      else record.settings[key] = Array.isArray(value) ? [...value] : value;
       record.history.push({ key, before, after: value, at, via });
     }
     record.history = record.history.slice(-HISTORY_LIMIT);

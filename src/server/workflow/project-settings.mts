@@ -6,65 +6,73 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { ConversionError, convertConfiguration, planConversion } from "./config-conversion.mjs";
-import { readProjectRecord, restoreProjectRecord, writeProjectRecord, type ProjectRecord } from "./project-settings-store.mjs";
+import { readProjectRecord, restoreProjectRecord, writeProjectRecord, type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
 import { addressWithoutCredentials } from "./remote-url.mjs";
-import { checkConfiguration, checkSetting } from "./setting-rules.mjs";
-import { DEFAULT_PATHS, loadWorkflowConfig, markdownSections, yamlValue, type PathKey, type WorkflowConfig } from "./workflow-config.mjs";
+import { checkConfiguration, checkSetting, checkTracker } from "./setting-rules.mjs";
+import { DEFAULT_PATHS, listFromText, loadWorkflowConfig, markdownSections, TRACKER_KINDS, trackerKind, yamlValue, type PathKey, type WorkflowConfig } from "./workflow-config.mjs";
 import { parseYamlConfig, YAML_CONFIG_FILE } from "./yaml-config.mjs";
 import { editYamlValue, YamlEditError, type EditValue } from "./yaml-edit.mjs";
 
 // A project's settings, whichever file gave them: each setting of the contract's table with its label, where a change of it is kept, the Markdown section and line label that records it, and its default.
 // Code-bound settings stay in the repository's configuration; project-wide ones live in the workspace's record store, or under project in the file when the configuration names no store.
 
-export type SettingKind = "line" | "path" | "text" | "switch" | "components" | "sharedPaths";
+export type SettingKind = "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths";
 export interface SettingDefinition {
   readonly key: string;
   readonly label: string;
+  /** One or two sentences that tell a person new to Prism what the setting is for. */
+  readonly description: string;
   readonly kept: "repository" | "project";
   readonly section: string;
   /** The Markdown line label, or null for a setting that a whole section records. */
   readonly line: string | null;
   readonly kind: SettingKind;
   readonly default: string | null | readonly string[];
+  /** The values a choice setting takes, besides null. */
+  readonly options?: readonly string[];
 }
 
-const setting = (key: string, label: string, kept: "repository" | "project", section: string, line: string | null, kind: SettingKind, fallback: string | null | readonly string[] = null): SettingDefinition => Object.freeze({ key, label, kept, section, line, kind, default: fallback });
-const pathSetting = (key: PathKey, label: string) => setting(`paths.${key}`, label, "repository", "Paths", label, "path", DEFAULT_PATHS[key]);
+const setting = (key: string, label: string, description: string, kept: "repository" | "project", section: string, line: string | null, kind: SettingKind, fallback: string | null | readonly string[] = null, options?: readonly string[]): SettingDefinition => Object.freeze({ key, label, description, kept, section, line, kind, default: fallback, ...(options ? { options } : {}) });
+const pathSetting = (key: PathKey, label: string, what: string) => setting(`paths.${key}`, label, `The folder or file, relative to the repository's root, where agents keep ${what}.`, "repository", "Paths", label, "path", DEFAULT_PATHS[key]);
 
 /** The settings in their fixed order. storeSync's default depends on the store, so its default here is null and the reader decides. */
 export const SETTINGS: readonly SettingDefinition[] = Object.freeze([
-  setting("repository", "Repository name", "repository", "Workspace", "Repository", "line"),
-  setting("store", "Record store", "repository", "Workspace", "Store", "line"),
-  setting("storeSync", "Store sync", "repository", "Workspace", "Store sync", "switch"),
-  pathSetting("requirements", "Requirements"),
-  pathSetting("adrs", "ADRs"),
-  pathSetting("plans", "Plans"),
-  pathSetting("features", "Feature files"),
-  pathSetting("roadmap", "Roadmap"),
-  pathSetting("glossary", "Glossary"),
-  pathSetting("userGuide", "User guide"),
-  pathSetting("productStrategy", "Product strategy"),
-  setting("stack.languages", "Languages", "repository", "Stack", "Languages", "line"),
-  setting("stack.testCommand", "Test command", "repository", "Stack", "Test command", "line"),
-  setting("stack.bddHarness", "BDD harness", "repository", "Stack", "BDD harness", "line"),
-  setting("stack.typecheck", "Typecheck", "repository", "Stack", "Typecheck", "line"),
-  setting("stack.lint", "Lint/format", "repository", "Stack", "Lint/format", "line"),
-  setting("repositoryIntelligence.codenibCommand", "CodeNib command", "repository", "Repository intelligence", "CodeNib command", "line"),
-  setting("verification", "Verification", "repository", "Verification", null, "text"),
-  setting("components", "Components", "repository", "Components", null, "components", Object.freeze([])),
-  setting("sharedPaths", "Shared paths", "repository", "Components", "Shared paths", "sharedPaths", Object.freeze([])),
-  setting("project.product.name", "Product name", "project", "Product", "Name", "line"),
-  setting("project.product.description", "One-line description", "project", "Product", "One-line description", "line"),
-  setting("project.tracker.system", "Tracker", "project", "Tracker", "System", "line"),
-  setting("project.tracker.labels", "Tracker labels", "project", "Tracker", "Labels", "line"),
-  setting("project.commits.scopes", "Commit scopes", "project", "Commits", "Scopes", "line"),
-  setting("project.commits.notes", "Commit notes", "project", "Commits", "Notes", "line"),
-  setting("project.constraints", "Constraints", "project", "Constraints", null, "text"),
-  setting("project.runStatistics.collection", "Run statistics", "project", "Run statistics", "Collection", "switch", "on")
+  setting("repository", "Repository name", "The name this repository has in the workspace. Agents and plans name its code by it.", "repository", "Workspace", "Repository", "line"),
+  setting("store", "Record store", "The repository or folder where Prism keeps the workspace's plans and records, shared by every repository of the workspace.", "repository", "Workspace", "Store", "line"),
+  setting("storeSync", "Store sync", "Whether Prism pulls and pushes the record store on its own, so every computer that shares it sees the same plans.", "repository", "Workspace", "Store sync", "switch"),
+  pathSetting("requirements", "Requirements", "the requirements that say what the product must do"),
+  pathSetting("adrs", "ADRs", "the decision records that explain how the product is built"),
+  pathSetting("plans", "Plans", "the plans of the work under way"),
+  pathSetting("features", "Feature files", "the feature files that describe behavior as examples"),
+  pathSetting("roadmap", "Roadmap", "the roadmap that orders the work"),
+  pathSetting("glossary", "Glossary", "the glossary of the project's terms"),
+  pathSetting("userGuide", "User guide", "the guide that tells people how to use the product"),
+  pathSetting("productStrategy", "Product strategy", "the product strategy that the roadmap follows"),
+  setting("stack.languages", "Languages", "Found by Prism from the repository's files.", "repository", "Stack", "Languages", "line"),
+  setting("stack.testCommand", "Test command", "The command that runs the repository's tests. Agents run it to check their work.", "repository", "Stack", "Test command", "line"),
+  setting("stack.bddHarness", "BDD harness", "The tool that runs the repository's feature files as tests, if it has one.", "repository", "Stack", "BDD harness", "line"),
+  setting("stack.typecheck", "Typecheck", "The command that checks the code's types, which agents run before they finish a change.", "repository", "Stack", "Typecheck", "line"),
+  setting("stack.lint", "Lint/format", "The command that checks or formats the code's style, which agents run before they finish a change.", "repository", "Stack", "Lint/format", "line"),
+  setting("repositoryIntelligence.codenibCommand", "CodeNib command", "The absolute path of a CodeNib program that Prism uses to understand the code, if you have one.", "repository", "Repository intelligence", "CodeNib command", "line"),
+  setting("verification", "How to check a change", "Anything an agent should do to check its work beyond the tests, such as a manual step. Prism finds the tests itself.", "repository", "Verification", null, "text"),
+  setting("components", "Components", "The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component.", "repository", "Components", null, "components", Object.freeze([])),
+  setting("sharedPaths", "Shared paths", "Files that belong to every component, such as a lock file, so a change to them checks every component.", "repository", "Components", "Shared paths", "sharedPaths", Object.freeze([])),
+  setting("project.product.name", "Product name", "The name agents use for what you are building, in plans and in documentation.", "project", "Product", "Name", "line"),
+  setting("project.product.description", "What it does", "One or two sentences. Agents read it to understand who the product is for.", "project", "Product", "One-line description", "line"),
+  setting("project.tracker.kind", "Issue tracker", "Where bugs and follow-ups are filed. Agents open and link issues here.", "project", "Tracker", "System", "choice", null, TRACKER_KINDS),
+  setting("project.tracker.address", "Project address", "The address of this project in the issue tracker, such as https://github.com/acme/exports/issues.", "project", "Tracker", "Address", "line"),
+  setting("project.tracker.labels", "Issue labels", "Labels agents put on the issues they file. Press Enter to add one.", "project", "Tracker", "Labels", "list"),
+  setting("project.commits.scopes", "Commit scopes", "The scopes agents may write in commit messages, as in fix(exports): … Leave it empty to let agents choose.", "project", "Commits", "Scopes", "list"),
+  setting("project.commits.notes", "Commit rules", "Anything else agents must follow when they write a commit message.", "project", "Commits", "Notes", "line"),
+  setting("project.constraints", "Constraints", "Rules every agent must keep, one per line. They apply to every repository of the workspace.", "project", "Constraints", null, "text"),
+  setting("project.runStatistics.collection", "Run statistics", "Whether Prism records how long each agent run took and how many tokens it used, so you can compare runs.", "project", "Run statistics", "Collection", "switch", "on")
 ]);
 
+// The tracker's system text that earlier versions kept, which is read as a kind while no kind is held.
+const LEGACY_SYSTEM: SettingDefinition = Object.freeze({ key: "project.tracker.system", label: "Issue tracker", description: "", kept: "project", section: "Tracker", line: "System", kind: "line", default: null });
+
 type Value = string | null | string[] | { name: string; folder: string; testCommand: string | null; dependsOn: string[] }[];
-export interface SettingAnswer { key: string; label: string; value: Value; kept: "repository" | "store"; source: "file" | "store" | "default" }
+export interface SettingAnswer { key: string; label: string; description: string; value: Value; kept: "repository" | "store"; source: "file" | "store" | "default" }
 export interface ProjectSettingsAnswer {
   format: "yaml" | "markdown" | "none";
   file: string | null;
@@ -77,11 +85,28 @@ export interface ProjectSettingsAnswer {
   conversion: { offered: true; repository: string[]; store: string[]; personal: string[]; notes: number } | null;
 }
 
+/**
+ * A project-wide value as a store record or a YAML file holds it, read as its setting takes it: a list from a list or from a legacy text, and a kind as held,
+ * or, while no kind is held, from the legacy project.tracker.system text. Answers undefined when the holder gives no value.
+ */
+function heldValue(definition: SettingDefinition, read: (key: string) => unknown): Value | undefined {
+  const value = read(definition.key);
+  if (definition.kind === "list") {
+    if (Array.isArray(value)) return !value.every((item) => typeof item === "string") ? undefined : value.length ? [...value] : null;
+    return typeof value === "string" ? listFromText(value) : value === null ? null : undefined;
+  }
+  if (definition.key === "project.tracker.kind" && (value === undefined || value === null)) {
+    const legacy = read("project.tracker.system");
+    return typeof legacy === "string" ? trackerKind(legacy) : value;
+  }
+  return value as Value | undefined;
+}
+
 /** The project-wide settings as the store's record gives them, whatever any checkout's file holds: the record's value with source store, or the default where it holds none, each kept store. */
 export function storeProjectSettings(record: ProjectRecord | null): SettingAnswer[] {
   return SETTINGS.filter((definition) => definition.kept === "project").map((definition) => {
-    const value = record && Object.hasOwn(record.settings, definition.key) ? record.settings[definition.key] : null;
-    return { key: definition.key, label: definition.label, value: value ?? (definition.default as string | null), kept: "store", source: value === null ? "default" : "store" };
+    const value = record ? heldValue(definition, (key) => Object.hasOwn(record.settings, key) ? record.settings[key] : undefined) ?? null : null;
+    return { key: definition.key, label: definition.label, description: definition.description, value: value ?? (definition.default as string | null), kept: "store", source: value === null ? "default" : "store" };
   });
 }
 
@@ -169,11 +194,12 @@ async function answerSettings(projectRoot: string, config: Awaited<ReturnType<ty
   const markdownText = config.format === "markdown" && bytes ? markdownSections(bytes.toString("utf8")).lines : null;
   const settings: SettingAnswer[] = SETTINGS.map((definition) => {
     const kept = definition.kept === "project" && hasStore ? "store" : "repository";
-    const answer = (value: Value, source: "file" | "default"): SettingAnswer => ({ key: definition.key, label: definition.label, value, kept, source });
+    const answer = (value: Value, source: "file" | "default"): SettingAnswer => ({ key: definition.key, label: definition.label, description: definition.description, value, kept, source });
     const fallback = (): Value => definition.key === "storeSync" ? (config.workspace.sync ? "on" : "off") : Array.isArray(definition.default) ? [...definition.default] : definition.default as string | null;
     // With a store, project-wide settings come from the store, which the file's project key never overrides.
     if (definition.kept === "project" && hasStore && config.format === "yaml") {
-      const value = stored.record && Object.hasOwn(stored.record.settings, definition.key) ? stored.record.settings[definition.key] : null;
+      const record = stored.record;
+      const value = record ? heldValue(definition, (key) => Object.hasOwn(record.settings, key) ? record.settings[key] : undefined) ?? null : null;
       return value === null ? answer(fallback(), "default") : { ...answer(value, "file"), source: "store" };
     }
     if (definition.kind === "components") return declaresComponents(config, "components") || components === null ? answer(components, "file") : answer([], "default");
@@ -181,6 +207,18 @@ async function answerSettings(projectRoot: string, config: Awaited<ReturnType<ty
     if (definition.kind === "path") {
       const key = definition.key.slice("paths.".length) as PathKey;
       return config.configured.includes(key) ? answer(config.paths[key], "file") : answer(fallback(), "default");
+    }
+    if (definition.kind === "list" || definition.kind === "choice") {
+      let given: Value | undefined;
+      if (config.format === "yaml") {
+        // A YAML null clears the setting, so its default applies.
+        given = heldValue(definition, (key) => yamlValue(config.yaml!.data, key)) ?? undefined;
+        if (definition.kind === "choice" && typeof given === "string" && !definition.options!.includes(given)) given = undefined;
+      } else if (config.format === "markdown") {
+        const value = markdownLine(config, definition);
+        given = value === undefined ? undefined : definition.kind === "list" ? listFromText(value) : trackerKind(value);
+      }
+      return given === undefined || given === null ? answer(fallback(), given === null ? "file" : "default") : answer(given, "file");
     }
     let given: string | null | undefined;
     if (config.format === "yaml") {
@@ -323,12 +361,33 @@ export async function updateProjectSettings(projectRoot: string, { expectedRevis
     if (config.format === "markdown") throw new ProjectSettingsError("conversion_required", `The configuration is ${config.file}, which Prism does not edit; convert it to ${YAML_CONFIG_FILE} first with { op: "convert" }.`);
     const hasStore = config.workspace.store !== null;
     const fileChanges: { definition: SettingDefinition; value: EditValue }[] = [];
-    const storeChanges: { key: string; value: string | null }[] = [];
+    const storeChanges: { key: string; value: StoredValue }[] = [];
+    const checked = new Map<string, EditValue>();
     for (const operation of sets) {
       const definition = SETTINGS.find((item) => item.key === operation.key)!;
       const value = checkSetting(definition, operation.value);
-      if (definition.kept === "project" && hasStore) storeChanges.push({ key: definition.key, value: value as string | null });
+      checked.set(definition.key, value);
+      if (definition.kept === "project" && hasStore) storeChanges.push({ key: definition.key, value: value as StoredValue });
       else fileChanges.push({ definition, value });
+    }
+    // A change of the tracker's kind or address checks the address against the kind that the settings hold after the change.
+    if (checked.has("project.tracker.kind") || checked.has("project.tracker.address")) {
+      const held = (key: string) => {
+        if (checked.has(key)) return checked.get(key);
+        const definition = SETTINGS.find((item) => item.key === key)!;
+        const record = stored.record;
+        if (hasStore && config.format === "yaml") return record ? heldValue(definition, (name) => Object.hasOwn(record.settings, name) ? record.settings[name] : undefined) ?? null : null;
+        return heldValue(definition, (name) => yamlValue(config.format === "yaml" ? config.yaml!.data : {}, name)) ?? null;
+      };
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, held("project.tracker.kind"), held("project.tracker.address"));
+    }
+    // A kind that is set replaces the legacy system text where it is held, so a cleared kind is not read from that text again.
+    if (checked.has("project.tracker.kind")) {
+      if (hasStore && config.format === "yaml") {
+        if (stored.record && Object.hasOwn(stored.record.settings, LEGACY_SYSTEM.key)) storeChanges.push({ key: LEGACY_SYSTEM.key, value: null });
+      } else if (config.format === "yaml" && yamlValue(config.yaml!.data, LEGACY_SYSTEM.key) !== undefined) {
+        fileChanges.push({ definition: LEGACY_SYSTEM, value: null });
+      }
     }
     const before = bytes ? bytes.toString("utf8") : `schemaVersion: 1\n`;
     let text = before;

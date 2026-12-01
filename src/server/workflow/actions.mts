@@ -20,9 +20,9 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
-import { readProjectSettings, SETTINGS, updateProjectSettings } from "./project-settings.mjs";
+import { readProjectSettings, SETTINGS, storeProjectSettings, updateProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
-import { checkSetting } from "./setting-rules.mjs";
+import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { CONFIG_FILES, forgetCommits, readCheckoutWrites, recordCommit, recordWrite } from "./settings-writes.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
@@ -1446,9 +1446,14 @@ async function applySettingsAction({ projectRoot, parsed, definition, read, requ
   try {
     if (definition.id === "settings.set") {
       const found = SETTINGS.find((item) => item.key === values.key)!;
-      const value = checkSetting(found, values.value) as string | null;
+      const value = checkSetting(found, values.value) as string | string[] | null;
       // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
       const { record } = await readProjectRecord(read.root);
+      if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
+        const held = storeProjectSettings(record);
+        const now = (key: string) => key === values.key ? value : held.find((item) => item.key === key)!.value;
+        checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address"));
+      }
       before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
       await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
       after = { key: values.key, value };

@@ -688,7 +688,10 @@ sharedPaths: [package-lock.json]
 ```
 
 Its keys are `repository`, `store`, `storeSync`, `paths` (`requirements`, `adrs`, `plans`, `features`, `roadmap`, `glossary`, `userGuide`, `productStrategy`), `stack` (`languages`, `testCommand`, `bddHarness`, `typecheck`, `lint`), `repositoryIntelligence.codenibCommand`, `verification`, `components`, `sharedPaths`, `interaction`, `notes`, and `project`.
-`project` holds the project-wide settings, `product` (`name`, `description`), `tracker` (`system`, `labels`), `commits` (`scopes`, `notes`), `constraints`, and `runStatistics.collection`, and Prism reads it only when the file names no record store.
+`project` holds the project-wide settings, `product` (`name`, `description`), `tracker` (`kind`, `address`, `labels`), `commits` (`scopes`, `notes`), `constraints`, and `runStatistics.collection`, and Prism reads it only when the file names no record store.
+`tracker.kind` is `github`, `gitlab`, `jira`, `linear`, or `other`, and `tracker.address` is the https address of the project in that tracker, such as `https://github.com/acme/exports/issues`.
+`tracker.labels` and `commits.scopes` are lists, such as `labels: [type:bug, area:exports]`.
+A `tracker.system` text that an earlier Prism wrote still reads as a kind by its first word, such as `GitHub issues` as `github`, while the file holds no `tracker.kind`.
 `verification` and `project.constraints` take any number of lines, and `interaction` records the repository's values of the [personal settings](#personal-settings) by their names, such as `reviewBrowser: external`.
 Prism keeps a top-level key it does not know and lists it, but never reads it as a setting.
 
@@ -696,6 +699,7 @@ The file's JSON Schema ships with Prism at `dist/server/workflow/workflow-config
 A file that is not valid YAML, is not a mapping, has no `schemaVersion`, or breaks the schema is refused with `config_invalid`, and another `schemaVersion` with `config_unsupported`, each naming the file, line, and column of the first problem, by every Prism tool that reads the configuration.
 
 Agents read every setting through Prism's `get_project_settings` tool, which answers each setting's effective value, where a change of it is kept, and whether the value came from the file, the record store, or a default, whichever file gave it.
+Each setting also carries its label and a one- or two-sentence description of what it is for.
 
 #### Where each setting is kept
 
@@ -713,12 +717,13 @@ A code-bound change rewrites only the bytes of that value in `.prism/workflow.ya
 A checkout without a configuration gets a new `.prism/workflow.yaml` that starts with `schemaVersion: 1`.
 A project-wide change goes to the record store, which records each change's key, the value before and after, the time, and whether an agent or the review app made it.
 Setting a value to null clears it, so its default applies.
+A list setting takes a list, or a text that Prism splits at commas and line breaks, so `api, web` sets the scopes `api` and `web`, and the empty list clears it.
 
 Prism refuses a change, and writes nothing, when:
 
 - the settings changed since the agent read them (`settings_changed`), so it reads them again first;
 - the key is not a setting (`setting_unknown`);
-- the value breaks a rule (`setting_invalid`), such as a line break in a one-line setting, an absolute path or one that leaves the project, a repository or component name outside the name form, a store address that carries a user name, password, or token, or components that overlap, depend on an unknown component, or depend on each other in a cycle;
+- the value breaks a rule (`setting_invalid`), such as a line break in a one-line setting, an issue label or commit scope that is empty, longer than 100 characters, padded with spaces, or listed twice (`list_item`), a tracker address that is not an https address of a project in the chosen tracker or has no tracker chosen (`tracker_address`), an absolute path or one that leaves the project, a repository or component name outside the name form, a store address that carries a user name, password, or token, or components that overlap, depend on an unknown component, or depend on each other in a cycle;
 - the configuration is still `.prism/workflow.md` (`conversion_required`), which you [convert](#convert-a-markdown-configuration) first;
 - the value, or the mapping that would hold a new key, is written in flow style, behind an anchor or alias, or with a tag (`config_edit_unsupported`), which you change by hand.
 
@@ -733,6 +738,7 @@ A conversion moves each line of `.prism/workflow.md` to one place:
 - each project-wide setting goes to the record store when the configuration names one and the store holds no value for it yet, and under `project` in the file when it names none;
 - when the store already holds another value for a project-wide setting, the store keeps its value, and the repository's line is kept in `notes` under the section `<Section> (this repository's value before conversion)`;
 - the `## Interaction` lines that record one of your personal settings are copied under `interaction` in the file, and you adopt them as your own, as a read of the project's personal settings does;
+- the `## Tracker` `System` line becomes the tracker's kind by its first word, and a `System` line that says more than a tracker's name, such as `GitHub issues plus a spreadsheet`, is also kept word for word in `notes` under `Tracker`, while the `Labels` and `## Commits` `Scopes` lines become lists split at commas;
 - every other non-blank line, such as prose, a heading above the first section, a section Prism does not read, a label it does not know, or a value it cannot read, is kept word for word in `notes`, one entry per section in the order the file holds them.
 
 The conversion then removes `.prism/workflow.md` and leaves both changes uncommitted, so you review and commit them yourself.

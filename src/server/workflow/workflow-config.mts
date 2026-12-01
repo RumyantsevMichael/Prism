@@ -50,6 +50,24 @@ export const DEFAULT_PATHS: Readonly<WorkflowPaths> = Object.freeze({
   productStrategy: null
 });
 
+/** The tracker kinds, in the order the settings offer them. */
+export const TRACKER_KINDS: readonly string[] = Object.freeze(["github", "gitlab", "jira", "linear", "other"]);
+
+/** A tracker's kind from a Markdown System line or a legacy system value: the kind its first word names in any letter case, else other, and null for an empty or n/a text. */
+export function trackerKind(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed === "" || /^n\/a$/i.test(trimmed)) return null;
+  const first = trimmed.split(/\s+/)[0].toLowerCase();
+  return ["github", "gitlab", "jira", "linear"].includes(first) ? first : "other";
+}
+
+/** A list setting's text as a Markdown line gives it: split at commas and line breaks, each item trimmed and empty items dropped, with n/a and free-form in any letter case reading as null. */
+export function listFromText(text: string): string[] | null {
+  if (/^\s*(n\/a|free-form)\s*$/i.test(text)) return null;
+  const items = text.split(/[,\r\n]/).map((item) => item.trim()).filter((item) => item !== "");
+  return items.length ? items : null;
+}
+
 // Each section keeps its raw lines too, with their indentation, for readers such as the component reader that give nested items a meaning of their own.
 export function markdownSections(markdown: string) {
   const result = new Map<string, ConfigEntry[]>();
@@ -153,7 +171,8 @@ const YAML_SECTIONS: readonly (readonly [string, string, string])[] = Object.fre
   ["repositoryIntelligence.codenibCommand", "Repository intelligence", "CodeNib command"],
   ["project.product.name", "Product", "Name"],
   ["project.product.description", "Product", "One-line description"],
-  ["project.tracker.system", "Tracker", "System"],
+  ["project.tracker.kind", "Tracker", "System"],
+  ["project.tracker.address", "Tracker", "Address"],
   ["project.tracker.labels", "Tracker", "Labels"],
   ["project.commits.scopes", "Commits", "Scopes"],
   ["project.commits.notes", "Commits", "Notes"],
@@ -190,6 +209,8 @@ export function parseYamlWorkflowConfig(text: string): WorkflowConfig {
     paths[key] = typeof value === "string" ? normalizePath(value, `paths.${key}`, diagnostics) : null;
   }
   const given = (value: unknown) => typeof value === "string" && value.trim() !== "" && !/^n\/a$/i.test(value.trim()) ? value.trim() : null;
+  // A list reads as its items separated by commas, as a Markdown line holds it.
+  const lineOf = (value: unknown) => Array.isArray(value) ? given(value.filter((item) => typeof item === "string").join(", ")) : given(value);
   const store = given(data.store);
   if (store !== null && data.project !== undefined && data.project !== null) {
     diagnostics.push({ code: "project_settings_in_store", message: `${YAML_CONFIG_FILE} names a record store, so its project key is ignored and the project-wide settings are read from the store.` });
@@ -197,7 +218,7 @@ export function parseYamlWorkflowConfig(text: string): WorkflowConfig {
   const values: Record<string, Record<string, string>> = {};
   for (const [key, section, label] of YAML_SECTIONS) {
     if (store !== null && key.startsWith("project.")) continue;
-    const value = given(yamlValue(data, key));
+    const value = lineOf(yamlValue(data, key)) ?? (key === "project.tracker.kind" ? given(yamlValue(data, "project.tracker.system")) : null);
     if (value === null) continue;
     (values[section] ??= {})[label] = value;
   }
@@ -224,7 +245,8 @@ export function withProjectValues<T extends WorkflowConfig>(config: T, settings:
   const sections = structuredClone(config.sections);
   for (const [key, section, label] of YAML_SECTIONS) {
     if (!key.startsWith("project.")) continue;
-    const value = settings[key];
+    const held = settings[key] ?? (key === "project.tracker.kind" ? settings["project.tracker.system"] : undefined);
+    const value = Array.isArray(held) ? held.filter((item) => typeof item === "string").join(", ") : held;
     if (typeof value !== "string" || value.trim() === "" || /^n\/a$/i.test(value.trim())) continue;
     (sections[section] ??= {})[label] = value.trim();
   }

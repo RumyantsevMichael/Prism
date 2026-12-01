@@ -79,7 +79,7 @@ test("clauses 28, 29: the screen's read lists the project-wide settings and ever
   const answer = await settingsOf(browser);
   assert.deepEqual(Object.keys(answer).sort(), ["checkouts", "project", "sessions"]);
   assert.equal(answer.project.store, "../store");
-  assert.deepEqual(answer.project.settings.map((setting) => setting.key), ["project.product.name", "project.product.description", "project.tracker.system", "project.tracker.labels", "project.commits.scopes", "project.commits.notes", "project.constraints", "project.runStatistics.collection"]);
+  assert.deepEqual(answer.project.settings.map((setting) => setting.key), ["project.product.name", "project.product.description", "project.tracker.kind", "project.tracker.address", "project.tracker.labels", "project.commits.scopes", "project.commits.notes", "project.constraints", "project.runStatistics.collection"]);
   assert.deepEqual(answer.checkouts.map((item) => [item.id, item.repository, item.path, item.current]), [[checkoutId(api), "api", api, true], [checkoutId(feature), "api", feature, false]]);
   const [main, other] = answer.checkouts;
   assert.deepEqual([main.branch, main.defaultBranch, main.onDefaultBranch], ["main", "main", true]);
@@ -123,16 +123,16 @@ test("clauses 6, 28, 31: a project-wide change is written to the store against t
   const machine = await workspace(context);
   const api = await checkout(machine, "api");
   const browser = await review(context, machine, api);
-  const applied = await apply(browser, "settings:project", "settings.set", { key: "project.tracker.system", value: "GitHub issues" });
+  const applied = await apply(browser, "settings:project", "settings.set", { key: "project.tracker.kind", value: "github" });
   assert.equal(applied.status, 200, JSON.stringify(applied.body));
   assert.equal(applied.body.settings.diff, null, "a store change writes no file");
   const after = await settingsOf(browser);
-  assert.deepEqual([value(after.project.settings, "project.tracker.system").value, value(after.project.settings, "project.tracker.system").source], ["GitHub issues", "store"]);
+  assert.deepEqual([value(after.project.settings, "project.tracker.kind").value, value(after.project.settings, "project.tracker.kind").source], ["github", "store"]);
   assert.equal(git(api, "status", "--porcelain"), "", "nothing in the checkout changes");
-  const stale = await apply(browser, "settings:project", "settings.set", { key: "project.tracker.system", value: "Jira" }, { revision: "sha256:0000" });
+  const stale = await apply(browser, "settings:project", "settings.set", { key: "project.tracker.kind", value: "jira" }, { revision: "sha256:0000" });
   assert.equal(stale.status, 409);
   const agent = ok(await (await server(context, machine, api)).call("get_project_settings", {}));
-  assert.equal(value(agent.settings, "project.tracker.system").value, "GitHub issues", "agents read the screen's change");
+  assert.equal(value(agent.settings, "project.tracker.kind").value, "github", "agents read the screen's change");
 });
 
 test("clause 28: in a workspace with a store the project section reads the store, not a checkout still configured in Markdown, and a change's before is the store's value", async (context) => {

@@ -24,7 +24,7 @@ const KEYS = [
   "paths.requirements", "paths.adrs", "paths.plans", "paths.features", "paths.roadmap", "paths.glossary", "paths.userGuide", "paths.productStrategy",
   "stack.languages", "stack.testCommand", "stack.bddHarness", "stack.typecheck", "stack.lint",
   "repositoryIntelligence.codenibCommand", "verification", "components", "sharedPaths",
-  "project.product.name", "project.product.description", "project.tracker.system", "project.tracker.labels",
+  "project.product.name", "project.product.description", "project.tracker.kind", "project.tracker.address", "project.tracker.labels",
   "project.commits.scopes", "project.commits.notes", "project.constraints", "project.runStatistics.collection"
 ];
 const PROJECT_KEYS = KEYS.filter((key) => key.startsWith("project."));
@@ -118,7 +118,7 @@ test("clauses 1, 4, 10, 11: a YAML configuration is read with every setting in o
   assert.equal(answer.revision.repository, revision(YAML_CONFIG));
   assert.deepEqual(answer.settings.map((setting) => setting.key), KEYS);
   for (const setting of answer.settings) {
-    assert.deepEqual(Object.keys(setting).sort(), ["kept", "key", "label", "source", "value"], `${setting.key} has exactly its fields`);
+    assert.deepEqual(Object.keys(setting).sort(), ["description", "kept", "key", "label", "source", "value"], `${setting.key} has exactly its fields`);
     assert.equal(setting.kept, PROJECT_KEYS.includes(setting.key) ? "store" : "repository", `${setting.key} is kept where clause 4 says`);
   }
   const settings = byKey(answer);
@@ -217,7 +217,7 @@ test("clause 8: without a store, project-wide settings are read from the file's 
   assert.equal(settings["project.product.name"].value, "Exports");
   assert.equal(settings["project.product.name"].kept, "repository", "without a store a project-wide setting is kept in the repository");
   assert.equal(settings["project.product.name"].source, "file");
-  assert.equal(settings["project.tracker.system"].value, "GitHub issues");
+  assert.equal(settings["project.tracker.kind"].value, "github", "a legacy system reads as its kind");
   assert.equal(settings["project.constraints"].value, "- Never log customer data.\n- Keep one sentence per line.");
   assert.equal(settings["project.runStatistics.collection"].value, "off");
   assert.equal(answer.revision.store, null);

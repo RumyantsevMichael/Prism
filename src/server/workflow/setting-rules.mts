@@ -3,13 +3,14 @@ import { COMPONENT_NAME, ComponentError, readComponents } from "./components.mjs
 import { credentialsIn } from "./remote-url.mjs";
 import { portableRepositoryName } from "./repository-names.mjs";
 import type { EditValue } from "./yaml-edit.mjs";
+import { listFromText, TRACKER_KINDS } from "./workflow-config.mjs";
 import { schemaViolation } from "./yaml-config.mjs";
 
 // The rules a setting's new value must follow before anything is written: its type and allowed values, one line for a single-line setting,
-// a project-relative path, the repository name form, no credential in a store address, and a valid component declaration.
+// a project-relative path, the repository name form, no credential in a store address, a list's distinct one-line items, a tracker address that fits its kind, and a valid component declaration.
 
 /** The parts of a setting's definition that its rules read. */
-export interface RuleDefinition { readonly key: string; readonly label: string; readonly kind: "line" | "path" | "text" | "switch" | "components" | "sharedPaths" }
+export interface RuleDefinition { readonly key: string; readonly label: string; readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths"; readonly options?: readonly string[] }
 export interface ComponentValue { name: string; folder: string; testCommand: string | null; dependsOn: string[] }
 
 export class SettingError extends Error {
@@ -43,6 +44,52 @@ function relativePath(definition: RuleDefinition, value: string) {
 
 const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
 
+// A list holds distinct items of 1 to 100 characters on one line, without a control character or a leading or trailing space, in the order given; the empty list reads as null.
+function checkList(definition: RuleDefinition, value: unknown): EditValue {
+  if (value === null) return null;
+  const items = typeof value === "string" ? listFromText(value) ?? [] : value;
+  if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) throw refuse(definition, "type", "must be a list of strings, a text of items separated by commas, or null");
+  const seen = new Set<string>();
+  for (const item of items as string[]) {
+    const problem = item.length === 0 || item.length > 100 ? "must hold items of 1 to 100 characters"
+      : CONTROL.test(item) ? "must hold items of one line without control characters"
+      : item.trim() !== item ? "must hold items without a leading or trailing space"
+      : seen.has(item) ? `must hold each item once, and ${JSON.stringify(item)} is listed twice` : null;
+    if (problem) throw refuse(definition, "list_item", problem);
+    seen.add(item);
+  }
+  return items.length ? [...items as string[]] : null;
+}
+
+export { TRACKER_KINDS };
+const JIRA_KEY = "[A-Z][A-Z0-9_]*";
+
+// Whether an https URL's path fits a tracker kind's project address.
+function fitsKind(kind: string, url: URL) {
+  const path = url.pathname;
+  if (kind === "github") return url.hostname !== "" && /^\/[^/]+\/[^/]+(\/issues)?\/?$/.test(path);
+  if (kind === "gitlab") return /^(\/[^/]+){2,}\/?$/.test(path.replace(/\/-\/issues\/?$/, "")) && !/\/-(\/|$)/.test(path.replace(/\/-\/issues\/?$/, ""));
+  if (kind === "jira") return new RegExp(`^/(browse|projects|jira/software/projects)/${JIRA_KEY}(/.*)?$`).test(path);
+  if (kind === "linear") return url.hostname === "linear.app" && /^\/[^/]+\/(team\/[A-Z][A-Z0-9_]*|project\/[^/]+)(\/.*)?$/.test(path);
+  return kind === "other";
+}
+
+/**
+ * Check a tracker's kind and address together: an address is an https URL without user name, password, query, or fragment that fits its kind,
+ * and an address without a kind is refused. Throws SettingError setting_invalid with the rule tracker_address on the address's definition.
+ */
+export function checkTracker(addressDefinition: RuleDefinition, kind: unknown, address: unknown) {
+  if (address === null || address === undefined) return;
+  const refused = (reason: string) => refuse(addressDefinition, "tracker_address", reason);
+  if (typeof kind !== "string" || !TRACKER_KINDS.includes(kind)) throw refused("needs an issue tracker kind first");
+  let url: URL | null = null;
+  try { url = typeof address === "string" ? new URL(address) : null; } catch { url = null; }
+  if (!url || url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || /[?#]/.test(address as string)) {
+    throw refused(`must be an https address without a user name, password, query, or fragment, not ${JSON.stringify(address)}`);
+  }
+  if (!fitsKind(kind, url)) throw refused(`must be the address of a project in ${kind}, not ${JSON.stringify(address)}`);
+}
+
 /**
  * Check one setting's new value by its own rules and answer the value as the YAML configuration holds it: a string, null, a list of strings,
  * or for components a mapping of each component's name to its folder, its test command when it has one, and its dependencies when it has any.
@@ -56,8 +103,13 @@ export function checkSetting(definition: RuleDefinition, value: unknown): EditVa
     for (const item of value) { oneLine(definition, item, "must list paths of one line without control characters"); relativePath(definition, item); }
     return [...value];
   }
+  if (definition.kind === "list") return checkList(definition, value);
   if (!isText(value)) throw refuse(definition, "type", definition.kind === "text" ? "must be text or null" : "must be a string or null");
   if (value === null) return null;
+  if (definition.kind === "choice") {
+    if (!definition.options!.includes(value)) throw refuse(definition, "enum", `must be one of ${definition.options!.join(", ")}, or null, not ${JSON.stringify(value)}`);
+    return value;
+  }
   if (definition.kind === "text") {
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(value)) throw refuse(definition, "single_line", "may hold line breaks but no other control character");
     return value;

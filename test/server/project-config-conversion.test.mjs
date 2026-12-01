@@ -23,7 +23,7 @@ const MAPPED = {
   Workspace: ["Store", "Repository", "Store sync"],
   Stack: ["Languages", "Test command", "BDD harness", "Typecheck", "Lint/format"],
   "Repository intelligence": ["CodeNib command"],
-  Tracker: ["System", "Labels"],
+  Tracker: ["System", "Address", "Labels"],
   Commits: ["Scopes", "Notes"],
   "Run statistics": ["Collection"],
   Interaction: ["Interaction style", "Review browser", "Review browser on start", "Session offer"]
@@ -138,7 +138,7 @@ test("clauses 12, 25: get_project_settings previews a Markdown configuration's c
   const answer = ok(await prism.call("get_project_settings", {}));
   assert.equal(answer.conversion.offered, true);
   for (const key of ["stack.testCommand", "stack.languages", "paths.plans", "verification", "store", "repository"]) assert.ok(answer.conversion.repository.includes(key), `${key} goes to the file`);
-  for (const key of ["project.product.name", "project.tracker.system", "project.constraints"]) assert.ok(answer.conversion.store.includes(key), `${key} goes to the store`);
+  for (const key of ["project.product.name", "project.tracker.kind", "project.tracker.labels", "project.constraints"]) assert.ok(answer.conversion.store.includes(key), `${key} goes to the store`);
   assert.deepEqual(answer.conversion.personal, ["reviewBrowser"]);
   assert.equal(typeof answer.conversion.notes, "number");
   assert.equal(await exists(path.join(root, ".prism", "workflow.yaml")), false, "a preview writes nothing");
@@ -155,12 +155,12 @@ test("clause 24: the store keeps a value it already holds, the repository's diff
   git(other, "commit", "-q", "-m", "configure Prism");
   const web = await server(context, machine, await realpath(other));
   const current = ok(await web.call("get_project_settings", {}));
-  ok(await web.call("update_project_settings", { expectedRevision: current.revision, operations: [{ op: "set", key: "project.tracker.system", value: "Jira" }] }));
+  ok(await web.call("update_project_settings", { expectedRevision: current.revision, operations: [{ op: "set", key: "project.tracker.kind", value: "jira" }] }));
   const root = await checkout(machine, "api", withStore(CUSTOM, "api"));
   const prism = await server(context, machine, root);
   const { before, after } = await convert(prism);
-  assert.equal(byKey(after)["project.tracker.system"].value, "Jira", "the store's value is kept");
-  assert.ok(before.conversion.store.includes("project.tracker.system") === false, "the preview does not count a key the store already holds");
+  assert.equal(byKey(after)["project.tracker.kind"].value, "jira", "the store's value is kept");
+  assert.ok(before.conversion.store.includes("project.tracker.kind") === false, "the preview does not count a key the store already holds");
   assertLossless(withStore(CUSTOM, "api"), after, { renamed: { "- System: GitHub issues": "Tracker (this repository's value before conversion)" } });
   const yaml = await readFile(path.join(root, ".prism", "workflow.yaml"), "utf8");
   assert.match(yaml, /^interaction:\n {2}reviewBrowser: external$/m, "the repository's interaction value stays in the file");
