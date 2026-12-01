@@ -53,7 +53,7 @@ import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
 import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
 import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
-import { configureRecordSync, handOffRecordSyncs } from "./workflow/record-store-sync.mjs";
+import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { startChangeMapDerivation } from "./conservation/derived-change-map.mjs";
@@ -1325,6 +1325,23 @@ async function callPersonalSettingsTool(name: string, argumentsValue: any) {
   return readPersonalSettings({ projectRoot });
 }
 
+// A call refused because another check is still confirming a new registration that decides this checkout's repository name was not applied,
+// so it runs again once that check settles: a session's start hooks keep running in the personal server after the host stops waiting for them,
+// and the session's first call would otherwise meet the registration that a hook of its own session is confirming.
+// The call holds no record lock while it waits, and the wait ends at the Git timeout of a store command, after which the refusal stands.
+const REGISTRATION_POLL_MS = 250;
+async function callToolSettled(name: string, argumentsValue: any, metadata: any, requestId: any) {
+  const deadline = Date.now() + gitTimeoutMs();
+  for (;;) {
+    try {
+      return await callTool(name, argumentsValue, metadata, requestId);
+    } catch (error) {
+      if (error?.code !== "repository_unconfirmed" || error?.pending !== true || closing || cancelledCalls.has(requestId) || Date.now() + REGISTRATION_POLL_MS > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, REGISTRATION_POLL_MS));
+    }
+  }
+}
+
 async function callTool(name: string, argumentsValue: any = {}, metadata: any, requestId: any) {
   if (MIGRATION_SCOPE !== null) {
     if (argumentsValue?.[SCOPE_REFUSAL]) return scopeAnswer(argumentsValue[SCOPE_REFUSAL]);
@@ -1511,7 +1528,7 @@ input.on("line", async (line) => {
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
         const facts = await callFacts(meta);
-        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))))));
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
