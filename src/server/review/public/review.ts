@@ -3431,7 +3431,6 @@ function codeCloneRead(data: any) {
 }
 
 const KIND_LABELS: Record<string, any> = {
-  "change-map": "Change map",
   "review-ledger": "Review ledger",
   "coordination-state": "Coordination state",
   json: "JSON artifact"

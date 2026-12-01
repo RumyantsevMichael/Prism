@@ -36,7 +36,6 @@ function statusOf(data: any, slug: string) {
 
 function sliceSignals(artifacts: any) {
   const parts = [];
-  if (artifacts?.changeMap) parts.push(badge("change map"));
   if (artifacts?.review && !artifacts.review.invalid) {
     const review = artifacts.review;
     parts.push(review.blocking ? badge(`${review.blocking} blocking`, "danger") : review.unresolved ? badge(`${review.unresolved} open`, "warning") : badge("review clean", "success"));

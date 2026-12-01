@@ -16,7 +16,6 @@ import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
-import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
 import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
@@ -311,7 +310,7 @@ function reviewSummary(review: any) {
 
 const COORDINATION_FILES = new Set(["initiative.md"]);
 
-// A slice's human documents sit in its plans folder; its review and change map are records under .prism.
+// A slice's human documents sit in its plans folder; its review is a record under .prism.
 async function sliceArtifacts(root: string, directory: string, slices: any, slug: string, id: string) {
   const folder = sliceFolder(directory, slices, slug);
   const files: any[] = [];
@@ -328,12 +327,10 @@ async function sliceArtifacts(root: string, directory: string, slices: any, slug
       review = { path: reviewPath, invalid: true };
     }
   }
-  const changeMap = await recordFile(root, { kind: "change-map", initiative: id, slice: slug });
   return {
     folder,
     files,
     narrative: files.includes(`${folder}/slice.md`) ? `${folder}/slice.md` : null,
-    changeMap: (await isFile(root, changeMap)) ? changeMap : null,
     review
   };
 }
@@ -588,21 +585,10 @@ function supersedingItem(roadmap: any, id: string) {
   return { id: decision.by, title: by?.title ?? decision.by };
 }
 
-// A designed slice's change map is derived from its verified result; opening the slice starts a derivation the server has not finished yet.
-async function derivedChangeMapState(projectRoot: string, id: string, slug: string, design: any, verification: any) {
-  if (!design?.baselineId || !verification?.passed || !verification.snapshotId || verification.designAcceptedAt !== design.acceptedAt) return null;
-  const source = await readText(projectRoot, await recordFile(projectRoot, { kind: "change-map", initiative: id, slice: slug }));
-  let document = null;
-  try { document = source === null ? null : parseStoreJson(source); }
-  catch { return { derived: false }; }
-  if (document && !document.derived) return { derived: false };
-  if (document?.derived?.runId === verification.id) return { derived: true, runId: verification.id, document };
-  const key = { projectRoot, initiative: id, slice: slug };
-  const last = lastChangeMapDerivation(key);
-  if (last?.runId === verification.id && last.status === "empty") return { derived: true, empty: true, runId: verification.id };
-  if (last && ["failed", "unavailable"].includes(last.status)) return { derived: true, failed: last.reason ?? last.status };
-  startChangeMapDerivation(key);
-  return { derived: true, pending: true, runId: verification.id };
+// The files a passing run of the slice's accepted design recorded against the slice's start content, which the design's planned changes are read against, or null.
+function verifiedFiles(design: any, verification: any) {
+  if (!design?.acceptedAt || !verification?.passed || verification.designAcceptedAt !== design.acceptedAt || verification.filesFrom !== "start-content" || verification.filesTruncated || !Array.isArray(verification.files)) return null;
+  return { files: verification.files, frozen: (design.frozenTests ?? []).map((test: any) => test.path) };
 }
 
 // A design claim on a scope covers every slice below it, while only the scope carries the claim.
@@ -707,7 +693,6 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
   const latest = await latestVerification(projectRoot, id, slug).catch(() => null);
   // A failing name links to the frozen test that names it, where exactly one does.
   const verification = latest?.failing?.length ? { ...latest, failingLinks: await failingTestLinks(projectRoot, id, slug, latest.failing).catch(() => []) } : latest;
-  const { document: changeMapDocument, ...changeMap } = await derivedChangeMapState(projectRoot, id, slug, slice.design, verification) ?? {};
   const totals = await loadInitiativeRunTotals(projectRoot, initiative);
   // A failed read has no slice entries, and its initiative total is every measure unavailable.
   const runTotals = totals === null ? null
@@ -727,8 +712,7 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     artifacts: initiative.slices[slug],
     verification,
     code: await verifiedCode(projectRoot, id, slug).catch(() => null),
-    changeMap: Object.keys(changeMap).length ? changeMap : null,
-    designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
+    designView: await loadDesignView(projectRoot, id, slug, { verified: verifiedFiles(slice.design, verification), units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
     runTotals
@@ -1479,10 +1463,6 @@ async function describeRecord(projectRoot: string, config: any, artifactPath: st
     try { return parseStoreJson(await readText(projectRoot, artifactPath) ?? "null"); }
     catch { return null; }
   };
-  if (key?.kind === "change-map") {
-    const document = await json();
-    return { kind: "change-map", plannedChanges: Array.isArray(document?.concepts) ? document.concepts.length : 0 };
-  }
   if (key?.kind === "review") return { kind: "review-ledger", openFindings: reviewSummary(await json()).unresolved };
   if (key?.kind) return { kind: key.kind };
   const slices = snapshot.record.record?.slices ?? {};

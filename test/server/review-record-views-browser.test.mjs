@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { copyFile, mkdir } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import { boundaryFailures, contrastFailures, demoProject, escapes, launch, openPage, paintedBackgrounds, reviewUrl, serveProject, skip, stateFileNames, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
 
@@ -12,7 +14,6 @@ async function recordPages(base) {
   const index = await (await fetch(`${base}/api/index`)).json();
   const pick = (pattern) => index.artifacts.find((item) => pattern.test(item));
   return [
-    pick(/change-map\.json$/),
     pick(/review\.json$/),
     pick(/state\.json$/),
     "docs/retry.md",
@@ -49,13 +50,18 @@ test("clauses 20, 21, 22: text and fields of every record, document, and source 
 
 test("clause 45: the evidence drawer opens from the keyboard as a dialog, closes with Escape, and returns focus", { skip }, async (context) => {
   await useAppDirectory(context);
-  const { base } = await serveProject(context, await demoProject(context));
+  // A review stored before change maps were retired links its waves' snapshots and comparisons as evidence.
+  const root = await demoProject(context);
+  const legacy = ".prism/initiatives/retry-hardening/slices/connection-retries/review.json";
+  await mkdir(path.dirname(path.join(root, legacy)), { recursive: true });
+  await copyFile(new URL("./fixtures/legacy-change-map-review.json", import.meta.url), path.join(root, legacy));
+  const { base } = await serveProject(context, root);
   const browser = await launch(context);
-  const [changeMap] = await recordPages(base);
-  const page = await openPage(browser, reviewUrl(base, changeMap));
+  const page = await openPage(browser, reviewUrl(base, legacy));
   await waitForView(page);
-  const chip = page.locator("#artifact [data-evidence]").first();
-  assert.equal(await chip.count(), 1, "the change map links evidence");
+  await page.locator("#artifact").getByText(/^Waves/).first().click();
+  const chip = page.locator("#artifact [data-evidence]:visible").first();
+  assert.equal(await chip.count(), 1, "the older review links evidence");
   await chip.focus();
   await page.keyboard.press("Enter");
   const drawer = page.locator("#evidence-drawer");

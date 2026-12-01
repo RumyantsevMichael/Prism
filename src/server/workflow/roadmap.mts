@@ -10,7 +10,7 @@ import { fitScopes, normalizeRequirementReference, readInitiative, scopeDependen
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { closeShipGate, readCoordinationState } from "./state.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
-import { resolveArtifactPath } from "../conservation/change-map.mjs";
+import { resolveProjectFile } from "./project-file-path.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { revisionMismatch } from "./revision.mjs";
 import { objectsAt } from "./git-objects.mjs";
@@ -107,8 +107,8 @@ async function resolveRoadmap(projectRoot: string, createParent = false) {
   const record = await locateRecord(projectRoot, { kind: "roadmap" });
   // With a store the roadmap view is a store artifact, so the checkout gets no folder for it.
   const inStore = await inArtifactStore(projectRoot, paths.projection);
-  const projection = inStore ? { deltaPath: paths.projection } : await resolveArtifactPath(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
-  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.deltaPath, inStore, recordName: path.posix.basename(paths.record) };
+  const projection = inStore ? { relative: paths.projection } : await resolveProjectFile(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
+  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.relative, inStore, recordName: path.posix.basename(paths.record) };
 }
 
 // The requirement references each roadmap entry holds, by entry id, read before the update's locks for its citation check; an unreadable roadmap holds none, and its update is refused later.

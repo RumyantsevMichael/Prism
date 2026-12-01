@@ -7,7 +7,7 @@ import { analyzeInitiative, LEAF_STATUSES, parseLegacyMap, SLUG_PATTERN } from "
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { componentOf, dependentsOf, findComponent, readComponents, underSharedPath } from "./components.mjs";
 import type { Component } from "./components.mjs";
-import { resolveArtifactPath } from "../conservation/change-map.mjs";
+import { resolveProjectFile } from "./project-file-path.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { revisionMismatch } from "./revision.mjs";
@@ -120,8 +120,8 @@ export async function resolveInitiative(projectRoot: string, initiative: string,
   const store = (config.workspace?.store ?? null) !== null;
   const projectionPath = `${directory}/${PROJECTION_NAME}`;
   const inStore = store && await inArtifactStore(projectRoot, projectionPath);
-  const projection = inStore ? { deltaPath: projectionPath } : await resolveArtifactPath(projectRoot, projectionPath, createParent, PROJECTION_NAME);
-  return { root: record.root, initiative, directory, config, store, requirementsDirectory: config.paths.requirements, recordPath: record.path, target: record.target, projectionPath: projection.deltaPath, projectionInStore: inStore };
+  const projection = inStore ? { relative: projectionPath } : await resolveProjectFile(projectRoot, projectionPath, createParent, PROJECTION_NAME);
+  return { root: record.root, initiative, directory, config, store, requirementsDirectory: config.paths.requirements, recordPath: record.path, target: record.target, projectionPath: projection.relative, projectionInStore: inStore };
 }
 
 function revisionOf(contents: any) {
@@ -656,13 +656,6 @@ async function completionGate(resolved: any, slugValue: any) {
   }
 }
 
-// The source at design acceptance is the baseline that the slice's derived change map compares with its verified result.
-// Capture is best effort: without a baseline the derived change map is unavailable, and nothing else depends on it.
-async function captureBaseline(root: string, initiative: string, slice: string) {
-  try { return (await conservationStore.capture(root, { initiative, slice })).snapshotId; }
-  catch { return null; }
-}
-
 const STARTED = new Set(["in-progress", "blocked"]);
 
 // A frozen test file belongs to one unfinished slice, because each slice's tests go in place only when that slice starts.
@@ -860,7 +853,7 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
     case "import_map": {
       // With a store, a legacy map under the configured plans folder is read from the store, like every plan file.
       const stored = resolved.store && await inArtifactStore(resolved.root, operation.path);
-      const source = stored ? await readArtifactText(resolved.root, operation.path) : await readFile((await resolveArtifactPath(resolved.root, operation.path, false, path.posix.basename(operation.path))).target, "utf8");
+      const source = stored ? await readArtifactText(resolved.root, operation.path) : await readFile((await resolveProjectFile(resolved.root, operation.path, false, path.posix.basename(operation.path))).target, "utf8");
       if (source === null) throw fail("validation_failed", `The map ${operation.path} does not exist in the record store.`);
       const imported = parseLegacyMap(source);
       if (imported.id !== resolved.initiative) throw fail("validation_failed", `The map names initiative ${imported.id}, not ${resolved.initiative}.`);
@@ -915,10 +908,9 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       if (operation.status === "in-progress" && slice.design?.staged) {
         // Tests staged earlier in the same update are still in the work tree, so only earlier updates' tests need installing.
         if (!effects.staged.some((item: any) => item.slice === operation.slug) && !effects.dryRun) effects.installed.push(...await installFrozenTests(resolved.root, resolved.initiative, operation.slug, slice.design.frozenTests));
-        const baselineId = effects.dryRun ? null : await captureBaseline(resolved.root, resolved.initiative, operation.slug);
         delete slice.design.staged;
-        if (baselineId) slice.design.baselineId = baselineId;
-        else delete slice.design.baselineId;
+        // A design accepted before change maps were retired may hold the baseline that its change map compared with; a new start drops it.
+        delete slice.design.baselineId;
       }
       // A slice that records a component keeps the project's content at its start, with its frozen tests in place, so verification can find the changes that leave the component.
       // A slice restarted after a block, or already in progress, keeps the content it started from, and a work tree that Git cannot hash records none.
@@ -1039,9 +1031,8 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       }
       effects.staged = effects.staged.filter((item: any) => item.slice !== operation.slug);
       if (!staging) {
-        const baselineId = await captureBaseline(resolved.root, resolved.initiative, operation.slug);
         // A new design of a started slice keeps the content the slice started from, so the changes made before the revision still count.
-        slice.design = { acceptedAt, frozenTests, review, views: ownViews, ...(baselineId ? { baselineId } : {}), ...startOf(slice.design) };
+        slice.design = { acceptedAt, frozenTests, review, views: ownViews, ...startOf(slice.design) };
       } else {
         effects.staged.push(await stageFrozenTests(resolved.root, operation.slug, frozenTests));
         slice.design = { acceptedAt, frozenTests, review, views: ownViews, staged: true };

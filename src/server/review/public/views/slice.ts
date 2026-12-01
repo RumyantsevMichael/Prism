@@ -54,23 +54,19 @@ function inline(text: string) {
   return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>");
 }
 
+// The verified result is read file by file from the files its passing run recorded, so a planned file was changed as planned or left untouched.
 const READINGS: Record<string, any> = {
   "as-planned": ["as planned", "success"],
-  partly: ["partly as planned", "warning"],
   untouched: ["planned but untouched", "warning"],
   unplanned: ["unplanned", "info"]
 };
 
-const ACTIONS: Record<string, any> = { ADD: "added", MODIFY: "changed", DELETE: "removed" };
-const actualText = (item: any) => item.unit ? `${ACTIONS[item.action] ?? item.action} <code>${escapeHtml(item.unit)}</code>` : `${ACTIONS[item.action] ?? item.action} the file`;
+const ACTIONS: Record<string, any> = { MODIFY: "changed", DELETE: "removed" };
+const actualText = (item: any) => `${ACTIONS[item.action] ?? item.action} the file`;
 
 function readingText(row: any) {
   const [label, tone] = READINGS[row.reading];
-  const notes = [
-    row.missing?.length ? `${row.missing.map((unit: any) => `<code>${escapeHtml(unit)}</code>`).join(", ")} not touched` : "",
-    row.extra?.length ? `${plural(row.extra.length, "extra unit")}` : ""
-  ].filter(Boolean).join("; ");
-  return `${badge(label, tone)}${notes ? ` <span class="muted">${notes}</span>` : ""}`;
+  return badge(label, tone);
 }
 
 // Each Contract clause gets a badge for the tests cited for it, which opens their examples.
@@ -129,8 +125,8 @@ function changeCard(changes: any, view: any, ctx: any) {
       ${artifactChip(change.path, ctx)}${actionChip}
       <span class="change-where chip-row">${verified ? (rows[index] ? readingText(rows[index]) : "") : placeChips(change, ctx)}</span>
     </div>`).join("");
-  // After verification, what the result actually did follows the plan's reason, path by path.
-  const actual = rows.map((row: any, index: number) => row?.actual.length ? `<p class="change-actual"><span class="change-label">Actual</span>${changes.length > 1 ? `<code>${escapeHtml(changes[index].path)}</code>: ` : ""}${row.actual.slice(0, 6).map(actualText).join(", ")}${row.actual.length > 6 ? `, ${row.actual.length - 6} more` : ""}</p>` : "").join("");
+  // After verification, a planned file that the result removed says so after the plan's reason; a changed file is what its badge already says.
+  const actual = rows.map((row: any, index: number) => row?.actual.some((item: any) => item.action === "DELETE") ? `<p class="change-actual"><span class="change-label">Actual</span>${changes.length > 1 ? `<code>${escapeHtml(changes[index].path)}</code>: ` : ""}removed the file</p>` : "").join("");
   return `<article class="change-entry action-${escapeHtml(action)}${reading ? ` reading-${reading}` : ""}">
     <header class="change-paths">${paths}</header>
     ${changes[0].note ? `<p class="change-why">${inline(changes[0].note)}</p>` : ""}
@@ -212,20 +208,7 @@ function designNotices(view: any) {
 function unplannedCard(view: any, ctx: any) {
   const rows = view?.comparison?.filter((row: any) => !row.planned) ?? [];
   if (!rows.length) return "";
-  return card("Changed without a plan", `<ul class="row-list" data-code-subject>${rows.map((row: any) => `<li>${artifactChip(row.path, ctx)} <span class="muted">${row.actual.slice(0, 6).map(actualText).join(", ")}${row.actual.length > 6 ? `, ${row.actual.length - 6} more` : ""}</span></li>`).join("")}</ul>`, { eyebrow: "The verified result changed these files, and Changes does not name them" });
-}
-
-function changeMapLine(path: any, state: any, ctx: any) {
-  if (state?.pending) return "<p>Building the change map from the verified result.</p>";
-  if (state?.failed) return `<p class="error">The change map could not be derived: ${escapeHtml(state.failed)}</p>`;
-  if (state?.empty) return "<p>The verified result changed no source compared with the design.</p>";
-  return path ? `<p>${artifactChip(path, ctx, "Open the change map")}</p>` : "";
-}
-
-// A slice designed before slice.md carried a contract may still have a hand-written change map.
-function legacyChangeMapCard(path: any, ctx: any) {
-  if (!path) return "";
-  return card("Change map", `<p>The planned changes and their readiness.</p><p>${artifactChip(path, ctx, "Open the change map")}</p>`);
+  return card("Changed without a plan", `<ul class="row-list" data-code-subject>${rows.map((row: any) => `<li>${artifactChip(row.path, ctx)} <span class="muted">${row.actual.map(actualText).join(", ")}</span></li>`).join("")}</ul>`, { eyebrow: "The verified result changed these files, and Changes does not name them" });
 }
 
 // A failing name that exactly one frozen test names opens that test at the line naming it; any other stays text.
@@ -249,7 +232,7 @@ export function codeLine(code: any) {
   return `<p class="muted">Last passing run ${parts.branch ? `on ${parts.branch} ` : ""}at ${parts.commit}${parts.remote ? ` · ${parts.remote}` : ""}${code.dirty === true ? " with uncommitted changes" : ""}</p>`;
 }
 
-// Verification shows the accepted design's frozen tests, the latest run of the project's test command, and the derived change map;
+// Verification shows the accepted design's frozen tests and the latest run of the project's test command;
 // a frozen test, a failing test, and the run's log open in the side panel.
 function verificationCard(design: any, run: any, code = null) {
   if (!design && !run) return "";
@@ -388,9 +371,7 @@ function stepper(slice: string, data: any) {
   return `<prism-stepper class="slice-lifecycle" label="Lifecycle">${PHASES.map(([phase, label], index) => `<prism-step phase="${phase}" state="${index < current ? "done" : index === current ? "current" : "upcoming"}">${label}</prism-step>`).join("")}</prism-stepper>`;
 }
 
-const TABS = [["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"], ["change-map", "Change map", "grid"]];
-// The Files tab and the verified result replace the change map, so its tab is last and says it is deprecated.
-const DEPRECATED: Record<string, any> = { "change-map": "Replaced by the Files tab and the verified result; kept until existing slices no longer need it." };
+const TABS = [["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"]];
 
 // The count a sub-tab carries: the views, the review ledger's open findings, and the slice folder's files.
 function tabCount(value: any, artifacts: any, views: any) {
@@ -402,9 +383,8 @@ function tabCount(value: any, artifacts: any, views: any) {
 
 function tabHtml([value, label, icon]: any, selected: any, artifacts: any, views: any) {
   const count = tabCount(value, artifacts, views);
-  const deprecated = DEPRECATED[value];
-  const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : deprecated ? ' <prism-badge slot="end" tone="neutral" variant="status">Deprecated</prism-badge>' : "";
-  return `<prism-tab value="${value}"${selected ? " selected" : ""}${deprecated ? ` tip="${escapeHtml(deprecated)}"` : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
+  const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : "";
+  return `<prism-tab value="${value}"${selected ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
 }
 
 const STATUS_WORDS: Record<string, any> = { "not-started": "not started", "in-progress": "in progress", blocked: "blocked", split: "split", done: "done" };
@@ -416,12 +396,6 @@ function phaseTag(slice: any, data: any) {
   const state = data.designReview === "waiting" ? "design gate open" : data.designReview === "answered" ? "design gate answered" : index >= PHASES.length ? null : STATUS_WORDS[slice.status] ?? slice.status;
   const words = index >= PHASES.length ? "Shipped" : [label, state].filter(Boolean).join(" · ");
   return `<prism-phase variant="tag" phase="${phase}">${escapeHtml(words)}</prism-phase>`;
-}
-
-function changeMapPanel(slice: any, artifacts: any, data: any, ctx: any) {
-  const line = slice.design ? changeMapLine(artifacts.changeMap, data.changeMap, ctx) : legacyChangeMapCard(artifacts.changeMap, ctx);
-  if (!line) return emptyState("No change map yet", slice.design ? "The change map is derived from the slice's first passing verification." : "The slice has no change map.");
-  return slice.design ? card("Change map", line, { eyebrow: "Derived from the verified result" }) : line;
 }
 
 // The Files tab shows the files the slice's latest passing run verified, read after the page renders, and then the slice folder.
@@ -496,7 +470,6 @@ export async function render(container: any, entity: any, ctx: any) {
     views: viewsPanel(views, { ...ctx, sliceId: data.id }),
     verification: verificationCard(slice.design, data.verification, data.code) + sliceRunTotalsHtml(data.runTotals, data.children.length > 0) || emptyState("No verification yet", "The slice has no accepted design or verification run yet."),
     review: reviewPanel(artifacts.review, ctx),
-    "change-map": changeMapPanel(slice, artifacts, data, ctx),
     files: filesPanel(artifacts, ctx)
   };
   const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer on the Attention page."}</p>` : "";

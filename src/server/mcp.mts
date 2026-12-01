@@ -6,7 +6,6 @@ import { ACTIVE_OPERATIONS_SCHEMA } from "./workflow/active-operations.mjs";
 import { assertInput } from "./workflow/artifact-schema.mjs";
 import { CONSERVATION_TOOLS, callConservationTool } from "./conservation/conservation-tools.mjs";
 import { conservationStore } from "./conservation/conservation-store.mjs";
-import { ChangeMapError, GET_CHANGE_MAP_SCHEMA, UPDATE_CHANGE_MAP_SCHEMA, getChangeMap, updateChangeMap } from "./conservation/change-map.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, restoreMigrationReports, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
@@ -52,7 +51,6 @@ import { VERIFY_SLICE_SCHEMA, cancelVerifications, verificationBrief, verifySlic
 import { configureRecordSync, handOffRecordSyncs } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
-import { startChangeMapDerivation } from "./conservation/derived-change-map.mjs";
 import { UPDATE_DESIGN_VIEW_SCHEMA, updateDesignView } from "./workflow/design-view.mjs";
 import { ArtifactCheckError, MAX_CHECK_PATHS, checkArtifacts } from "./workflow/artifact-check.mjs";
 import { reportFormatFinding } from "./workflow/format-findings.mjs";
@@ -444,9 +442,6 @@ function stateErrorData(error: any) {
   if (error instanceof PersonalSettingsError) {
     return { code: error.code, ...(error.setting === undefined ? {} : { setting: error.setting }) };
   }
-  if (error instanceof ChangeMapError) {
-    return { code: error.code, ...(error.errors ? { errors: error.errors } : {}), ...(error.currentRevision === undefined ? {} : { currentRevision: error.currentRevision }) };
-  }
   // A refused component declaration or design names the entry, components, dependency, cycle, slice, or crossing paths it is about,
   // an unfinished scope names the leaves it waits on, a blocked ship names each scope and its blocked dependents, an unconfirmed ship its gate and what changed after it was asked, a ship that an open approval stops each ADR and its gates,
   // a ship with open work names its gates, claims, and proposals, a refused change to a shipped initiative names it and its ship time, design refused for an emerging item names the item and its unmet conditions, and a proposal whose root leaves its roadmap entry names the requirements gained and dropped.
@@ -606,18 +601,6 @@ const tools = [
   },
   ...CONSERVATION_TOOLS,
   ...NATIVE_INTELLIGENCE_TOOLS,
-  {
-    name: "get_change_map",
-    description: "Read a bounded page of a slice change map, addressed by initiative and slice, through MCP. Pin expectedRevision across pages and to the audited design. Reads never create files. A slice with an accepted design has no map until its first passing verify_slice run derives one, and the missing map does not block it.",
-    inputSchema: GET_CHANGE_MAP_SCHEMA,
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-  },
-  {
-    name: "update_change_map",
-    description: "Insert, update, or remove change map entries in one validated atomic batch. Read first and pass its revision. Use null only for creation. Never edit the artifact directly. Missing addition evidence keeps drafts not ready for FIT.",
-    inputSchema: UPDATE_CHANGE_MAP_SCHEMA,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-  },
   {
     name: "get_review_url",
     description: "Start or update the local Prism review server and return a human review URL only. Use artifacts to open every listed artifact as a tab marked as presented by the agent, in the tab strip that every window of the review session shares, and to focus the first one; the human's open tabs stay open, and an empty array focuses Attention. This tool does not open a browser or return rendered image data.",
@@ -1566,8 +1549,6 @@ async function callVerifySlice(argumentsValue: any, metadata: any, requestId: an
       maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
       onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
     });
-    // A passing run with a source snapshot gets its change map derived in the background, so the review browser can show it.
-    if (value.status === "passed" && value.snapshotId) startChangeMapDerivation({ projectRoot, initiative: argumentsValue.initiative, slice: argumentsValue.slice });
     const brief = verificationBrief(value);
     const { outputTail, ...summary } = brief;
     const text = [brief.message ?? `Verification ${brief.status}.`, JSON.stringify(summary), outputTail ? `Output tail:\n${outputTail}` : ""].filter(Boolean).join("\n");
@@ -1897,7 +1878,7 @@ async function withPersonChanges(name: string, argumentsValue: any, value: any) 
 
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
 // A dependents' run checks a finished scope whose leaves are all done, so it works on no slice in progress and needs no claim.
-const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_change_map", "update_design_view"]);
+const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_design_view"]);
 
 // An agent's tool call that works on slices is refused before it changes anything unless the caller holds the claim; the person's actions in the review app never come through here.
 async function requireCallClaims(name: string, argumentsValue: any) {
@@ -1979,12 +1960,6 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   }
   if (name === "update_design_view") {
     const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });
-    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
-  }
-  if (["get_change_map", "update_change_map"].includes(name)) {
-    const projectRoot = await requestedProjectRoot(argumentsValue);
-    const input = { ...argumentsValue, projectRoot };
-    const value = name === "get_change_map" ? await getChangeMap(input) : await updateChangeMap(input);
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (stateTools.has(name)) {

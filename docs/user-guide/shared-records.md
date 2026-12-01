@@ -1,6 +1,6 @@
 # Share Prism state across worktrees and machines
 
-Prism keeps its machine records (roadmap, work items' shaping records, initiatives, slice state, reviews, change maps, design views, frozen tests, and runs) under each checkout's `.prism` folder by default.
+Prism keeps its machine records (roadmap, work items' shaping records, initiatives, slice state, reviews, design views, frozen tests, and runs) under each checkout's `.prism` folder by default.
 Each linked worktree and each clone then holds its own copy, so work started in one checkout is invisible to the others.
 A record store moves those records into one folder that every checkout shares, and store sync shares that folder between machines through Git.
 Name the store by its Git remote to share records between machines, or by a folder path to share them between checkouts on one machine.
@@ -266,7 +266,7 @@ Every kind of file that a store shares has a size limit well above the largest f
 | Format migration run | `format-migrations/<run id>.json` | 16 MiB |
 | Reported format finding | `format-findings/<id>.json` | 64 KiB |
 | Registration | `repositories/<repository>.json` | 64 KiB |
-| Roadmap record, initiative record, coordination state, change map | `roadmap.json`, `initiatives/<initiative>/initiative.json`, `initiatives/<initiative>/state.json`, `initiatives/<initiative>/slices/<slice>/change-map.json` | 1 MiB |
+| Roadmap record, initiative record, coordination state, change map from an earlier version | `roadmap.json`, `initiatives/<initiative>/initiative.json`, `initiatives/<initiative>/state.json`, `initiatives/<initiative>/slices/<slice>/change-map.json` | 1 MiB |
 | Review ledger, design view, kept frozen tests, run entry | `review.json`, `design-view.json`, `frozen-tests.json`, and `runs/<id>.json` below `initiatives/<initiative>/slices/<slice>/` | 4 MiB |
 | Claim | `initiatives/<initiative>/claims/<slice>.json` | 64 KiB |
 | Root README or license | `README`, `README.md`, `README.txt`, `LICENSE`, `LICENSE.md`, `LICENSE.txt`, `COPYING` | 1 MiB |
@@ -530,7 +530,7 @@ A claim covers the parts inside its slice, so a design claim on a scope also blo
 Two agents can still work on two independent slices of one initiative at once.
 Another agent's start of a claimed slice is refused with `slice_claimed`, which names who holds it, for design or implementation, and until when, and that agent moves on to another slice.
 Another agent's change to a claimed slice, such as a review, a verification, or a design proposal, is refused with `slice_claimed` too.
-Work on a slice needs the claim of the session doing it: proposing or accepting a design, restoring frozen tests, reporting contract defects, finishing or blocking a slice, verifying it, and writing its review, change map, or design view are refused with `claim_required` unless the session's own live claim is on the slice or the scope that contains it.
+Work on a slice needs the claim of the session doing it: proposing or accepting a design, restoring frozen tests, reporting contract defects, finishing or blocking a slice, verifying it, and writing its review or design view are refused with `claim_required` unless the session's own live claim is on the slice or the scope that contains it.
 The refusal says whether the session's claim expired or it never had one, and the agent claims the slice with `update_initiative` `claim`, which takes an implementation claim on a slice in progress and a design claim on any other slice, then carries on.
 A dependents' run of a finished scope needs no claim.
 A claim names its holder by the store's Git `user.name` and the host name, such as `Michael Rumyantsev on MacBookPro`, or by the host name alone when the store has no `user.name`.

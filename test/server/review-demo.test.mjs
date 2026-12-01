@@ -29,7 +29,7 @@ test("the edge-case seed builds its project through the current MCP tools", asyn
   const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/review-demo/seed-stress.mjs"), project], { timeout: 120000 });
 
   assert.match(stdout, /Stress project:/);
-  for (const record of [".prism/roadmap.json", ".prism/initiatives/huge-initiative/initiative.json", ".prism/initiatives/huge-initiative/state.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/review.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/change-map.json"]) {
+  for (const record of [".prism/roadmap.json", ".prism/initiatives/huge-initiative/initiative.json", ".prism/initiatives/huge-initiative/state.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/review.json"]) {
     await access(path.join(project, record));
   }
 });

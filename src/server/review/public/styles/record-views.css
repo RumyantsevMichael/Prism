@@ -1,4 +1,4 @@
-/* The record, document, source, and diagram views: change maps, review ledgers, coordination state, evidence, graphs, JSON, documents, source files, link previews, and diagrams.
+/* The record, document, source, and diagram views: review ledgers, coordination state, evidence, graphs, JSON, documents, source files, link previews, and diagrams.
    Every value comes from kit/tokens.css; the kit draws every control, chip, badge, panel, tree, meter, dialog, and code block, and this sheet only lays them out. */
 
 /* ---------- The page header of a record, document, or file ---------- */
@@ -721,111 +721,7 @@ body.has-maximized::after {
   outline-offset: var(--prism-stroke);
 }
 
-/* The actions of a change map: each has a color for its swatch, its graph node, and its edges. */
-.action-add { --action-color: var(--prism-color-success); }
-.action-modify { --action-color: var(--prism-color-info); }
-.action-replace { --action-color: var(--prism-color-accent); }
-.action-delete { --action-color: var(--prism-color-danger); }
-.action-keep { --action-color: var(--prism-color-ink-faint); }
-
-/* ---------- Change map ---------- */
-
-.change-controls {
-  margin-top: var(--prism-space-4);
-}
-
-.action-swatch {
-  display: inline-block;
-  width: var(--prism-dot-size);
-  height: var(--prism-dot-size);
-  margin-inline-end: var(--prism-space-2);
-  border-radius: var(--prism-radius-xs);
-  background: var(--action-color);
-}
-
-.action-count {
-  color: var(--prism-color-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.change-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--prism-space-5);
-  min-width: 0;
-}
-
-.change-group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--prism-space-3);
-  min-width: 0;
-}
-
-.change-group-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-3);
-  min-width: 0;
-  margin: 0;
-  font-size: var(--prism-font-size-md);
-  font-weight: var(--prism-font-weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.change-group-title code {
-  font-family: var(--prism-font-code);
-  font-size: var(--prism-font-size-code);
-}
-
-.change-record.is-target {
-  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
-  outline-offset: var(--prism-stroke);
-}
-
-.change-reason {
-  margin: 0 0 var(--prism-space-4);
-  overflow-wrap: anywhere;
-}
-
-.change-sides {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: start;
-  gap: var(--prism-space-4);
-  min-width: 0;
-}
-
-.change-side {
-  display: grid;
-  gap: var(--prism-space-2);
-  min-width: 0;
-}
-
-.change-arrow {
-  margin-top: var(--prism-space-6);
-  color: var(--prism-color-ink-muted);
-}
-
-.change-requirements {
-  display: grid;
-  gap: var(--prism-space-2);
-  min-width: 0;
-  margin-top: var(--prism-space-4);
-}
-
-.change-evidence {
-  margin-top: var(--prism-space-4);
-}
-
-.candidate-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-2);
-  min-width: 0;
-}
+/* ---------- Lists shared by record views ---------- */
 
 .plain-list {
   display: grid;
@@ -838,13 +734,11 @@ body.has-maximized::after {
   overflow-wrap: anywhere;
 }
 
-.candidate-list p,
 .candidate-ranking p {
   margin: var(--prism-space-1) 0;
   overflow-wrap: anywhere;
 }
 
-.candidate-list > li,
 .candidate-ranking > li {
   display: grid;
   gap: var(--prism-space-1);
@@ -873,10 +767,6 @@ body.has-maximized::after {
 
 .diagnostic-list li.is-blocking {
   border-color: var(--prism-color-danger);
-}
-
-.diagnostic-message {
-  min-width: 0;
 }
 
 /* ---------- Review ledger ---------- */

@@ -32,7 +32,7 @@ async function submitState(answer) {
 
 test("a review gate's answer is the shared renderer's row of its gate.answer listing, with Approve and Request changes as cards and the note Request changes needs", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -97,7 +97,7 @@ test("a decision's answer takes an option or the note alone, and Clear choice le
 
 test("at phone width with a long note the answer keeps its controls inside the card", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 320, height: 700 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -115,7 +115,7 @@ test("at phone width with a long note the answer keeps its controls inside the c
 
 test("an answer being written survives another answer of the same initiative: the note keeps its text and focus while Attention is drawn again, and Send goes against the new revision", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");
@@ -156,7 +156,7 @@ test("an answer being written survives another answer of the same initiative: th
 // not where they were when the build started.
 test("a cursor the person moves while Attention is drawn again stays where they moved it, and a letter they type meanwhile is kept", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");

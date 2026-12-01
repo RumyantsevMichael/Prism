@@ -57,7 +57,7 @@ function icon(name: string, slot: any) {
   return glyph;
 }
 
-/** The kind a result shows: a record's own kind, such as Design or Change map, or the kind of entity. */
+/** The kind a result shows: a record's own kind, such as Design or Review ledger, or the kind of entity. */
 export function kindOf(entry: any) {
   return entry.kindLabel ?? KINDS[entry.kind] ?? entry.kind;
 }

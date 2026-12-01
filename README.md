@@ -16,7 +16,7 @@ For a change that fits in one session, plain Claude Code or Codex is faster and 
 - **Verified completion.** Prism runs your configured test command itself, after you allow it once, and a slice is done only on a fresh passing run.
 - **Review where it pays.** Design marks risky slices, such as security-heavy ones, for an independent review in a fresh context.
 - **Local semantic search.** A bundled index searches code and docs by meaning, on your machine, with nothing else to install.
-- **Review browser.** Roadmap board, slice graphs, rendered PlantUML diagrams, change maps, and review findings on `127.0.0.1`.
+- **Review browser.** Roadmap board, slice graphs, rendered PlantUML diagrams, verification runs, and review findings on `127.0.0.1`.
 - **Answer in the browser.** Questions for you wait on one Attention page, and in Claude Code the agent resumes when you answer.
 - **Durable records.** Requirements in EARS, decisions as ADRs, and acceptance behavior as Gherkin.
 - **Refactoring analysis.** Find duplicated logic, repeated values, diverged copies, and oversized classes and functions.
@@ -73,7 +73,7 @@ In Codex, pick the same skills from the skill picker or mention them in your req
 - [Shared records](docs/user-guide/shared-records.md): one record store for every worktree, clone, and machine, synced through Git, that also holds requirements, ADRs, and plans.
 - [Review browser](docs/user-guide/review-browser.md): navigation, search, answering questions, and several projects.
 - [Repository intelligence](docs/user-guide/repository-intelligence.md): search, analysis tools, providers, and fit checks.
-- [Artifact conservation](docs/user-guide/artifact-conservation.md): how review checks planned changes against the source.
+- [Slice reviews](docs/user-guide/artifact-conservation.md): how an independent review of a verified slice is recorded.
 - [Refactoring](docs/user-guide/refactoring.md) and [Decision history](docs/user-guide/decision-history.md).
 
 ## Update

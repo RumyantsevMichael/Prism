@@ -237,17 +237,3 @@ export async function selectedComponents(projectRoot: string, declaration: Decla
   if (expectedSnapshot && expectedSnapshot !== snapshot) throw semanticError("stale_snapshot", "The expected repository snapshot has changed. Repeat the reuse search.");
   return { root, sources, selected, siblings, read, snapshot };
 }
-
-/**
- * The analysis index of a retained baseline: the union of its included components' indexes, in which each file of a failed component is held
- * without units and as not covered, and whose diagnostics start with the components_missing diagnostic that names each failed component.
- * Call it only when no selected component is waiting or preparing and at least one is included.
- */
-export async function baselineIndex(selected: ComponentSource[], preparations: Preparation[], result: ComponentResult): Promise<PreparedIndex> {
-  const included = result.components.flatMap((state, index) => state.status === "included" ? [{ component: state.component, prepared: preparations[index].prepared! }] : []);
-  const union = unionIndex(included, result.snapshot, result.indexRevision!), index = union.index;
-  const uncovered: Record<string, boolean> = {};
-  for (const [position, state] of result.components.entries()) if (state.status !== "included") for (const file of (await selected[position].source.snapshot()).files) uncovered[file.file] = false;
-  return { ...union, index: { ...index, fileCoverage: { ...index.fileCoverage, ...uncovered }, ...(index.syntaxCoverage ? { syntaxCoverage: { ...index.syntaxCoverage, ...uncovered } } : {}),
-    structureComplete: index.structureComplete && !Object.keys(uncovered).length, diagnostics: [...result.diagnostics, ...index.diagnostics] } };
-}

@@ -19,12 +19,10 @@ test("the slice's Review tab holds the ledger: one summary line, the findings by
   const { base, browser } = await placesDemo(context);
   const page = await open(browser, base, SLICE);
   const tabs = page.locator("#artifact").getByRole("tablist", { name: "Slice" });
-  const changeMap = tabs.getByRole("tab", { name: /^Change map/ });
-  assert.match(await changeMap.innerText(), /Deprecated/, "the change map's tab says it is deprecated");
-  assert.match(await changeMap.getAttribute("tip"), /Replaced by the Files tab/, "and says what replaces it");
+  assert.equal(await tabs.getByRole("tab", { name: /^Change map/ }).count(), 0, "the slice has no change map tab");
   const pane = await reviewTab(page);
   const summary = await pane.locator("[data-ledger-summary]").innerText();
-  assert.match(summary, /Wave 1 open\s+design-audit/, "the summary leads with the current wave and its state");
+  assert.match(summary, /Wave 1 open\s+review-1/, "the summary leads with the current wave and its state");
   assert.equal(await pane.locator('[data-count="unresolved"]').innerText(), "3 unresolved findings");
   assert.equal(await pane.locator('[data-count="blocking"]').innerText(), "2 block shipping until verified", "the blocker and the high finding block shipping");
   assert.deepEqual(await pane.locator(".ledger-reviewers prism-chip").allInnerTexts().then((texts) => texts.map((text) => text.split(/\s+/)[0])), ["main", "security"], "each reviewer is a chip");
@@ -34,9 +32,9 @@ test("the slice's Review tab holds the ledger: one summary line, the findings by
   const detail = pane.locator("[data-detail]");
   assert.equal(await detail.getByRole("heading", { level: 3 }).innerText(), "Deleting LegacyRetryHandler drops connection retries", "the ledger opens on the most severe open finding");
   await pane.getByRole("option", { name: /F1/ }).click();
-  assert.equal(await eventually(() => detail.getByRole("heading", { level: 3 }).innerText(), "The delta does not say when the deadline is checked"), "The delta does not say when the deadline is checked");
-  assert.match(await detail.innerText(), /Evidence[\s\S]*slow first attempt[\s\S]*Closes when[\s\S]*no attempt starts after the deadline/);
-  assert.deepEqual(await pane.locator(".ledger-more > prism-disclosure").evaluateAll((folds) => folds.map((fold) => fold.getAttribute("summary"))).then((names) => names.map((name) => name.replace(/ · .*/, ""))), ["Waves", "Assessments", "Operation history", "Record details"]);
+  assert.equal(await eventually(() => detail.getByRole("heading", { level: 3 }).innerText(), "The deadline is not checked before each attempt"), "The deadline is not checked before each attempt");
+  assert.match(await detail.innerText(), /Evidence[\s\S]*slow first attempt[\s\S]*Closes when[\s\S]*No attempt starts after the deadline/);
+  assert.deepEqual(await pane.locator(".ledger-more > prism-disclosure").evaluateAll((folds) => folds.map((fold) => fold.getAttribute("summary"))).then((names) => names.map((name) => name.replace(/ · .*/, ""))), ["Waves", "Operation history", "Record details"]);
   for (const width of [1024, 390]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `the page does not scroll sideways at ${width} pixels`);

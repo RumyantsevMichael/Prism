@@ -88,7 +88,6 @@ test("a store record of any kind that holds a value nested deep makes no tool ca
       ["get_initiative", { initiative: "reports" }],
       ["get_coordination_state", { initiative: "reports" }],
       ["get_review", { initiative: "reports", slice: "reports" }],
-      ["get_change_map", { initiative: "reports", slice: "reports" }],
       ["get_artifact", { path: FILE }],
       ["get_artifact", {}],
       ["list_reviewable_artifacts", {}],

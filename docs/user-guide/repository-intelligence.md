@@ -149,7 +149,7 @@ Structure is a small share of a build, so it is ready within seconds or minutes 
 The structure stays published in the storage that every session on the machine shares, and the complete index of the same files replaces it when the build finishes.
 A structure never replaces a complete index of the same files.
 
-While a structure is published, the six structural reports, conservation analysis of a retained baseline, and the review browser's units answer from it without waiting for embeddings.
+While a structure is published, the six structural reports and the review browser's units answer from it without waiting for embeddings.
 A report that answers from a structure has `status: "ready"` and that structure's revision as `indexRevision`, and its groups, modules, and coverage are the same as the complete index's.
 A later call with the same files still finishes the build, so embeddings keep filling in the background.
 A build that fails after it published its structure, for example at a native limit while embedding, leaves that structure stored, and these reports keep answering from it with the failure among their diagnostics.
@@ -165,7 +165,7 @@ The result names the indexes that answered without embeddings in an `embeddings_
 {"code": "embeddings_pending", "message": "Lexical results answered without embeddings for the index; repeat the search after the build finishes for a hybrid ranking."}
 ```
 
-A search receipt from a lexical answer does not prove a semantic search, so an addition in a change map needs a search after the build finishes.
+A search receipt from a lexical answer does not prove a semantic search.
 `plan_repository_context` keeps returning `preparing` until the complete index is ready, because a context plan needs semantic evidence.
 
 #### Index a repository per component
@@ -247,7 +247,6 @@ It selects, prepares, and reads the baseline's components as a call on the curre
 A component whose baseline files are the same as its current files, or as another baseline's, reuses that component's index without building it.
 A baseline's component counts as incompletely scanned only when the baseline's capture could have missed any file, or when that component's own files, tracked files that `.gitignore` matches included, exceed a native limit or include a file the scan left out other than a binary file, as a scan of the current files decides, so a reused index reports the same completeness for both.
 An incomplete baseline captured by an earlier Prism version does not record its tracked ignored files, so each of its components counts as incompletely scanned.
-A search with `snapshotId` keeps the baseline's analysis for conservation checks only when it read every component of the baseline and included all of them, so a path-scoped or `partial` search keeps none.
 
 `plan_repository_context` prepares every component that holds a file and returns `preparing` while none of them is included.
 Its semantic candidates come from the merged search of every included component, and its graph expands within the included components.
