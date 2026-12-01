@@ -2,7 +2,6 @@ import { escapeHtml } from "./util.js";
 
 const VIEWS: Record<string, any> = {
   "review-ledger": () => import("./review-ledger.js"),
-  "coordination-state": () => import("./coordination-state.js"),
   json: () => import("./json-view.js")
 };
 

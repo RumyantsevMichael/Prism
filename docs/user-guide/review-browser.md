@@ -125,7 +125,7 @@ If you widen the window past that width while the drawer is open, the drawer clo
 
 The top of the main area holds a tab for each open page.
 A link opens in the preview tab, whose title is italic, and the next link replaces it.
-Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in the side panel to open a tab that stays open.
+Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in a link's preview or in the side panel to open a tab that stays open.
 Double-click the preview tab, or press Ctrl+Enter or Cmd+Enter while it has the focus, to keep it open.
 A new tab opens right after the selected tab.
 Close a tab with its close button or a middle click, and when you close the last tab the page says that nothing is open.
@@ -192,7 +192,7 @@ To answer in your own words after choosing an option, choose that option again, 
 An action request needs only Mark as done, with an optional note.
 The button that sends your answer stays disabled until the answer is complete, and the text beside it says what is missing.
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
-Choose "Notify me about new questions" on Attention to also get a desktop notification when a question arrives while the page is in the background.
+Choose "Notify me about new questions" under Settings › Appearance › Notifications to also get a desktop notification when a question arrives while the page is in the background.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
 In Claude Code a waiting agent resumes on its own shortly after your answer.
 When you resume a session with open questions, Prism lists the ones that session asked for the agent with your first message, and the agent waits on them again, so later browser answers still resume it on its own.
@@ -526,7 +526,7 @@ Prism also launches a session of its own for each [format migration run](workflo
 
 ### Launch an initiative
 
-**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch.
+**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch, and neither does a shipped initiative, whose **Settings** still open to show how its slices ran but change nothing.
 It shows the latest run when there is one, then **Host**, **How the run works** with **Autonomy**, **Commit**, **Push**, **Continuation**, and **Review**, and **Models** with the coordinator and each kind of agent, each set to the initiative's current value as **Settings** shows it.
 Each option says what it does when you point at it, and the chosen option's effect shows under its group.
 Opening the dialog starts nothing.
@@ -851,7 +851,8 @@ An unavailable measure shows `—`, never `0`, and a scope without recorded runs
 A split parent's slice page shows its own totals and its totals with descendants.
 Active time excludes idle gaps over the stated threshold, and new runs appear without reloading the page.
 
-JSON records such as the coordination state have a Structured and a Raw view.
+JSON records such as a review ledger have a Structured and a Raw view.
+An initiative's record and its coordination state are Prism's own working state, so the app neither lists nor shows them, and a tab still open on one says so.
 
 ### Shipped history
 
@@ -886,7 +887,8 @@ A preview is as wide as a readable column and never wider than the window, sits 
 The preview follows its link when the page scrolls, and closes once the link leaves the window.
 A link to a PlantUML file previews the diagram drawn small enough to fit.
 A declared design view opened on its own page, or in the side panel, takes its question as its title with its kind above it, and the same line with its clause links under the title.
-A file's preview has a Show in side panel button, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
+A preview has an **Open as tab** icon button in its top end corner, which opens its target as a kept tab, as Ctrl-click or Cmd-click on the link does.
+A file's preview also has a **Show in side panel** icon button beside it, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
 The panel draws a PlantUML file, and the diagrams a document links, as its page does, fitted to the panel's width, with the same zoom and source controls.
 The side panel holds one file at a time, so opening another replaces it, and a link inside the panel opens its target in the panel.
 Open as tab opens the file in a tab that stays open, Esc or the close button closes the panel, and dragging its left edge sets its width.

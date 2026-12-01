@@ -166,6 +166,11 @@ export class PrismTreeItem extends Base {
     return this.parentElement?.closest("prism-tree-item") ?? null;
   }
 
+  /** The item's own row, which the tooltip stands beside rather than the item and its child items. */
+  get tooltipAnchor() {
+    return this.row ?? this;
+  }
+
   /** The full label, which the tooltip shows when the label is shortened, or the tip that names more. */
   get tooltipText() {
     return this.getAttribute("tip") || (this.getAttribute("label") ?? "");

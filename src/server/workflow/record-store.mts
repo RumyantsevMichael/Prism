@@ -7,7 +7,7 @@ import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-stor
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
-import { isRemoteStore, remoteLabel, withoutCredentials } from "./remote-url.mjs";
+import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
@@ -352,6 +352,9 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
     if (inside(root, base!) || inside(base!, root)) throw fail("store_unavailable", `The clone ${base} of the record store named under Workspace in .prism/workflow.md overlaps the project root. Keep the host's plugin data directory outside the project.`, { resolved: base });
     return { root, base: base!, contain: base!, external: true, sync: workspace.sync === true };
   }
+  // A URL of any other transport would make Git start the remote helper of its name, so it names no store, and no folder of that spelling is looked for.
+  const transport = unknownTransport(configured);
+  if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason: string) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
   let base;

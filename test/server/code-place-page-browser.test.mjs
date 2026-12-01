@@ -110,7 +110,7 @@ test("clauses 42 and 43: files show their versions, New, or Removed with the mar
   assert.ok(await treeRow(page, "strategy.ts").locator('prism-avatar[kind="person"][name="Dana Kim"]').count() >= 1);
   assert.ok(await treeRow(page, "strategy.ts").locator('prism-avatar[kind="agent"]').count() >= 1);
   assert.match(await text(treeRow(page, "infra")), /infra/, "infra's root component badge is on its row");
-  assert.equal(await treeRow(page, "infra").locator("prism-chip prism-icon[name=\"layers\"]").count(), 1);
+  assert.equal(await treeRow(page, "infra").locator("prism-chip prism-icon[name=\"component\"]").count(), 1);
   await expand(page, "web", "packages");
   const charts = treeRow(page, "charts");
   assert.match(await text(charts), /charts.*1 branch/);

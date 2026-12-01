@@ -48,7 +48,7 @@ export function sidebar(pick = "", { host = "host" } = {}) {
 const comp = (name, { tip = "", count = "" } = {}) => `<prism-chip slot="end" class="cv-comp" tone="neutral"${tip ? ` tip="${esc(tip)}"` : ""}><prism-icon slot="start" name="layers" size="xs" aria-hidden="true"></prism-icon>${esc(name)}${count ? `<span slot="meta">${esc(count)}</span>` : ""}</prism-chip>`;
 // The people marks: the agent that the Code answers name for an owning slice's verification, and a person of a branch nobody owns.
 const who = (...names) => `<span slot="end" class="cv-who">${names.map((n) => n === CLIENT ? `<prism-avatar kind="agent" name="${esc(n)}" size="sm"></prism-avatar>` : `<prism-avatar kind="person" name="${esc(n)}" size="sm"></prism-avatar>`).join("")}</span>`;
-const folder = (label, inner, { end = "", open = true, repo = false, dim = false } = {}) => `<prism-tree-item label="${esc(label)}" value="${esc(label)}"${open ? " expanded" : ""}${dim ? ' class="cv-dim"' : ""}>${icon(repo ? "code" : "tree")}${end}${inner}</prism-tree-item>`;
+const folder = (label, inner, { end = "", open = true, repo = false, dim = false } = {}) => `<prism-tree-item label="${esc(label)}" value="${esc(label)}"${open ? " expanded" : ""}${dim ? ' class="cv-dim"' : ""}>${icon(repo ? "code" : "folder")}${end}${inner}</prism-tree-item>`;
 const file = (label, { end = "", selected = false, dim = false } = {}) => `<prism-tree-item label="${esc(label)}" value="${esc(label)}"${selected ? " selected" : ""}${dim ? ' class="cv-dim"' : ""}>${icon("file")}${end}</prism-tree-item>`;
 
 export function filesTree({ only = false } = {}) {

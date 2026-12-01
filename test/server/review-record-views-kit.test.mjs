@@ -11,7 +11,6 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PUBLIC = "src/server/review/public";
 const FILES = [
   "views/review-ledger.ts",
-  "views/coordination-state.ts",
   "views/evidence.ts",
   "views/graph.ts",
   "views/json-tree.ts",

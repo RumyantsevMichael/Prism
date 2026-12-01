@@ -213,6 +213,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.nav-meta::after {
+  content: "";
+  display: block;
+}
+
 .nav-blocked {
   color: var(--prism-color-danger);
 }
@@ -812,6 +818,12 @@ body {
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.indexing-building code::after {
+  content: "";
+  display: block;
+}
+
 /* One component per line: its identity ends in an ellipsis before its state, and the row's tooltip names both. */
 .indexing-component-row {
   display: flex;
@@ -830,6 +842,12 @@ body {
   font-family: var(--prism-font-code);
   font-size: var(--prism-font-size-sm);
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.indexing-component-name::after {
+  content: "";
+  display: block;
 }
 
 .indexing-component-state {
@@ -966,6 +984,12 @@ body {
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.palette-kind::after {
+  content: "";
+  display: block;
+}
+
 .palette-status {
   margin: var(--prism-space-3) var(--prism-space-4);
   color: var(--prism-color-ink-muted);
@@ -1050,6 +1074,12 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.palette-count::after {
+  content: "";
+  display: block;
 }
 
 /* ---------- Above 1100px: the rail and the sidebar stand beside the page; the rail carries the Attention count, and the sidebar can hide ---------- */

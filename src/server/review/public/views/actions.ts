@@ -376,10 +376,11 @@ const lastListings = new WeakMap();
  * form draws each action as a form, such as a question's answer: { heading, tone(option), wording(action, state), leading(action), trailing(action), unavailable(action), guidance }, where wording gives
  * { field: { <name>: { label, placeholder } }, submit: { label, variant }, hint, ready } for the form's state. A form keeps the person's input when the record changed
  * under it, and sends once more against the current revision when the action is still available, since its input does not depend on the record's other values.
+ * readOnly draws every action disabled whatever the listing allows, with no read-only notice when notice is false.
  * onApplied(action, input, result) replaces the toast of an applied change, and onRefused(action, result) may return the words to show for a refusal.
  * The list's loaded promise settles once its first listing is drawn, so a page built out of sight can wait for it before it shows; a list drawn from its targets' last listings is loaded at once.
  */
-export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null }: any) {
+export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null, readOnly = false }: any) {
   if (!lastListings.has(api)) lastListings.set(api, new Map());
   const known = lastListings.get(api);
   const listings = new Map(targets.filter((target: any) => known.has(target)).map((target: any) => [target, known.get(target)]));
@@ -403,7 +404,8 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   }
 
   const actionsOf = () => wanted.flatMap((target) => ((listings.get(target) as any)?.actions ?? []).filter((action: any) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action: any) => ({ target, action })));
-  const writable = () => wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
+  // readOnly shows the actions as they stand without letting them change, such as the settings of a shipped initiative.
+  const writable = () => !readOnly && wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
   const itemOf = (target: any, action: any, items: any[] = actionsOf()) => items.find((item: any) => item.target === target && item.action.id === action.id) ?? { target, action };
 
   // A run action follows the choice of host that another action of its list offers, such as the initiative's Host, and otherwise draws its own.

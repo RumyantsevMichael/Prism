@@ -54,9 +54,8 @@ test("lists JSON artifacts and identifies Prism artifact kinds", async (context)
     assert.deepEqual(index.artifacts, [
       "docs/plans/demo/broken.json",
       "docs/plans/demo/notes.json",
-      "docs/plans/demo/retry/review.json",
-      "docs/plans/demo/state.json"
-    ]);
+      "docs/plans/demo/retry/review.json"
+    ], "Prism's coordination state stays out of the listing");
     assert.equal(index.artifacts.includes("docs/plans/demo/deadline/change-map.json"), false);
     assert.equal(index.artifacts.includes("docs/plans/demo/retry/concept-delta.json"), false);
     const load = async (artifact) => (await fetchReview(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(artifact)}`)).json();
@@ -70,7 +69,7 @@ test("lists JSON artifacts and identifies Prism artifact kinds", async (context)
     assert.equal(ledger.data.deltaPath, "docs/plans/demo/retry/concept-delta.json", "an old review keeps naming its change map");
     assert.deepEqual(ledger.data.waves, []);
     assert.equal((await load("docs/plans/demo/retry/review.json")).kind, "review-ledger");
-    assert.equal((await load("docs/plans/demo/state.json")).kind, "coordination-state");
+    assert.equal((await fetchReview(`${review.baseUrl}/api/artifact?path=${encodeURIComponent("docs/plans/demo/state.json")}`)).status, 404, "the app does not show Prism's coordination state");
     assert.equal((await load("docs/plans/demo/notes.json")).kind, "json");
     const broken = await load("docs/plans/demo/broken.json");
     assert.equal(broken.kind, "json");
@@ -127,7 +126,7 @@ test("serves view modules by name only", async (context) => {
     assert.equal(registry.status, 200);
     assert.match(registry.headers["content-type"], /text\/javascript/);
     assert.match(registry.headers["content-security-policy"], /script-src 'self'/);
-    for (const name of ["review-ledger", "coordination-state", "evidence", "graph", "json-tree", "json-view", "util"]) {
+    for (const name of ["review-ledger", "evidence", "graph", "json-tree", "json-view", "util"]) {
       assert.equal((await fetchReview(`${review.baseUrl}/views/${name}.js`)).status, 200, name);
     }
     assert.equal((await fetchReview(`${review.baseUrl}/views/missing.js`)).status, 404);

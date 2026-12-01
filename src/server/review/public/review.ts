@@ -12,7 +12,7 @@ import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
 import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
@@ -1493,11 +1493,23 @@ function openSettings() {
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
+  showNotifySetting();
   // On a phone Settings opens on its list of sections.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
+}
+
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  const slot = document.getElementById("settings-notify")!;
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
 }
 
 // A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
@@ -3432,7 +3444,6 @@ function codeCloneRead(data: any) {
 
 const KIND_LABELS: Record<string, any> = {
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 
@@ -3655,10 +3666,17 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   if (Number.isFinite(width)) shell!.style.setProperty("--sidebar-width", `${width}px`);
   else shell!.style.removeProperty("--sidebar-width");
   // The width is the sidebar's column, the sidebar and the gap after it, as the person sees the edge move.
-  const shown = sidebar!.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0") : width;
+  // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
+  // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+// The gap after the sidebar, which only a measure reads.
+function sidebarGap() {
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -3914,6 +3932,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref: any, anchor: any) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref: any, anchor: any) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -3923,7 +3945,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   // Links inside the panel preview too, and a followed link replaces the panel's file, since the panel holds one item.
   panelPreview = createLinkPreview({
@@ -3935,7 +3958,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event: any) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");

@@ -202,7 +202,7 @@ function designNotices(view: any) {
   if (view.gaps.length) notes.push(`<p>${badge(view.gaps.length === 1 ? "1 clause without a test" : `${view.gaps.length} clauses without a test`, "warning")} ${view.gaps.map((number: any) => `<a href="#" class="clause-link" data-clause="${number}">§${number}</a>`).join(", ")}</p>`);
   if (view.changeProblems.length) notes.push(`<ul class="plain-list error">${view.changeProblems.map((problem: any) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul>`);
   if (!view.examplesWritten && view.clauses.length) notes.push('<p class="muted">No test examples were written for this design, so the tests behind each clause are not shown.</p>');
-  return notes.join("");
+  return notes.length ? `<div class="design-notices">${notes.join("")}</div>` : "";
 }
 
 function unplannedCard(view: any, ctx: any) {
@@ -366,9 +366,23 @@ export function currentPhase(slice: any, { verification = null, review = null }:
   return 5;
 }
 
+// What each phase of a slice's lifecycle is, which its step's tooltip says with the step's state.
+const PHASE_TIPS: Record<string, string> = {
+  requirements: "The approved requirements the slice builds on",
+  design: "The slice's contract, acceptance tests, and plan, until the design gate accepts them",
+  frozen: "The accepted design, which stays as it is while the slice is built",
+  build: "An agent implements the slice and its tests pass",
+  review: "An independent review of the verified work, for a slice marked for review",
+  shipped: "The slice is done"
+};
+const STEP_STATES: Record<string, string> = { done: "done", current: "now", upcoming: "not yet" };
+
 function stepper(slice: string, data: any) {
   const current = currentPhase(slice, { verification: data.verification, review: data.artifacts?.review ?? null });
-  return `<prism-stepper class="slice-lifecycle" label="Lifecycle">${PHASES.map(([phase, label], index) => `<prism-step phase="${phase}" state="${index < current ? "done" : index === current ? "current" : "upcoming"}">${label}</prism-step>`).join("")}</prism-stepper>`;
+  return `<prism-stepper class="slice-lifecycle" label="Lifecycle">${PHASES.map(([phase, label], index) => {
+    const state = index < current ? "done" : index === current ? "current" : "upcoming";
+    return `<prism-step phase="${phase}" state="${state}" tip="${escapeHtml(`${label}, ${STEP_STATES[state]}: ${PHASE_TIPS[phase]}`)}">${label}</prism-step>`;
+  }).join("")}</prism-stepper>`;
 }
 
 const TABS = [["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"]];
@@ -476,7 +490,7 @@ export async function render(container: any, entity: any, ctx: any) {
   container.innerHTML = `${shippedHistoryHtml(data.shippedHistory)}
     <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${requirementLinks(slice.requirements, ctx, { icon: "list" })}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
     ${stepper(slice, data)}
-    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views)).join("")}</prism-tabs>
+    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs sticky>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views)).join("")}</prism-tabs>
     ${TABS.map(([value, label]) => `<div class="slice-tab-pane" role="tabpanel" aria-label="${label}" data-tab-panel="${value}"${value === tab ? "" : " hidden"}>${panels[value]}</div>`).join("")}
     <prism-dialog class="slice-details" heading="Details and settings" size="lg" data-slice-details>
       <section class="slice-details-facts" aria-label="Details">

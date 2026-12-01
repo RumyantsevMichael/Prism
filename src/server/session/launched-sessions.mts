@@ -783,14 +783,22 @@ async function pageViewer(projectRoot: string, at: number) {
     }
     return pendingOf.get(initiative);
   };
-  const viewOf = async (folder: string, record: any) => {
+  const factsOf = async (folder: string, record: any) => {
     // The gate record is read before the result marks, which settleRunResult writes first, so a marked no-result gate always has its mark here.
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
     const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
     const permission = (await launchRequests(folder, record, at))[0] ?? null;
+    return { gates: facts, permission, results };
+  };
+  const viewOf = async (folder: string, record: any) => {
+    let read = await factsOf(folder, record);
     // The record was read before these reads, so a run whose supervisor recorded its end and exited meanwhile is read again rather than shown as lost.
-    return launchView(await confirmedLaunchRecord(folder, record), { now: at, gates: facts, permission, results });
+    const current = await confirmedLaunchRecord(folder, record);
+    // That supervisor marked its result check before it recorded the end, and its result before it exited, so marks read before the end
+    // may hold neither: they are read again after the record, and the ended run never shows as finished before Prism checked its result.
+    if (current !== record) read = await factsOf(folder, current);
+    return launchView(current, { now: at, ...read });
   };
   return { checkout, store, viewOf };
 }
