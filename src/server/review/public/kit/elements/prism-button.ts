@@ -37,6 +37,11 @@ export class PrismButton extends Base {
     this.root = shadow(this, (this.constructor as any).styles ?? PrismButton.styles, `<button type="button" part="control"><span class="content" part="content"><slot></slot></span></button><span class="badge" part="badge" hidden><slot name="badge"></slot></span>`, { delegatesFocus: true });
     this.control = this.root.querySelector("button");
     this.words = this.root.querySelector(".content > slot");
+    // Content with an icon is laid out as a row centred on the line, so the icon and the words share one middle in every font.
+    this.words.addEventListener("slotchange", () => {
+      const content = this.root.querySelector(".content");
+      content.classList.toggle("has-icon", this.words.assignedElements().some((element: any) => element.tagName === "PRISM-ICON"));
+    });
     const badge = this.root.querySelector(".badge");
     const badgeSlot = badge.querySelector("slot");
     badgeSlot.addEventListener("slotchange", () => {

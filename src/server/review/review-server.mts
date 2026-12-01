@@ -483,6 +483,14 @@ function isRecord(value: any) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// An initiative's record and its coordination state are Prism's own working state, which the app never lists or shows,
+// in a checkout (.prism/initiatives/<id>/), a store (initiatives/<id>/), or a legacy plan folder (docs/plans/<id>/).
+const INTERNAL_RECORD = /(^|\/)(initiatives|plans)\/[^/]+\/(initiative|state)\.json$/i;
+
+export function internalRecord(ref: string | null | undefined) {
+  return typeof ref === "string" && INTERNAL_RECORD.test(ref.split(path.sep).join("/"));
+}
+
 export function artifactKind(artifactPath: string, data: any) {
   const name = path.posix.basename(artifactPath.split(path.sep).join("/"));
   if (!isRecord(data)) {
@@ -1895,6 +1903,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         artifacts = [...artifacts.filter((file: string) => !isArtifact(file)), ...storeIndex.refs];
       }
       const available = new Set([...artifacts, ...sources, ...(storeIndex?.every ?? []), ...(workspace ? await codeRefs() : [])]);
+      // Prism's internal records stay out of the listing, while a tab kept on one still finds it and reads why the app does not show it.
+      artifacts = artifacts.filter((ref: string) => !internalRecord(ref));
       const snapshot = await followMovedRecords(available);
       // A code file's tab is the Code place's file view, which says itself when no version of the file is shown, so it is never missing while its repository is registered.
       const repositories = workspace ? await storeRepositories() : [];
@@ -2079,6 +2089,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       // A workspace's page reads a store artifact by its ref, store:<location>, which it also passes as the path of the page that shows it.
       // A code file that a store artifact links to is read the same way by its ref, code:<repository>:<path>.
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
+      if (internalRecord(ref ?? artifactPath)) {
+        send(response, 404, "Prism keeps this record for its own work, so the review app does not show it.");
+        return;
+      }
       if (ref !== null) {
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");

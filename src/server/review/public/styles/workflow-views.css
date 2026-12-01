@@ -143,6 +143,17 @@
   overflow-wrap: anywhere;
 }
 
+/* The notes above a slice's design stand apart from each other and from the design below them. */
+.design-notices {
+  display: grid;
+  gap: var(--prism-space-3);
+  margin-block-end: var(--prism-space-5);
+}
+
+.design-notices > * {
+  margin: 0;
+}
+
 .notice {
   margin: 0;
   padding: var(--prism-space-3) var(--prism-space-4);
@@ -362,6 +373,7 @@
 .artifact-view:has(.attention-inbox) {
   display: flex;
   flex-direction: column;
+  max-width: none;
   height: 100%;
   padding: 0;
 }
@@ -405,12 +417,18 @@
   min-width: 0;
 }
 
+/* A group's label stays at the top of the list while its rows scroll under it, until the next group's label takes its place. */
 .attention-group-label {
+  position: sticky;
+  top: calc(-1 * var(--prism-space-4));
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   gap: var(--prism-space-3);
   min-width: 0;
-  margin: var(--prism-space-4) var(--prism-space-3) var(--prism-space-2);
+  margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-3) var(--prism-space-2);
+  background: var(--prism-color-sunken);
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-2xs);
   font-weight: var(--prism-font-weight-semibold);
@@ -430,13 +448,19 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-group-label > span:first-child::after {
+  content: "";
+  display: block;
+}
+
 /* A group's note sits under its label, aligned with it. */
 .attention-group > .attention-group-note {
   margin: 0 var(--prism-space-3) var(--prism-space-2);
 }
 
 .attention-group:first-child .attention-group-label {
-  margin-top: var(--prism-space-2);
+  margin-top: 0;
 }
 
 .attention-earlier {
@@ -544,7 +568,7 @@
   min-width: 0;
   max-width: calc(var(--prism-measure) * 1.5);
   padding: var(--prism-space-7);
-  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container and stop the answer from sticking. */
+  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container of its own, and the detail keeps the only scroll. */
   overflow: clip;
   border: var(--prism-stroke) solid var(--prism-color-line);
   border-radius: var(--prism-radius-lg);
@@ -598,6 +622,12 @@
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-time::after {
+  content: "";
+  display: block;
 }
 
 .gate-question {
@@ -733,15 +763,6 @@
 @container gate (min-width: 660px) {
   .gate-body {
     grid-template-columns: minmax(0, 1fr) minmax(calc(var(--prism-sidebar-width) - var(--prism-space-4)), 36%);
-  }
-
-  /* Beside a long question the answer stays in view while the question scrolls, and scrolls inside itself when it is taller than the detail. */
-  .gate-answer {
-    position: sticky;
-    top: var(--prism-space-5);
-    max-height: calc(100cqh - 2 * var(--prism-space-5));
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 }
 
@@ -1084,6 +1105,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-metric > span:last-child::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-board {
   display: grid;
   gap: var(--prism-space-5);
@@ -1136,6 +1163,12 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-hint::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-band-toggle {
   margin-left: auto;
 }
@@ -1156,6 +1189,12 @@
   font-size: var(--prism-font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-none::after {
+  content: "";
+  display: block;
 }
 
 .initiative-item,
@@ -1190,6 +1229,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-item-area::after {
+  content: "";
+  display: block;
 }
 
 .roadmap-item-top > :last-child {
@@ -1349,7 +1394,9 @@
 }
 
 .item-rank {
+  flex: none;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ---------- Initiative ---------- */
@@ -1467,13 +1514,19 @@
   min-width: 0;
 }
 
+/* A column's title stays at the top of the page while its cards scroll under it. */
 .slice-column-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--prism-space-2);
   min-width: 0;
   margin: 0;
+  padding: var(--prism-space-2) 0;
+  background: var(--prism-color-surface);
 }
 
 .slice-column-list {

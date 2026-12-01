@@ -139,9 +139,9 @@ export async function previewHtml({ ref, anchor = null }: { ref: any; anchor?: a
 }
 
 // Hovering or focusing an internal link shows what it points to: an entity's summary, the start of a file or the linked section, or a diagram drawn small.
-// A file's preview offers to show the whole file in the side panel when the page has one.
+// A preview offers to open its target as a kept tab, and a file's preview to show the whole file in the side panel when the page has one.
 // The preview is a hover card on glass that only repeats what the link leads to, so it is no landmark or dialog of its own.
-export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kindLabel, currentPath, drawDiagram = null, onShowInPanel = null, describe = null }: { root: any; fetchJson: any; fetchArtifact: any; renderMarkdown: any; kindLabel: any; currentPath: any; drawDiagram?: any; onShowInPanel?: any; describe?: any }) {
+export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kindLabel, currentPath, drawDiagram = null, onShowInPanel = null, onOpenAsTab = null, describe = null }: { root: any; fetchJson: any; fetchArtifact: any; renderMarkdown: any; kindLabel: any; currentPath: any; drawDiagram?: any; onShowInPanel?: any; onOpenAsTab?: any; describe?: any }) {
   const popover: any = document.createElement("prism-hover-card");
   popover.className = "link-preview";
   popover.hidden = true;
@@ -150,6 +150,8 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
   let anchorElement: any = null;
   let showTimer = 0;
   let hideTimer = 0;
+  // Whether a hide is waiting to happen, which a pointer heading for the card postpones.
+  let hiding = false;
   let request = 0;
   // A link the pointer entered while a preview was open, which takes the preview over only if the pointer rests on it.
   let pending: any = null;
@@ -179,25 +181,39 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
       const html = await load(target);
       if (current !== request || anchorElement !== element || !element.isConnected) return;
       const content = document.createElement("div");
-      content.className = "link-preview-content";
       content.innerHTML = html;
-      const parts: any[] = [content];
-      if (onShowInPanel && !parseEntityRef(target.ref)) {
+      // A source file or line range is one block that scrolls by itself in both directions inside the card, so its long lines never move the card's head.
+      const source = content.querySelector(":scope > prism-code, :scope > .preview-lines");
+      if (source) source.setAttribute("data-fill", "");
+      const wide = Boolean(content.querySelector("prism-doc, prism-code, .preview-lines, .preview-diagram"));
+      const parts: any[] = [...content.childNodes];
+      // Every file preview offers to open its target as a kept tab, and, where the page has one, to show it in the side panel; both are icon buttons in the card's top end corner.
+      const action = (icon: string, label: string, tip: string, run: () => void) => {
         const button = document.createElement("prism-button");
         button.setAttribute("slot", "actions");
         button.setAttribute("variant", "ghost");
         button.setAttribute("size", "sm");
-        button.textContent = "Show in side panel";
-        button.setAttribute("tip", "Show the whole file beside this page (Alt+click the link)");
+        button.setAttribute("shape", "square");
+        button.setAttribute("label", label);
+        button.setAttribute("tip", tip);
+        const glyph = document.createElement("prism-icon");
+        glyph.setAttribute("name", icon);
+        glyph.setAttribute("size", "sm");
+        button.append(glyph);
         button.addEventListener("click", () => {
           hide();
-          onShowInPanel(target.ref, target.anchor);
+          run();
         });
-        parts.unshift(button);
-      }
+        return button;
+      };
+      const actions: any[] = [];
+      if (onOpenAsTab) actions.push(action("tabs", "Open as tab", "Open as a kept tab (Ctrl+click or Cmd+click the link)", () => onOpenAsTab(target.ref, target.anchor)));
+      if (onShowInPanel && !parseEntityRef(target.ref)) actions.push(action("panel", "Show in side panel", "Show the whole file beside this page (Alt+click the link)", () => onShowInPanel(target.ref, target.anchor)));
+      parts.unshift(...actions);
       popover.replaceContent(...parts);
+      popover.toggleAttribute("fill", Boolean(source));
       // A document, a source file, or a diagram takes the card's full width, so the card keeps its size while the pointer moves between such links.
-      popover.toggleAttribute("wide", Boolean(content.querySelector("prism-doc, prism-code, .preview-lines, .preview-diagram")));
+      popover.toggleAttribute("wide", wide);
       // A previewed diagram is recolored for the theme from the runtime's SVG text each time it shows.
       const sheet = popover.querySelector("[data-diagram-sheet]");
       if (sheet) themeDiagram(sheet.querySelector("svg"));
@@ -208,6 +224,7 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
   }
 
   function hide() {
+    hiding = false;
     clearTimeout(showTimer);
     pending = null;
     request += 1;
@@ -217,11 +234,13 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
 
   function scheduleHide() {
     clearTimeout(hideTimer);
+    hiding = true;
     (hideTimer as any) = setTimeout(hide, HIDE_DELAY_MS);
   }
 
   function enter(element: any) {
     clearTimeout(hideTimer);
+    hiding = false;
     if (element === anchorElement) {
       cancelSwitch();
       return;
@@ -278,9 +297,23 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
   root.addEventListener("click", hide);
   popover.addEventListener("pointerenter", () => {
     clearTimeout(hideTimer);
+    hiding = false;
     cancelSwitch();
   });
   popover.addEventListener("pointerleave", scheduleHide);
+  // A pointer heading for the open preview keeps it open while it crosses the space between the link and the card,
+  // such as on its way to an action in the card's corner: each move that stays inside the triangle from the last
+  // point to the card's near edge postpones the hide.
+  let aimFrom: { x: number; y: number } | null = null;
+  document.addEventListener("pointermove", (event: any) => {
+    const from = aimFrom;
+    aimFrom = { x: event.clientX, y: event.clientY };
+    if (!from || !hiding || popover.hidden || pending || popover.contains(event.target)) return;
+    const card = popover.getBoundingClientRect();
+    const edge = from.y <= card.top ? card.top : from.y >= card.bottom ? card.bottom : null;
+    if (edge === null) return;
+    if (heading(from, { x: card.left, y: edge }, { x: card.right, y: edge }, aimFrom)) scheduleHide();
+  }, { passive: true });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !popover.hidden) hide();
   });
@@ -294,4 +327,11 @@ export function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdo
   document.addEventListener("scroll", follow, { capture: true, passive: true });
   window.addEventListener("resize", follow);
   return { hide };
+}
+
+// Whether the point lies inside the triangle a, b, c, its edges included.
+function heading(a: any, b: any, c: any, point: any) {
+  const side = (p: any, q: any, r: any) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const [one, two, three] = [side(a, b, point), side(b, c, point), side(c, a, point)];
+  return !((one < 0 || two < 0 || three < 0) && (one > 0 || two > 0 || three > 0));
 }

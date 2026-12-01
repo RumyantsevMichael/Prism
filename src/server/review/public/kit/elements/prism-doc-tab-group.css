@@ -72,6 +72,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.name::after {
+  content: "";
+  display: block;
+}
+
 .count {
   flex: none;
   color: var(--prism-color-ink-muted);

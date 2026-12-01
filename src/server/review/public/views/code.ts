@@ -1,5 +1,7 @@
 import { highlightLines, languageOf } from "./highlight.js";
 import { emptyState, escapeHtml } from "./util.js";
+import { COMPONENT_ICON, componentTip } from "./components.js";
+import { onPreferencesChange, preference, setPreference } from "../kit/preferences.js";
 
 // The Code page: one files tree of every repository beside the open file, with the file's base and the versions that lines of work hold.
 // The page shows the narrowing that the Code sidebar chose, a work item, a slice, or a line of work, or All work and branches,
@@ -79,17 +81,20 @@ function narrowingTitle(ref: string, ctx: any) {
 
 const icon = (name: string, slot = "start", size = "sm") => `<prism-icon slot="${slot}" name="${name}" size="${size}" aria-hidden="true"></prism-icon>`;
 const flag = (text: string, tone = "is-warning") => `<span slot="end" class="prism-tree-flag ${tone}">${escapeHtml(text)}</span>`;
-const avatar = (person: any, slot = "") => `<prism-avatar${slot ? ` slot="${slot}"` : ""} kind="${person.kind === "agent" ? "agent" : "person"}" name="${escapeHtml(person.name)}" size="sm"></prism-avatar>`;
+// Who changed a file or folder: a person's initials or an agent's glyph at the avatar's full size, so two initials fit their circle, named on hover.
+// Inside a chip the chip's own tooltip names the version, so the avatar there takes none.
+const avatar = (person: any, slot = "", named = !slot) => `<prism-avatar${slot ? ` slot="${slot}"` : ""} kind="${person.kind === "agent" ? "agent" : "person"}" name="${escapeHtml(person.name)}"${named ? ` tip="${escapeHtml(person.kind === "agent" ? `${person.name} (agent) has work in progress here` : `${person.name} has work in progress here`)}"` : ""}></prism-avatar>`;
 const marks = (people: any[]) => people?.length ? `<span slot="end" class="code-place-people">${people.map((person) => avatar(person)).join("")}</span>` : "";
 const quietNote = (text: string, retry: string, tone = "info") => `<prism-inline-note tone="${tone}" slot="end" class="code-place-note">${icon("info", "start", "xs")}<span>${escapeHtml(text)}</span><prism-button size="sm" variant="ghost" data-code-retry="${escapeHtml(retry)}">Try again</prism-button></prism-inline-note>`;
 
-// A component badge: the layers icon and its name, and for a component that not every shown branch declares, how many do, named on hover and on keyboard focus.
-function badges(components: any[]) {
+// A component badge: the component icon and its name, named on hover and on keyboard focus as every component badge of the app is,
+// and for a component that not every shown branch declares, how many do.
+function badges(components: any[], repository: string | null = null) {
   return (components ?? []).map((component) => {
     const some = component.declaredOn?.length ? component.declaredOn : null;
     const count = some ? `<span slot="meta">${some.length === 1 ? "1 branch" : `${some.length} branches`}</span>` : "";
-    const tip = some ? ` tip="${escapeHtml(`Declared only on ${some.join(", ")}`)}"` : "";
-    return `<prism-chip slot="end" tone="neutral"${tip}>${icon("layers", "start", "xs")}${escapeHtml(component.name)}${count ? ` ${count}` : ""}</prism-chip>`;
+    const tip = [componentTip(component.name, repository), some ? `declared only on ${some.join(", ")}` : ""].filter(Boolean).join(", ");
+    return `<prism-chip slot="end" tone="neutral" tip="${escapeHtml(tip)}">${COMPONENT_ICON}${escapeHtml(component.name)}${count ? ` ${count}` : ""}</prism-chip>`;
   }).join("");
 }
 
@@ -292,7 +297,7 @@ function treeHtml(current: any) {
     const tips = badgeTips(entry.components);
     const tip = tips.length ? ` tip="${escapeHtml([nameOf(entry.path), ...tips].join(" · "))}"` : "";
     const children = failed(listing) ? "" : open ? items(entry.path, depth + 1) : `<prism-tree-item label="Loading…" value="" data-code-placeholder></prism-tree-item>`;
-    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-folder="${escapeHtml(entry.path)}"${open ? " expanded" : ""}${tip}>${icon("tree")}${badges(entry.components)}${open ? "" : marks(entry.people)}${note}${children}</prism-tree-item>`;
+    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-folder="${escapeHtml(entry.path)}"${open ? " expanded" : ""}${tip}>${icon("folder")}${badges(entry.components, repositoryOf(entry.path))}${open ? "" : marks(entry.people)}${note}${children}</prism-tree-item>`;
   };
   const fileHtml = (entry: any) => {
     const change = entry.change;
@@ -314,7 +319,7 @@ function treeHtml(current: any) {
     if (entry.error) end = quietNote(`Prism could not read ${name} just now.`, `repository:${name}`);
     else if (entry.state === "off") end = `${flag("Off", "is-muted")}${writable ? `<prism-button slot="end" size="sm" variant="ghost" data-code-on="${escapeHtml(name)}">Turn code content on</prism-button>` : ""}`;
     else {
-      end = badges(entry.components);
+      end = badges(entry.components, name);
       if (entry.state === "unreachable") {
         end += flag("Unreachable");
         tip = [name, "Unreachable", entry.message].filter(Boolean).join(" · ");
@@ -327,7 +332,7 @@ function treeHtml(current: any) {
     if (!tip && tips.length) tip = [name, ...tips].join(" · ");
     return `<prism-tree-item label="${escapeHtml(name)}" value="${escapeHtml(name)}" data-code-repository="${escapeHtml(name)}"${children && open ? " expanded" : ""}${tip ? ` tip="${escapeHtml(tip)}"` : ""}>${icon("code")}${end}${children}</prism-tree-item>`;
   }).join("");
-  const tree = `<prism-tree label="Files of every repository" data-code-tree folders>${rows}</prism-tree>`;
+  const tree = `<prism-tree label="Files of every repository" data-code-tree folders sticky>${rows}</prism-tree>`;
   return rows ? tree : `${tree}<p class="code-place-none">No file that this work changes is on a pushed branch yet. All files shows every file.</p>`;
 }
 
@@ -449,12 +454,12 @@ function shownVersions(current: any) {
 
 function fileHtml(current: any) {
   const back = `<div class="code-place-back"><prism-button size="sm" variant="ghost" data-code-back><prism-icon name="back" size="xs" aria-hidden="true"></prism-icon><span>Files</span></prism-button></div>`;
-  if (!current.file) return `${back}${emptyState("Choose a file", "Pick a file in the tree to see its base and the versions that work in progress holds.")}`;
+  if (!current.file) return `${back}<div class="code-place-message">${emptyState("Choose a file", "Pick a file in the tree to see its base and the versions that work in progress holds.")}</div>`;
   const { path } = current.file;
   const entry = shownVersions(current);
   const versions = answered(entry);
   // The head names the file by its name alone, since the trail names its repository and folders.
-  const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components).replaceAll(' slot="end"', "") : ""}</div>`;
+  const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components, current.file.repository).replaceAll(' slot="end"', "") : ""}</div>`;
   const head = (inside = "") => `<div class="code-place-head">${title}${inside}</div>`;
   let body;
   if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
@@ -489,8 +494,9 @@ function draw(current: any) {
   const files = `<div class="code-place-tools">${unknown}${scope}<prism-segmented label="Files" value="${choice}" data-code-files><prism-option value="all">All files</prism-option><prism-option value="touched">Touched</prism-option></prism-segmented></div>${treeHtml(current)}`;
   let place = container.querySelector(":scope > .code-place");
   if (!place) {
-    container.innerHTML = `<div class="code-place"><div class="code-place-files"></div><section class="code-place-file" aria-label="Open file" aria-live="polite"></section></div>`;
+    container.innerHTML = `<div class="code-place"><div class="code-place-files" id="code-place-files"></div><prism-resizer class="code-place-resizer" for="code-place-files" label="Resize the file tree" min="${FILES_MIN}"></prism-resizer><section class="code-place-file" aria-label="Open file" aria-live="polite"></section></div>`;
     place = container.querySelector(":scope > .code-place");
+    bindTreeWidth(place);
     current.drawnFiles = null;
     current.drawnFile = null;
   }
@@ -520,6 +526,40 @@ function draw(current: any) {
   pane.innerHTML = html;
   pane.scrollTop = top;
   followHead(pane);
+}
+
+// The file tree's edge sets its width, which holds for every Code place as the person's preference; a double click returns it to the default.
+const FILES_MIN = 200;
+function bindTreeWidth(place: any) {
+  const resizer = place.querySelector(":scope > .code-place-resizer");
+  const apply = (width: any) => {
+    if (!Number.isFinite(width)) {
+      place.style.removeProperty("--code-files-width");
+      resizer.removeAttribute("value");
+      return null;
+    }
+    // The open file keeps at least half the place.
+    const limit = Math.max(FILES_MIN, Math.round(place.getBoundingClientRect().width / 2));
+    const shown = Math.min(Math.max(width, FILES_MIN), limit);
+    place.style.setProperty("--code-files-width", `${shown}px`);
+    resizer.setAttribute("value", String(shown));
+    resizer.setAttribute("max", String(limit));
+    return shown;
+  };
+  apply(preference("codeFiles.width"));
+  // The stored width may arrive after the place first draws, and a width set in another window applies here too.
+  const stop = onPreferencesChange((keys: any) => {
+    if (!place.isConnected) stop();
+    else if (keys.includes("codeFiles.width") && !resizer.hasAttribute("dragging")) apply(preference("codeFiles.width"));
+  });
+  resizer.addEventListener("prism-resize", (event: any) => {
+    const shown = apply(event.detail.width);
+    if (event.detail.done) void setPreference("codeFiles.width", shown).catch(() => {});
+  });
+  resizer.addEventListener("prism-resize-reset", () => {
+    apply(null);
+    void setPreference("codeFiles.width", null).catch(() => {});
+  });
 }
 
 // The strip stands below the file's head, which stays at the pane's top, so the strip takes the head's height whenever the head changes size,

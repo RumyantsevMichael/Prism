@@ -97,6 +97,8 @@
   --prism-dot-size: 7px;
   /* A scroll map beside a scroller's scrollbar: its width, and the least height of a mark, so a run of one line still shows. */
   --prism-scroll-map-width: 8px;
+  /* How far a small glyph moves down to stand level with the first line of the text beside it, at that text's own size. */
+  --prism-glyph-line-offset-sm: calc((var(--prism-line-height) * 1em - var(--prism-icon-size-sm)) / 2);
   --prism-scroll-map-mark: 3px;
   /* A canvas's dotted grid: the spacing at 100% zoom and the radius of each dot. */
   --prism-canvas-grid: 20px;
@@ -196,6 +198,9 @@
   --prism-color-scrim: rgb(19 18 25 / 0.28);
   --prism-color-glass: rgb(255 255 255 / 0.88);
   --prism-color-glass-edge: rgb(19 18 25 / 0.14);
+  /* A drawn scrollbar thumb, such as a scroll map's, see-through so the marks under it still show. */
+  --prism-color-scroll-thumb: rgb(19 18 25 / 0.26);
+  --prism-color-scroll-thumb-hover: rgb(19 18 25 / 0.4);
   --prism-color-live: #1f9a79;
   --prism-color-agent: #e9e5ff;
   --prism-color-on-agent: #4a2fd0;
@@ -300,6 +305,8 @@
   --prism-color-scrim: rgb(0 0 0 / 0.55);
   --prism-color-glass: rgb(27 27 35 / 0.9);
   --prism-color-glass-edge: rgb(255 255 255 / 0.1);
+  --prism-color-scroll-thumb: rgb(255 255 255 / 0.24);
+  --prism-color-scroll-thumb-hover: rgb(255 255 255 / 0.38);
   --prism-color-live: #52c7a5;
   --prism-color-agent: #2b2550;
   --prism-color-on-agent: #c3b9ff;
@@ -398,7 +405,8 @@
   --prism-island-gap: 8px;
   --prism-icon-size: 18px;
   --prism-icon-size-sm: 16px;
-  --prism-icon-size-xs: 13px;
+  /* Every icon size keeps the parity of the control heights, so an icon centered in a control lands on whole pixels and its glyph's strokes stay centered. */
+  --prism-icon-size-xs: 12px;
   --prism-mark-size: 22px;
   --prism-mark-size-lg: 44px;
   --prism-avatar-size: 24px;

@@ -2,14 +2,31 @@
 // and this observer marks it `shortened` while it does, so the tooltip can show the full text and a static element joins the Tab order to reach it.
 
 const watched = new Map();
+// The host each observed element belongs to, its text element or itself, so a resize finds its host at once rather than by a walk over every watched host.
+const hostOf = new WeakMap<any, any>();
 let resizes: any = null;
 let mutations: any = null;
 
-function measure(host: any) {
+// Whether a watched host's text does not fit now, which reads layout and changes nothing.
+function reading(host: any) {
   const entry = watched.get(host);
-  if (!entry) return;
-  const { text, focusable } = entry;
-  const shortened = text.isConnected && text.clientWidth > 0 && text.scrollWidth > text.clientWidth;
+  if (!entry) return null;
+  const { text } = entry;
+  // Text that a content-visibility ancestor skips, such as a tree row out of view, is not read, since reading it would lay that row out;
+  // its own resize reports it again once it comes into view.
+  if (text.checkVisibility?.({ contentVisibilityAuto: true }) === false && text.isConnected) return null;
+  return text.isConnected && text.clientWidth > 0 && text.scrollWidth > text.clientWidth;
+}
+
+function measure(host: any) {
+  apply(host, reading(host));
+}
+
+// Marks a host by a reading taken before, so many hosts are read in one pass and then written in one, and a resize forces one layout, not one per host.
+function apply(host: any, shortened: any) {
+  const entry = watched.get(host);
+  if (!entry || shortened === null) return;
+  const { focusable } = entry;
   if (shortened !== host.hasAttribute("shortened")) {
     if (shortened) host.setAttribute("shortened", "");
     else host.removeAttribute("shortened");
@@ -29,12 +46,16 @@ function measure(host: any) {
  * Watches `text`, the element of `host`'s shadow root that holds its one line of text, and keeps `shortened` on `host` in step with it.
  * `focusable` tells whether the host already takes focus some other way.
  */
-export function watchShortening(host: string, text: string, { focusable = () => false }: any = {}) {
+export function watchShortening(host: any, text: any, { focusable = () => false }: any = {}) {
   if (!globalThis.ResizeObserver || !globalThis.MutationObserver) return;
   resizes ??= new ResizeObserver((entries) => {
+    const hosts = new Set<any>();
     for (const entry of entries) {
-      for (const [host, item] of watched) if (item.text === entry.target || host === entry.target) measure(host);
+      const owner = hostOf.get(entry.target);
+      if (owner && watched.has(owner)) hosts.add(owner);
     }
+    const readings = [...hosts].map((owner) => [owner, reading(owner)]);
+    for (const [owner, shortened] of readings) apply(owner, shortened);
   });
   if (!mutations) globalThis.document?.fonts?.addEventListener?.("loadingdone", () => {
     for (const host of watched.keys()) measure(host);
@@ -46,11 +67,14 @@ export function watchShortening(host: string, text: string, { focusable = () => 
         if (watched.has(node)) hosts.add(node);
       }
     }
-    for (const host of hosts) measure(host);
+    const readings = [...hosts].map((owner) => [owner, reading(owner)]);
+    for (const [owner, shortened] of readings) apply(owner, shortened);
   });
   const previous = watched.get(host);
   if (previous) resizes.unobserve(previous.text);
   watched.set(host, { text, focusable, added: previous?.added ?? false });
+  hostOf.set(text, host);
+  hostOf.set(host, host);
   resizes.observe(text);
   resizes.observe(host);
   mutations.observe(host, { childList: true, characterData: true, subtree: true });
