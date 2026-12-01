@@ -39,8 +39,11 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
+When a section suggests a change, the Settings button shows it after the gear in the accent color, such as **Update Prism plugins**, or a shorter form such as **Update plugins** in a window 720 pixels wide or narrower, and its tooltip lists what the suggestion is about.
+With two or more suggestions it reads **2 suggested changes**, or **2 suggestions** in a narrow window, shows the count on the gear, and its tooltip lists each suggestion in the order of the sections.
+The button, and Ctrl+, too, then opens Settings at the first section with a suggestion, also on a phone, where each such section ends its menu item with a dot and shows the suggestion at its top with **Not now**, which hides it.
 On a phone Settings fills the window and opens on its list of sections; choosing one shows that section, and **All settings** returns to the list.
 **Appearance** offers the themes System, Light, and Dark and the densities Compact and Comfortable.
 A choice applies at once, and System follows the operating system again.
@@ -59,11 +62,17 @@ Its **Host** select offers **Any available host** and every host Prism supports,
 **Apply** stores the choice in `prism-runs.json` in the review app folder, readable only by you, and only a tab that Prism opened can apply it; a run already started keeps its own host and model.
 When the chosen host is no longer found, or the stored choice cannot be read, a run starts on the first host Prism finds with its default model and says why, and with no host found it does not start.
 **Coding agents** lists the [ACP agents](#acp-agents) that Prism can launch or install, as [Coding agents in Settings](#coding-agents-in-settings) describes.
-**About Prism** names the version of Prism that runs the review app, and **Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
+**Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [The Prism plugin of each harness](#the-prism-plugin-of-each-harness) describes.
+**About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
+While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
+For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `bin/prism`.
+With every session on the server's release, the list and its heading are absent, and About Prism reads the list again each time you open it.
+**Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
 The catalog's own toolbar changes its theme, density, and width for that tab only, and stores nothing.
 
 The top bar holds the Prism mark, the workspace switcher, the search button that opens the Jump palette, and the **Agents** button.
 The status bar at the bottom starts with **Settings**, then shows where the project's records live, naming a shared store, with their sync state, whose color the store icon takes, and ends with the repository index.
+A store that only a newer Prism may write reads `Read-only · needs Prism <release>` there instead of its sync state, as [When a newer Prism changed the store](shared-records.md#when-a-newer-prism-changed-the-store) describes.
 Times in words, such as when a question was asked, how long ago the records synced, or how long a claim has left, count on while the page is open, and hovering one shows the exact date and time.
 The rail at the left edge switches between the places Attention, Work, Roadmap, Knowledge, Code, and History, and the sidebar beside it shows only the current place, under its title, whose tooltip says what the place holds.
 **Code** shows on the rail only in a workspace whose store registers at least one repository, and a checkout's own page has no Code place.
@@ -1106,9 +1115,99 @@ Prism deletes the store's clone on this machine only when no checkout here names
 A folder store is your own folder, which Prism never deletes.
 A removed workspace that still has registered checkouts stays in the switcher, no longer marked as added.
 
-The app starts with the MCP server of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
-A session of a newer Prism release replaces an app of an older release on the same port, and open review pages reload into the new version.
-A session never replaces a newer app.
+The app starts with the MCP server or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
+A session never replaces a running app because its Prism release differs, so sessions of two installed releases share the app that runs, and the app answers each of their calls with its own release.
+A session whose plugin release differs from the app's is told so once, as the last note of its first tool result and as the last line of the context that the session-start hook adds, with both releases and how to align them.
+When the plugin is older, it says to update the plugin of that harness and start a new session.
+When the plugin is newer, or either release is not of the form `<major>.<minor>.<patch>`, it gives the `prism restart-server` command of that plugin's folder, or, for an app that the desktop app started, says to update the desktop app.
+A tool call from such a session for a tool that the app's release does not have fails with the code `tool_unavailable`, runs nothing, and says the same.
+A session replaces an app only when the app speaks an older protocol, the number `protocol` in its discovery file, and the desktop app did not start it; the new app takes the same port, and open review pages reload into the new version.
+The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
+It runs the tool calls and hooks of each Prism session that connects to it in a process of that session's own, with that session's project folder and settings, so two sessions never share a claim, a gate wait, or a note.
+The review app keeps only these variables of the session that started it: your machine's variables, such as `PATH`, `HOME`, the locale, the temporary folders, the display, the SSH agent, the proxy, and trusted certificates, the `PRISM_*` settings, the plugin's data folder, and Git's settings for its own store syncs, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, and `GIT_ASKPASS`.
+So no credential of yours reaches it under any name, such as an agent's API key, `DATABASE_URL`, or `MYSQL_PWD`, and neither do `NODE_OPTIONS`, host session variables, or agent settings such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`.
+The one exception is a proxy URL, such as `HTTPS_PROXY`, which is your machine's network setting and passes as it is, also when it holds a user and password.
+A session that the review app launches gets the review app's variables without Git's settings.
+So a session that the review app launches signs in through the agent's own stored sign-in, such as `claude login` or `codex login`, or an `env` or `apiKeyHelper` entry in Claude Code's `settings.json`, never through a variable of your shell.
+A format migration run that a connected session's check starts is launched by the review app, never by that session's own process, with that session's own `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`, and without one of them the agent's default, such as `~/.claude` or `~/.codex`.
+A connected session sends its own `CLAUDE_CONFIG_DIR`, so the review app reads that session's Claude Code settings, such as its `autoCompactWindow`, from the session's own folder.
+Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential, so a test command that a verification runs gets no API key either.
+Its own environment holds none of the review app's Git settings, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, or `GIT_ASKPASS`, because they can carry a credential or an SSH key.
+The record store clones are the review app's, so Git commands on a store clone in a session's process use the review app's Git settings, and its push and fetch work as the review app's own do.
+No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
+A connected session counts as a session for the 30 minutes, keeps its project marked as in use while it is open, and ends when it has not renewed its connection for 3 minutes.
+
+The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it.
+It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
+When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
+When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
+Each of the plugin's hook commands also sends its input to the app, which runs that hook of its own release with the session's project folder and settings, and the command writes and exits as the app's hook did.
+A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
+A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
+A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
+A session apart runs Prism in a process of its own, which the plugin's MCP server starts, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
+Its first tool result says that it runs apart and why, and no later result repeats it.
+A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.
+When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
+An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
+An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
+
+A session apart moves to a newer Prism release that its harness installs while it runs, between two tool calls, so an update reaches its tool calls without a new session.
+The plugin's MCP server looks for one when a tool call arrives while no call of the session runs, and a call that arrives while another runs goes to the release that answers now.
+A call that the host cancelled still counts as running until the release that runs it answers it or exits, and since Prism answers no cancelled call, a session that cancelled a call moves no more until its Prism process ends.
+It finds the harness from the plugin's own folder: a plugin in `<harness folder>/plugins/cache/<marketplace>/<plugin>/<release>` belongs to that harness, and a plugin anywhere else, such as a checkout or a `--plugin-dir` folder, never moves.
+In Claude Code the newer release is the one that `plugins/installed_plugins.json` in the harness folder names for the session's project, or else for the user, and in Codex it is any other release folder beside the plugin's own.
+It must be of the form `<major>.<minor>.<patch>`, newer than the release that answers, and named by its own `.claude-plugin/plugin.json`; any other install counts for nothing, and the session hears nothing of it.
+Before it runs that release, Prism checks its folder as `prism restart-server` checks the plugin it starts, but more widely: the folder and every folder and file in it must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, and it must hold `dist/server/review-app.mjs` and `dist/server/mcp.mjs`.
+Every folder from the harness's `plugins/cache` folder down to the release must be yours and writable by no other user too, and Prism checks again right before it starts the release.
+To move, Prism holds the call, lets the old release's process end, for at most 10 seconds, starts the newer release's process, which gets the session's own handshake, and sends it the call, so two processes never serve one session at once.
+The call's result then ends with a note that names both releases and says that the skills and hooks the session loaded at its start stay of the old release, with the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+After a move, the newer release lists its own tools when the agent's host asks for them again, which the host is told to do.
+Once the host has done so, a call for a tool that the newer release lacks fails with the code `tool_unavailable` and says to start a new session to use its tools.
+Before that, such a call reaches the newer release, which answers it with its own `Unknown tool` error and no code.
+A newer release whose folder fails the check is not run, and the next result says so once, with the reason, such as that other users can write to the folder.
+A newer release that exits before it answers, or does not answer within 30 seconds, is not tried again in that session: the old release answers again, and the next result says why the move failed.
+When the old release cannot start again either, for example because Codex removed its folder when it installed the newer one, each tool call of the session fails with the code `release_unavailable` and says to start a new session.
+When the session's Prism process exits during a call, the call fails with the code `server_connection_lost`, and the next call starts the same release again.
+A hook of a session apart runs the release that the host started it from, which after a move is still the old one, and on Codex that hook fails once Codex removed the old folder, while the session's tool calls go on.
+A session that the personal server answers never moves this way.
+
+Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
+It looks for one when a tool call of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
+When it finds one whose folder passes the check, it refuses that call before anything of it runs, so the plugin's MCP server sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
+With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
+`end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
+No tool or Settings control changes it, so edit the file by hand.
+Every session's process ends before the old server releases its lock, so two servers never write a store clone at once.
+The old server records the move in `release-move.json` in its state folder, readable only by you, then starts the newer release's server and waits up to 30 seconds for it to answer.
+The move counts as made only once a server of the newer release answers, and a server that it started and that still runs without an answer after 30 seconds is stopped.
+Each session of another plugin release that connects to the newer server within a minute of its start gets a note as the last of its first tool result, after the note of the releases, that names the release the server moved from and the one it moved to, says that the skills the session loaded at its start stay of its plugin's release, and gives the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+When the newer server exits before it answers, or does not answer within 30 seconds, the old server records why and starts its own release again, which never moves to that release in its process, and each session that connects to it within a minute of its start hears why, once, in its first tool result.
+A failed move holds only a server older than the newer release that starts within 90 seconds of the move, so a later start, such as after the server stopped for being idle, tries that release again, and a server of that release or a newer one says nothing of the failed move.
+A newer release whose folder fails the check is not run, and each session hears so once, with the reason, such as that other users can write to the folder, in its next tool result, until a later look no longer finds that release.
+With `when-idle`, a gate wait that nobody answers keeps the server on its release, and `prism restart-server` from the newer plugin still moves it.
+
+When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
+A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
+A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
+Every other call, `verify_slice` included, gets up to your drain time to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
+A hook in progress also gets up to your drain time, and one still running after it ends as if its connection broke.
+Your drain time is 2 minutes unless `drainSeconds` under `server` in `personal-settings.json` in the app's state folder names a whole number of seconds from 5 to 3600, as in `"server": { "drainSeconds": 300 }`, and any other value counts as 2 minutes.
+No tool or Settings control changes it, so edit the file by hand, and the app reads it each time it starts to stop.
+A call that the stopping app refused, that reached an ended session, or whose connection was refused before it was sent never ran, so the plugin's MCP server sends it once more to the next app, which it waits up to your drain time and 15 seconds more for while an app is stopping, and starts when none runs.
+A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
+An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
+
+Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
+Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
+It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
+It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
+For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.
+That plugin's folder and every folder and file of its `dist` tree, such as `dist/server/review-app.mjs`, must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, as a umask of `002` gives on systems with a private group per user.
+Otherwise the stopping app refuses the restart, keeps running, and `prism restart-server` prints which path broke the rule and how.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.
@@ -1117,16 +1216,63 @@ Cloud, CI, print-mode, and display-less sessions open nothing.
 Set your [personal setting](workflow.md#personal-settings) `reviewBrowserOnStart` to `off` to turn this off for every project, or set `PRISM_REVIEW_BROWSER_ON_START=off` to turn it off for every process that has the variable, whatever your settings say.
 A `reviewBrowser` of `internal` also turns it off, because only the agent can open the internal browser, and a tab there can only read.
 It keeps its state in `~/Library/Application Support/Prism` on macOS, `%LOCALAPPDATA%\Prism` on Windows, and `$XDG_STATE_HOME/prism` or `~/.local/state/prism` elsewhere.
-A session serves its project from its own review server when the shared app cannot start, and `PRISM_REVIEW_APP=off` makes every session do so.
-When a session falls back on its own, its page shows a banner with the reason, and the agent's review links say that the link belongs to that session, because another session may show the same project at a different link.
-Each fallback also adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to the session's error output.
-A shared app that is still running but slow to answer, for example on a busy machine, counts as busy rather than gone: a session waits up to 30 seconds more for it and never starts a second app beside it.
-A session that fell back tries the shared app again at most once a minute while the review is in use, and its new review links lead to the shared app once it answers, while tabs already open on the session's own server keep working.
+`PRISM_REVIEW_APP=off`, a setting for developing Prism, makes every session and every hook command run Prism in its own process with its own review server and the state folder it is given, start no app, and say nothing about it.
+A plugin session waits for the app at most 5 seconds from its start or from its first tool call, whichever is later, and then runs apart from it for the rest of the session, as described above, even when the app answers later.
+It never starts a second app beside one that runs but is slow to answer, for example on a busy machine.
+When `prism review` serves a review itself, its page shows a banner with the reason, its links say that they belong to that review, and it adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to its error output.
 
 `prism review` opens the project's workspace in the shared review app and returns.
 `prism review --workspaces` opens the app's own address, from any folder, with a tab that can make changes when no such tab is open.
 It opens the system browser only when no review tab that can make changes is open, and such a tab shows the project or a notice with a link to it instead.
 When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review` serves the review itself until you stop it with `Ctrl-C`.
+
+## The Prism plugin of each harness
+
+Your personal Prism server knows two harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, and Codex, run as `codex`, each found on the server's `PATH` as a launch finds its host.
+It sets up only each harness's default folder in your home, `~/.claude` and `~/.codex`, because the server keeps no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of the session that started it; a session that runs Claude Code or Codex with another folder keeps its own plugin until you update that folder yourself.
+The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
+
+`GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
+It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
+A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
+A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
+
+`POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
+It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs with `harness_change_running`.
+Then it asks you in a dialog outside the browser, as an agent install does, that names the release, each harness with its folder, and every command it will run, with **Cancel** as its default and **Set up** to go ahead.
+A cancelled or unanswered dialog, or a computer that cannot show one, changes nothing.
+After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code` and `harness-catalog/codex`, pinned to the tag `prism--v<release>`, and points each harness's `prism` marketplace at it:
+
+| Harness | Commands, in order |
+|---|---|
+| Claude Code | `claude plugin marketplace add <catalog> --json`, `claude plugin marketplace update prism --json`, then `claude plugin update prism@prism --scope user --json`, or `claude plugin install prism@prism --scope user --json` when the plugin is not installed |
+| Codex | `codex plugin marketplace remove prism` only when a `prism` marketplace of another source is added, then `codex plugin marketplace add <catalog> --json` and `codex plugin add prism@prism --json` |
+
+Each command runs without a shell, with no input, for at most 5 minutes, and only after the one before it succeeded, in the server's environment without host session variables or any variable whose name says it holds a credential.
+Prism never removes Claude Code's `prism` marketplace, because that removal uninstalls the plugin and deletes its data folder, and it writes nothing in a harness's own folder, uninstalls nothing, and trusts no Codex hook.
+The answer gives each harness's outcome, `aligned` once the harness reports the server's release, or `failed` with the command that failed and the harness's own last error line, and a failed harness does not stop the next one.
+Start a new session of the harness to use the plugin, and in Codex trust Prism's hooks again through `/hooks` first.
+Afterwards each changed harness takes its Prism plugin from Prism's catalog, so `/plugin marketplace update prism` in Claude Code brings it to the release that Prism last set up, and only another change here, or adding the GitHub marketplace again, moves it to another release.
+In Codex, `codex plugin marketplace upgrade prism` then fails with `marketplace prism is not configured as a Git marketplace`, so align Codex here instead.
+
+The server keeps `harness-setup.json` in its state folder, private to you, with the release it last started at, the release it was updated from when it first started at a newer one, the release whose offer you dismissed, and each harness it aligned with its folder, release, and time.
+`GET api/harnesses` answers `updatedFrom` from it, and `offer` true while some harness has a plugin of another release and you have not dismissed the offer for the server's release.
+`POST api/harnesses/dismiss` with `{ "release": "<server release>" }` dismisses that offer until the server starts at a newer release, and changes no harness.
+
+### Harnesses in Settings
+
+**Harnesses**, under **This computer** in [Settings](#layout), lists every harness the server reports, read again each time you open the section, each with its name, its folder, and a mark: **Release** and its plugin's release in green when its plugin has the server's release and in amber when it has another, **Not installed**, **Not found** when its program is not on the server's `PATH`, or **Cannot read** in amber.
+A row also says which release its plugin has against the app's, that the plugin is turned off in that harness, that Prism installed it, or why the harness cannot be read, where each applies.
+**Install release** and the server's release sets up a harness without the plugin, and **Align to release** and that release one with another release; **Set up every harness**, below the rows, shows while two or more harnesses offer a change and sets them all up with one confirmation.
+While the confirmation outside the browser waits, each harness it covers says **Waiting for your confirmation outside the browser…** and every button of the section is disabled.
+Then each harness shows its outcome, a check before the sentence that says it now has the plugin, or the failed command in red, and the rows show the harnesses as they are after the change; a refusal, such as a cancelled confirmation, shows in red above the rows, which stay as they were.
+A tab that [can only read](#which-tabs-can-make-changes) shows the read-only notice in place of the rows and buttons, and suggests nothing.
+
+While a harness has a plugin of another release that Prism can align, and you have not hidden the suggestion for this release, the Settings button suggests the change, read as the page loads and after each change.
+After the server first starts at a newer release it reads **Update Prism plugins** and the section says **Prism advises updating the plugin of Claude Code.**; otherwise it reads **Align Prism plugins** and the section says **Prism advises aligning the plugin of Claude Code.**, naming every such harness.
+Its tooltip lists each such harness with its release, such as **Claude Code has release 0.32.0.**
+**Not now** hides the suggestion until the server runs another release, and leaves each harness's own button in place.
+After an update, the page that loads also shows **Prism updated to release** and the new release at the bottom of the window with **Update plugins**, which opens Harnesses; each browser shows it once for each release, and a browser that keeps no site storage shows it once for as long as the page stays open.
 
 ## Logs
 

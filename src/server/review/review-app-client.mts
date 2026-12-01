@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import http from "node:http";
-import { homedir } from "node:os";
-import { pluginPath, pluginVersion as installedVersion } from "../plugin-root.mjs";
-import { REVIEW_APP_PROTOCOL, appAlive, lockPath, olderVersion, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
+import { EventEmitter } from "node:events";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { pluginPath } from "../plugin-root.mjs";
+import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { handedOffEntry } from "./successor.mjs";
+import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 
 const REQUEST_TIMEOUT_MS = 2000;
 // A running app that misses the usual deadline is busy, not gone, so a request to it waits this much longer before the session gives up on it.
@@ -26,7 +31,8 @@ function failure(message: any, reachable: any, fields: any = {}) {
 // A request the app did not prove it answered counts as unreachable, so the client never acts on another listener's reply.
 // The whole exchange has one deadline and a size limit, so a listener that trickles or floods bytes cannot hold a tool call.
 // With `alive`, a request past its deadline asks whether the app is still running, and waits up to busyMs more for a running one.
-function controlRequest(discovery: any, method: string, route: string, body?: any, timeoutMs = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS }: any = {}) {
+// A null timeout sets no deadline, for a relayed tool call that runs as long as the call does, and `limit` raises the size limit for its answer.
+export function controlRequest(discovery: any, method: string, route: string, body?: any, timeoutMs: number | null = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS, limit = RESPONSE_LIMIT }: any = {}) {
   return new Promise<any>((settle, fail) => {
     let deadline: any = null, done = false;
     const resolve = (value: any) => { done = true; clearTimeout(deadline); settle(value); };
@@ -45,7 +51,7 @@ function controlRequest(discovery: any, method: string, route: string, body?: an
       let size = 0;
       response.on("data", (chunk) => {
         size += chunk.length;
-        if (size > RESPONSE_LIMIT) abandon("The review app answer is too large.");
+        if (size > limit) abandon("The review app answer is too large.");
         else chunks.push(chunk);
       });
       response.on("end", () => {
@@ -75,34 +81,186 @@ function controlRequest(discovery: any, method: string, route: string, body?: an
       Promise.resolve(alive()).catch(() => false).then((running) => {
         if (done) return;
         if (!running) abandon("The review app did not answer, and it is no longer running.");
-        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round((timeoutMs + busyMs) / 1000)} seconds.`, { busy: true }), Math.max(0, busyMs));
+        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round(((timeoutMs ?? 0) + busyMs) / 1000)} seconds.`, { busy: true }), Math.max(0, busyMs));
       });
     };
-    deadline = setTimeout(late, Math.max(0, timeoutMs));
+    if (timeoutMs !== null) deadline = setTimeout(late, Math.max(0, timeoutMs));
     request.once("error", (error) => reject(Object.assign(error, { reachable: false })));
     request.end(text || undefined);
   });
 }
 
-// Starts the detached app outside any project, so it holds no project directory open and outlives this session.
-export function launchReviewApp({ directory }: { directory: string }) {
+// The app answers every session's calls and hooks and launches runs, so it starts from no session's environment: it keeps the machine's
+// variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
+// of the starting session, whatever its name, reaches it or a run it launches.
+// Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_COMMAND)$/i;
+
+/**
+ * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
+ * Claude Code's provider switches. The app keeps none of them from the session that started it; a session context sends the ones its own
+ * session has with each run it asks the app to launch, and a run without one uses the agent's default, ~/.claude or ~/.codex.
+ * A launched run signs in through the agent's own stored sign-in, since no credential reaches the app or a context.
+ */
+export const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
+
+/** The agent host settings that an environment holds, by name. */
+export function agentHostSettings(env: NodeJS.ProcessEnv = process.env) {
+  return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name] as string]] : []));
+}
+
+/** The environment the app starts with: only the machine's variables, Git's settings, the plugin's data folder, and Prism's settings of this session's, naming the app's folder. */
+export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = process.env) {
+  const environment: Record<string, string> = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (value === undefined || NOT_PASSED.test(name) || CREDENTIAL_VARIABLE.test(name)) continue;
+    if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
+  }
+  environment.PRISM_REVIEW_APP_DIR = directory;
+  return environment;
+}
+
+// Windows gives a started process every inheritable handle of the process that starts it, not only the standard streams it names, and
+// Node always lets it inherit. A host such as Codex starts each hook and MCP server with its own output among those handles, so an app
+// started directly would hold the host's output open for as long as the app runs, and whatever reads that output to its end, such as a
+// script that runs `codex exec`, would wait forever. Windows Script Host's Run starts a small starter with none of this process's handles,
+// and the starter starts the app, names the app's pid in a file, since Run does not, and writes how the app exited beside it. Where the
+// script host cannot run, the app starts directly, as before.
+const PID_POLL_MS = 50;
+// A starter that names no pid this long after it exited, as when a policy blocks what the script host runs, is taken for one that started
+// nothing, and the app starts directly instead; should both start after all, the app's lock lets one run and the other exits quietly.
+const PID_WAIT_MS = 10 * 1000;
+// The starter's files outlive a start whose session exits before the app does, so a start removes those of starts this old.
+const STALE_LAUNCH_MS = 24 * 60 * 60 * 1000;
+
+function removeStaleLaunchFiles() {
   try {
-    const child = spawn(process.execPath, [pluginPath("dist", "server", "review-app.mjs")], {
+    const now = Date.now();
+    for (const name of readdirSync(tmpdir())) {
+      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit)?$/.test(name)) continue;
+      const file = path.join(tmpdir(), name);
+      try { if (now - statSync(file).mtimeMs > STALE_LAUNCH_MS) rmSync(file, { force: true }); } catch {}
+    }
+  } catch {}
+}
+const EXIT_POLL_MS = 500;
+
+// The app started through the script host, as a stand-in for its child process: it has the app's pid once the starter names it, ends the
+// app on kill, and emits exit with the app's code once the starter writes it, or when the app is gone without one.
+function launchWithoutHandles(entry: string, env: Record<string, string>, direct: () => ChildProcess): ChildProcess {
+  const app: any = new EventEmitter();
+  app.pid = undefined;
+  app.exitCode = null;
+  app.signalCode = null;
+  // An app whose exit is unknown keeps a null code, so nothing reads it as a success.
+  let exited = false;
+  const timers: NodeJS.Timeout[] = [];
+  const exit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (exited) return;
+    exited = true;
+    for (const timer of timers) clearInterval(timer);
+    app.exitCode = code;
+    app.signalCode = signal;
+    app.emit("exit", code, signal);
+  };
+  // An app that has exited is never signalled, since its pid may already name another process.
+  app.kill = (signal: NodeJS.Signals = "SIGTERM") => {
+    if (app.pid === undefined || exited) return false;
+    try { process.kill(app.pid, signal); return true; } catch { return false; }
+  };
+  app.unref = () => {};
+  // A starter that cannot run, such as a script host that the machine's policy turns off, starts the app directly instead.
+  const fallBack = () => {
+    if (exited) return;
+    let child: ChildProcess;
+    try { child = direct(); } catch { exit(1, null); return; }
+    app.pid = child.pid;
+    child.once("exit", (code, signal) => exit(code, signal));
+    child.once("error", () => exit(1, null));
+  };
+  removeStaleLaunchFiles();
+  const pidFile = path.join(tmpdir(), `prism-launch-${randomUUID()}.pid`);
+  const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
+  let starter: ChildProcess;
+  try {
+    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("bin", "start-hidden.js")], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...process.env, PRISM_REVIEW_APP_DIR: directory }
+      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${pluginPath("dist", "server", "review", "start-detached.mjs")}" "${entry}" "${pidFile}"` }
     });
-    child.on("error", () => {});
-    child.unref();
-    return child;
+  } catch {
+    fallBack();
+    return app as ChildProcess;
+  }
+  let failed = false;
+  starter.once("error", () => { failed = true; });
+  starter.once("close", (code) => {
+    if (failed || code !== 0) { fallBack(); return; }
+    const waitUntil = Date.now() + PID_WAIT_MS;
+    const read = setInterval(() => {
+      let pid = NaN;
+      try { pid = Number(readFileSync(pidFile, "utf8")); } catch {}
+      // A starter that could not start the app writes its exit without a pid, and one that names no pid in time started nothing.
+      if (!(Number.isSafeInteger(pid) && pid > 0) && (existsSync(`${pidFile}.exit`) || Date.now() > waitUntil)) {
+        clearInterval(read);
+        for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+        fallBack();
+        return;
+      }
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        clearInterval(read);
+        app.pid = pid;
+        let missing = 0;
+        const ended = setInterval(() => {
+          let result: any = null;
+          try { result = parseStoreJson(readFileSync(`${pidFile}.exit`, "utf8")); } catch {}
+          if (result) {
+            for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+            exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
+            return;
+          }
+          // A starter that was ended with the app writes nothing, so an app gone twice in a row without a written exit ended without a code.
+          let running = true;
+          try { process.kill(pid, 0); } catch { running = false; }
+          missing = running ? 0 : missing + 1;
+          if (missing >= 2) { rmSync(pidFile, { force: true }); exit(null, null); }
+        }, EXIT_POLL_MS);
+        ended.unref();
+        timers.push(ended);
+      }
+    }, PID_POLL_MS);
+    read.unref();
+    timers.push(read);
+  });
+  starter.unref();
+  return app as ChildProcess;
+}
+
+// Starts the detached app outside any project, so it holds no project directory open and outlives this session.
+// Shortly after a server handed off to a successor plugin, the successor's app starts in place of this release's.
+export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }: { directory: string; entry?: string }) {
+  try {
+    const direct = () => {
+      const child = spawn(process.execPath, [entry], {
+        cwd: homedir(),
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: appEnvironment(directory)
+      });
+      child.on("error", () => {});
+      child.unref();
+      return child;
+    };
+    return process.platform === "win32" ? launchWithoutHandles(entry, appEnvironment(directory), direct) : direct();
   } catch {
     return null;
   }
 }
 
-async function lockCleared(directory: string, deadline: any) {
+export async function lockCleared(directory: string, deadline: any) {
   while (Date.now() < deadline) {
     try {
       await access(lockPath(directory));
@@ -114,11 +272,12 @@ async function lockCleared(directory: string, deadline: any) {
   return false;
 }
 
-// A client finds the user's review app, starts it when none proves itself, and replaces an app with an older protocol or plugin version.
-// It never replaces a newer app, so sessions of two installed versions settle on the newer one instead of replacing each other.
+// A client finds the user's review app, starts it when none proves itself, and replaces an app of an older protocol that the desktop app did not start.
+// It never replaces an app because its release alone differs, so sessions of two installed releases share the app that runs, which keeps
+// other sessions' runs and gate waits, and it never replaces an app that the desktop app started, which the desktop app keeps running.
 // Every registration and presentation names the evidence store, index storage, and managed record-store clones this process uses, so the app reads each project's
 // evidence, indexing state, and remote record store from them.
-export function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, pluginVersion = installedVersion(), evidenceDirectory, intelligenceDirectory, recordStoreDirectory }: any = {}) {
+export function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, evidenceDirectory, intelligenceDirectory, recordStoreDirectory }: any = {}) {
   const storage = Object.fromEntries(Object.entries<any>({ evidenceDirectory, intelligenceDirectory, recordStoreDirectory }).filter(([, value]) => value !== undefined));
   let current: any = null;
   let connecting = null;
@@ -135,7 +294,8 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     try {
       const health = await controlRequest(candidate, "GET", "/control/health", undefined, remaining(deadline), patient ? { alive: alive(candidate), busyMs: busyTimeoutMs } : {});
       if (!Number.isSafeInteger(health.protocol)) return null;
-      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null };
+      const startedBy = typeof health.startedBy === "string" ? health.startedBy : typeof candidate.startedBy === "string" ? candidate.startedBy : null;
+      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null, startedBy };
     } catch {
       return null;
     }
@@ -147,7 +307,8 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     const deadline = Date.now() + startTimeoutMs;
     const discovery = await readDiscovery(directory);
     const found = await proven(discovery, deadline, { patient: true });
-    if (found && found.protocol >= REVIEW_APP_PROTOCOL && !olderVersion(found.pluginVersion, pluginVersion)) return found;
+    if (found && found.protocol >= REVIEW_APP_PROTOCOL) return found;
+    if (found?.startedBy === "desktop") throw failure("The review app that the desktop app started is of an older protocol.", false);
     // A running app that did not answer is busy; another app would only lose the start race to it and add load.
     if (!found && await appAlive(directory, discovery)) throw failure("The review app is running but too busy to answer.", false, { busy: true });
     if (found) {
@@ -187,8 +348,18 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     }
   }
 
+  // Each lease keeps its latest registration in flight, so its release follows it: a release sent alongside would race it, and an app
+  // that took the registration last would keep the project live for a whole lease.
   async function renew(projectRoot: string) {
-    return call("PUT", `/control/projects/${leases.get(projectRoot).id}`, { projectRoot, ...storage });
+    const lease = leases.get(projectRoot);
+    const sent = call("PUT", `/control/projects/${lease.id}`, { projectRoot, ...storage });
+    lease.sent = sent.catch(() => {});
+    return sent;
+  }
+
+  async function releaseLease(lease: any) {
+    await lease.sent;
+    if (current) await controlRequest(current, "DELETE", `/control/projects/${lease.id}`);
   }
 
   // Each renewal names the project, so a replacement app learns every live project at the next renewal.
@@ -216,7 +387,7 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     if (!lease) return;
     leases.delete(projectRoot);
     clearInterval(lease.timer);
-    if (current) void controlRequest(current, "DELETE", `/control/projects/${lease.id}`).catch(() => {});
+    void releaseLease(lease).catch(() => {});
   }
 
   function present(projectRoot: string, { tabs, group, by, open }: { tabs: any; group: any; by: any; open: any }) {
@@ -244,9 +415,14 @@ export function createReviewAppClient({ directory = reviewAppDirectory(), launch
     const released = [...leases.values()];
     leases.clear();
     for (const lease of released) clearInterval(lease.timer);
-    if (!current) return;
-    await Promise.allSettled(released.map((lease) => controlRequest(current, "DELETE", `/control/projects/${lease.id}`)));
+    await Promise.allSettled(released.map(releaseLease));
   }
 
-  return { directory, register, release, present, presentRoot, openAtStart, start, close };
+  // A session's context launches no agent run itself: the app launches it, so every run starts from the one process that launches runs.
+  // It sends the agent host settings of its own session, which the run's host then reads, and nothing else of its environment.
+  function launchRun(projectRoot: string, run: string, settings: Record<string, string> = {}) {
+    return call("POST", "/control/runs", { projectRoot, run, settings });
+  }
+
+  return { directory, register, release, present, presentRoot, openAtStart, start, close, launchRun };
 }

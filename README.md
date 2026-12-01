@@ -85,7 +85,11 @@ In Codex, pick the same skills from the skill picker or mention them in your req
 
 In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
 
+The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code and Codex and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as the [review browser guide](docs/user-guide/review-browser.md#harnesses-in-settings) describes.
+A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
+
 Both commands install the latest release, and an update moves you only when a new release is published.
+Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/bin/prism" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as the [review browser guide](docs/user-guide/review-browser.md) describes.
 Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 Before 1.0, a minor release can include a breaking migration, and [Upgrading to managed records](docs/user-guide/upgrading-to-managed-records.md) covers the one in 0.10.0.
 

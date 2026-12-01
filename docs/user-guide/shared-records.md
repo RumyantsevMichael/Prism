@@ -432,6 +432,8 @@ The list never leaves the machine, and no checkout path is written to the store.
 The same folder holds `personal-settings.json`, the person's own settings for every project and host on the machine: the interaction style, the review browser, whether it opens at session start, and whether a new conversation is offered Prism.
 Agents read and change them only through the `get_personal_settings` and `update_personal_settings` tools, and Prism never writes them into a project, a repository's configuration, or a store.
 A setting the person has no value for uses the value a project records under `## Interaction` in its `.prism/workflow.md`, and the first read for that project adopts the recorded value as the person's own, marked with the checkout it came from, so a later change to that line no longer applies.
+The file also holds the personal server's own settings under `server`, where `drainSeconds` sets how long a stopping server waits for the calls and hooks in progress, and `move` sets whether a move to a newer installed release ends the gate waits in progress, `end-waits`, or waits until none runs, `when-idle`, as the [review browser guide](review-browser.md) describes.
+You edit `server` by hand: Prism only reads it, a change of your other settings keeps it, and it never holds a credential.
 Prism writes the file readable only by its owner, and leaves a file it cannot parse, or one with a `schemaVersion` it does not know, as it is, reporting `settings_unreadable` or `settings_unsupported`, using the repository's values and the defaults, and refusing changes until the file is fixed or removed.
 
 With store sync on, the operation that registers a new name waits for one sync before it continues, so two machines that register one name at the same time end with one registration.
@@ -475,6 +477,33 @@ A sync saves the local versions that lost under `.prism-sync/saving/` before it 
 The next sync on that machine moves the versions of the files the stopped sync replaced to `.prism-sync/conflicts/` and drops the others, which the merge saves again when it runs, even when such a file changed in between, so each lost version is saved once.
 Each saved version stays pending in `.prism-sync/notices/` until a tool result has named it, so a sync that stops after it saved a version and before its status was written still has the version named by the next server's tool result.
 Only a result that the server writes to its host counts, so any call that the host cancels before its result is written, such as a `wait_for_user_gate` or a slow `update_coordination_state` you stop with Esc, gets no response and leaves the version pending for the next result, and so does a call that the session's end aborts.
+
+## When a newer Prism changed the store
+
+A store records its format in `store-format.json` at its root, as `{ "schemaVersion": 1, "format": 1, "release": "<release>" }`, where `release` is the Prism release that raised the store to that format.
+The first write of a Prism release to a store that records no format, or an older one, writes this file with its own format and release beside the write, and every sync shares it.
+When two machines change the file, a sync keeps the version with the greater format, or the upstream's of two equal formats.
+A store's format is the greatest that `store-format.json` records on disk, at the tip of the store's branch, and at the upstream that its last fetch brought, and a file that does not hold such an object counts as newer than every format.
+While a store's format is newer than the running Prism understands, Prism changes nothing in the store: each tool call that would change a store file, such as `update_initiative`, `update_roadmap`, `update_artifact`, `update_coordination_state`, or `verify_slice`, is refused with `store_format_newer` before it changes anything.
+The refusal's message names the release that wrote the store and asks you to update Prism to it or later, and its data carries `storeFormat`, `format`, `release`, and `heldChanges`.
+Reads keep working, and the first result of a Prism server that reads such a store carries the same message once for each format and release it meets.
+Prism's own background work changes nothing in such a store either: it renews no claim, moves no checkout's records or artifacts into the store, starts no format migration run, and marks no shipped history, and a checkout's files that it does not move stay where they are.
+A sync that fetches an upstream of a newer format still commits this machine's changes on the store's branch, but it merges nothing, pushes nothing, and changes no file on disk.
+Its status, which `storeSync` in the review app's `/api/index` answer carries, has the state `format_newer` with the same message, `storeFormat`, `release`, `heldBy`, the release that held the changes, and `heldChanges`, the number of shared store files that the branch changed since its last commit that the upstream holds.
+Every later sync of that release holds the same changes again, and the `heldChanges` of each refusal counts them.
+The review app shows such a store as read-only: its `/api/index` answer carries `storeFormat`, which is `{ readOnly: true, storeFormat, format, release, heldChanges, message }` with the refusal's values and message, and null while the store accepts writes.
+The status bar's sync label then reads `Read-only · needs Prism <release>`, or `Read-only · needs a newer Prism` when the store names no release, in the danger color whatever the sync state.
+The store's details show the refusal's message at the top and, under **Local changes**, how many local changes its syncs hold, such as `3 local changes held` or `No local changes held`.
+Every action that would change the store shows as unavailable with the same message as its reason, and applying one answers 409 with `{ code: "store_format_newer", message }` and changes nothing, while actions on the index, this computer's settings, and coding agents stay available.
+Update Prism to the named release or later, and writes work again.
+The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`.
+`applied` counts the held files whose version, or removal, the store now holds as this machine wrote it, as this machine changed it again since, or combined with the other machine's change, together with the files that Prism generates from them, such as generated views and identity files.
+`saved` lists `{ path, savedAs, reason }` for every other held file, with `reason` either the upstream changed the same record or the merged record would be invalid, so `applied` and `saved` together count every held change.
+Its `savedAs` is the copy of this machine's version under `.prism-sync/conflicts/` that the merge saved, or that the sync saves then when the upstream's version replaced the file without one, and for a removal that the merge undid, the conflict folder whose note names it.
+A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again, still reporting each copy that the stopped sync's merge saved.
+A sync that held no change brings nothing in and reports no `heldIn`.
+The next tool result of one Prism server on the machine then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved, and a Prism server started later on that machine does not say it again.
+`PRISM_STORE_FORMAT` set to a whole number below the release's format makes a Prism process act as a release of that format, which is meant for tests; no value lets a Prism write a store of a newer format.
 
 ## Read every scope
 
