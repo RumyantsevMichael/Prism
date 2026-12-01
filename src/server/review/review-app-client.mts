@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import http from "node:http";
+import { EventEmitter } from "node:events";
 import { homedir } from "node:os";
+import path from "node:path";
 import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -117,10 +119,70 @@ export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = proc
   return environment;
 }
 
+// Windows gives a started process every inheritable handle of the process that starts it, not only the standard streams it names, and
+// Node always lets it inherit. A host such as Codex starts each hook and MCP server with its own output among those handles, so an app
+// started directly would hold the host's output open for as long as the app runs, and whatever reads that output to its end, such as a
+// script that runs `codex exec`, would wait forever. PowerShell's Start-Process starts the app through the shell, which passes it no handle,
+// and prints its process id; the script reads its paths from variables that it removes first, so no path is quoted into a command line.
+const WINDOWS_LAUNCH = [
+  "$ErrorActionPreference = 'Stop'",
+  "$node = $env:PRISM_LAUNCH_NODE; $entry = $env:PRISM_LAUNCH_ENTRY; $folder = $env:PRISM_LAUNCH_FOLDER",
+  "Remove-Item Env:PRISM_LAUNCH_NODE, Env:PRISM_LAUNCH_ENTRY, Env:PRISM_LAUNCH_FOLDER",
+  "$app = Start-Process -FilePath $node -ArgumentList ('\"' + $entry + '\"') -WorkingDirectory $folder -WindowStyle Hidden -PassThru",
+  "[Console]::Out.Write($app.Id)"
+].join("\n");
+const EXIT_POLL_MS = 500;
+
+// The app started through the shell, as a stand-in for its child process: it has the app's pid once the shell names it, ends the app on
+// kill, and emits exit when the app has exited, or with the launcher's code when the launcher named no app.
+function launchThroughShell(entry: string, env: Record<string, string>): ChildProcess {
+  const app: any = new EventEmitter();
+  app.pid = undefined;
+  app.exitCode = null;
+  app.signalCode = null;
+  let watch: NodeJS.Timeout | null = null;
+  const exit = (code: number | null, signal: string | null) => {
+    if (app.exitCode !== null || app.signalCode !== null) return;
+    if (watch) clearInterval(watch);
+    app.exitCode = code ?? (signal ? null : 0);
+    app.signalCode = signal;
+    app.emit("exit", code, signal);
+  };
+  app.kill = (signal: NodeJS.Signals = "SIGTERM") => {
+    if (app.pid === undefined) return false;
+    try { process.kill(app.pid, signal); return true; } catch { return false; }
+  };
+  app.unref = () => {};
+  const shell = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  // The launcher is detached, so it finishes the start even when this process exits first.
+  const launcher = spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(WINDOWS_LAUNCH, "utf16le").toString("base64")], {
+    cwd: homedir(),
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+    env: { ...env, PRISM_LAUNCH_NODE: process.execPath, PRISM_LAUNCH_ENTRY: entry, PRISM_LAUNCH_FOLDER: homedir() }
+  });
+  let named = "";
+  launcher.stdout!.setEncoding("utf8").on("data", (chunk) => { named += chunk; });
+  launcher.once("error", () => exit(1, null));
+  launcher.once("close", (code, signal) => {
+    const pid = Number(named.trim());
+    if (code !== 0 || !Number.isSafeInteger(pid) || pid <= 0) { exit(code ?? 1, signal); return; }
+    app.pid = pid;
+    watch = setInterval(() => {
+      try { process.kill(pid, 0); } catch { exit(null, null); }
+    }, EXIT_POLL_MS);
+    watch.unref();
+  });
+  launcher.unref();
+  return app as ChildProcess;
+}
+
 // Starts the detached app outside any project, so it holds no project directory open and outlives this session.
 // Shortly after a server handed off to a successor plugin, the successor's app starts in place of this release's.
 export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }: { directory: string; entry?: string }) {
   try {
+    if (process.platform === "win32") return launchThroughShell(entry, appEnvironment(directory));
     const child = spawn(process.execPath, [entry], {
       cwd: homedir(),
       detached: true,
