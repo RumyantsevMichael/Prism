@@ -134,7 +134,7 @@ test("clause 44: a repository with code content off says so and offers to turn i
 test("clauses 45 and 46: a file shows its base and versions as chips, opens its first owned version as a difference, and a base as the file", TIMEOUT, async () => {
   const page = await codePage();
   await openFile(page, ["api", "src", "retry"], "strategy.ts");
-  assert.match(await text(page.locator("#artifact")), /api \/ src\/retry\/strategy\.ts/);
+  assert.equal(await text(page.locator("#artifact .code-place-head .code-place-name")), "strategy.ts");
   const labels = await chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.textContent.replace(/\s+/g, " ").trim()));
   assert.equal(labels.length, 4);
   assert.match(labels[0], /^main base$/);
@@ -143,15 +143,14 @@ test("clauses 45 and 46: a file shows its base and versions as chips, opens its 
   assert.match(labels[3], /Tidy retry limits.*\+1 −1.*verified/);
   const pressed = await chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("pressed")));
   assert.deepEqual(pressed, ["false", "true", "false", "false"]);
-  const rows = await page.locator("#artifact table tr").evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent.trim())));
+  const rows = await page.locator("#artifact prism-code[rows] .prism-code-row").evaluateAll((nodes) => nodes.map((row) => [...row.querySelectorAll(".prism-code-number, .prism-code-mark")].map((part) => part.textContent.trim())));
   assert.equal(rows.length, 14);
-  assert.deepEqual(rows[1].slice(0, 2), ["2", ""]);
-  assert.match(rows[1][2], /^−/);
-  assert.deepEqual(rows[2].slice(0, 2), ["", "2"]);
-  assert.match(rows[2][2], /^\+/);
+  assert.deepEqual(rows[1], ["2", "", "−"]);
+  assert.deepEqual(rows[2], ["", "2", "+"]);
   await chips(page).locator("prism-chip").first().click();
   await eventually(() => chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("pressed"))), ["true", "false", "false", "false"]);
-  assert.equal(await page.locator("#artifact table tr td.diff-mark, #artifact .diff-mark").count(), 0, "the base shows no difference");
+  assert.equal(await page.locator("#artifact prism-code[rows] .prism-code-row").count(), 11, "the base shows the file a row per line");
+  assert.equal(await page.locator("#artifact .prism-code-mark").count(), 0, "the base shows no difference");
   assert.match(await text(page.locator("#artifact")), /export class RequestRetryStrategy/);
 });
 
@@ -314,7 +313,7 @@ test("clauses 37 and 44: a repository or file that Prism cannot read now shows a
     await treeRow(page, "jitter.ts").locator(":scope > a").first().click();
     const fileNote = page.locator('#artifact prism-inline-note[tone="info"]').filter({ hasText: "Prism could not read this file just now." });
     await fileNote.waitFor({ timeout: 20000 });
-    assert.match(await text(page.locator("#artifact")), /api \/ src\/retry\/jitter\.ts/, "the file head stays");
+    assert.equal(await text(page.locator("#artifact .code-place-head .code-place-name")), "jitter.ts", "the file head stays");
     assert.equal(await chips(page).count(), 0, "no version chips while the file cannot be read");
     await restore();
     // web's notice stays beside the file's until web reads again, so this chooses the file notice's own Try again.
