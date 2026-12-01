@@ -15,7 +15,6 @@ async function recordPages(base) {
   const pick = (pattern) => index.artifacts.find((item) => pattern.test(item));
   return [
     pick(/review\.json$/),
-    pick(/state\.json$/),
     "docs/retry.md",
     "src/retry/strategy.ts",
     "config/retry.json",
@@ -28,7 +27,8 @@ test("clauses 20, 21, 22: text and fields of every record, document, and source 
   const { base } = await serveProject(context, await demoProject(context));
   const browser = await launch(context);
   const pages = await recordPages(base);
-  assert.ok(pages.length >= 6, "the demo has record pages");
+  // The app shows no change map and no coordination state, so the review ledger is the demo's one record page beside its documents and sources.
+  assert.ok(pages.length >= 5 && /review\.json$/.test(pages[0]), "the demo has a review page");
   const failures = [];
   for (const ref of pages) {
     const painted = {};
