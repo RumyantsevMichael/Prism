@@ -304,6 +304,6 @@ test("clause 50: the page opens a link resolved from the clone in the Code place
   const versions = page.getByRole("group", { name: "Versions of this file" });
   await versions.waitFor({ timeout: 20000 });
   assert.equal(new URL(page.url()).searchParams.get("artifact"), "code:api:packages/billing/total.js");
-  assert.match((await versions.innerText()).replace(/\s+/g, " "), /main base/, "the file shows the default branch as its base");
+  assert.match((await versions.innerText()).replace(/\s+/g, " "), /main · base/, "the file shows the default branch as its base");
   await page.getByText("export const total").first().waitFor({ timeout: 20000 });
 });

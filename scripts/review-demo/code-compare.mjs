@@ -111,14 +111,20 @@ export function outline(side) {
   const filePane = firstShown(main, side.filePane);
   const head = filePane ? firstShown(filePane, side.head) : null;
   const group = filePane ? firstShown(filePane, '[aria-label="Versions of this file"]') : null;
-  // The head's badges are its component chips, not the version chips of its group.
+  // The head's badges are its component chips, not anything inside its version picker.
   const strip = filePane ? firstShown(filePane, side.strip) : null;
+  // The version picker draws its options once it first opens, so the outline moves them into its list without opening it,
+  // and reads what its button shows, each group's heading, and each option's label, counts, glyph, and whether it is chosen.
+  const picker = group?.querySelector("prism-picker") ?? null;
+  picker?.render?.();
   const file = head ? {
     head: { name: text(head.querySelector(side.name)), badges: [...head.querySelectorAll("prism-chip")].filter((chip) => !group?.contains(chip)).map(badge) },
-    versions: group ? [...group.querySelectorAll("prism-chip")].map((chip) => {
-      const { name: label, meta: counts } = chipText(chip);
-      const start = chip.querySelector('[slot="start"]');
-      return { label, counts, start: start?.tagName === "PRISM-AVATAR" ? avatar(start) : glyph(start), pressed: chip.getAttribute("pressed") === "true" };
+    picker: picker ? { display: picker.getAttribute("display"), detail: picker.getAttribute("detail"), groups: [...picker.querySelectorAll("prism-menu-group")].map((node) => node.getAttribute("label")) } : null,
+    versions: picker ? picker.items.map((item) => {
+      const meta = item.querySelector(".prism-list-meta");
+      const counts = meta ? [...meta.childNodes].filter((node) => !node.classList?.contains("prism-picker-check")).map((node) => node.textContent).join("").replace(/\s+/g, " ").trim() : "";
+      const start = item.querySelector('.prism-list-icon > *, [slot="icon"]');
+      return { label: text(item.querySelector(".prism-list-label")), counts, start: start?.tagName === "PRISM-AVATAR" ? avatar(start) : glyph(start), pressed: item.hasAttribute("selected") };
     }) : [],
     notes: shown(filePane, side.notes).map(text),
     difference: [...filePane.querySelectorAll(side.row)].filter(visible).map((row) => {
@@ -163,7 +169,8 @@ export function compareOutlines(mockup, app, { scene, width, theme }) {
   if ((mockup.file === null) !== (app.file === null)) differ("file view", mockup.file ? "shown" : "not shown", app.file ? "shown" : "not shown");
   else if (mockup.file) {
     if (show(mockup.file.head) !== show(app.file.head)) differ("file head", show(mockup.file.head), show(app.file.head));
-    list("version chip", mockup.file.versions, app.file.versions, (chip) => `"${chip?.label}"`);
+    if (show(mockup.file.picker) !== show(app.file.picker)) differ("version picker", show(mockup.file.picker), show(app.file.picker));
+    list("version", mockup.file.versions, app.file.versions, (version) => `"${version?.label}"`);
     list("conflict note", mockup.file.notes, app.file.notes);
     list("difference row", mockup.file.difference, app.file.difference);
     list("strip mark", mockup.file.strip, app.file.strip);

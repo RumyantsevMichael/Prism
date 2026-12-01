@@ -2301,6 +2301,26 @@ prism-picker [hidden] {
 }
 
 /* The popover: the filter, the options in a list that scrolls on its own, then the empty text or the extra controls. */
+/* The filter takes the row, and tools such as a Group by choice keep their width beside it. */
+.prism-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.prism-picker-bar > .prism-picker-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prism-picker-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
 .prism-picker-popover .prism-popover-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3334,7 +3354,8 @@ prism-contents {
   grid-row: 1 / span 40;
   align-self: stretch;
   min-width: 0;
-  margin-block: calc(var(--prism-contents-inset, 0px) * -1);
+  /* --prism-contents-reach lets the rule reach further up, to a line above the content such as a tab bar's, with the list kept where it was. */
+  margin-block: calc((var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) * -1) calc(var(--prism-contents-inset, 0px) * -1);
   border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
   font-size: var(--prism-font-size-sm);
 }
@@ -3347,7 +3368,7 @@ prism-contents {
   flex-direction: column;
   box-sizing: border-box;
   max-height: var(--prism-contents-fit, 100vh);
-  padding: var(--prism-contents-inset, 0px) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
+  padding: calc(var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
 }
 
 .prism-contents-head {

@@ -2,7 +2,7 @@ import { applyWidths } from "./entities.js";
 import { stateBadge, unmetText } from "./roadmap.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
 import { artifactChip, badge, bindLinks, card, chip, emptyNote, escapeHtml, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
-import { runTotalsHtml, runTotalsSummary, runTotalsTableHtml } from "./run-totals.js";
+import { runTotalsHtml, runTotalsCardHtml, runTotalsSummary } from "./run-totals.js";
 import { codeChip } from "./code-location.js";
 import { claimChip, claimOf } from "./claims.js";
 import { componentChip } from "./components.js";
@@ -315,7 +315,7 @@ function headControls(data: any, ctx: any, ids: any) {
 // then launches the initiative's host, and the settings dialog, which applies its changes together.
 // Without a head the page shows its run totals in place and keeps only the settings dialog, which the jump palette opens.
 function overlays(data: any, ctx: any, ids: any, head: any) {
-  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsTableHtml([{ totals: data.runTotals.initiative, scope: "initiative" }])}</prism-popover>` : "";
+  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsCardHtml(data.runTotals.initiative, "initiative")}</prism-popover>` : "";
   if (!ctx.actionApi) return totals;
   const title = data.roadmapItem?.title ?? data.id;
   return `${totals}

@@ -14,9 +14,13 @@
 :host([tone="success"]) { --tone: var(--prism-color-success); }
 :host([tone="info"]) { --tone: var(--prism-color-info); }
 
+/* The tile fills its host, so tiles that a grid stretches to one height draw at that height. */
 .stat {
   display: grid;
+  box-sizing: border-box;
+  height: 100%;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: var(--prism-space-1);
   min-width: 0;
   padding: var(--prism-space-3) var(--prism-space-5);

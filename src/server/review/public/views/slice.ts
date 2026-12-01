@@ -336,14 +336,28 @@ function viewCount(views: any) {
   return (views?.own.length ?? 0) + (views?.slices ?? []).reduce((sum: any, group: any) => sum + group.views.length, 0);
 }
 
+// The clauses of the contract that the slice's own design holds, by number, which a view of that contract quotes in its clause chips' tips.
+function ownClauses(view: any) {
+  if (!view || view.contract || !Array.isArray(view.clauses)) return null;
+  return new Map<number, any>(view.clauses.map((clause: any) => [Number(clause.number), { text: clause.text, tests: view.examplesWritten ? clause.examples?.length ?? 0 : null }]));
+}
+
+// Beside two or more views, a contents rail lists them by their questions, and the one in view is marked as the page scrolls.
+function viewsContents(list: any[]) {
+  if (list.length < 2) return "";
+  return `<prism-contents heading="Views"><ol>${list.map((view: any) => `<li><a href="#" data-view-target="${escapeHtml(view.path)}">${escapeHtml(view.declared !== false ? view.question : view.title ?? view.file)}</a></li>`).join("")}</ol></prism-contents>`;
+}
+
 function viewsPanel(views: any, ctx: any) {
   if (!viewCount(views)) {
     const none = views?.without?.length ? `<p class="slice-views-none">${escapeHtml(views.without.map((entry: any) => entry.title).join(", "))} ${views.without.length === 1 ? "has" : "have"} no views or diagrams.</p>` : "";
     return emptyState("No views", "This design declares no views and its folder holds no diagrams. Its contract and Changes are on the Design tab.") + none;
   }
-  const group = (entry: any) => `<prism-panel class="slice-views-group" variant="plain" level="2" region heading="${escapeHtml(entry.title)}" eyebrow="Planned slice"><div slot="tools">${artifactChip(`slice:${ctx.sliceId}/${entry.slug}`, ctx, "Open slice")}</div>${entry.views.map((view: any) => viewCardHtml(view, 3)).join("")}</prism-panel>`;
+  const own = (view: any) => view.contract?.ref === ctx.sliceRef ? ctx.clauses : null;
+  const group = (entry: any) => `<prism-panel class="slice-views-group" variant="plain" level="2" region heading="${escapeHtml(entry.title)}" eyebrow="Planned slice"><div slot="tools">${artifactChip(`slice:${ctx.sliceId}/${entry.slug}`, ctx, "Open slice")}</div>${entry.views.map((view: any) => viewCardHtml(view, 3, own(view))).join("")}</prism-panel>`;
   const none = views.without.length ? `<p class="slice-views-none">${escapeHtml(views.without.map((entry: any) => entry.title).join(", "))} ${views.without.length === 1 ? "has" : "have"} no views or diagrams.</p>` : "";
-  return `<section class="slice-views" data-views aria-label="Views">${views.own.map((view: any) => viewCardHtml(view)).join("")}${views.slices.map(group).join("")}${none}</section>`;
+  const contents = viewsContents([...views.own, ...views.slices.flatMap((entry: any) => entry.views)]);
+  return `<section class="slice-views${contents ? " has-contents" : ""}" data-views aria-label="Views">${contents}${views.own.map((view: any) => viewCardHtml(view, 2, own(view))).join("")}${views.slices.map(group).join("")}${none}</section>`;
 }
 
 // The drawings are made when the tab first shows, one view at a time, as the PlantUML runtime draws them.
@@ -507,7 +521,7 @@ export async function render(container: any, entity: any, ctx: any) {
     design: artifacts.narrative
       ? `<section class="view-section design-document" aria-label="Design">${designNotices(view)}${servedClauses(view, ctx, data.titles)}<prism-doc class="document-content" data-narrative><prism-spinner label="Loading the design"></prism-spinner></prism-doc></section>${unplannedCard(view, ctx)}`
       : `${emptyState("No design yet", "The slice has no design document yet.")}${unplannedCard(view, ctx)}`,
-    views: viewsPanel(views, { ...ctx, sliceId: data.id }),
+    views: viewsPanel(views, { ...ctx, sliceId: data.id, sliceRef: `slice:${data.id}/${data.slug}`, clauses: ownClauses(view) }),
     verification: verificationCard(slice.design, data.verification, data.code) + sliceRunTotalsHtml(data.runTotals, data.children.length > 0) || emptyState("No verification yet", "The slice has no accepted design or verification run yet."),
     review: reviewPanel(artifacts.review, ctx),
     "change-map": changeMapPanel(slice, artifacts, data, ctx),
@@ -594,6 +608,13 @@ export async function render(container: any, entity: any, ctx: any) {
     event.preventDefault();
     if (test) openFrozenTest(test.dataset.frozenTest, test.dataset.frozenLine ?? null, data, ctx);
     else void openLog(data.verification, data, ctx);
+  });
+  // A Views contents link brings its view card to the top of the page.
+  container.addEventListener("click", (event: any) => {
+    const link = event.target.closest?.("a[data-view-target]");
+    if (!link || !container.contains(link)) return;
+    event.preventDefault();
+    container.querySelector(`[data-view="${CSS.escape(link.dataset.viewTarget)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
   });
   container.addEventListener("click", (event: any) => {
     const link = event.target.closest("[data-clause]");
