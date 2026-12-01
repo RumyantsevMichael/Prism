@@ -18,6 +18,7 @@ const memory = {
   expanded: new Set<string>(),
   closed: new Set<string>(),
   versions: new Map<string, string>(),
+  grouping: "prefix",
   screen: "tree"
 };
 
@@ -340,21 +341,45 @@ function treeHtml(current: any) {
 const versionLabel = (version: any) => version.base ? version.branch : version.owners?.[0]?.title ?? lineName(version.branches[0]);
 const ranges = (list: any[]) => list.map(([from, to]: any) => `${from}–${to}`).join(", ");
 
-function chipsHtml(versions: any, open: any) {
-  const chips = [
-    ...versions.bases.map((base: any) => {
-      const id = `base:${base.branch}`;
-      return `<prism-chip interactive pressed="${open.id === id}" data-code-version="${escapeHtml(id)}" tip="${escapeHtml(`The file on ${base.branch}`)}">${icon("check", "start", "xs")}${escapeHtml(base.branch)} <span slot="meta">base</span></prism-chip>`;
-    }),
-    ...versions.versions.map((version: any) => {
-      const who = version.owners?.length ? { kind: "agent", name: version.owners[0].agent } : version.people?.[0] ?? null;
-      const delta = version.added === null || version.added === undefined ? "" : `<prism-line-delta added="${version.added}" removed="${version.removed}"></prism-line-delta>`;
-      const meta = [delta, version.verified ? "verified" : ""].filter(Boolean).join(" · ");
-      const tip = [...version.branches.map((line: any) => `${lineName(line)}, ${line.base ? `from ${line.base}` : "sharing no history with another branch"}`), who?.name, version.blob === null ? "Removes the file" : null].filter(Boolean).join(" · ");
-      return `<prism-chip interactive pressed="${open.id === version.id}" data-code-version="${escapeHtml(version.id)}" tip="${escapeHtml(tip)}">${who ? avatar(who, "start") : ""}${escapeHtml(versionLabel(version))}${meta ? ` <span slot="meta">${meta}</span>` : ""}</prism-chip>`;
-    })
-  ];
-  return `<div class="code-place-versions" role="group" aria-label="Versions of this file">${chips.join("")}</div>`;
+// How the version picker groups the versions of a file: by the part of the branch's name before its first slash, or by the work item that owns it.
+const GROUPINGS = [["prefix", "Prefix"], ["work", "Work item"]];
+const groupOf = (version: any, grouping: string) => {
+  if (grouping === "work") return version.owners?.[0]?.initiativeTitle ?? "No work item";
+  const branch = version.branches?.[0]?.branch ?? "";
+  return branch.includes("/") ? `${branch.slice(0, branch.indexOf("/"))}/` : "Other branches";
+};
+
+// One version as an option: who has it and its name, its line delta and whether it is verified, and on a second line its branches.
+function versionOption(version: any) {
+  const who = version.owners?.length ? { kind: "agent", name: version.owners[0].agent } : version.people?.[0] ?? null;
+  const delta = version.added === null || version.added === undefined ? "" : `<prism-line-delta added="${version.added}" removed="${version.removed}"></prism-line-delta>`;
+  const meta = [delta, version.verified ? "verified" : ""].filter(Boolean).join(" · ");
+  const detail = [...version.branches.map((line: any) => `${lineName(line)}, ${line.base ? `from ${line.base}` : "sharing no history with another branch"}`), who?.name, version.blob === null ? "Removes the file" : null].filter(Boolean).join(" · ");
+  return `<prism-list-item value="${escapeHtml(version.id)}">${who ? avatar(who, "icon", false) : icon("branch", "icon")}${escapeHtml(versionLabel(version))}${meta ? `<span slot="meta">${meta}</span>` : ""}<span slot="detail">${escapeHtml(detail)}</span></prism-list-item>`;
+}
+
+// The picker's options: the bases first, then each group of versions under its heading, in the order the versions come.
+function versionOptionsHtml(versions: any, grouping: string) {
+  const bases = versions.bases.map((base: any) => `<prism-list-item value="${escapeHtml(`base:${base.branch}`)}">${icon("branch", "icon")}${escapeHtml(base.branch)}<span slot="meta">base</span><span slot="detail">${escapeHtml(`The file on ${base.branch}`)}</span></prism-list-item>`).join("");
+  const groups = new Map<string, any[]>();
+  for (const version of versions.versions) {
+    const name = groupOf(version, grouping);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name)!.push(version);
+  }
+  const grouped = [...groups].map(([name, list]) => `<prism-menu-group label="${escapeHtml(`${name} · ${list.length}`)}">${list.map(versionOption).join("")}</prism-menu-group>`).join("");
+  return `${bases ? `<prism-menu-group label="Base">${bases}</prism-menu-group>` : ""}${grouped}`;
+}
+
+// The file's versions as one picker in the head: its button names the open version, and its list holds every base and version, grouped.
+function versionsHtml(versions: any, open: any, path: string) {
+  const grouping = memory.grouping;
+  const chosen = open.base ? versions.bases.find((base: any) => `base:${base.branch}` === open.id) ?? versions.bases[0] : versions.versions.find((version: any) => version.id === open.id);
+  const display = !chosen ? "Choose a version" : open.base ? chosen.branch : versionLabel(chosen);
+  const count = versions.bases.length + versions.versions.length;
+  const delta = !open.base && chosen && chosen.added !== null && chosen.added !== undefined ? `+${chosen.added} −${chosen.removed} · ` : open.base ? "base · " : "";
+  const tools = `<span slot="tools" class="code-place-grouping"><span class="code-place-grouping-label" aria-hidden="true">Group by</span><prism-segmented label="Group by" value="${grouping}" data-code-version-group>${GROUPINGS.map(([value, label]) => `<span value="${value}">${label}</span>`).join("")}</prism-segmented></span>`;
+  return `<div class="code-place-versions" role="group" aria-label="Versions of this file"><prism-picker class="code-place-version-picker" heading="${escapeHtml(`Versions of ${nameOf(path)}`)}" filter-label="Filter versions" value="${escapeHtml(open.id ?? "")}" display="${escapeHtml(display)}" detail="${escapeHtml(`${delta}${count} ${count === 1 ? "version" : "versions"}`)}">${tools}${versionOptionsHtml(versions, grouping)}</prism-picker></div>`;
 }
 
 // A file that the review app does not show, such as a binary file or one over 512 KiB, says so and why; any other refusal says what it was.
@@ -460,7 +485,8 @@ function fileHtml(current: any) {
   const versions = answered(entry);
   // The head names the file by its name alone, since the trail names its repository and folders.
   const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components, current.file.repository).replaceAll(' slot="end"', "") : ""}</div>`;
-  const head = (inside = "") => `<div class="code-place-head">${title}${inside}</div>`;
+  // The version picker stands at the end of the title's row, and the conflict notes under it.
+  const head = (picker = "", inside = "") => `<div class="code-place-head"><div class="code-place-head-row">${title}${picker}</div>${inside}</div>`;
   let body;
   if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
   else if (failed(entry)) body = `${head()}${message(quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', ""))}`;
@@ -476,7 +502,7 @@ function fileHtml(current: any) {
         ? message(emptyState(diff.error.code === "file_not_shown" ? "This file is not shown" : "Not shown", diff.error.message ?? "The review app could not read this version of the file."))
         : codeRowsHtml(diff, diff.rows, path, { difference: !open.base, own: notes.own });
     // On a wide window the conflict notes stand in the head; on a narrow one, between the head and the code.
-    body = narrow() ? `${head(chipsHtml(versions, open))}${notes.html}${content}` : `${head(`${chipsHtml(versions, open)}${notes.html}`)}${content}`;
+    body = narrow() ? `${head(versionsHtml(versions, open, path))}${notes.html}${content}` : `${head(versionsHtml(versions, open, path), notes.html)}${content}`;
   }
   return `${back}${body}`;
 }
@@ -604,7 +630,7 @@ function bind(current: any) {
   }
   container.addEventListener("click", (event: any) => {
     keep = Boolean(event.ctrlKey || event.metaKey);
-    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back], [data-code-version]");
+    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back]");
     if (!target || !page) return;
     if (target.dataset.codeRetry !== undefined) {
       event.preventDefault();
@@ -629,11 +655,21 @@ function bind(current: any) {
     } else if (target.dataset.codeBack !== undefined) {
       memory.screen = "tree";
       draw(page);
-    } else if (target.dataset.codeVersion !== undefined) {
-      // The chip shows pressed together with its version, once the version's difference came.
-      memory.versions.set(`${page.file.repository}:${page.file.path}`, target.dataset.codeVersion);
-      void sync(page);
     }
+  }, { capture: true });
+  // Choosing a version reads its difference, and the picker names it once that came.
+  container.addEventListener("change", (event: any) => {
+    if (!page?.file || !event.target.matches?.(".code-place-version-picker")) return;
+    memory.versions.set(`${page.file.repository}:${page.file.path}`, event.detail?.value ?? event.target.value);
+    void sync(page);
+  });
+  // A Group by choice regroups the open list in place, so the popover stays open on it; the picker keeps the choice's change to itself.
+  container.addEventListener("change", (event: any) => {
+    if (!page?.file || !event.target.matches?.("[data-code-version-group]")) return;
+    memory.grouping = event.detail?.value ?? event.target.value;
+    const versions = answered(shownVersions(page));
+    const list = event.target.closest("prism-picker")?.querySelector(".prism-picker-options");
+    if (versions && list) list.innerHTML = versionOptionsHtml(versions, memory.grouping);
   }, { capture: true });
   // The conflict notes move between the head and the code when the window crosses the narrow width.
   globalThis.matchMedia?.(NARROW).addEventListener?.("change", () => {

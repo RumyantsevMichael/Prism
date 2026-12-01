@@ -1639,7 +1639,9 @@ function configureDiagram(section: any, source: any) {
       const sourcePanel = section.querySelector(".diagram-source");
       sourcePanel.hidden = !sourcePanel.hidden;
       control.setAttribute("aria-expanded", String(!sourcePanel.hidden));
-      control.textContent = sourcePanel.hidden ? "Show source" : "Hide source";
+      const word = sourcePanel.hidden ? "Show source" : "Hide source";
+      control.setAttribute("label", word);
+      control.setAttribute("tip", word);
     } else if (action === "copy") {
       try {
         await navigator.clipboard.writeText(source);
@@ -1752,11 +1754,11 @@ function diagramCard(diagram: any, { compact = false }: any = {}) {
   }
   section.innerHTML = `
     <div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">−</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="copy" tip="Copy PlantUML source">Copy</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="copy" label="Copy" tip="Copy PlantUML source"><prism-icon name="copy" size="sm" aria-hidden="true"></prism-icon></prism-button>
     </div>
     <prism-canvas class="diagram-output" pannable><prism-spinner label="Rendering diagram"></prism-spinner></prism-canvas>
     <div class="diagram-source" hidden><prism-code language="plantuml"><pre><code>${highlight(diagram.source, "plantuml")}</code></pre></prism-code></div>`;
