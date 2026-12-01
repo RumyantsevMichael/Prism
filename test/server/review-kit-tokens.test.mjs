@@ -107,7 +107,7 @@ test("clauses 7, 24: compact sizes sit on the root and the themes and comfortabl
   for (const theme of ["light", "dark"]) {
     const colors = themeColors(parsed, theme);
     for (const [name, value] of Object.entries(colors)) {
-      if (["ink", "ink-muted", "accent-text", "bg", "chrome", "chrome-hover", "surface", "sunken", "raised", "hover", "selected", "line-control", "glass-control", "focus", "accent", "on-accent", "agent", "on-agent", "live"].includes(name) || /-soft$|^syntax-|^diff-|^diagram-|^phase-|person-|^(danger|warning|success|info)$/.test(name)) {
+      if (["ink", "ink-strong", "ink-muted", "accent-text", "bg", "chrome", "chrome-hover", "surface", "sunken", "raised", "hover", "selected", "line-control", "glass-control", "focus", "accent", "on-accent", "agent", "on-agent", "live"].includes(name) || /-soft$|^syntax-|^diff-|^diagram-|^phase-|person-|^(danger|warning|success|info)$/.test(name)) {
         assert.match(value, /^#[0-9a-f]{6}$/i, `--prism-color-${name} in the ${theme} theme is a six-digit hex color`);
       }
     }
@@ -141,7 +141,7 @@ test("clause 10: every text, boundary, phase, claim, glass, and diagram pair rea
       if (value < minimum) failures.push(`${theme}: ${foreground} on ${background} is ${value.toFixed(2)}:1, under ${minimum}:1`);
     };
     for (const surface of surfaces) {
-      for (const text of ["ink", "ink-muted", "accent-text"]) check(text, surface, 4.5);
+      for (const text of ["ink", "ink-strong", "ink-muted", "accent-text"]) check(text, surface, 4.5);
       for (const boundary of ["line-control", "focus"]) check(boundary, surface, 3);
     }
     for (const tone of ["danger", "warning", "success", "info"]) {
@@ -170,7 +170,7 @@ test("clause 10: every text, boundary, phase, claim, glass, and diagram pair rea
     assert.ok(colors.glass, `the ${theme} theme declares --prism-color-glass`);
     for (const behind of ["#000000", "#ffffff"]) {
       const glass = composed(colors.glass, behind);
-      for (const text of ["ink", "ink-muted", "accent-text"]) check(text, `glass over ${behind}`, 4.5, glass);
+      for (const text of ["ink", "ink-strong", "ink-muted", "accent-text"]) check(text, `glass over ${behind}`, 4.5, glass);
       for (const boundary of ["glass-control", "focus"]) check(boundary, `glass over ${behind}`, 3, glass);
     }
     for (const ground of ["diagram-paper", "diagram-surface", "diagram-surface-2", "diagram-group", "diagram-note"]) check("diagram-ink", ground, 4.5);

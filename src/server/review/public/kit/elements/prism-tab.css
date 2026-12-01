@@ -31,11 +31,11 @@
 }
 
 :host(:hover) {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([selected]) {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([selected]) .tab {

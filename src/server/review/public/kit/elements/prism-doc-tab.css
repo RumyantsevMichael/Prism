@@ -28,13 +28,13 @@
 
 :host(:hover) .tab {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 /* A tab being dragged lifts onto the raised surface and follows the pointer's place in the strip. */
 :host([dragging]) .tab {
   background: var(--prism-color-raised);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
   cursor: grabbing;
 }
@@ -62,7 +62,7 @@
 /* The selected tab is the page's own surface with an accent edge on top, and it covers the strip's bottom line. */
 :host([selected]) .tab {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: inset 0 var(--prism-stroke-strong) 0 var(--prism-color-accent);
 }
 

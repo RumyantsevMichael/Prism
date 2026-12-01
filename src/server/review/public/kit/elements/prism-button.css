@@ -122,7 +122,7 @@ button:active:not(:disabled) {
 
 :host([variant="ghost"]) button:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="danger"]) button {
@@ -142,7 +142,7 @@ button[aria-pressed="true"],
 
 button[aria-expanded="true"] {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([label]) {
@@ -213,7 +213,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="status"]) button:hover {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="status"]) button:hover::before {
@@ -222,7 +222,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="status"]) button[aria-expanded="true"] {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="status"]) button[aria-expanded="true"]::before {
@@ -249,12 +249,12 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="chrome"]) button:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="chrome"]) button[aria-expanded="true"] {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }
 
@@ -283,7 +283,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="search"]) button:hover {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="search"]) .content {
@@ -359,7 +359,7 @@ button:disabled[aria-pressed="true"],
 
 :host([shape="round"]:not([variant])) button[aria-pressed="false"]:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([shape="round"]) button[aria-pressed="true"] {
