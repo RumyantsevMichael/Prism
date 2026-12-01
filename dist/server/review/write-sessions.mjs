@@ -9,6 +9,7 @@ const GRANT_MS = 120 * 1e3;
 const KEPT_TOKENS = 100;
 const SPENT_MS = 30 * 60 * 1e3;
 const KEPT_SPENT = 200;
+const WRITE_TAB_GAP_MS = 5 * 1e3;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const WRITE_SESSIONS_FILE = "write-sessions.json";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -66,6 +67,7 @@ async function createWriteSessions({ directory = null, restore = false, now = Da
       }
       grants.delete(key);
       spend(key, expiresAt, "used");
+      log.info("write_grant_taken", { ageMs: now() - (expiresAt - GRANT_MS) });
       const token = credential();
       tokens = [...tokens, digest(token)].slice(-KEPT_TOKENS);
       await save();
@@ -77,6 +79,16 @@ async function createWriteSessions({ directory = null, restore = false, now = Da
     }
   };
 }
+function createWriteTabOpener({ writeSessions, openBrowser, gapMs = WRITE_TAB_GAP_MS, now = Date.now }) {
+  let last = -Infinity;
+  return async (url, reason) => {
+    if (now() - last < gapMs) return { opened: false, tooSoon: true };
+    last = now();
+    const opened = Boolean(await openBrowser(withWriteGrant(url, writeSessions.issueGrant())).catch(() => false));
+    log.info("write_tab_opened", { reason: reason ?? "unknown", opened });
+    return { opened };
+  };
+}
 function withWriteGrant(url, grant) {
   if (!grant) return url;
   const value = new URL(url);
@@ -85,6 +97,8 @@ function withWriteGrant(url, grant) {
 }
 export {
   WRITE_SESSIONS_FILE,
+  WRITE_TAB_GAP_MS,
   createWriteSessions,
+  createWriteTabOpener,
   withWriteGrant
 };

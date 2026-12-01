@@ -1,7 +1,7 @@
 // Generated from src/server/review/code-branches.mts by scripts/native-build/compile.mjs.
 import { createHash } from "node:crypto";
 const BRANCHES = "refs/heads/";
-const PARALLEL = 8;
+const PARALLEL = 2;
 const CANDIDATES = 32;
 const TURN = 500;
 const NAME_KEPT = 20;
@@ -50,11 +50,6 @@ async function eachLine(git, args, take, { maxRecord, input } = {}) {
   return listed.ok;
 }
 const tipsKeyOf = (headRef, branches) => [headRef, ...branches.map((branch) => `${branch.name}\0${branch.commit}`)].join("\n");
-async function changedPaths(git, from, to) {
-  if (from === to) return /* @__PURE__ */ new Set();
-  const listed = await git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]);
-  return new Set(listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []);
-}
 async function changedBlobs(git, from, to) {
   const changed = /* @__PURE__ */ new Map();
   if (from === to) return changed;
@@ -70,19 +65,35 @@ async function changedBlobs(git, from, to) {
 }
 const WALK_LINE = 64 * 1024 * 1024;
 const WALK_TIPS = 8192;
-async function walkTips(git, negative, tips, tipIndex, live, { own, merges, nearest }) {
+const nameKey = (name) => name.length <= NAME_KEPT ? name : `\0${createHash("sha1").update(name).digest().toString("base64", 0, 12)}`;
+async function walkTips(git, negative, tips, tipIndex, live, { own, merges, nearest, sides }) {
   for (let from = 0; from < tips.length; from += WALK_TIPS) {
     stopUnless(live);
     const batch = tips.slice(from, from + WALK_TIPS);
     const words = Math.ceil(batch.length / 32);
     const pending = /* @__PURE__ */ new Map();
+    const holds = (reach, row) => row >= from && row < from + batch.length && (reach.bits[row - from >>> 5] & 1 << (row - from & 31)) !== 0;
+    const rowsOf = function* (reach) {
+      for (let word = 0; word < words; word += 1) {
+        for (let bits = reach.bits[word]; bits; bits &= bits - 1) yield from + word * 32 + 31 - Math.clz32(bits & -bits);
+      }
+    };
     const release = (reach) => {
       if (!reach || --reach.holders > 0 || !(reach.commits || reach.merges)) return;
-      for (let word = 0; word < words; word += 1) {
-        for (let bits = reach.bits[word]; bits; bits &= bits - 1) {
-          const row = from + word * 32 + 31 - Math.clz32(bits & -bits);
-          own[row] += reach.commits;
-          if (merges) merges[row] += reach.merges;
+      for (const row of rowsOf(reach)) {
+        own[row] += reach.commits;
+        if (merges) merges[row] += reach.merges;
+        if (!sides) continue;
+        if (reach.names) {
+          const names = sides.names[row] ??= /* @__PURE__ */ new Set();
+          for (const name of reach.names) names.add(name);
+        }
+        if (nearest[row] < 0 || !holds(reach, nearest[row])) {
+          sides.ownOfNearest[row] += reach.commits;
+          if (reach.names) {
+            const names = sides.nearNames[row] ??= /* @__PURE__ */ new Set();
+            for (const name of reach.names) names.add(name);
+          }
         }
       }
     };
@@ -92,23 +103,15 @@ async function walkTips(git, negative, tips, tipIndex, live, { own, merges, near
     };
     const ownSet = (reach) => {
       if (reach && reach.holders === 1 && !reach.commits && !reach.merges) return reach;
-      const made = { bits: reach ? reach.bits.slice() : new Uint32Array(words), commits: 0, merges: 0, holders: 1 };
+      const made = { bits: reach ? reach.bits.slice() : new Uint32Array(words), commits: 0, merges: 0, names: null, holders: 1 };
       release(reach);
       return made;
     };
     let read = 0;
     let stopped = false;
     let long = false;
-    const listed = await eachLine(git, ["rev-list", "--topo-order", "--parents", "--stdin"], (line) => {
-      if (++read % 4096 === 0 && !live()) {
-        stopped = true;
-        return false;
-      }
-      if (line.startsWith("\0")) {
-        long = true;
-        return false;
-      }
-      const [commit, ...parents] = line.split(" ");
+    let listedCommit = null;
+    const visit = (commit, parents, author) => {
       const found = pending.get(commit) ?? { reach: null, seekers: null };
       pending.delete(commit);
       let { reach } = found;
@@ -121,10 +124,12 @@ async function walkTips(git, negative, tips, tipIndex, live, { own, merges, near
       if (row !== void 0 && row >= from && row < from + batch.length) {
         reach = ownSet(reach);
         reach.bits[row - from >>> 5] |= 1 << (row - from & 31);
+        if (sides && author !== null) sides.author[row] = author;
       }
-      if (!reach) reach = hold({ bits: new Uint32Array(words), commits: 0, merges: 0, holders: 0 });
+      if (!reach) reach = hold({ bits: new Uint32Array(words), commits: 0, merges: 0, names: null, holders: 0 });
       reach.commits += 1;
       if (parents.length > 1) reach.merges += 1;
+      if (author !== null) (reach.names ??= /* @__PURE__ */ new Set()).add(nameKey(author));
       parents.forEach((parent, index) => {
         const next = pending.get(parent) ?? { reach: null, seekers: null };
         if (!next.reach) next.reach = hold(reach);
@@ -144,6 +149,25 @@ async function walkTips(git, negative, tips, tipIndex, live, { own, merges, near
         pending.set(parent, next);
       });
       release(reach);
+    };
+    const listed = await eachLine(git, ["rev-list", "--topo-order", "--parents", ...sides ? ["--format=>%aN"] : [], "--stdin"], (line) => {
+      if (++read % 4096 === 0 && !live()) {
+        stopped = true;
+        return false;
+      }
+      if (line.startsWith("\0")) {
+        long = true;
+        return false;
+      }
+      if (!sides) {
+        const [commit, ...parents] = line.split(" ");
+        visit(commit, parents, null);
+      } else if (line.startsWith("commit ")) listedCommit = line.slice("commit ".length).split(" ");
+      else if (listedCommit && line.startsWith(">")) {
+        const [commit, ...parents] = listedCommit;
+        listedCommit = null;
+        visit(commit, parents, line.slice(1));
+      }
       return true;
     }, { maxRecord: WALK_LINE, input: `${batch.join("\n")}
 ^${negative}
@@ -151,7 +175,24 @@ async function walkTips(git, negative, tips, tipIndex, live, { own, merges, near
     if (stopped) throw new Superseded("a newer read superseded this one");
     if (long) throw new Error("Git listed a commit with more parents than a branch read keeps");
     if (!listed) throw new Error("Git could not list the commits that a branch read counts");
-    for (const { reach } of pending.values()) release(reach);
+    const reached = sides ? new Uint32Array(batch.length) : null;
+    const reachedOne = [];
+    for (const [commit, { reach }] of pending) {
+      if (sides && reach) {
+        for (const row of rowsOf(reach)) {
+          reached[row - from] += 1;
+          reachedOne[row - from] = commit;
+          if (nearest[row] >= 0 && !holds(reach, nearest[row])) sides.nearValid[row] = 0;
+        }
+      }
+      release(reach);
+    }
+    if (!sides) continue;
+    for (let row = from; row < from + batch.length; row += 1) {
+      if (nearest[row] >= 0 && (nearest[row] < from || nearest[row] >= from + batch.length)) sides.nearValid[row] = 0;
+      const count2 = reached[row - from];
+      sides.fork[row] = own[row] === 0 ? tips[row] : count2 === 0 ? null : count2 === 1 ? reachedOne[row - from] : void 0;
+    }
   }
 }
 async function ownColumn(git, commit, tips, tipIndex, live) {
@@ -188,12 +229,14 @@ async function readBranchFacts(git, live = () => true) {
   const ownOfMain = new Uint32Array(size);
   const merges = new Uint32Array(size);
   const nearest = new Int32Array(size).fill(-1);
-  const ownOfNearest = new Uint32Array(size);
-  await walkTips(git, main.commit, tips, tipIndex, live, { own: ownOfMain, merges, nearest });
-  await mapLimit(tips, PARALLEL, async (tip, row) => {
-    if (nearest[row] >= 0) ownOfNearest[row] = await count(git, [tip, `^${tips[nearest[row]]}`]);
+  const sides = { ownOfNearest: new Uint32Array(size), nearValid: new Uint8Array(size).fill(1), fork: new Array(size), names: new Array(size), nearNames: new Array(size), author: new Array(size) };
+  await walkTips(git, main.commit, tips, tipIndex, live, { own: ownOfMain, merges, nearest, sides });
+  const { ownOfNearest } = sides;
+  for (let row = 0; row < size; row += 1) if (nearest[row] < 0) ownOfNearest[row] = 0;
+  await mapLimit(tips.flatMap((tip, row) => nearest[row] >= 0 && !sides.nearValid[row] ? [row] : []), PARALLEL, async (row) => {
+    ownOfNearest[row] = await count(git, [tips[row], `^${tips[nearest[row]]}`]);
   }, live);
-  return { key, defaultBranch, branches: read, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, columns: /* @__PURE__ */ new Map(), pairs: /* @__PURE__ */ new Map() };
+  return { key, defaultBranch, branches: read, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, sides, columns: /* @__PURE__ */ new Map(), pairs: /* @__PURE__ */ new Map() };
 }
 async function mergeRuns(left, right, compare) {
   const merged = [];
@@ -330,48 +373,136 @@ async function readBranches(git, facts, owned, { live = () => true, derived = /*
     bases.set(branch.name, chosen);
   }
   const used = /* @__PURE__ */ new Set();
-  const described = await mapLimit(facts.branches, PARALLEL, async (branch, index) => {
+  const missing = /* @__PURE__ */ new Map();
+  for (let index = 0; index < facts.branches.length; index += 1) {
     if (index % TURN === TURN - 1) await pause();
-    if (branch === main) return { name: branch.name, commit: branch.commit, default: true, base: null, fork: null, files: 0, paths: [], blobs: [], committedAt: branch.committedAt, people: { last: null, count: 0 } };
+    const branch = facts.branches[index];
+    if (branch === main) continue;
     const base = bases.get(branch.name);
     const key = `${branch.commit}\0${base?.commit ?? ""}`;
     used.add(key);
-    if (!derived.has(key)) derived.set(key, await derive(git, branch.commit, base?.commit ?? null));
-    const { fork, files, paths, blobs, people } = derived.get(key);
-    return { name: branch.name, commit: branch.commit, default: false, base: fork === null ? null : base.name, fork, files, paths, blobs, committedAt: branch.committedAt, people };
-  }, live);
+    if (!derived.has(key) && !missing.has(key)) missing.set(key, { branch, base });
+  }
   for (const key of derived.keys()) if (!used.has(key)) derived.delete(key);
+  await deriveAll(git, facts, [...missing.entries()], derived, known, live);
+  const described = [];
+  for (let index = 0; index < facts.branches.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const branch = facts.branches[index];
+    if (branch === main) {
+      described.push({ name: branch.name, commit: branch.commit, default: true, base: null, fork: null, files: 0, paths: [], blobs: [], committedAt: branch.committedAt, people: { last: null, count: 0 } });
+      continue;
+    }
+    const base = bases.get(branch.name);
+    const { fork, files, paths, blobs, people } = derived.get(`${branch.commit}\0${base?.commit ?? ""}`);
+    described.push({ name: branch.name, commit: branch.commit, default: false, base: fork === null ? null : base.name, fork, files, paths, blobs, committedAt: branch.committedAt, people });
+  }
   return { defaultBranch: facts.defaultBranch, branches: described };
 }
-async function derive(git, tip, baseTip) {
-  let fork = null;
-  let files = null;
-  let paths = null;
-  let blobs = null;
-  if (baseTip) {
-    const found = await git(["merge-base", tip, baseTip]);
-    fork = found.ok && found.text ? lines(found.text)[0] : null;
+const DIFFS_PER_COMMAND = 128;
+async function changedBlobsOf(git, pairs, live) {
+  const chunks = [];
+  for (let at = 0; at < pairs.length; at += DIFFS_PER_COMMAND) chunks.push(pairs.slice(at, at + DIFFS_PER_COMMAND));
+  const read = await mapLimit(chunks, PARALLEL, async (chunk) => {
+    const listed = await git(["diff-tree", "--stdin", "--always", "-r", "-z", "--no-renames", "--raw", "--no-abbrev"], { input: chunk.map(([from, to]) => `${to} ${from}
+`).join("") });
+    const fields = listed.ok ? listed.stdout.toString("utf8").split("\0") : null;
+    const answers = [];
+    const object = (value) => /^0+$/.test(value) ? null : value;
+    let whole = fields !== null;
+    for (let index = 0; whole && index < fields.length; index += 1) {
+      const field = fields[index];
+      if (!field) continue;
+      if (field.startsWith(":")) {
+        const [, , before, after] = field.split(" ");
+        const file = fields[index + 1];
+        index += 1;
+        if (!answers.length || before === void 0 || after === void 0 || !file) whole = false;
+        else answers[answers.length - 1].set(file, [object(before), object(after)]);
+      } else if (field === chunk[answers.length]?.[1]) answers.push(/* @__PURE__ */ new Map());
+      else whole = false;
+    }
+    if (whole && answers.length === chunk.length) return answers;
+    const each = [];
+    for (const [from, to] of chunk) {
+      stopUnless(live);
+      each.push(await changedBlobs(git, from, to));
+    }
+    return each;
+  }, live);
+  return read.flat();
+}
+async function deriveAll(git, facts, jobs, derived, known, live) {
+  const sides = facts.sides ?? {};
+  const forkOf = ({ branch, base }) => {
+    if (!base) return null;
+    if (base.tip === branch.tip || known(branch, base) === 0) return branch.commit;
+    if (base.tip === facts.mainTip && sides.fork?.[branch.tip] !== void 0) return sides.fork[branch.tip];
+    if (facts.nearest[branch.tip] === base.tip) return base.commit;
+    return void 0;
+  };
+  const forks = /* @__PURE__ */ new Map();
+  const unknown = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const fork = forkOf(jobs[index][1]);
+    if (fork === void 0) unknown.push(jobs[index]);
+    else forks.set(jobs[index][0], fork);
   }
-  if (fork) {
-    const sinceFork = await changedBlobs(git, fork, tip);
-    const fromBase = sinceFork.size ? await changedPaths(git, baseTip, tip) : /* @__PURE__ */ new Set();
-    paths = [...sinceFork.keys()].filter((file) => fromBase.has(file)).sort(byText);
-    files = paths.length;
-    blobs = paths.map((file) => sinceFork.get(file));
+  await mapLimit(unknown, PARALLEL, async ([key, { branch, base }]) => {
+    const found = await git(["merge-base", branch.commit, base.commit]);
+    forks.set(key, found.ok && found.text ? lines(found.text)[0] : null);
+  }, live);
+  const forked = jobs.filter(([key, { branch }]) => forks.get(key) && forks.get(key) !== branch.commit);
+  const sinceFork = /* @__PURE__ */ new Map();
+  (await changedBlobsOf(git, forked.map(([key, { branch }]) => [forks.get(key), branch.commit]), live)).forEach((changed, index) => sinceFork.set(forked[index][0], changed));
+  const apart = forked.filter(([key, { base }]) => sinceFork.get(key).size && base.commit !== forks.get(key));
+  const fromBase = /* @__PURE__ */ new Map();
+  (await changedBlobsOf(git, apart.map(([, { branch, base }]) => [base.commit, branch.commit]), live)).forEach((changed, index) => fromBase.set(apart[index][0], new Set(changed.keys())));
+  const peopleOf = (key, { branch, base }) => {
+    const fork = forks.get(key);
+    if (fork === branch.commit) return { last: null, count: 0 };
+    if (base && base.tip === facts.mainTip && sides.fork?.[branch.tip] !== void 0 && fork === sides.fork[branch.tip]) return { last: sides.author[branch.tip] ?? null, count: sides.names[branch.tip]?.size ?? 0 };
+    if (base && facts.nearest[branch.tip] === base.tip && sides.nearValid?.[branch.tip]) return { last: sides.author[branch.tip] ?? null, count: sides.nearNames[branch.tip]?.size ?? 0 };
+    return void 0;
+  };
+  const people = /* @__PURE__ */ new Map();
+  const unread = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const found = peopleOf(...jobs[index]);
+    if (found) people.set(jobs[index][0], found);
+    else unread.push(jobs[index]);
   }
+  await mapLimit(unread, PARALLEL, async ([key, { branch }]) => {
+    people.set(key, await peopleSince(git, branch.commit, forks.get(key)));
+  }, live);
+  for (const [key, { base }] of jobs) {
+    const fork = forks.get(key);
+    const changed = sinceFork.get(key);
+    let paths = null;
+    if (fork) {
+      const held = changed ?? /* @__PURE__ */ new Map();
+      const differs = fromBase.get(key) ?? (base.commit === fork ? new Set(held.keys()) : /* @__PURE__ */ new Set());
+      paths = [...held.keys()].filter((file) => differs.has(file)).sort(byText);
+    }
+    derived.set(key, { fork, files: paths ? paths.length : null, paths, blobs: paths ? paths.map((file) => changed.get(file)) : null, people: people.get(key) });
+  }
+}
+async function peopleSince(git, tip, fork) {
   const since = [tip, ...fork ? [`^${fork}`] : []];
   let last = null;
   const names = /* @__PURE__ */ new Set();
-  await eachLine(git, ["log", "--format=%an", ...since], (name) => {
+  await eachLine(git, ["log", "--format=%aN", ...since], (name) => {
     last ??= name;
-    names.add(name.length <= NAME_KEPT ? name : `\0${createHash("sha1").update(name).digest().toString("base64", 0, 12)}`);
+    names.add(nameKey(name));
     return true;
   });
   if (last?.startsWith("\0")) {
-    const newest = await git(["log", "-1", "--format=%an", ...since]);
+    const newest = await git(["log", "-1", "--format=%aN", ...since]);
     last = newest.ok ? newest.text : null;
   }
-  return { fork, files, paths, blobs, people: { last, count: names.size } };
+  return { last, count: names.size };
 }
 function createBranchReader(git) {
   let facts = null;

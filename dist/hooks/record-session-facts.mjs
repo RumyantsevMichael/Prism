@@ -10,6 +10,7 @@ import {
   writeHostSessionFacts
 } from "../server/session/host-session-facts.mjs";
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
+import { codexSessionDirectory, writeCodexSession } from "../server/session/agent-harnesses.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = /* @__PURE__ */ new Set(["SessionStart", "UserPromptSubmit"]);
@@ -51,6 +52,10 @@ async function recordSessionFacts({
   const model = capture.record?.host?.model;
   if (model && !hookInput.agent_id) {
     await writeAgentModel({ holder: holderOf(hookInput.session_id), model, directory: agentModelDirectory({ ...process.env, ...environment }) }).catch(() => {
+    });
+  }
+  if (capture.record?.host?.harness === "codex-cli" && typeof hookInput.session_id === "string") {
+    await writeCodexSession({ holder: holderOf(hookInput.session_id), directory: codexSessionDirectory({ ...process.env, ...environment }) }).catch(() => {
     });
   }
   const dataDirectory = environment.PLUGIN_DATA || environment.CLAUDE_PLUGIN_DATA;

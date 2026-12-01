@@ -20,6 +20,20 @@ const BRANCHES = "refs/heads/";
 const FETCH_WAIT_MS = 3e3;
 const BRANCHES_SHOWN = 5;
 const sha16 = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+const DEFAULT_PORTS = { "http:": "80", "https:": "443", "ssh:": "22", "git:": "9418" };
+async function cloneKey(remote) {
+  const identity = await storeIdentity(remote);
+  if (!identity || identity.startsWith("file:")) return null;
+  let port = "";
+  if (/^(?:https?|ssh|git):\/\//i.test(remote)) {
+    try {
+      const parsed = new URL(remote);
+      port = parsed.port === DEFAULT_PORTS[parsed.protocol] ? "" : parsed.port;
+    } catch {
+    }
+  }
+  return port ? `${identity}\0port ${port}` : identity;
+}
 const byText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const exists = (target) => stat(target).then(() => true, () => false);
 const withoutUrls = (text) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, "the repository's remote").replace(/\b[^\s@'"/]+@[A-Za-z0-9.-]+:[^\s'"]+/g, "the repository's remote");
@@ -373,9 +387,9 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     },
     /** Turn a repository's code content on with the remote its registration lists first, clone or fetch it, and answer its code state. */
     async enable(workspace, repository, remote) {
-      const identity = await storeIdentity(remote);
-      if (!identity || identity.startsWith("file:")) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
-      const clone = `${sha16(identity)}.git`;
+      const key = await cloneKey(remote);
+      if (!key) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
+      const clone = `${sha16(key)}.git`;
       const entry = await serial(SAVED, async () => {
         const found = entryOf(workspace, repository);
         if (found?.clone === clone) return found;

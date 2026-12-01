@@ -15,12 +15,12 @@ import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connectio
 import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -33,6 +33,7 @@ import { createEventRelay } from "./views/event-relay.js";
 import { shippedHistoryHtml } from "./views/shipped-history.js";
 import { bindViewLinks, requestClause, viewKind, viewNoteHtml } from "./views/design-views.js";
 import { arrangeGroups } from "./views/tab-groups.js";
+import { captureScroll, restoreScroll } from "./views/scroll-memory.js";
 const project = document.getElementById("project");
 const navRoot = document.getElementById("nav");
 const sidebar = document.getElementById("sidebar");
@@ -50,13 +51,47 @@ const connectionBanner = document.getElementById("connection");
 const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
 const readOnlyBanner = document.getElementById("read-only");
+const readOnlyOpen = document.getElementById("read-only-open");
 let readOnlyShown = "";
+function showReadOnlyText(text, tone = "info") {
+  document.getElementById("read-only-reason").innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner.setAttribute("tone", tone);
+}
 onReadOnly((text) => {
   if (!readOnlyBanner || text === readOnlyShown) return;
   readOnlyShown = text;
-  document.getElementById("read-only-reason").innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  showReadOnlyText(text);
+  setWriteTabButton(WRITE_TAB_OFFER);
   readOnlyBanner.hidden = false;
 });
+const WRITE_TAB_OFFER = "Open a tab that can make changes";
+const WRITE_TAB_OPENED = "Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.";
+const WRITE_TAB_FAILED = "Prism could not open your browser, so run prism review in this project to get a tab that can make changes.";
+function setWriteTabButton(text, busy = false) {
+  readOnlyOpen?.setAttribute("text", text);
+  readOnlyOpen?.toggleAttribute("disabled", busy);
+}
+function offerWriteTabButton(offered) {
+  if (readOnlyOpen) readOnlyOpen.hidden = !offered;
+  offerWriteTab(offered);
+}
+async function openWriteTab() {
+  setWriteTabButton("Opening a tab\u2026", true);
+  const artifact2 = new URLSearchParams(location.search).get("artifact");
+  const response = await appFetch("./api/write-tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: currentReadOnlyReason(), ...artifact2 ? { artifact: artifact2 } : {} }) }).catch(() => null);
+  const answer = response ? await response.json().catch(() => ({})) : {};
+  if (response?.ok) {
+    showReadOnlyText(WRITE_TAB_OPENED);
+    setWriteTabButton("Open another tab");
+  } else if (answer.code === "write_tab_too_soon") {
+    setWriteTabButton(WRITE_TAB_OFFER);
+    showToast(answer.message);
+  } else {
+    showReadOnlyText(WRITE_TAB_FAILED, "warning");
+    setWriteTabButton("Try again");
+  }
+}
+readOnlyOpen?.addEventListener("click", () => void openWriteTab());
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -468,8 +503,35 @@ function updateLocation(path, push = false) {
   storeHistoryTop();
   showHistory();
 }
+let loaderTimer = null;
+function endSwitching() {
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  artifact.removeAttribute("data-switching");
+  artifact.querySelector(":scope > .page-loader")?.remove();
+}
 function setBusy(busy) {
   artifact.setAttribute("aria-busy", String(busy));
+  const switching = Boolean(busy) && renderedPath !== selectedPath;
+  artifact.toggleAttribute("data-switching", switching);
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  if (!switching) {
+    artifact.querySelector(":scope > .page-loader")?.remove();
+    return;
+  }
+  const value = getComputedStyle(artifact).getPropertyValue("--prism-loader-delay").trim();
+  const delay = (parseFloat(value) || 0) * (value.endsWith("ms") ? 1 : 1e3);
+  loaderTimer = setTimeout(() => {
+    loaderTimer = null;
+    if (!artifact.hasAttribute("data-switching") || artifact.querySelector(":scope > .page-loader")) return;
+    const holder = element("div", "page-loader");
+    const loader = document.createElement("prism-loader");
+    loader.setAttribute("size", "lg");
+    loader.setAttribute("label", "Loading the page");
+    holder.append(loader);
+    artifact.append(holder);
+  }, delay);
 }
 let held = null;
 const LINK_KEY = "prism.review.link";
@@ -664,6 +726,7 @@ function openRef(given, { keep = false, fromHistory = false, keepDrawer = false 
   updateLocation(path, moved && !fromHistory);
   if (navDrawer.isOpen && !keepDrawer) navDrawer.close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -1452,7 +1515,7 @@ function trailOf(path) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -2031,6 +2094,7 @@ function rememberCodeAddress(ref) {
 }
 let codePlace = null;
 let codePlaceRead = null;
+let codePlaceNext = null;
 let codePlaceRetry = null;
 const CODE_PREPARING_RETRY_MS = 1e3;
 function codeQuery() {
@@ -2038,7 +2102,13 @@ function codeQuery() {
 }
 function loadCodePlace() {
   if (!codeRepositories.length) return Promise.resolve();
-  if (codePlaceRead) return codePlaceRead.then(() => codePlace?.query === codeQuery() ? void 0 : loadCodePlace());
+  if (codePlaceRead) {
+    codePlaceNext ??= codePlaceRead.then(() => {
+      codePlaceNext = null;
+      return loadCodePlace();
+    });
+    return codePlaceNext;
+  }
   clearTimeout(codePlaceRetry);
   const query = codeQuery();
   codePlaceRead = (async () => {
@@ -2051,6 +2121,7 @@ function loadCodePlace() {
     if (!answer || !Array.isArray(answer.work)) return;
     const changed = JSON.stringify(codePlace?.answer) !== JSON.stringify(answer);
     codePlace = { query, answer };
+    if (answer.preparing?.length) codePlaceRetry = setTimeout(() => void loadCodePlace(), CODE_PREPARING_RETRY_MS);
     if (currentPlace === "code") renderNavigation();
     if (changed) refreshCodePage();
   })().finally(() => {
@@ -2196,6 +2267,7 @@ function codeQuietNote(answer) {
   return foot;
 }
 let navigationKey = "";
+let revealedRow = void 0;
 function renderNavigation() {
   keepShownPlace();
   rememberCodeAddress(selectedPath);
@@ -2208,6 +2280,8 @@ function renderNavigation() {
   const key = JSON.stringify([currentPlace, selectedPath, scope, attention, navigation.initiatives, navigation.places, navigation.glossary, navigation.library, navigation.diagnostics, claims, [...treeToggles], workFilterField?.value ?? "", knowledgeQuery(), knowledgeResults, attentionMoreOpen, currentPlace === "knowledge" ? [lastSlice, touchedCount] : null, currentPlace === "code" ? [codePlace, codeQuery(), codeFilterField?.value ?? "", codeNarrowed] : null, storeSignature, scopeFilter && [...scopeFilter]]);
   if (key === navigationKey) return;
   navigationKey = key;
+  const sidebar2 = navRoot.closest(".sidebar") ?? navRoot;
+  const sidebarScroll = captureScroll(sidebar2);
   const focused = document.activeElement?.closest?.("prism-tree-item");
   const refocus = focused && navRoot.contains(focused) ? focused.getAttribute("value") : null;
   const place = placeNamed(currentPlace);
@@ -2223,6 +2297,7 @@ function renderNavigation() {
     drawingRows = null;
   }
   navRoot.replaceChildren(...drawn);
+  restoreScroll(sidebar2, sidebarScroll);
   if (typing && navRoot.contains(typing.field) && typing.field.control) {
     typing.field.control.focus();
     try {
@@ -2230,8 +2305,9 @@ function renderNavigation() {
     } catch {
     }
   }
-  if (refocus) [...navRoot.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus)?.focus();
-  navRoot.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  if (refocus) [...navRoot.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus)?.focus({ preventScroll: true });
+  if (selectedPath !== revealedRow) navRoot.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  revealedRow = selectedPath;
 }
 async function refreshContext(path) {
   let value;
@@ -2319,6 +2395,7 @@ function dropStages() {
 function writeArtifact(html) {
   dropStages();
   rebuilding = false;
+  endSwitching();
   artifact.innerHTML = html;
 }
 const reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -2425,10 +2502,12 @@ function endRebuild(memory) {
   swapIn(memory);
 }
 function swapIn(memory) {
+  const inner = renderedPath === memory.path ? captureScroll(artifact) : null;
   if (renderedPath === memory.path) {
     memory.top = workspace.scrollTop;
     if (artifact.contains(document.activeElement)) captureFocus(memory);
   }
+  endSwitching();
   artifact.replaceChildren(...memory.stage.childNodes);
   memory.stage.remove();
   const state = viewState(memory.path);
@@ -2471,6 +2550,7 @@ function swapIn(memory) {
   }
   if (!comment && !more && memory.focus >= 0 && !artifact.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace.scrollTop = memory.top;
+  restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
     scrollToAnchor(pendingAnchor.anchor);
     pendingAnchor = null;
@@ -2588,6 +2668,11 @@ async function showEntity(path, { check = false } = {}) {
     setBusy(false);
     return;
   }
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -2627,9 +2712,11 @@ async function showEntity(path, { check = false } = {}) {
     narrowingLabel: (ref) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref, options = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     }
   });
   endRebuild(memory);
@@ -3038,6 +3125,7 @@ async function initialize() {
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
     return;

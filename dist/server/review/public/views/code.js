@@ -1,5 +1,5 @@
 // Generated from src/server/review/public/views/code.ts by scripts/native-build/compile.mjs.
-import { highlight, languageOf } from "./highlight.js";
+import { highlightLines, languageOf } from "./highlight.js";
 import { emptyState, escapeHtml } from "./util.js";
 const RETRY_MS = 1e3;
 const memory = {
@@ -87,9 +87,27 @@ async function render(container, entity, ctx) {
   memory.screen = file ? "file" : "tree";
   if (page) clearTimeout(page.retry);
   const previous = page?.cache ?? /* @__PURE__ */ new Map();
-  page = { container, ctx, ref, narrowing, file, wanted: scopeOf(narrowing), scope: scopeOf(narrowing), unknown: false, cache: new Map(previous), generation: 0, syncing: null, retry: null };
+  page = { container, ctx, ref, narrowing, file, repositories: JSON.stringify(repositories), wanted: scopeOf(narrowing), scope: scopeOf(narrowing), unknown: false, cache: new Map(previous), generation: 0, syncing: null, retry: null };
   bind(page);
   await sync(page);
+}
+const showing = (current) => Boolean(current?.container.isConnected && !current.container.closest(".artifact-stage") && current.container.querySelector(":scope > .code-place"));
+function openCodeFile(ref) {
+  const file = fileOf(ref);
+  if (!file || !showing(page) || (page.ctx.codeNarrowing?.() ?? "code") !== page.narrowing) return false;
+  page.ref = ref;
+  page.file = file;
+  memory.screen = "file";
+  for (const folder of ancestorsOf(`${file.repository}/${file.path}`)) {
+    memory.expanded.add(folder);
+    memory.closed.delete(folder);
+  }
+  draw(page);
+  void sync(page);
+  return true;
+}
+function showsCodeFile(ref, entity) {
+  return showing(page) && page.ref === ref && page.repositories === JSON.stringify(entity?.data?.repositories ?? []);
 }
 function refreshCodePage() {
   if (!page || !page.container.isConnected) return;
@@ -101,9 +119,9 @@ function refreshCodePage() {
 }
 const query = (current, params) => `${new URLSearchParams({ ...params })}&${current.ctx.codeQuery?.() ?? ""}`;
 const filesUrl = (current, folder) => `./api/code/files?${query(current, folder ? { scope: current.scope, folder } : { scope: current.scope })}`;
-const versionsUrl = (current) => `./api/code/versions?${query(current, { scope: current.scope, repository: current.file.repository, path: current.file.path })}`;
+const chosenVersion = (current) => memory.versions.get(`${current.file.repository}:${current.file.path}`) ?? "first";
+const versionsUrl = (current) => `./api/code/versions?${query(current, { scope: current.scope, repository: current.file.repository, path: current.file.path, diff: chosenVersion(current) })}`;
 const checkoutUrl = (current) => `./api/artifact?ref=${encodeURIComponent(`code:${current.file.repository}:${current.file.path}`)}`;
-const diffUrl = (current, branch) => `./api/code/diff?${query(current, { repository: current.file.repository, path: current.file.path, branch })}`;
 const filesChoice = (current) => current.unknown ? "all" : memory.files.get(current.scope) ?? (current.scope === "all" ? "all" : "touched");
 const answered = (entry) => entry?.status === 200 ? entry.json : null;
 const failed = (entry) => entry?.status === 503;
@@ -132,20 +150,15 @@ function neededListings(current, cache) {
   return urls;
 }
 function openVersion(versions) {
-  const key = `${versions.repository}:${versions.path}`;
-  const chosen = memory.versions.get(key);
+  const id = versions.diff?.version;
   const bases = versions.bases.map((base) => ({ ...base, id: `base:${base.branch}`, base: true }));
-  const all = [...bases, ...versions.versions];
-  return all.find((item) => item.id === chosen) ?? versions.versions.find((item) => item.owners?.length) ?? versions.versions[0] ?? bases[0] ?? null;
+  return [...bases, ...versions.versions].find((item) => item.id === id) ?? null;
 }
 function neededUrls(current, cache) {
   const urls = [filesUrl(current, null), ...neededListings(current, cache)];
   if (current.file) {
     const url = versionsUrl(current);
     urls.push(url);
-    const versions = answered(cache.get(url));
-    const open = versions && openVersion(versions);
-    if (open) urls.push(diffUrl(current, open.base ? open.branch : open.branches[0].branch));
     if (cache.get(url)?.json?.code === "code_off") urls.push(checkoutUrl(current));
   }
   return urls;
@@ -206,7 +219,6 @@ function treeHtml(current) {
   if (preparing(top)) return `<p class="code-place-none"><prism-spinner label="Prism is reading the branches"></prism-spinner> Prism is reading the branches of every repository.</p>`;
   if (!answered(top)) return emptyState("No files to show", top.json?.message ?? "The review app could not read the repositories' files.");
   const touched = filesChoice(current) === "touched";
-  const openPath = current.file ? `${current.file.repository}/${current.file.path}` : null;
   const items = (folder, depth) => {
     const listing = cache.get(filesUrl(current, folder));
     if (!listing || preparing(listing)) return `<prism-tree-item label="Loading\u2026" value="" data-code-placeholder></prism-tree-item>`;
@@ -230,7 +242,7 @@ function treeHtml(current) {
     const word = !change ? "" : change.kind === "new" ? flag("New", "is-muted") : change.kind === "removed" ? flag("Removed", "is-muted") : flag(`${change.versions} versions`);
     const ref = `code:${repositoryOf(entry.path)}:${inRepository(entry.path)}`;
     const href = current.ctx.pageHref?.(ref);
-    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-file="${escapeHtml(ref)}"${href ? ` href="${escapeHtml(href)}"` : ""}${entry.path === openPath ? " selected" : ""}>${icon("file")}${word}${marks(entry.people)}</prism-tree-item>`;
+    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-file="${escapeHtml(ref)}"${href ? ` href="${escapeHtml(href)}"` : ""}>${icon("file")}${word}${marks(entry.people)}</prism-tree-item>`;
   };
   const writable = current.ctx.canWrite?.() ?? false;
   const rows = answered(top).entries.map((entry) => {
@@ -258,7 +270,7 @@ function treeHtml(current) {
     if (!tip && tips.length) tip = [name, ...tips].join(" \xB7 ");
     return `<prism-tree-item label="${escapeHtml(name)}" value="${escapeHtml(name)}" data-code-repository="${escapeHtml(name)}"${children && open ? " expanded" : ""}${tip ? ` tip="${escapeHtml(tip)}"` : ""}>${icon("code")}${end}${children}</prism-tree-item>`;
   }).join("");
-  const tree = `<prism-tree label="Files of every repository" data-code-tree>${rows}</prism-tree>`;
+  const tree = `<prism-tree label="Files of every repository" data-code-tree folders>${rows}</prism-tree>`;
   return rows ? tree : `${tree}<p class="code-place-none">No file that this work changes is on a pushed branch yet. All files shows every file.</p>`;
 }
 const versionLabel = (version) => version.base ? version.branch : version.owners?.[0]?.title ?? lineName(version.branches[0]);
@@ -279,58 +291,103 @@ function chipsHtml(versions, open) {
   ];
   return `<div class="code-place-versions" role="group" aria-label="Versions of this file">${chips.join("")}</div>`;
 }
-function conflictsHtml(versions, open) {
+const notShown = (entry, otherwise) => emptyState(entry.json?.code === "file_not_shown" ? "This file is not shown" : "Not shown", entry.json?.message ?? otherwise);
+const NARROW = "(max-width: 720px)";
+const narrow = () => globalThis.matchMedia?.(NARROW).matches ?? false;
+const MARKS = { add: "+", del: "\u2212", same: "" };
+const message = (html) => `<div class="code-place-message">${html}</div>`;
+function conflictRows(rows, own) {
+  const marked = /* @__PURE__ */ new Set();
+  if (!own.length) return marked;
+  let at = 0;
+  while (at < rows.length) {
+    if (rows[at].op === "same") {
+      at += 1;
+      continue;
+    }
+    const first = at;
+    while (at < rows.length && rows[at].op !== "same") at += 1;
+    const removed = rows.slice(first, at).filter((row) => row.op === "del").map((row) => row.before);
+    const after = first > 0 ? rows[first - 1].before ?? 0 : 0;
+    const [from, to] = removed.length ? [Math.min(...removed), Math.max(...removed)] : [Math.max(after, 1), Math.max(after, 1)];
+    if (own.some(([low, high]) => low <= to && from <= high)) for (let index = first; index < at; index += 1) marked.add(index);
+  }
+  return marked;
+}
+const drawnRows = /* @__PURE__ */ new WeakMap();
+function codeRowsHtml(source, rows, path, { difference = false, own = [] } = {}) {
+  const key = JSON.stringify([difference, own]);
+  const kept = drawnRows.get(source)?.get(key);
+  if (kept !== void 0) return kept;
+  const lines = highlightLines(rows.map((row) => row.text).join("\n"), languageOf(path));
+  const conflict = difference ? conflictRows(rows, own) : /* @__PURE__ */ new Set();
+  const html = rows.map((row, index) => difference ? `<div class="prism-code-row" data-op="${row.op}"${conflict.has(index) ? " data-conflict" : ""}><span class="prism-code-number">${row.before ?? ""}</span><span class="prism-code-number">${row.after ?? ""}</span><span class="prism-code-mark" aria-hidden="true">${MARKS[row.op] ?? ""}</span><span class="prism-code-text">${lines[index] ?? ""}</span></div>` : `<div class="prism-code-row" data-op="same"><span class="prism-code-number">${index + 1}</span><span class="prism-code-text">${lines[index] ?? ""}</span></div>`).join("");
+  const language = languageOf(path);
+  const code = `<prism-code rows${language ? ` language="${language}"` : ""}>${html}</prism-code>`;
+  const runs = [];
+  if (difference) rows.forEach((row, index) => {
+    const kind = row.op === "same" ? null : conflict.has(index) ? "conflict" : row.op;
+    const last = runs.at(-1);
+    if (kind && last && last.kind === kind && last.to === index - 1) last.to = index;
+    else if (kind) runs.push({ kind, from: index, to: index });
+  });
+  const strip = `<prism-scroll-map aria-hidden="true" total="${rows.length}">${runs.map((run) => `<span data-kind="${run.kind}" data-row="${run.from}" data-rows="${run.to - run.from + 1}"></span>`).join("")}</prism-scroll-map>`;
+  const drawn = `<div class="code-place-body"><div class="code-place-code">${code}</div>${strip}</div>`;
+  if (!drawnRows.has(source)) drawnRows.set(source, /* @__PURE__ */ new Map());
+  drawnRows.get(source).set(key, drawn);
+  return drawn;
+}
+function notesOf(versions, open) {
   const entry = open.base ? null : versions.conflicts?.find((item) => item.version === open.id);
-  if (!entry) return "";
+  if (!entry) return { html: "", own: [] };
   const byId = new Map(versions.versions.map((version) => [version.id, version]));
   const notes = entry.with.map((other) => `${versionLabel(byId.get(other.version))} also changes lines ${ranges(other.lines.other)}, so whichever merges second will conflict.`);
   if (entry.more > 0) notes.push(entry.more === 1 ? "1 more version also changes lines that this version changes." : `${entry.more} more versions also change lines that this version changes.`);
   if (entry.complete === false) notes.push("Too many versions change this file to check them all, so other versions may conflict too.");
-  return notes.map((text) => `<prism-inline-note tone="warning">${icon("warning", "start", "xs")}<span>${escapeHtml(text)}</span></prism-inline-note>`).join("");
-}
-const notShown = (entry, otherwise) => emptyState(entry.json?.code === "file_not_shown" ? "This file is not shown" : "Not shown", entry.json?.message ?? otherwise);
-function contentHtml(current, open) {
-  const entry = current.cache.get(diffUrl(current, open.base ? open.branch : open.branches[0].branch));
-  if (!entry || preparing(entry)) return `<prism-spinner label="Reading the file"></prism-spinner>`;
-  const diff = answered(entry);
-  if (!diff) return notShown(entry, "The review app could not read this version of the file.");
-  const language = languageOf(current.file.path);
-  if (open.base) {
-    const content = diff.rows.map((row) => row.text).join("\n");
-    return `<prism-code numbers${language ? ` language="${language}"` : ""}><pre><code>${highlight(content, language)}</code></pre></prism-code>`;
-  }
-  const MARKS = { add: "+", del: "\u2212", same: " " };
-  const rows = diff.rows.map((row) => `<tr class="diff-${row.op}"><td class="diff-num">${row.before ?? ""}</td><td class="diff-num">${row.after ?? ""}</td><td class="diff-text"><span class="diff-mark" aria-hidden="true">${MARKS[row.op]}</span>${highlight(row.text, language)}</td></tr>`).join("");
-  return `<div class="diff-scroll code-place-diff"><table class="line-diff"><tbody>${rows}</tbody></table></div>`;
+  const html = notes.map((text) => `<prism-inline-note tone="warning">${icon("warning", "start", "xs")}<span>${escapeHtml(text)}</span></prism-inline-note>`).join("");
+  const own = entry.with.flatMap((other) => other.lines.own ?? []);
+  return { html: html ? `<div class="code-place-notes">${html}</div>` : "", own };
 }
 function checkoutHtml(current) {
   const entry = current.cache.get(checkoutUrl(current));
-  if (!entry || preparing(entry)) return `<prism-spinner label="Reading the file"></prism-spinner>`;
+  if (!entry || preparing(entry)) return message(`<prism-spinner label="Reading the file"></prism-spinner>`);
   const read2 = answered(entry);
   const off = `The code content of ${current.file.repository} is off, so Prism shows no versions of this file.`;
-  if (typeof read2?.content !== "string") return emptyState("No versions to show", `${off} Turn code content on from the repository's row to see them.`);
-  const language = languageOf(current.file.path);
+  if (typeof read2?.content !== "string") return message(emptyState("No versions to show", `${off} Turn code content on from the repository's row to see them.`));
   const content = read2.content.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  return `<prism-inline-note tone="info">${icon("info", "start", "xs")}<span>${escapeHtml(`${off} This is the file as a checkout on this machine holds it.`)}</span></prism-inline-note><prism-code numbers${language ? ` language="${language}"` : ""}><pre><code>${highlight(content, language)}</code></pre></prism-code>`;
+  const rows = content.split("\n").map((text) => ({ text }));
+  return `${message(`<prism-inline-note tone="info">${icon("info", "start", "xs")}<span>${escapeHtml(`${off} This is the file as a checkout on this machine holds it.`)}</span></prism-inline-note>`)}${codeRowsHtml(read2, rows, current.file.path)}`;
+}
+function shownVersions(current) {
+  const entry = current.cache.get(versionsUrl(current));
+  const key = `${current.file.repository}:${current.file.path}`;
+  if (entry && !preparing(entry)) {
+    current.lastVersions = { key, entry };
+    return entry;
+  }
+  return current.lastVersions?.key === key ? current.lastVersions.entry : entry;
 }
 function fileHtml(current) {
   const back = `<div class="code-place-back"><prism-button size="sm" variant="ghost" data-code-back><prism-icon name="back" size="xs" aria-hidden="true"></prism-icon><span>Files</span></prism-button></div>`;
   if (!current.file) return `${back}${emptyState("Choose a file", "Pick a file in the tree to see its base and the versions that work in progress holds.")}`;
-  const { repository, path } = current.file;
-  const entry = current.cache.get(versionsUrl(current));
+  const { path } = current.file;
+  const entry = shownVersions(current);
   const versions = answered(entry);
-  const head = `<div class="code-place-head"><span class="code-place-path" data-code-subject><span class="code-place-repository">${escapeHtml(repository)}</span> / ${escapeHtml(path)}</span>${versions ? badges(versions.components).replaceAll(' slot="end"', "") : ""}</div>`;
+  const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components).replaceAll(' slot="end"', "") : ""}</div>`;
+  const head = (inside = "") => `<div class="code-place-head">${title}${inside}</div>`;
   let body;
-  if (!entry || preparing(entry)) body = `<prism-spinner label="Reading the file's versions"></prism-spinner>`;
-  else if (failed(entry)) body = quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', "");
-  else if (entry.json?.code === "code_off") body = checkoutHtml(current);
-  else if (!versions) body = notShown(entry, "The review app could not read this file.");
+  if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
+  else if (failed(entry)) body = `${head()}${message(quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', ""))}`;
+  else if (entry.json?.code === "code_off") body = `${head()}${checkoutHtml(current)}`;
+  else if (!versions) body = `${head()}${message(notShown(entry, "The review app could not read this file."))}`;
   else {
-    const open = openVersion(versions);
-    const diff = current.cache.get(diffUrl(current, open.base ? open.branch : open.branches[0].branch));
-    body = failed(diff) ? quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', "") : `${chipsHtml(versions, open)}${conflictsHtml(versions, open)}${contentHtml(current, open)}`;
+    const open = openVersion(versions) ?? { id: versions.diff?.version ?? null, base: true };
+    const notes = notesOf(versions, open);
+    const diff = versions.diff;
+    const content = !diff ? message(notShown(entry, "The review app could not read this version of the file.")) : diff.error ? message(emptyState(diff.error.code === "file_not_shown" ? "This file is not shown" : "Not shown", diff.error.message ?? "The review app could not read this version of the file.")) : codeRowsHtml(diff, diff.rows, path, { difference: !open.base, own: notes.own });
+    body = narrow() ? `${head(chipsHtml(versions, open))}${notes.html}${content}` : `${head(`${chipsHtml(versions, open)}${notes.html}`)}${content}`;
   }
-  return `${back}<div class="code-place-file-view">${head}${body}</div>`;
+  return `${back}${body}`;
 }
 function draw(current) {
   const { container, ctx } = current;
@@ -342,20 +399,50 @@ function draw(current) {
   const choice = filesChoice(current);
   const unknown = current.unknown ? `<prism-inline-note tone="info">${icon("info", "start", "xs")}<span>${escapeHtml(`${narrowingTitle(current.narrowing, ctx)} changes no code that the Code place shows.`)}</span></prism-inline-note>` : "";
   const scope = current.scope !== "all" ? `<p class="code-place-scope">Showing what <b>${escapeHtml(narrowingTitle(current.narrowing, ctx))}</b> changes</p>` : "";
-  const html = `<div class="code-place" data-screen="${memory.screen}">
-    <div class="code-place-files">
-      <div class="code-place-tools">${unknown}${scope}<prism-segmented label="Files" value="${choice}" data-code-files><prism-option value="all">All files</prism-option><prism-option value="touched">Touched</prism-option></prism-segmented></div>
-      ${treeHtml(current)}
-    </div>
-    <section class="code-place-file" aria-label="Open file" aria-live="polite">${fileHtml(current)}</section>
-  </div>`;
-  if (html === current.drawn && container.firstElementChild) return;
-  current.drawn = html;
-  const scroller = container.querySelector(".code-place-files");
-  const top = scroller?.scrollTop ?? 0;
-  container.innerHTML = html;
-  const tree = container.querySelector(".code-place-files");
-  if (tree) tree.scrollTop = top;
+  const files = `<div class="code-place-tools">${unknown}${scope}<prism-segmented label="Files" value="${choice}" data-code-files><prism-option value="all">All files</prism-option><prism-option value="touched">Touched</prism-option></prism-segmented></div>${treeHtml(current)}`;
+  let place = container.querySelector(":scope > .code-place");
+  if (!place) {
+    container.innerHTML = `<div class="code-place"><div class="code-place-files"></div><section class="code-place-file" aria-label="Open file" aria-live="polite"></section></div>`;
+    place = container.querySelector(":scope > .code-place");
+    current.drawnFiles = null;
+    current.drawnFile = null;
+  }
+  place.dataset.screen = memory.screen;
+  const scroller = place.querySelector(":scope > .code-place-files");
+  if (files !== current.drawnFiles || !scroller.firstElementChild) {
+    current.drawnFiles = files;
+    const top2 = scroller.scrollTop;
+    scroller.innerHTML = files;
+    scroller.scrollTop = top2;
+  }
+  const opened = current.file ? `${current.file.repository}/${current.file.path}` : null;
+  for (const item of scroller.querySelectorAll("prism-tree-item")) {
+    const chosen = opened !== null && item.hasAttribute("data-code-file") && item.getAttribute("value") === opened;
+    if (item.hasAttribute("selected") !== chosen) item.toggleAttribute("selected", chosen);
+  }
+  const pane = place.querySelector(":scope > .code-place-file");
+  const html = fileHtml(current);
+  if (html === current.drawnFile && pane.firstElementChild) return;
+  const shown = `${current.ref}
+${current.file ? answered(shownVersions(current))?.diff?.version ?? "" : ""}`;
+  const top = shown === current.drawnSubject ? pane.scrollTop : 0;
+  current.drawnFile = html;
+  current.drawnSubject = shown;
+  pane.innerHTML = html;
+  pane.scrollTop = top;
+  followHead(pane);
+}
+const heads = /* @__PURE__ */ new WeakMap();
+function followHead(pane) {
+  const head = pane.querySelector(":scope > .code-place-head");
+  heads.get(pane)?.disconnect();
+  if (!head) return;
+  const observer = new ResizeObserver(([entry]) => {
+    const strip = pane.querySelector(":scope > .code-place-body > prism-scroll-map");
+    strip?.style.setProperty("--prism-scroll-map-top", `${entry.borderBoxSize?.[0]?.blockSize ?? head.getBoundingClientRect().height}px`);
+  });
+  observer.observe(head);
+  heads.set(pane, observer);
 }
 function bind(current) {
   const container = current.container;
@@ -409,6 +496,9 @@ function bind(current) {
       void sync(page);
     }
   }, { capture: true });
+  globalThis.matchMedia?.(NARROW).addEventListener?.("change", () => {
+    if (page && page.container === container) draw(page);
+  });
   container.addEventListener("change", (event) => {
     if (!event.target.matches?.("[data-code-files]") || !page) return;
     memory.files.set(page.scope, event.detail?.value ?? event.target.value);
@@ -465,6 +555,8 @@ function bind(current) {
   });
 }
 export {
+  openCodeFile,
   refreshCodePage,
-  render
+  render,
+  showsCodeFile
 };

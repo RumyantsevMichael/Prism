@@ -145,13 +145,13 @@
 :host([variant="tile"]:hover),
 :host([variant="tile"]:focus) {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="tile"][checked]) {
   border-color: var(--prism-color-accent);
   box-shadow: 0 0 0 var(--prism-stroke) var(--prism-color-accent);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
 }
 
@@ -176,11 +176,11 @@
 :host([variant="segment"]:hover),
 :host([variant="segment"]:focus) {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="segment"][checked]) {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }

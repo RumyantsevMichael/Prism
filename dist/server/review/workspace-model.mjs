@@ -8,7 +8,7 @@ import { pendingRequests } from "../session/permission-requests.mjs";
 import { listLaunches } from "../session/launched-sessions.mjs";
 import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
-import { isLive, parseClaim } from "../workflow/slice-claims.mjs";
+import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
 import { getWorkItem } from "../workflow/work-items.mjs";
@@ -383,7 +383,7 @@ async function withExpiredClaims(projectRoot, id, read) {
     const { claim } = parseClaim(slice, bytes);
     if (!claim || isLive(claim, now) || !Object.hasOwn(slices, slice) || slices[slice].claim) continue;
     copy ??= { ...slices };
-    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...claim.host ? { host: claim.host } : {}, ...claim.model ? { model: claim.model } : {}, ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
+    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...claim.model ? { model: claim.model } : {}, ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
   }
   return copy ? { ...read, loaded: { ...read.loaded, record: { ...read.loaded.record, slices: copy } } } : read;
 }
@@ -392,7 +392,7 @@ function sliceClaims(slices, { holders = false } = {}) {
   for (const [slug, slice] of Object.entries(slices ?? {})) {
     const claim = slice?.claim ?? slice?.expiredClaim;
     if (!claim || typeof claim.label !== "string") continue;
-    claims.push({ slug, sliceTitle: slice.title ?? slug, ...holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}, label: claim.label, host: typeof claim.host === "string" ? claim.host : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
+    claims.push({ slug, sliceTitle: slice.title ?? slug, ...holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}, label: claim.label, host: typeof claim.host === "string" ? claim.host : null, client: typeof claim.client === "string" ? claim.client : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
   }
   return claims;
 }
@@ -1671,7 +1671,7 @@ async function entityContext(projectRoot, ref) {
   if (parsed?.kind === "requirements" || parsed?.kind === "decisions") return { trail: [placeCrumb("knowledge"), { ref, label: SECTION_LABELS[parsed.kind] }], scope: await libraryScope(projectRoot, parsed.kind), place: "knowledge" };
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
   if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }]], scope: { kind: "global" }, place: "code" };
-  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
   if (parsed?.kind === "migration-run") return migrationRunContext(projectRoot, ref, parsed.id);
@@ -1726,6 +1726,10 @@ function bandRank(roadmap, id) {
   return rank < 0 ? null : rank + 1;
 }
 const CODE_FILE_REF = /^code:[^:/]+:./;
+function codeFileLabel(ref) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" \u203A ");
+}
 async function codeNarrowingLabel(projectRoot, parsed) {
   if (parsed.branch) return `${parsed.branch.repository} \xB7 ${parsed.branch.branch}`;
   const { scope } = await initiativeTree(projectRoot, parsed.work.initiative).catch(() => ({ scope: null }));

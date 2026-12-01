@@ -13,7 +13,9 @@ import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, restoreMigrationReports, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callIsMainAgent, callSessionId, claimHolder, claimHost, configureClaims, harnessName, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
+import { launchHost } from "./session/launched-sessions.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
 import { REPOSITORY_CONTEXT_INPUT_LIMITS, planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
 import {
@@ -62,7 +64,7 @@ import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedPro
 import { ARTIFACT_TYPES } from "./workflow/artifact-formats.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, MAX_WAIT_GATES, HOOK_WAIT_MINUTES, MAX_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
-import { callAgent, callAgentRole, currentCallAgent, withCallAgent } from "./workflow/call-agent.mjs";
+import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
 import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
 import { ACP_HOST_PATTERN } from "./session/acp-agents.mjs";
@@ -198,12 +200,19 @@ function requestedTabs(argumentsValue) {
   }
   return hasArtifact ? argumentsValue.artifact : void 0;
 }
-async function requestedGroup(argumentsValue) {
+async function requestedGroup(argumentsValue, projectRoot) {
   if (!Object.hasOwn(argumentsValue, "group")) return {};
   if (argumentsValue.group === null || argumentsValue.group === void 0) return { group: argumentsValue.group };
   const holder = claimHolder();
   const model = callIsMainAgent() ? await readAgentModel(holder).catch(() => null) : null;
-  return { group: argumentsValue.group, by: { holder, ...claimHost() ? { host: claimHost() } : {}, ...model ? { model } : {} } };
+  const host = harnessLabel(await callHarness(projectRoot, null));
+  return { group: argumentsValue.group, by: { holder, ...host ? { host } : {}, ...model ? { model } : {} } };
+}
+async function callFacts(meta) {
+  const claudeCode = await toolUseRecorded(meta).catch(() => false) ? "claude-code" : null;
+  const session = callSessionId(meta);
+  const codex = session && await codexSessionSeen(holderOf(session)).catch(() => false) ? "codex" : null;
+  return { harness: async (root, initiative) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
 }
 const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
 function reviewContent(url, review) {
@@ -1879,7 +1888,7 @@ async function callTool(name, argumentsValue = {}, metadata, requestId) {
     return { content: [{ type: "text", text: reviewContent(url, review) }], structuredContent: { url, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
   if (name === "present_review") {
-    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue));
+    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue, review.projectRoot));
     return { content: [{ type: "text", text: `${reviewContent(opened.url, review)}${opened.openFailed ? `
 ${OPEN_FAILED_TEXT}` : ""}` }], structuredContent: { ...opened, ...await reviewSessionContent(review), ...privateServerContent(review) } };
   }
@@ -1916,7 +1925,7 @@ input.on("line", async (line) => {
       clientName = typeof request.params?.clientInfo?.name === "string" ? request.params.clientInfo.name : null;
       clientVersion = typeof request.params?.clientInfo?.version === "string" ? request.params.clientInfo.version : null;
       clientHarness = harnessName(request.params?.clientInfo);
-      configureClaims({ host: clientHarness });
+      configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
@@ -1937,7 +1946,8 @@ input.on("line", async (line) => {
       const value = await withToolCall(call, () => withGateAsker(gateAsker(meta), () => withCallSession(meta, async () => {
         const agent = await callAgent(meta).catch(() => void 0);
         const role = await callAgentRole(meta).catch(() => "unknown");
-        return withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))));
+        const facts = await callFacts(meta);
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...value?.isError ? { isError: true } : {} });
       if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;

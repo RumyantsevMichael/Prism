@@ -16,7 +16,7 @@ import { ARTIFACT_LOCATION_BYTES_MAX, ARTIFACT_NAME_FORM, artifactAddress as art
 import { acceptArtifactVersions, ArtifactError, storeArtifactLocation } from "./store-artifacts.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { readAgentModel } from "../session/agent-models.mjs";
-import { blockingClaim, callIsMainAgent, claimedMessage, claimHolder, claimHost, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims } from "./slice-claims.mjs";
+import { blockingClaim, callHarness, callIsMainAgent, claimClient, claimedMessage, claimHolder, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims, shownClaimFacts } from "./slice-claims.mjs";
 import { mergeHistory, mergeKeyed, mergeUnit, MergeConflict, parseVersions } from "./record-merge.mjs";
 import { CONTRACT_TOKEN_BUDGET, designProblems, digestFrozenTests, installFrozenTests, latestDependentsRun, measureContract, restageFrozenTests, REVIEW_MARKS, stageFrozenTests, verifiedCode, withdrawFrozenTests } from "./slice-design.mjs";
 import { effectiveSettings, readCoordinationState } from "./state.mjs";
@@ -352,8 +352,8 @@ async function claimsView(resolved, loaded, { report = true } = {}) {
     record = { ...record, slices: { ...record.slices } };
     for (const [slug2, claim] of claims) {
       if (!isLive(claim, now) || !Object.hasOwn(record.slices, slug2)) continue;
-      record.slices[slug2] = { ...record.slices[slug2], claim: { holder: claim.holder, label: claim.label, ...claim.host ? { host: claim.host } : {}, ...claim.model ? { model: claim.model } : {}, ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
-      listed[slug2] = { label: claim.label, ...claim.host ? { host: claim.host } : {}, ...claim.model ? { model: claim.model } : {}, activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
+      record.slices[slug2] = { ...record.slices[slug2], claim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...claim.model ? { model: claim.model } : {}, ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
+      listed[slug2] = { label: claim.label, ...shownClaimFacts(claim), ...claim.model ? { model: claim.model } : {}, activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
     }
   }
   if (report) adoptClaims(resolved.root, resolved.initiative, claims, now);
@@ -618,7 +618,7 @@ function takeClaim(record, slugValue, activity, effects, operation) {
     claims.expired.push(claimView(previous));
     effects.notes.set(operation, { replacedClaim: { holder: previous.holder, label: previous.label, activity: previous.activity, expiresAt: previous.expiresAt } });
   }
-  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, host: claims.host, model: claims.model, session: claims.session, activity, now: claims.now }));
+  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, harness: claims.harness, client: claims.client, model: claims.model, session: claims.session, activity, now: claims.now }));
 }
 function endClaim(slugValue, effects) {
   const claims = effects.claims;
@@ -1143,7 +1143,8 @@ async function claimContext(resolved, mode, label = null) {
   const { claims } = await readClaims(resolved);
   const holder = claimHolder();
   const model = mode === "plan" && callIsMainAgent() ? await readAgentModel(holder) : null;
-  return { mode, holder, label, host: claimHost(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: /* @__PURE__ */ new Set(), ended: /* @__PURE__ */ new Set() };
+  const harness = mode === "plan" ? await callHarness(resolved.root, resolved.initiative) : null;
+  return { mode, holder, label, harness, client: claimClient(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: /* @__PURE__ */ new Set(), ended: /* @__PURE__ */ new Set() };
 }
 async function withClaimsLock(resolved, action) {
   const folder = path.dirname((await locateRecord(resolved.root, { kind: "claim", initiative: resolved.initiative, slice: "x" })).target);

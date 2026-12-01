@@ -16,8 +16,8 @@ function fullText(element) {
   if (typeof element.tooltipText === "string" && element.tooltipText) return element.tooltipText;
   return (element.getAttribute("label") && !element.textContent.trim() ? element.getAttribute("label") : element.textContent).replace(/\s+/g, " ").trim();
 }
-function delay(element) {
-  const value = getComputedStyle(element).getPropertyValue("--prism-tooltip-delay").trim();
+function duration(element, name) {
+  const value = getComputedStyle(element).getPropertyValue(name).trim();
   const number = parseFloat(value);
   if (!Number.isFinite(number)) return 0;
   return value.endsWith("ms") ? number : number * 1e3;
@@ -26,7 +26,7 @@ class PrismTooltip extends Base {
   static tag = "prism-tooltip";
   static styles = ["prism-tooltip.css"];
   static catalog = {
-    purpose: "The page's one tooltip: it shows the full text of a shortened kit element, or an element's tip, on frosted glass.",
+    purpose: "The page's one tooltip: it shows the full text of a shortened kit element, or an element's tip, on frosted glass. The first shows after a short hover; while one shows, and for a moment after it hides, the next element under the pointer shows its tooltip at once.",
     options: [
       { name: "tip", values: ["text"], default: "", description: "Set on any kit element, a time element, or an element with the img role: the text the tooltip shows for it." },
       { name: "shortened", values: ["boolean"], default: "false", description: "Set by the kit on an element whose one line of text ends with an ellipsis; the tooltip then shows the full text." }
@@ -101,6 +101,11 @@ function installTooltip(document = globalThis.document) {
   let hovered = null;
   let timer = null;
   let byFocus = false;
+  let warmUntil = 0;
+  const shown = () => Boolean(tooltip.target);
+  const cool = (subject) => {
+    warmUntil = performance.now() + duration(subject ?? document.documentElement, "--prism-tooltip-grace");
+  };
   const cancel = () => {
     clearTimeout(timer);
     timer = null;
@@ -111,20 +116,28 @@ function installTooltip(document = globalThis.document) {
     hovered = subject;
     cancel();
     if (!subject) {
-      if (!byFocus) tooltip.hide();
+      if (!byFocus && shown()) {
+        cool(null);
+        tooltip.hide();
+      }
       return;
     }
-    timer = setTimeout(() => {
+    const show = () => {
       if (hovered === subject && subject.isConnected) {
         byFocus = false;
         tooltip.showFor(subject, fullText(subject));
       }
-    }, delay(subject));
+    };
+    if (shown() && !byFocus || performance.now() < warmUntil) show();
+    else timer = setTimeout(show, duration(subject, "--prism-tooltip-delay"));
   });
   document.documentElement.addEventListener("pointerleave", () => {
     hovered = null;
     cancel();
-    if (!byFocus) tooltip.hide();
+    if (!byFocus && shown()) {
+      cool(null);
+      tooltip.hide();
+    }
   });
   document.addEventListener("focusin", (event) => {
     const subject = subjectOf(event);
@@ -149,6 +162,7 @@ function installTooltip(document = globalThis.document) {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && tooltip.target) {
       byFocus = false;
+      warmUntil = 0;
       cancel();
       tooltip.hide();
     }

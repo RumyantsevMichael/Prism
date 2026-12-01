@@ -351,6 +351,18 @@ async function launchOf(env, id, { projectRoot, initiative }) {
   if (record.store !== await storeLocation(await realpath(projectRoot))) return null;
   return { folder, record };
 }
+async function launchHost({ projectRoot, initiative, env = process.env }) {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id) || typeof projectRoot !== "string") return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record || initiative !== null && record.initiative !== initiative) return null;
+    if (record.store !== await storeLocation(await realpath(projectRoot))) return null;
+    return typeof record.host === "string" ? record.host : null;
+  } catch {
+    return null;
+  }
+}
 async function markLaunchGates({ projectRoot, initiative, gates, env = process.env }) {
   const ids = (Array.isArray(gates) ? gates : []).filter((gate) => typeof gate === "string" && GATE_ID_PATTERN.test(gate));
   if (!ids.length) return false;
@@ -742,6 +754,7 @@ export {
   hostSessionRunning,
   initiativeRunning,
   launchEndReason,
+  launchHost,
   launchRunStatus,
   runningMessage as launchRunningMessage,
   listLaunches,

@@ -38,7 +38,7 @@ import { listCodingAgents } from "../session/coding-agents.mjs";
 import { readWorkspaceIdentity } from "./workspace-identity.mjs";
 import { readStoredPreferences, writePreferences } from "./review-preferences.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "../workflow/personal-settings.mjs";
-import { createWriteSessions, withWriteGrant } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -738,6 +738,30 @@ async function exchangeWriteGrant(request, response, writeSessions) {
   }
   sendJson(response, 200, { token });
 }
+const READ_ONLY_REASON_NAMES = /* @__PURE__ */ new Set(["link", "grant", "unanswered", "ended"]);
+async function openWritableTab(request, response, openWriteTab, urlOf) {
+  if (!fromPage(request)) {
+    sendJson(response, 403, { code: "origin_refused", message: "A tab that can make changes must be asked for by the review page as JSON." });
+    return;
+  }
+  if (!openWriteTab) {
+    sendJson(response, 404, { code: "write_tab_unavailable", message: "This review app does not open tabs in your browser. Run prism review in this project." });
+    return;
+  }
+  const body = await readJson(request);
+  const reason = READ_ONLY_REASON_NAMES.has(body?.reason) ? body.reason : null;
+  const artifact = typeof body?.artifact === "string" && body.artifact.length <= 1024 ? body.artifact : null;
+  const result = await openWriteTab(urlOf(artifact), reason);
+  if (result.tooSoon) {
+    sendJson(response, 429, { code: "write_tab_too_soon", message: "A tab was opened a moment ago. Wait a few seconds and try again." });
+    return;
+  }
+  if (!result.opened) {
+    sendJson(response, 502, { code: "browser_open_failed", message: "Prism could not open your browser." });
+    return;
+  }
+  sendJson(response, 200, { opened: true });
+}
 async function changePersonalSettings(request, response, writable) {
   if (!fromPage(request)) {
     sendJson(response, 403, { code: "origin_refused", message: "Personal settings must come from the review page as JSON." });
@@ -821,6 +845,7 @@ function createProjectReview({
   intelligenceDirectories = () => [nativeSemanticRuntime.directory],
   privateServer = null,
   writeSessions = null,
+  openWriteTab = null,
   workspace = null,
   hub: sharedHub = null,
   rebuildIndex = (root, component, options = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...component ? { component: { identity: component.identity, folder: component.folder } } : {}, ...options })),
@@ -863,6 +888,10 @@ function createProjectReview({
   const hubKey = `${new URL(baseUrl).pathname}/`;
   let viewerOpenLease = null;
   const canWrite = (token) => Boolean(writeSessions?.valid(token));
+  function reviewUrl(artifactPaths) {
+    const [activeTab] = normalizeTabs(artifactPaths);
+    return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
+  }
   const writableRequest = (request) => canWrite(request.headers["x-prism-write"]);
   async function archiveRoute(request, response, archiving) {
     if (!fromPage(request)) {
@@ -1165,7 +1194,32 @@ function createProjectReview({
     const answer = await readAnswer(key, (signal) => fileVersions(state, lines, repository, file, stopping(contents, signal)), readSlot("versions", scope, shown, repository, file));
     if (answer === null) sendJson(response, 202, { state: "preparing" });
     else if (answer.error) fail(answer.error);
-    else sendJson(response, 200, await withVerified(answer, (owner) => verifiedFiles(repository, owner)));
+    else {
+      const verified = await withVerified(answer, (owner) => verifiedFiles(repository, owner));
+      const named = url.searchParams.get("diff");
+      if (named === null) return sendJson(response, 200, verified);
+      const diff = await versionDiff(state, answer, named, contents).catch((error) => {
+        if (error instanceof ReadFailed) return { failed: error };
+        throw error;
+      });
+      if (diff.failed) fail(diff.failed);
+      else sendJson(response, 200, { ...verified, diff });
+    }
+  }
+  const keptDiffs = /* @__PURE__ */ new WeakMap();
+  async function versionDiff(state, answer, named, contents) {
+    const bases = answer.bases.map((base) => ({ id: `base:${base.branch}`, branch: base.branch }));
+    const versions = answer.versions.map((version) => ({ id: version.id, branch: version.branches[0]?.branch, owned: version.owners?.length > 0 }));
+    const target = [...bases, ...versions].find((each) => each.id === named) ?? versions.find((each) => each.owned) ?? versions[0] ?? bases[0] ?? null;
+    if (!target) return { version: null, error: { code: "file_unavailable", message: "The file has no version or base to show." } };
+    let kept = keptDiffs.get(answer);
+    if (!kept) keptDiffs.set(answer, kept = /* @__PURE__ */ new Map());
+    if (kept.has(target.id)) return kept.get(target.id);
+    const read = await fileDiff(state, answer.repository, answer.path, target.branch ?? "", contents);
+    const { error } = read;
+    const diff = error ? { version: target.id, error: { code: error.code, ...error.reason ? { reason: error.reason } : {}, message: error.message } } : { version: target.id, branch: read.branch, base: read.base, fork: read.fork, rows: read.rows };
+    kept.set(target.id, diff);
+    return diff;
   }
   async function serveCode(response, route, url) {
     const repository = url.searchParams.get("repository");
@@ -1547,7 +1601,7 @@ function createProjectReview({
       const checkout = workspace && await isStoreWithoutCheckout(projectRoot) ? null : await readWorkspaceIdentity(projectRoot);
       const named = workspace ? { workspace: await workspace.describe(), checkout, storeRefs: await storeArtifactRefs(projectRoot), sync: await workspace.sync?.() ?? null, repositories: await codeRepositories() } : { workspace: checkout };
       const scoped = storeIndex ? { artifactScopes: storeIndex.artifactScopes, scopes: storeIndex.scopes, ...storeIndex.scopeFilter ? { scopeFilter: storeIndex.scopeFilter, unknownScopes: storeIndex.unknownScopes } : {}, notes: storeIndex.notes } : { artifactScopes: await listArtifactScopes(projectRoot) };
-      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...privateServer ? { privateServer } : {} }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...privateServer ? { privateServer } : {}, ...openWriteTab ? { writeTab: true } : {} }), "application/json; charset=utf-8");
     } else if (["/api/code/place", "/api/code/files", "/api/code/versions", "/api/code/diff", "/api/code/branches", "/api/code/tree", "/api/code/file", "/api/code/components"].includes(route) && request.method === "GET") {
       await serveCode(response, route, url);
     } else if (route === "/api/slice-files" && request.method === "GET") {
@@ -1645,6 +1699,8 @@ function createProjectReview({
       }
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
+    } else if (route === "/api/write-tab" && request.method === "POST") {
+      await openWritableTab(request, response, openWriteTab, (ref) => reviewUrl(typeof ref === "string" && ref ? [ref] : []));
     } else if (route === "/api/context") {
       send(response, 200, JSON.stringify(await entityContext(projectRoot, url.searchParams.get("ref"))), "application/json; charset=utf-8");
     } else if (route === "/api/entity") {
@@ -1757,10 +1813,7 @@ function createProjectReview({
     notify,
     setOpenTabs,
     presentTabs,
-    reviewUrl(artifactPaths) {
-      const [activeTab] = normalizeTabs(artifactPaths);
-      return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
-    },
+    reviewUrl,
     // A browser opens only while no writable tab watches this project, and once per lease so a slow first load does not open a second tab.
     claimBrowserOpen() {
       if (writableViewerCount() > 0 || viewerOpenLease) {
@@ -1808,7 +1861,8 @@ async function startReviewServer(options = {}) {
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}${prefix}`;
   const writeSessions = await createWriteSessions();
-  review = createProjectReview({ projectRoot, baseUrl, writeSessions, ...options.privateServer ? { privateServer: options.privateServer } : {}, ...options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {} });
+  const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
+  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...options.privateServer ? { privateServer: options.privateServer } : {}, ...options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {} });
   return {
     baseUrl,
     projectRoot,
@@ -1856,6 +1910,7 @@ export {
   movedRecordTabs,
   normalizeTabs,
   openBrowser,
+  openWritableTab,
   publicAsset,
   readBody,
   readJson,

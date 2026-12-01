@@ -10,9 +10,10 @@ class PrismBanner extends Base {
     options: [
       { name: "tone", values: TONES, default: "info", description: "The message's tone; danger has the role alert and the others status." },
       { name: "heading", values: ["text"], default: "", description: "The message's heading." },
-      { name: "dismissible", values: ["boolean"], default: "false", description: "Adds a button named Dismiss that sends prism-dismiss and hides the banner unless a listener prevents it." }
+      { name: "dismissible", values: ["boolean"], default: "false", description: "Adds a button named Dismiss that sends prism-dismiss and hides the banner unless a listener prevents it." },
+      { name: 'slot="actions"', values: ["children"], default: "", description: "Buttons in a row below the banner's text, such as one that fixes what the banner reports; the row takes no space while it holds none." }
     ],
-    states: ["info", "warning", "danger", "success", "dismissible"],
+    states: ["info", "warning", "danger", "success", "dismissible", "actions"],
     keyboard: ["The Dismiss button takes Enter and Space."]
   };
   connectedCallback() {
@@ -27,9 +28,10 @@ class PrismBanner extends Base {
     this.text = make(this, "div", "prism-banner-text");
     this.headingElement = make(this, "p", "prism-banner-heading");
     this.body = make(this, "div", "prism-banner-body");
-    this.text.append(this.headingElement, this.body);
+    this.actions = make(this, "div", "prism-banner-actions");
+    this.text.append(this.headingElement, this.body, this.actions);
     this.prepend(this.icon, this.text);
-    this.children$ = distribute(this, { default: this.body }, [this.icon, this.text, this.dismissButton].filter(Boolean));
+    this.children$ = distribute(this, { default: this.body, actions: this.actions }, [this.icon, this.text, this.dismissButton].filter(Boolean));
   }
   get tone() {
     return TONES.includes(this.getAttribute("tone")) ? this.getAttribute("tone") : "info";
@@ -50,7 +52,7 @@ class PrismBanner extends Base {
       });
       this.children$.disconnect();
       this.append(this.dismissButton);
-      this.children$ = distribute(this, { default: this.body }, [this.icon, this.text, this.dismissButton]);
+      this.children$ = distribute(this, { default: this.body, actions: this.actions }, [this.icon, this.text, this.dismissButton]);
     } else if (!dismissible && this.dismissButton) {
       this.dismissButton.remove();
       this.dismissButton = null;

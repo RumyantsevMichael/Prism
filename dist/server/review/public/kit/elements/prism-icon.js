@@ -56,7 +56,9 @@ const GLYPHS = {
   play: '<path d="M7 4.5v15l12.5-7.5z"/>',
   enter: '<path d="M20 5v6a3 3 0 0 1-3 3H5M9 10l-4 4 4 4"/>',
   needs: '<circle cx="18" cy="12" r="2.6"/><path d="M3.5 12h11.9M11 7.5l4.4 4.5-4.4 4.5"/>',
-  unblocks: '<circle cx="6" cy="12" r="2.6"/><path d="M8.6 12H20M15.5 7.5 20 12l-4.5 4.5"/>'
+  unblocks: '<circle cx="6" cy="12" r="2.6"/><path d="M8.6 12H20M15.5 7.5 20 12l-4.5 4.5"/>',
+  stamp: '<path d="M12 3a3 3 0 0 0-1.5 5.6V13h3V8.6A3 3 0 0 0 12 3z"/><path d="M5 16a2 2 0 0 1 2-2.5h10a2 2 0 0 1 2 2.5v1.5H5z"/><path d="M5 21h14"/>',
+  hand: '<path d="M8 13V6a1.5 1.5 0 0 1 3 0v5.5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11.5V6a1.5 1.5 0 0 1 3 0v8c0 4-2.6 7-6.5 7-2.7 0-4.1-1.4-5.5-3.4L3.3 15a1.6 1.6 0 0 1 2.6-1.9L8 15.5"/>'
 };
 const ICON_NAMES = Object.freeze(Object.keys(GLYPHS));
 class PrismIcon extends Base {

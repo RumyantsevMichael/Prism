@@ -7,9 +7,12 @@ import { parseStoreJson } from "./store-json.mjs";
 import { validUntil } from "./view-validity.mjs";
 import { isAgentModel } from "../session/agent-models.mjs";
 import { environmentSessionLink, isSessionLink } from "../session/session-links.mjs";
+import { harnessLabel, isHarness } from "../session/agent-harnesses.mjs";
 const CLAIM_ACTIVITIES = Object.freeze(["design", "implementation"]);
-const CLAIM_FIELDS = ["schemaVersion", "slug", "holder", "label", "host", "model", "session", "activity", "claimedAt", "renewedAt", "expiresAt", "nonce"];
+const CLAIM_FIELDS = ["schemaVersion", "slug", "holder", "label", "harness", "client", "model", "session", "activity", "claimedAt", "renewedAt", "expiresAt", "nonce"];
+const READ_FIELDS = [...CLAIM_FIELDS.slice(0, 4), "host", ...CLAIM_FIELDS.slice(4)];
 const HOST_LIMIT = 64;
+const CLIENT_LIMIT = 128;
 const renewFromEnv = (value) => /^\d+$/.test(String(value ?? "").trim()) && Number(value) >= 10 && Number(value) <= 6e5 ? Number(value) : null;
 const SETTINGS = { leaseMs: 30 * 60 * 1e3, renewMs: renewFromEnv(process.env.PRISM_CLAIM_RENEW_MS) ?? 10 * 60 * 1e3 };
 function sessionHolder(env = process.env) {
@@ -19,7 +22,7 @@ const digestHolder = (value) => {
   const id = typeof value === "string" ? value.trim() : "";
   return id ? `session-${createHash("sha256").update(id).digest("hex").slice(0, 16)}` : null;
 };
-const identity = { holder: sessionHolder() ?? randomBytes(8).toString("hex"), label: null, host: null, session: environmentSessionLink() };
+const identity = { holder: sessionHolder() ?? randomBytes(8).toString("hex"), label: null, client: null, session: environmentSessionLink() };
 const holderOf = (sessionId) => digestHolder(sessionId);
 function harnessName(clientInfo) {
   for (const value of [clientInfo?.title, clientInfo?.name]) {
@@ -28,10 +31,24 @@ function harnessName(clientInfo) {
   }
   return null;
 }
+const isClientName = (value) => typeof value === "string" && value.length >= 1 && value.length <= CLIENT_LIMIT && /\S/.test(value) && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+function clientOwnName(clientInfo) {
+  const title = clientInfo?.title;
+  const value = typeof title === "string" && /\S/.test(title) ? title : clientInfo?.name;
+  return isClientName(value) ? value : null;
+}
 const agentCall = new AsyncLocalStorage();
 const withClaimAgent = (main, run) => agentCall.run({ main: main === true }, run);
 const callIsMainAgent = () => agentCall.getStore()?.main === true;
-const claimHost = () => identity.host;
+const claimClient = () => identity.client;
+const callFacts = new AsyncLocalStorage();
+const withCallFacts = (facts, run) => callFacts.run(facts, run);
+async function callHarness(root, initiative) {
+  const facts = callFacts.getStore();
+  if (!facts) return null;
+  const harness = await facts.harness(root, initiative).catch(() => null);
+  return isHarness(harness) ? harness : null;
+}
 const callSession = new AsyncLocalStorage();
 function callSessionId(metadata) {
   for (const value of [metadata?.sessionId, metadata?.["x-codex-turn-metadata"]?.session_id]) if (typeof value === "string" && value.trim()) return value;
@@ -50,7 +67,7 @@ function configureClaims(settings = {}) {
   for (const key of ["leaseMs", "renewMs"]) if (Number.isFinite(settings[key])) SETTINGS[key] = settings[key];
   if (typeof settings.holder === "string") identity.holder = settings.holder;
   if (settings.label !== void 0) identity.label = settings.label;
-  if (settings.host !== void 0) identity.host = settings.host;
+  if (settings.client !== void 0) identity.client = settings.client;
   if (settings.session !== void 0) identity.session = settings.session;
   if (timer) {
     clearInterval(timer);
@@ -76,9 +93,16 @@ const isLive = (claim, now = Date.now()) => {
   validUntil(expires);
   return true;
 };
-const claimView = (claim) => ({ slug: claim.slug, holder: claim.holder, label: claim.label, ...claim.host ? { host: claim.host } : {}, ...claim.model ? { model: claim.model } : {}, activity: claim.activity, expiresAt: claim.expiresAt });
+function shownClaimFacts(claim) {
+  const host = harnessLabel(claim.harness);
+  const client = isClientName(claim.client) ? claim.client : typeof claim.host === "string" && validHost(claim.host) ? claim.host : null;
+  return { ...host ? { host } : {}, ...client ? { client } : {} };
+}
+const validHost = (host) => typeof host === "string" && Boolean(host.trim()) && host.length <= HOST_LIMIT;
+const claimView = (claim) => ({ slug: claim.slug, holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...claim.model ? { model: claim.model } : {}, activity: claim.activity, expiresAt: claim.expiresAt });
 function serializeClaim(claim) {
-  return `${JSON.stringify(Object.fromEntries(CLAIM_FIELDS.map((key) => [key, key === "schemaVersion" ? 1 : claim[key]])), null, 2)}
+  const client = isClientName(claim.client) ? claim.client : validHost(claim.host) && isClientName(claim.host) ? claim.host : void 0;
+  return `${JSON.stringify(Object.fromEntries(CLAIM_FIELDS.map((key) => [key, key === "schemaVersion" ? 1 : key === "client" ? client : key === "harness" ? isHarness(claim.harness) ? claim.harness : void 0 : claim[key]])), null, 2)}
 `;
 }
 function parseClaim(slug, bytes) {
@@ -97,13 +121,13 @@ function parseClaim(slug, bytes) {
   for (const key of ["claimedAt", "renewedAt", "expiresAt"]) if (typeof claim[key] !== "string" || !Number.isFinite(Date.parse(claim[key]))) problems.push(`${key} must be a date-time`);
   if (!CLAIM_ACTIVITIES.includes(claim.activity)) problems.push(`activity must be ${CLAIM_ACTIVITIES.join(" or ")}`);
   if (problems.length) return { problem: `${slug}: the claim record is invalid: ${problems.join("; ")}.` };
-  const kept = (key) => Object.hasOwn(claim, key) && (key !== "model" || isAgentModel(claim.model)) && (key !== "session" || isSessionLink(claim.session));
-  return { claim: Object.fromEntries(CLAIM_FIELDS.filter(kept).map((key) => [key, key === "session" ? { kind: claim.session.kind, id: claim.session.id } : claim[key]])) };
+  const kept = (key) => Object.hasOwn(claim, key) && (key !== "harness" || isHarness(claim.harness)) && (key !== "client" || isClientName(claim.client)) && (key !== "model" || isAgentModel(claim.model)) && (key !== "session" || isSessionLink(claim.session));
+  return { claim: Object.fromEntries(READ_FIELDS.filter(kept).map((key) => [key, key === "session" ? { kind: claim.session.kind, id: claim.session.id } : claim[key]])) };
 }
-function newClaim(previous, { slug, holder, label, host = null, model = null, session = null, activity, now }) {
+function newClaim(previous, { slug, holder, label, harness = null, client = null, model = null, session = null, activity, now }) {
   const at = new Date(now).toISOString();
   const kept = previous?.holder === holder && previous.activity === activity && isLive(previous, now);
-  return { schemaVersion: 1, slug, holder, label, ...host ? { host } : {}, ...isAgentModel(model) ? { model } : {}, ...isSessionLink(session) ? { session: { kind: session.kind, id: session.id } } : {}, activity, claimedAt: kept ? previous.claimedAt : at, renewedAt: at, expiresAt: new Date(now + SETTINGS.leaseMs).toISOString(), nonce: randomBytes(12).toString("hex") };
+  return { schemaVersion: 1, slug, holder, label, ...isHarness(harness) ? { harness } : {}, ...isClientName(client) ? { client } : {}, ...isAgentModel(model) ? { model } : {}, ...isSessionLink(session) ? { session: { kind: session.kind, id: session.id } } : {}, activity, claimedAt: kept ? previous.claimedAt : at, renewedAt: at, expiresAt: new Date(now + SETTINGS.leaseMs).toISOString(), nonce: randomBytes(12).toString("hex") };
 }
 const renewedClaim = (claim, now) => ({ ...claim, renewedAt: new Date(now).toISOString(), expiresAt: new Date(now + SETTINGS.leaseMs).toISOString() });
 const ancestors = (slices, slug) => {
@@ -212,20 +236,23 @@ export {
   CLAIM_ACTIVITIES,
   adoptClaims,
   blockingClaim,
+  callHarness,
   callIsMainAgent,
   callSessionId,
+  claimClient,
   claimHolder,
-  claimHost,
   claimLabel,
   claimSession,
   claimView,
   claimedMessage,
+  clientOwnName,
   configureClaims,
   dropClaim,
   harnessName,
   heldClaims,
   holdClaim,
   holderOf,
+  isClientName,
   isLive,
   newClaim,
   parseClaim,
@@ -236,8 +263,10 @@ export {
   serializeClaim,
   sessionHolder,
   settleClaim,
+  shownClaimFacts,
   stopClaimRenewals,
   takeLostClaims,
+  withCallFacts,
   withCallSession,
   withClaimAgent
 };

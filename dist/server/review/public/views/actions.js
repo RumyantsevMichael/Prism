@@ -5,20 +5,32 @@ import { createRunChoices, createRunOptionsReader, HOST_HINT, hostFieldOf, hostL
 const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 const READ_ONLY_REASONS = {
   link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
-  grant: "The link that Prism opened it with was already used or was more than two minutes old.",
+  grant: "The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.",
   unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
 let readOnlyReason = "link";
 let readOnlyListener = null;
+let writeTabOffered = false;
+let readOnlyShown = false;
 function readOnlyText() {
-  return `${READ_ONLY_REASONS[readOnlyReason]} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+  const reason = READ_ONLY_REASONS[readOnlyReason];
+  return writeTabOffered ? reason : `${reason} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+}
+function currentReadOnlyReason() {
+  return readOnlyReason;
+}
+function offerWriteTab(offered) {
+  if (writeTabOffered === offered) return;
+  writeTabOffered = offered;
+  if (readOnlyShown) readOnlyListener?.(readOnlyText());
 }
 function onReadOnly(listener) {
   readOnlyListener = listener;
 }
 function noteReadOnlyReason(reason) {
   if (reason in READ_ONLY_REASONS) readOnlyReason = reason;
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
 }
 const STALE_MESSAGE = "Someone changed this since you opened it; it now shows the current value.";
@@ -104,6 +116,7 @@ function valueText(action, input = currentInput(action)) {
   return isRecord(action.value) ? Object.values(action.value).filter((item) => item !== null).join(", ") : String(action.value);
 }
 function readOnlyNotice() {
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
   return "";
 }
@@ -798,8 +811,10 @@ export {
   actionFormState,
   createActionList,
   currentInput,
+  currentReadOnlyReason,
   mountInitiativeSettings,
   noteReadOnlyReason,
+  offerWriteTab,
   onReadOnly,
   readOnlyNotice,
   readOnlyText,

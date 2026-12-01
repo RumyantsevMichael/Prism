@@ -120,12 +120,29 @@ function countsOf(entries, now = Date.now()) {
   };
 }
 const KIND_ICONS = { launch: "play", claim: "agent", expired: "clock" };
-function titleHtml(entry, ctx) {
+function agentName(entry) {
+  return entry.client || entry.label || (entry.kind === "launch" ? "Launched session" : entry.name || "Agent");
+}
+function agentFacts(entry) {
+  if (entry.kind === "launch") return launchFacts(entry.launch);
+  return entry.client && entry.label ? entry.label : "";
+}
+function artifactLink(ref, text, ctx) {
+  return ref && ctx.hasArtifact(ref) ? `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(text ?? "")}</a>` : `<span>${escapeHtml(text ?? "")}</span>`;
+}
+function titleHtml(entry) {
   const icon = entry.kind === "launch" ? KIND_ICONS.launch : entry.group === "expired" ? KIND_ICONS.expired : KIND_ICONS.claim;
-  const ref = entry.kind === "launch" ? entry.launch?.migrationRun ? `migration-run:${entry.launch.migrationRun}` : `initiative:${entry.initiative?.id}` : entry.slice?.ref ?? `initiative:${entry.initiative?.id}`;
-  const facts = entry.kind === "launch" ? launchFacts(entry.launch) : "";
-  const link = ref && ctx.hasArtifact(ref) ? `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(entry.name ?? "")}</a>` : `<span>${escapeHtml(entry.name ?? "")}</span>`;
-  return `<prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${link}${facts ? `<span class="prism-lib-cell is-detail">${escapeHtml(facts)}</span>` : ""}</span>`;
+  const facts = agentFacts(entry);
+  return `<prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text"><span class="prism-lib-name">${escapeHtml(agentName(entry))}</span>${facts ? `<span class="prism-lib-cell is-detail">${escapeHtml(facts)}</span>` : ""}</span>`;
+}
+function workHtml(entry, ctx, now) {
+  const migration = entry.kind === "launch" && entry.launch?.migrationRun;
+  const item = migration ? artifactLink(`migration-run:${migration}`, entry.name, ctx) : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
+  let detail = "";
+  if (entry.kind === "launch" && entry.state === "failed") detail = escapeHtml(workText(entry, now));
+  else if (entry.slice) detail = [entry.activity ? escapeHtml(entry.activity) : "", entry.slice.title ? artifactLink(entry.slice.ref, entry.slice.title, ctx) : ""].filter(Boolean).join(" \xB7 ");
+  else detail = escapeHtml(entry.reason ?? "");
+  return `${item}${detail ? `<span class="prism-lib-cell is-detail">${detail}</span>` : ""}`;
 }
 function sessionLinkHtml(session) {
   const url = typeof session?.url === "string" && /^https:\/\/[^\s"<>]+$/i.test(session.url) ? session.url : null;
@@ -262,6 +279,7 @@ async function render(container, entity, ctx) {
     };
     const host = cell();
     const work = cell();
+    work.classList.add("is-lines");
     const badgeCell = cell();
     const time = cell();
     const clock2 = document.createElement("span");
@@ -306,9 +324,9 @@ async function render(container, entity, ctx) {
     const { entry } = row;
     const [words, tone] = stateOf(entry);
     const html = {
-      title: titleHtml(entry, ctx),
+      title: titleHtml(entry),
       host: escapeHtml(hostText(entry)),
-      work: escapeHtml(workText(entry, now)),
+      work: workHtml(entry, ctx, now),
       badge: badge(words, tone),
       action: actionHtml(entry, !readOnly)
     };
@@ -534,6 +552,7 @@ export {
   GROUPS,
   REFRESH_MS,
   SHOWS,
+  agentName,
   archivable,
   archivedText,
   countsOf,

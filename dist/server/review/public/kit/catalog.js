@@ -95,6 +95,15 @@ function groupedTabsOf(items, label = "Tab groups") {
   };
   return `<prism-doc-tabs label="${html(label)}">${items.map((item) => Array.isArray(item) ? tab(item) : `<prism-doc-tab-group name="${html(item.name)}" tone="${item.tone}" count="${item.tabs.length}" tip="${html(item.name)}"${item.collapsed ? " collapsed" : ""}${item.opener ? ` opener="${html(item.opener)}"` : ""}>${item.opener ? openerAvatar(item.opener) : ""}${html(item.name)}</prism-doc-tab-group>${item.tabs.map((each) => tab(each, item)).join("")}`).join("")}</prism-doc-tabs>`;
 }
+const DIFFERENCE_ROWS = [
+  ["same", 1, 1, `<span class="tok-keyword">export class</span> <span class="tok-type">RetryStrategy</span> {`],
+  ["del", 2, null, `  <span class="tok-function">constructor</span>(<span class="tok-keyword">private</span> attempts = <span class="tok-number">3</span>) {}`],
+  ["add", null, 2, `  <span class="tok-function">constructor</span>(<span class="tok-keyword">private</span> attempts = <span class="tok-number">5</span>) {}`],
+  ["same", 3, 3, `}`]
+];
+const CODE_MARKS = { add: "+", del: "\u2212", same: "" };
+const codeRowsOf = (rows, difference) => `<prism-code rows>${rows.map(([op, before, after, text], index) => difference ? `<div class="prism-code-row" data-op="${op}"${op === "add" && index === 2 ? " data-conflict" : ""}><span class="prism-code-number">${before ?? ""}</span><span class="prism-code-number">${after ?? ""}</span><span class="prism-code-mark" aria-hidden="true">${CODE_MARKS[op]}</span><span class="prism-code-text">${text}</span></div>` : `<div class="prism-code-row" data-op="same"><span class="prism-code-number">${index + 1}</span><span class="prism-code-text">${text}</span></div>`).join("")}</prism-code>`;
+const scrollMapOf = (total, marks, text = "A line of the file") => `<div class="catalog-scroller"><div class="catalog-scroller-rows">${repeat(total, (index) => `<div class="prism-code-row">${index + 1} ${html(text)}</div>`)}</div><prism-scroll-map total="${total}">${marks.map(([kind, row, rows]) => `<span data-kind="${kind}" data-row="${row}" data-rows="${rows}"></span>`).join("")}</prism-scroll-map></div>`;
 const SPECIMENS = {
   "prism-button": {
     default: `<prism-button>Apply</prism-button>`,
@@ -300,6 +309,12 @@ const SPECIMENS = {
     "long-text": `<prism-meter label="${LONG}" value="64" tone="warning"></prism-meter>`,
     "unbroken-name": `<prism-meter label="${UNBROKEN}" value="12" tone="danger"></prism-meter>`
   },
+  "prism-loader": {
+    default: `<prism-loader label="Loading the page"></prism-loader>`,
+    large: `<prism-loader size="lg" label="Loading the page"></prism-loader>`,
+    "long-text": `<prism-loader label="${LONG}"></prism-loader>`,
+    "unbroken-name": `<prism-loader label="${UNBROKEN}"></prism-loader>`
+  },
   "prism-spinner": {
     default: `<prism-spinner label="Loading the workspace"></prism-spinner>`,
     "long-text": `<prism-spinner label="${LONG}"></prism-spinner>`,
@@ -330,9 +345,10 @@ const SPECIMENS = {
     default: `<prism-tree label="Places"><prism-tree-item label="Attention" value="attention" selected><prism-badge slot="end">2</prism-badge></prism-tree-item><prism-tree-item label="Roadmap" value="roadmap"></prism-tree-item></prism-tree>`,
     nested: `<prism-tree label="Initiatives"><prism-tree-item label="Review app UI kit" value="kit" expanded><prism-tree-item label="Kit foundation" value="foundation"></prism-tree-item><prism-tree-item label="Kit containers" value="containers"><prism-tree-item label="Claims" value="claims"></prism-tree-item></prism-tree-item></prism-tree-item><prism-tree-item label="Harden request retries" value="retries"><prism-tree-item label="Timeout retries" value="timeout"></prism-tree-item></prism-tree-item></prism-tree>`,
     selected: `<prism-tree label="Library"><prism-tree-item label="Decisions" value="decisions"></prism-tree-item><prism-tree-item label="Requirements" value="requirements" selected><prism-badge slot="end">14</prism-badge></prism-tree-item></prism-tree>`,
-    "group-heading": `<h3 class="prism-group-heading"><span>In progress</span><span class="prism-group-count">2</span></h3><prism-tree label="In progress"><prism-tree-item label="Harden request retries" value="retries"></prism-tree-item><prism-tree-item label="Export activity reports" value="exports"></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>${LONG}</span><span class="prism-group-count">128</span></h3><prism-tree label="Long group"><prism-tree-item label="Review app places" value="places"></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>${UNBROKEN}</span></h3><prism-tree label="Unbroken group"><prism-tree-item label="Kit foundation" value="foundation"></prism-tree-item></prism-tree>`,
+    "group-heading": `<div class="prism-groups"><h3 class="prism-group-heading"><span>In progress</span><span class="prism-group-count">2</span></h3><prism-tree label="In progress"><prism-tree-item label="Harden request retries" value="retries"></prism-tree-item><prism-tree-item label="Export activity reports" value="exports"></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>${LONG}</span><span class="prism-group-count">128</span></h3><prism-tree label="Long group"><prism-tree-item label="Review app places" value="places"></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>${UNBROKEN}</span></h3><prism-tree label="Unbroken group"><prism-tree-item label="Kit foundation" value="foundation"></prism-tree-item></prism-tree></div>`,
     "foot-note": `<prism-tree label="Designed"><prism-tree-item label="Harden request retries" value="retries"></prism-tree-item></prism-tree><p class="prism-foot-note"><span class="prism-foot-note-glyph"><prism-icon name="clock" size="xs"></prism-icon></span><span>Shipped work moves to History. Emerging and unplanned items stay on the Roadmap.</span></p><p class="prism-foot-note"><span class="prism-foot-note-glyph"><prism-icon name="clock" size="xs"></prism-icon></span><span>${LONG} ${UNBROKEN}</span></p>`,
-    "leaf-beside-parent": `<h3 class="prism-group-heading"><span>In progress</span></h3><prism-tree label="In progress" branching><prism-tree-item label="Initiative with one slice" value="one"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>Designed</span></h3><prism-tree label="Initiatives with glyphs" branching><prism-tree-item label="Single-slice initiative" value="single"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item><prism-tree-item label="Multi-slice initiative" value="multi" expanded><prism-icon slot="start" name="clock"></prism-icon><prism-tree-item label="First slice" value="first"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item><prism-tree-item label="Second slice" value="second"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item></prism-tree-item></prism-tree>`,
+    folders: `<prism-tree label="Files" folders><prism-tree-item label="src" value="src" expanded><prism-icon slot="start" name="tree"></prism-icon><prism-tree-item label="retry" value="src/retry" expanded><prism-icon slot="start" name="tree"></prism-icon><prism-tree-item label="strategy.ts" value="src/retry/strategy.ts" selected><prism-icon slot="start" name="file"></prism-icon></prism-tree-item></prism-tree-item><prism-tree-item label="index.ts" value="src/index.ts"><prism-icon slot="start" name="file"></prism-icon></prism-tree-item></prism-tree-item><prism-tree-item label="README.md" value="README.md"><prism-icon slot="start" name="file"></prism-icon></prism-tree-item></prism-tree>`,
+    "leaf-beside-parent": `<div class="prism-groups"><h3 class="prism-group-heading"><span>In progress</span></h3><prism-tree label="In progress" branching><prism-tree-item label="Initiative with one slice" value="one"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item></prism-tree><h3 class="prism-group-heading"><span>Designed</span></h3><prism-tree label="Initiatives with glyphs" branching><prism-tree-item label="Single-slice initiative" value="single"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item><prism-tree-item label="Multi-slice initiative" value="multi" expanded><prism-icon slot="start" name="clock"></prism-icon><prism-tree-item label="First slice" value="first"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item><prism-tree-item label="Second slice" value="second"><prism-icon slot="start" name="clock"></prism-icon></prism-tree-item></prism-tree-item></prism-tree></div>`,
     rail: `<prism-tree label="Rail" rail><prism-tree-item label="Attention" value="attention" selected><prism-icon slot="start" name="bell"></prism-icon><prism-badge slot="end" variant="count" solid size="sm">5</prism-badge></prism-tree-item><prism-tree-item label="Roadmap" value="roadmap"><prism-icon slot="start" name="roadmap"></prism-icon></prism-tree-item><prism-tree-item label="Requirements" value="requirements"><prism-icon slot="start" name="list"></prism-icon><span slot="end">4</span></prism-tree-item></prism-tree>`,
     "many-items": `<prism-tree label="Many initiatives">${repeat(30, (index) => `<prism-tree-item label="${index % 5 ? `Initiative ${index + 1}` : `${UNBROKEN}-${index + 1}`}" value="i${index}"${index === 2 ? " expanded" : ""}><prism-badge slot="end">${index * 3}</prism-badge>${index === 2 ? repeat(6, (child) => `<prism-tree-item label="Slice ${child + 1} of a long initiative" value="i${index}-${child}"></prism-tree-item>`) : ""}</prism-tree-item>`)}</prism-tree>`,
     "long-text": `<prism-tree label="Long"><prism-tree-item label="${LONG}" value="long" expanded><prism-badge slot="end">128</prism-badge><prism-tree-item label="${LONG}" value="long-child"></prism-tree-item></prism-tree-item></prism-tree>`,
@@ -454,6 +470,7 @@ const SPECIMENS = {
     danger: `<prism-banner tone="danger" heading="The review app stopped"><p>This page is no longer live.</p></prism-banner>`,
     success: `<prism-banner tone="success" heading="Verification passed"><p>The slice is done.</p></prism-banner>`,
     dismissible: `<prism-banner tone="warning" heading="This page belongs to one session" dismissible><p>Another session may show this project elsewhere.</p></prism-banner>`,
+    actions: `<prism-banner tone="info" heading="This tab can only read." dismissible><p>It was opened from a review link.</p><prism-button slot="actions" size="sm" shrink icon="external" text="Open a tab that can make changes"></prism-button></prism-banner>`,
     "long-text": `<prism-banner tone="info" heading="${LONG}" dismissible><p>${LONG} ${LONG}</p></prism-banner>`,
     "unbroken-name": `<prism-banner tone="danger" heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-banner>`
   },
@@ -546,8 +563,17 @@ const third = 3;</code></pre></prism-code>`,
 <span class="tok-keyword">export function</span> <span class="tok-function">retry</span>(<span class="tok-attr">task</span>: <span class="tok-type">Task</span>) {
   <span class="tok-keyword">return</span> <span class="tok-string">"done"</span> + <span class="tok-number">42</span> + <span class="tok-unknown">other</span>;
 }</code></pre></prism-code>`,
-    "long-text": `<prism-code numbers><pre><code>${LONG} ${LONG} ${LONG}</code></pre></prism-code>`,
-    "unbroken-name": `<prism-code><pre><code>${UNBROKEN}${UNBROKEN}</code></pre></prism-code>`
+    "rows-difference": codeRowsOf(DIFFERENCE_ROWS, true),
+    "rows-file": codeRowsOf(DIFFERENCE_ROWS.filter(([op]) => op !== "del"), false),
+    "long-text": `<prism-code numbers><pre><code>${LONG} ${LONG} ${LONG}</code></pre></prism-code>${codeRowsOf([["same", 1, 1, `${LONG} ${LONG} ${LONG}`], ["add", null, 2, LONG]], true)}`,
+    "unbroken-name": `<prism-code><pre><code>${UNBROKEN}${UNBROKEN}</code></pre></prism-code>${codeRowsOf([["same", 1, 1, `${UNBROKEN}${UNBROKEN}`]], false)}`
+  },
+  "prism-scroll-map": {
+    default: scrollMapOf(40, [["del", 6, 1], ["add", 7, 2], ["conflict", 24, 3]]),
+    "view-only": scrollMapOf(40, []),
+    "many-marks": scrollMapOf(400, Array.from({ length: 40 }, (_, index) => [["add", "del", "conflict"][index % 3], index * 10, 1 + index % 4])),
+    "long-text": scrollMapOf(4e3, [["add", 2, 1], ["del", 3990, 9]], LONG),
+    "unbroken-name": scrollMapOf(40, [["del", 0, 1]], UNBROKEN)
   },
   "prism-inbox": {
     default: inboxOf(`${inboxGate}${inboxQuestion}`),
@@ -560,6 +586,8 @@ const third = 3;</code></pre></prism-code>`,
     default: inboxOf(inboxQuestion, "One question"),
     selected: inboxOf(inboxGate.replace("<prism-inbox-item ", "<prism-inbox-item selected "), "Picked item"),
     unread: inboxOf(inboxGate.replace("<prism-inbox-item ", "<prism-inbox-item unread "), "Unread item"),
+    fresh: inboxOf(`<prism-inbox-item value="sent" icon="check" tone="success" fresh>Should a report download require a fresh login?<span slot="description">Require a fresh login \xB7 waiting for the agent</span><prism-spinner slot="end" label="Waiting for the agent"></prism-spinner></prism-inbox-item>`, "Answered a moment ago"),
+    "tile-tip": inboxOf(`<prism-inbox-item value="approval" icon="stamp" tone="accent" tile-tip="Approval">Approve the export activity requirements<span slot="description">Approval \xB7 activity-reports.md</span><span slot="end">now</span></prism-inbox-item><prism-inbox-item value="action" icon="hand" tone="warning" tile-tip="Action needed">Sign in to the package registry<span slot="description">Action needed \xB7 Publish the release</span><span slot="end">now</span></prism-inbox-item>`, "Kinds named by their tiles"),
     avatar: inboxOf(`<prism-inbox-item value="claim"><prism-claim slot="start" variant="avatar" label="Claude on vm" activity="implementation"></prism-claim>Claude on vm is implementing<span slot="description">Emit retry metrics</span><span slot="end">live</span></prism-inbox-item>`, "Item with an avatar"),
     "long-text": inboxOf(`<prism-inbox-item value="l" icon="gate" tone="accent">${LONG}<span slot="description">${LONG}</span><span slot="end">2 min</span></prism-inbox-item>`, "Long item"),
     "unbroken-name": inboxOf(`<prism-inbox-item value="u" icon="gate" tone="accent">${UNBROKEN}<span slot="description">${UNBROKEN}</span></prism-inbox-item>`, "Unbroken item")

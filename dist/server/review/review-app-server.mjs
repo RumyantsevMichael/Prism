@@ -37,7 +37,8 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -93,7 +94,7 @@ function holdLock(directory, stopped, onRenew) {
 function startReviewApp(options) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
-async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
+async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
   await prepareDirectory(directory);
   let releaseLock;
   const stopped = new Promise((resolve) => {
@@ -130,6 +131,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   let idleSince = Date.now();
   let closing = null;
   let writeSessions = null;
+  let openWriteTab = null;
   const hub = createViewerHub({ onChange: () => {
     for (const view of workspaces.values()) view.review.reportViewers();
   } });
@@ -286,6 +288,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)),
       writeSessions,
       hub,
+      openWriteTab: (url, reason) => openWriteTab(url, reason),
       workspace: {
         id: view.id,
         describe: () => describeWorkspace(view),
@@ -847,6 +850,7 @@ Connection: close\r
     }
   }
   writeSessions = await createWriteSessions({ directory, restore: bound });
+  openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
   const last = bound ? null : await readLastPort(directory);
   if (last) {
     try {

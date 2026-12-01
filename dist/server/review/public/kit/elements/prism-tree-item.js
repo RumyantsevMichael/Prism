@@ -126,8 +126,9 @@ class PrismTreeItem extends Base {
   get hasChildItems() {
     return this.childItems.length > 0;
   }
-  /** Whether this leaf keeps the twisty's room: another item at its level, under the same parent, has child items, or its branching tree says top items may. */
+  /** Whether this leaf keeps the twisty's room: its tree is a folders tree, another item at its level, under the same parent, has child items, or its branching tree says top items may. */
   besideParent() {
+    if (this.tree?.hasAttribute("folders")) return true;
     if (!this.parentItem && this.tree?.hasAttribute("branching")) return true;
     const siblings = this.parentElement ? [...this.parentElement.children] : [];
     return siblings.some((node) => node !== this && node.tagName === "PRISM-TREE-ITEM" && node.hasChildItems);

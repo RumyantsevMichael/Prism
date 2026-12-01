@@ -77,6 +77,10 @@ async function callAgentRole(meta, { session = claimHolder(), directory = callAg
   if (!use) return "unknown";
   return use.agentId ? "subagent" : "main";
 }
+async function toolUseRecorded(meta, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() } = {}) {
+  const toolUseId = text(meta?.["claudecode/toolUseId"]);
+  return toolUseId ? await recordedUse(session, toolUseId, directory, now) !== null : false;
+}
 const withCallAgent = (agent, run) => current.run(agent, run);
 const currentCallAgent = () => current.getStore() ?? MAIN_AGENT;
 export {
@@ -88,5 +92,6 @@ export {
   currentCallAgent,
   recordCallAgent,
   threadAgent,
+  toolUseRecorded,
   withCallAgent
 };

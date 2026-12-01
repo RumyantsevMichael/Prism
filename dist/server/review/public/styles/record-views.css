@@ -1519,51 +1519,78 @@ a.code-link:hover {
 .code-place-file {
   display: flex;
   flex-direction: column;
-  gap: var(--prism-space-4);
   min-width: 0;
   min-height: 0;
-  padding: var(--prism-space-5) var(--prism-space-6);
   overflow: auto;
 }
 
-.code-place-file-view {
+/* The file's head stays at the pane's top while the file scrolls, with the file's name, its badges, the version chips, and on a wide window the conflict notes. */
+.code-place-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-raised);
   display: flex;
   flex-direction: column;
-  gap: var(--prism-space-4);
+  gap: var(--prism-space-2);
   min-width: 0;
+  padding: var(--prism-space-3) var(--prism-space-6);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-surface);
 }
 
-.code-place-head,
+.code-place-title,
 .code-place-versions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--prism-space-3);
+  gap: var(--prism-space-2);
   min-width: 0;
 }
 
-.code-place-path {
+.code-place-name {
+  min-width: 0;
   font-family: var(--prism-font-code);
   font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-bold);
   overflow-wrap: anywhere;
 }
 
-.code-place-repository {
-  color: var(--prism-color-ink-muted);
+.code-place-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-2);
+  min-width: 0;
 }
 
-/* A version's difference shows the whole file, so it grows with the file and the pane scrolls it. */
-.code-place-diff {
-  max-height: none;
+/* The code rows beside the strip, which stands against the pane's scrollbar from the head's bottom edge to the pane's bottom edge. */
+.code-place-body {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--prism-space-4);
+  padding-inline-start: var(--prism-space-6);
 }
 
-.code-place-diff .line-diff {
-  width: 100%;
+.code-place-code {
+  align-self: start;
+  min-width: 0;
+  padding-block: var(--prism-space-4);
+}
+
+/* A note, a spinner, or an empty state in place of the code, and the conflict notes below the head on a phone, stand inside the pane's gutters. */
+.code-place-message,
+.code-place-file > .code-place-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-4);
+  min-width: 0;
+  padding: var(--prism-space-4) var(--prism-space-6) 0;
 }
 
 .code-place-back {
   display: none;
   align-self: flex-start;
+  margin: var(--prism-space-3) var(--prism-space-4) 0;
 }
 
 @media (max-width: 1100px) {
@@ -1582,6 +1609,31 @@ a.code-link:hover {
 
   .code-place-back {
     display: inline-flex;
+  }
+}
+
+/* On a phone the version chips stand on one row that scrolls sideways, and the conflict notes stand between the head and the code. */
+@media (max-width: 720px) {
+  .code-place-head {
+    padding-inline: var(--prism-space-4);
+  }
+
+  .code-place-versions {
+    display: grid;
+    grid-auto-columns: max-content;
+    grid-auto-flow: column;
+    justify-content: start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .code-place-body {
+    padding-inline-start: var(--prism-space-4);
+  }
+
+  .code-place-message,
+  .code-place-file > .code-place-notes {
+    padding-inline: var(--prism-space-4);
   }
 }
 
