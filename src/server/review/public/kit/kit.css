@@ -3350,6 +3350,81 @@ prism-code > pre > code {
   user-select: none;
 }
 
+/* Rows mode: one row per line, its numbers, mark, and text side by side on one line height, so a number never drifts from its line and a file and its difference share one layout.
+   Every row is one line tall, so a block of rows out of view skips style and layout with its rows' height; the rows are as wide as the longest text that prism-code measured, and scroll sideways together. */
+prism-code[rows] {
+  display: block;
+  overflow-x: auto;
+  padding-block: var(--prism-space-3);
+}
+
+/* A block is as wide as its widest row once drawn, and as wide as the measured text while it skips layout. */
+prism-code[rows] > .prism-code-block {
+  width: max-content;
+  min-width: max(100%, calc((var(--prism-code-columns, 0) + 2 * var(--prism-code-digits, 1) + 1) * 1ch + 2 * var(--prism-space-5) + 4 * var(--prism-space-3) + var(--prism-space-4) + var(--prism-space-6) + 2 * var(--prism-stroke)));
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--prism-code-block-rows, 1) * var(--prism-line-height-code) * 1em);
+}
+
+prism-code[rows] .prism-code-row {
+  display: flex;
+  box-sizing: border-box;
+  height: calc(var(--prism-line-height-code) * 1em);
+  white-space: pre;
+}
+
+.prism-code-number {
+  flex: none;
+  box-sizing: content-box;
+  width: calc(var(--prism-code-digits, 1) * 1ch);
+  padding-inline: var(--prism-space-5) var(--prism-space-3);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  user-select: none;
+}
+
+.prism-code-mark {
+  flex: none;
+  box-sizing: content-box;
+  width: 1ch;
+  padding-inline: var(--prism-space-3);
+  color: var(--prism-color-ink-muted);
+  text-align: center;
+  user-select: none;
+}
+
+.prism-code-text {
+  flex: 1 0 auto;
+  padding-inline: var(--prism-space-4) var(--prism-space-6);
+}
+
+/* The rule between a line's numbers and its mark or text. */
+.prism-code-number + :is(.prism-code-mark, .prism-code-text) {
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.prism-code-row[data-op="add"] > * {
+  background: var(--prism-color-diff-added-soft);
+}
+
+.prism-code-row[data-op="del"] > * {
+  background: var(--prism-color-diff-removed-soft);
+}
+
+.prism-code-row[data-op="add"] > .prism-code-mark {
+  color: var(--prism-color-diff-added);
+}
+
+.prism-code-row[data-op="del"] > .prism-code-mark {
+  color: var(--prism-color-diff-removed);
+}
+
+/* A line in conflict with another version's lines carries a warning bar at its mark. */
+.prism-code-row[data-conflict] > .prism-code-mark {
+  box-shadow: inset var(--prism-stroke-strong) 0 0 var(--prism-color-warning);
+}
+
 /* Syntax colors: a tok-<name> span takes --prism-color-syntax-<name>, and the ink color for a name the theme does not define. */
 :is(prism-code, prism-doc) [class*="tok-"] { color: var(--prism-color-ink); }
 :is(prism-code, prism-doc) .tok-comment { color: var(--prism-color-syntax-comment); font-style: italic; }
@@ -3359,6 +3434,48 @@ prism-code > pre > code {
 :is(prism-code, prism-doc) .tok-type { color: var(--prism-color-syntax-type); }
 :is(prism-code, prism-doc) .tok-function { color: var(--prism-color-syntax-function); }
 :is(prism-code, prism-doc) .tok-attr { color: var(--prism-color-syntax-attr); }
+
+/* ---------- prism-scroll-map: a strip beside a scroller's scrollbar with marks of where its changed rows are ---------- */
+
+/* The strip stays in view beside its rows while they scroll, below what stays stuck at the scroller's top, which the page gives as --prism-scroll-map-top;
+   the strip sets its own height to reach the scroller's bottom edge. */
+prism-scroll-map {
+  position: sticky;
+  top: var(--prism-scroll-map-top, 0);
+  align-self: start;
+  display: block;
+  box-sizing: border-box;
+  width: var(--prism-scroll-map-width);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-surface);
+}
+
+prism-scroll-map > [data-kind] {
+  position: absolute;
+  z-index: var(--prism-scroll-map-order, auto);
+  inset-inline: var(--prism-stroke) 0;
+  cursor: pointer;
+}
+
+prism-scroll-map > [data-kind="add"] {
+  background: var(--prism-color-diff-added);
+}
+
+prism-scroll-map > [data-kind="del"] {
+  background: var(--prism-color-diff-removed);
+}
+
+prism-scroll-map > [data-kind="conflict"] {
+  background: var(--prism-color-warning);
+}
+
+/* The part in view: a veil over the strip that lets clicks through to the marks under it. */
+prism-scroll-map > [data-kind="view"] {
+  inset-inline: 0;
+  background: var(--prism-color-glass-edge);
+  cursor: default;
+  pointer-events: none;
+}
 
 /* ---------- prism-lib-table: one bordered list of records with a head row, group heads, and rows ---------- */
 
