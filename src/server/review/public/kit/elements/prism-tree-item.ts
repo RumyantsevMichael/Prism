@@ -25,9 +25,10 @@ export class PrismTreeItem extends Base {
       { name: "tip", values: ["text"], default: "", description: "The tooltip's text on hover and keyboard focus, such as the full label with the item's status." },
       { name: "slot=\"start\"", values: ["children"], default: "", description: "A glyph before the label, such as an icon, a state, or a phase; a leaf with one gives up the twisty's room." },
       { name: "slot=\"end\"", values: ["children"], default: "", description: "Content after the label, such as a count or a claim." },
-      { name: "span.prism-tree-flag", values: ["kit class"], default: "", description: "A word in slot=\"end\" that flags the row, such as Blocked in the danger tone; with is-muted it names a settled fact, such as Superseded, and with is-warning a difference to look at, such as a file another branch changes." }
+      { name: "span.prism-tree-flag", values: ["kit class"], default: "", description: "A word in slot=\"end\" that flags the row, such as Blocked in the danger tone; with is-muted it names a settled fact, such as Superseded, and with is-warning a difference to look at, such as a file another branch changes." },
+      { name: "span.prism-advised", values: ["kit class"], default: "", description: "A round accent dot in slot=\"end\" that marks a suggested change in the item, with the role=\"img\", aria-label, and tip its author gives it, such as an advised Settings section." }
     ],
-    states: ["leaf", "collapsed", "expanded", "selected", "glyphs", "link", "flag"],
+    states: ["leaf", "collapsed", "expanded", "selected", "glyphs", "link", "flag", "advised"],
     keyboard: ["The tree moves focus between items; Enter or a click selects an item.", "A click on the twisty expands or collapses the item.", "A Ctrl, Cmd, or Shift click or a middle-click on an item with an href opens its address in the browser instead of selecting it."]
   };
 

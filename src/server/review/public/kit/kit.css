@@ -2357,6 +2357,19 @@ prism-banner[tone="success"] { --prism-banner-tone: var(--prism-color-success); 
   margin: 0;
 }
 
+/* ---------- prism-advised: the marker of a suggested change at the end of a tree or menu item ---------- */
+
+/* A round accent dot; its author gives it role="img", an aria-label, and a tip, which the kit tooltip shows. */
+.prism-advised {
+  display: inline-block;
+  flex: none;
+  width: var(--prism-dot-size);
+  height: var(--prism-dot-size);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+  vertical-align: middle;
+}
+
 /* ---------- prism-toast: glass at the bottom of the window ---------- */
 
 prism-toast {
@@ -2397,6 +2410,22 @@ prism-toast[popover] {
 
 prism-toast[popover]:not(:popover-open) {
   display: none;
+}
+
+/* A toast with an action holds its one button, so it takes the pointer, and the button wraps under the message when they do not fit on one line. */
+prism-toast[actionable],
+prism-toast[popover][actionable] {
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+prism-toast[actionable] .prism-toast-message {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+prism-toast .prism-toast-action {
+  flex: none;
 }
 
 prism-toast[tone="info"] .prism-toast-icon { color: var(--prism-color-info); }

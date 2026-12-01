@@ -11,7 +11,7 @@ export class PrismButton extends Base {
   declare words: any;
   static tag = "prism-button";
   static styles = ["prism-button.css"];
-  static observedAttributes = ["disabled", "pressed", "label", "text", "icon", ...FORWARDED];
+  static observedAttributes = ["disabled", "pressed", "label", "text", "icon", "caption", "caption-short", ...FORWARDED];
   static catalog = {
     purpose: "A button that runs one action: one native button around its text and icons, in a variant and a size.",
     options: [
@@ -25,16 +25,19 @@ export class PrismButton extends Base {
       { name: "icon", values: ["icon name"], default: "", description: "A prism-icon drawn before the words inside the native button, so a button with the text attribute shows an icon and its own text stays its words, such as Allow with a lock." },
       { name: "tip", values: ["text"], default: "", description: "A short description the kit tooltip shows on hover and keyboard focus." },
       { name: "shrink", values: ["boolean"], default: "false", description: "Lays the content out in a row where icons, avatars, and badges keep their size and only the span of text shortens to an ellipsis, so a trailing icon stays inside a narrow button." },
-      { name: "slot=\"badge\"", values: ["children"], default: "", description: "A prism-badge on the button's top end corner, such as a count on an icon button." }
+      { name: "tone", values: ["neutral", "accent", "warning"], default: "neutral", description: "For the status variant: draws its words and icons in the tone's text color on the tone's soft fill, at rest and on hover, such as the Settings gear while it advises a change." },
+      { name: "caption", values: ["text"], default: "", description: "For the status variant: words drawn after the button's own content only while set; the button is then named <label>: <caption>, or the caption alone without a label, and a square or labelled button grows to its content." },
+      { name: "caption-short", values: ["text"], default: "", description: "For the status variant: the caption's short form, drawn in its place in a window 720 pixels wide or narrower, while the name keeps the whole caption." },
+      { name: "slot=\"badge\"", values: ["children"], default: "", description: "A prism-badge on the button's top end corner, such as a count on an icon button, or, while a caption is set, on the top end corner of the leading icon." }
     ],
-    states: ["default", "primary", "ghost", "danger", "chrome", "status", "search", "round", "square", "small", "disabled", "pressed", "icon-only", "badge", "menu", "shrink", "text", "text-icon"],
+    states: ["default", "primary", "ghost", "danger", "chrome", "status", "status-tone", "status-caption", "status-caption-badge", "search", "round", "square", "small", "disabled", "pressed", "icon-only", "badge", "menu", "shrink", "text", "text-icon"],
     keyboard: ["Enter and Space activate the button.", "A disabled button is skipped by Tab."]
   };
 
   constructor() {
     super();
     // A subclass, such as prism-agent-summary, adopts its own list of stylesheets.
-    this.root = shadow(this, (this.constructor as any).styles ?? PrismButton.styles, `<button type="button" part="control"><span class="content" part="content"><slot></slot></span></button><span class="badge" part="badge" hidden><slot name="badge"></slot></span>`, { delegatesFocus: true });
+    this.root = shadow(this, (this.constructor as any).styles ?? PrismButton.styles, `<button type="button" part="control"><span class="content" part="content"><slot></slot><span class="caption" hidden></span><span class="caption-short" hidden></span></span></button><span class="badge" part="badge" hidden><slot name="badge"></slot></span>`, { delegatesFocus: true });
     this.control = this.root.querySelector("button");
     this.words = this.root.querySelector(".content > slot");
     const badge = this.root.querySelector(".badge");
@@ -92,7 +95,21 @@ export class PrismButton extends Base {
     const control = this.control;
     control.disabled = this.hasAttribute("disabled");
     setAttribute(control, "aria-pressed", this.hasAttribute("pressed") ? String(this.pressed) : null);
-    setAttribute(control, "aria-label", this.getAttribute("label") || null);
+    // A caption names the button with its whole words at every width, after the label when there is one.
+    const label = this.getAttribute("label") || "";
+    const caption = this.getAttribute("caption") || "";
+    setAttribute(control, "aria-label", caption ? (label ? `${label}: ${caption}` : caption) : label || null);
+    // A subclass that draws its own content, such as prism-agent-summary, has no caption.
+    const long = this.root.querySelector(".caption");
+    const short = this.root.querySelector(".caption-short");
+    if (long && short) {
+      const shortWords = caption ? this.getAttribute("caption-short") || "" : "";
+      if (long.textContent !== caption) long.textContent = caption;
+      if (short.textContent !== shortWords) short.textContent = shortWords;
+      long.hidden = !caption;
+      short.hidden = !shortWords;
+      long.toggleAttribute("data-has-short", Boolean(shortWords));
+    }
     // The text attribute is the slot's fallback, which shows only while the button has no content of its own.
     const words = this.getAttribute("text") ?? "";
     if (this.words.textContent !== words) this.words.textContent = words;
