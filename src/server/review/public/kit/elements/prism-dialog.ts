@@ -17,11 +17,14 @@ export class PrismDialog extends Base {
   declare returnTo: any;
   declare surface: any;
   static tag = "prism-dialog";
-  static observedAttributes = ["heading", "open", "size", "height", "placement", "bare", "modeless", "flush"];
+  declare subheadingElement: any;
+  static observedAttributes = ["heading", "subheading", "alert", "open", "size", "height", "placement", "bare", "modeless", "flush"];
   static catalog = {
     purpose: "A modal dialog on frosted glass over a blurred scrim, which keeps focus inside it and returns focus where it was when it closes; it can also open near the top as a command palette does, as a drawer from the left edge, or as a sheet from the bottom.",
     options: [
       { name: "heading", values: ["text"], default: "", description: "The heading, which names the dialog." },
+      { name: "subheading", values: ["text"], default: "", description: "Quieter text after the heading in the header, such as the name of the workspace the dialog configures; it is not part of the dialog's name." },
+      { name: "alert", values: ["boolean"], default: "false", description: "Exposes the dialog as an alertdialog, for a question that interrupts the person, such as whether to discard unsaved changes." },
       { name: "open", values: ["boolean"], default: "false", description: "Whether the dialog shows; show() and close() set it." },
       { name: "size", values: SIZES, default: "md", description: "The width of a centered dialog." },
       { name: "height", values: HEIGHTS, default: "fit", description: "fit makes a centered dialog as tall as its content; fixed keeps it at --prism-dialog-height, or the window's height inside its margins when that is less, whatever its body holds, so its edges stay put as the content changes, and on a window as narrow as --prism-sheet-width it fills the window." },
@@ -32,7 +35,7 @@ export class PrismDialog extends Base {
       { name: "slot=\"footer\"", values: ["children"], default: "", description: "Actions after the body." },
       { name: "slot=\"footer-note\"", values: ["children"], default: "", description: "A short note at the start of the footer, before its actions, such as what confirming does; on a narrow window the actions wrap below it." }
     ],
-    states: ["closed", "center", "top", "start", "bottom", "end", "modeless", "bare", "flush", "fixed-height", "long-content"],
+    states: ["closed", "center", "top", "start", "bottom", "end", "modeless", "bare", "flush", "fixed-height", "subheading", "alert", "long-content"],
     keyboard: [
       "Focus moves into the dialog when it opens, and Tab and Shift+Tab stay inside it.",
       "Escape, the Close button, or a click on the scrim closes it and sends prism-close; focus returns to the element that had it; a bare dialog has no Close button."
@@ -64,10 +67,11 @@ export class PrismDialog extends Base {
     this.surface = make(this, "dialog", "prism-dialog-surface", { role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-heading` });
     const head = make(this, "header", "prism-dialog-head");
     this.headingElement = make(this, "h2", "prism-dialog-heading", { id: `${id}-heading` });
+    this.subheadingElement = make(this, "span", "prism-dialog-subheading");
     this.closeButton = make(this, "prism-button", "prism-dialog-close", { variant: "ghost", size: "sm", label: "Close" });
     this.closeButton.append(make(this, "prism-icon", "", { name: "close" }));
     this.closeButton.addEventListener("click", () => this.close());
-    head.append(this.headingElement, this.closeButton);
+    head.append(this.headingElement, this.subheadingElement, this.closeButton);
     this.body = make(this, "div", "prism-dialog-body");
     this.footer = make(this, "footer", "prism-dialog-foot");
     // The frame holds the dialog's parts; a drawer draws it as an island inset from the surface's edges, and other placements leave it out of the layout.
@@ -100,6 +104,10 @@ export class PrismDialog extends Base {
 
   sync() {
     this.headingElement.textContent = this.getAttribute("heading") ?? "";
+    const subheading = this.getAttribute("subheading") ?? "";
+    this.subheadingElement.textContent = subheading;
+    this.subheadingElement.hidden = !subheading;
+    setAttribute(this.surface, "role", this.hasAttribute("alert") ? "alertdialog" : "dialog");
     if (!PLACEMENTS.includes((this.getAttribute("placement") as any))) setAttribute(this.surface, "data-placement", "center");
     else setAttribute(this.surface, "data-placement", this.getAttribute("placement"));
     setAttribute(this.surface, "data-size", SIZES.includes((this.getAttribute("size") as any)) ? this.getAttribute("size") : "md");

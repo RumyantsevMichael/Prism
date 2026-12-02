@@ -116,6 +116,18 @@
   text-overflow: ellipsis;
 }
 
+/* A trailing action stays whole at the item's end, so the item's text shortens before it, and the button's own fill takes the row's end padding. */
+.action {
+  display: none;
+  flex: none;
+  align-items: center;
+  margin-inline-end: calc(-1 * var(--prism-space-2));
+}
+
+:host([actioned]) .action {
+  display: inline-flex;
+}
+
 :host(:hover),
 :host(:focus) {
   background: var(--prism-color-hover);
