@@ -65,6 +65,55 @@ test("clause 1: any other store artifact, such as a diagram view, is one file bl
   assert.deepEqual(read.blocks, [{ index: 0, kind: "file", startLine: 1, endLine: 3, text: "@startuml\nclass Invoice\n@enduml", shown: "@startuml\nclass Invoice\n@enduml" }]);
 });
 
+test("clause 22: get_artifact returns only the blocks that overlap its returned lines, each whole, also one that crosses the page's edge", async (context) => {
+  const { agentA } = await project(context);
+  // Lines 10 to 12 hold the two items.
+  assert.deepEqual((await notesOf(agentA, PLAN, { offset: 10, limit: 3 })).blocks, [BLOCKS[4], BLOCKS[5]]);
+  // Line 11 is the item's nested line, so the item comes whole although its first line is not returned.
+  assert.deepEqual((await notesOf(agentA, PLAN, { offset: 11, limit: 1 })).blocks, [BLOCKS[4]]);
+  // Lines 15 to 19 cut through the table and the fence, which both come whole.
+  assert.deepEqual((await notesOf(agentA, PLAN, { offset: 15, limit: 5 })).blocks, [BLOCKS[6], BLOCKS[7]]);
+  // A blank line between blocks overlaps none.
+  assert.deepEqual((await notesOf(agentA, PLAN, { offset: 2, limit: 1 })).blocks, []);
+  // The block numbering stays the version's, whichever lines a read returns.
+  assert.deepEqual((await notesOf(agentA, PLAN, { offset: 27 })).blocks, [BLOCKS[10]]);
+});
+
+test("clause 22: the blocks of a page read of a large Markdown file follow its 64 KiB line page, not the file's size", async (context) => {
+  const { agentA } = await project(context);
+  const file = "docs/plans/billing/large.md";
+  // About 95 KB of paragraphs, each one line, with a blank line between them.
+  const paragraphs = Array.from({ length: 1500 }, (_, index) => `Paragraph ${String(index).padStart(4, "0")} says ${"word ".repeat(10).trim()}.`);
+  await writeArtifact(agentA, file, `${paragraphs.join("\n\n")}\n`);
+  const first = await notesOf(agentA, file);
+  assert.ok(first.nextOffset !== null, "the file is longer than one line page");
+  const last = first.nextOffset - 1;
+  assert.ok(first.blocks.length > 0);
+  for (const block of first.blocks) assert.ok(block.startLine <= last && block.endLine >= 1, `block ${block.index} overlaps the returned lines`);
+  assert.equal(first.blocks.length, Math.ceil(last / 2), "one block per returned paragraph and no other");
+  assert.ok(JSON.stringify(first.blocks).length < 4 * Buffer.byteLength(first.content), "the blocks stay within a small multiple of the page");
+  const second = await notesOf(agentA, file, { offset: first.nextOffset });
+  assert.equal(second.blocks[0].index, first.blocks.at(-1).index + 1, "the next page starts at the first block it overlaps");
+  for (const block of second.blocks) assert.ok(block.endLine >= first.nextOffset, `block ${block.index} overlaps the second page`);
+});
+
+test("clause 22: a block whose text exceeds 64 KiB is returned with text and shown null on every read", async (context) => {
+  const { agentA } = await project(context);
+  const file = "docs/plans/billing/fence.md";
+  const fence = ["```text", ...Array.from({ length: 1400 }, (_, index) => `line ${String(index).padStart(4, "0")} ${"x".repeat(50)}`), "```"];
+  await writeArtifact(agentA, file, `# Fence\n\n${fence.join("\n")}\n\nAfter.\n`);
+  const endLine = 2 + fence.length;
+  const whole = { index: 1, kind: "code", startLine: 3, endLine, text: null, shown: null };
+  const first = await notesOf(agentA, file);
+  assert.deepEqual(first.blocks, [{ index: 0, kind: "heading", startLine: 1, endLine: 1, text: "# Fence", shown: "Fence" }, whole]);
+  assert.deepEqual((await notesOf(agentA, file, { offset: 700, limit: 5 })).blocks, [whole]);
+  assert.deepEqual((await notesOf(agentA, file, { offset: endLine })).blocks, [whole, { index: 2, kind: "paragraph", startLine: endLine + 2, endLine: endLine + 2, text: "After.", shown: "After." }]);
+  // A diagram view larger than 64 KiB is one file block with the same null text.
+  const source = `@startuml\n${Array.from({ length: 1400 }, (_, index) => `class C${index} ${"' padding".repeat(5)}`).join("\n")}\n@enduml\n`;
+  await writeArtifact(agentA, "docs/plans/billing/big.puml", source);
+  assert.deepEqual((await notesOf(agentA, "docs/plans/billing/big.puml", { offset: 5, limit: 1 })).blocks, [{ index: 0, kind: "file", startLine: 1, endLine: 1402, text: null, shown: null }]);
+});
+
 test("clauses 4 to 8 and 14: an agent's note records its block, text, author, and time in a change file of its own, and reads back whole", async (context) => {
   const { place, agentA, version: current } = await project(context);
   const result = ok(await update(agentA, [{ op: "write", version: current, line: 11, text: "Say which item goes first.", mentions: [{ kind: "item", id: "billing" }, { kind: "item", id: "billing" }] }], { initiative: "billing" }));
