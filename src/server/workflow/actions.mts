@@ -1079,6 +1079,16 @@ async function confirmContinuationClaim(projectRoot: string, key: any, claim: { 
   return (await readContinuation(projectRoot, key))?.nonce === claim.record.nonce ? "won" : "lost";
 }
 
+// Whether a claim made now could be confirmed: the store has no sync, has not synced yet, or its last sync reached its remote or needs none.
+async function remoteLastReached(projectRoot: string) {
+  const { storeSyncBase } = await import("./store-artifacts.mjs");
+  const store = await storeSyncBase(projectRoot).catch(() => null);
+  if (!store?.sync) return true;
+  const { readSyncStatus } = await import("./record-store-sync.mjs");
+  const status: any = await readSyncStatus(store.base);
+  return !status || LOCAL_SYNC.has(status.state) || status.state === "ok" || status.state === "conflicts";
+}
+
 // The id of the history entry of the gate's answer: the continuation record's, else the latest gate.answer entry of the initiative or the approval's own.
 function answerEntryOf(context: any) {
   if (context.continuationRecord?.answer) return context.continuationRecord.answer;
@@ -1907,6 +1917,9 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     // Only an answer that one of the person's computers sent starts anything here; any record whose kind does not apply here fails with why.
     const sentHere = partyIsHere(record.sentBy, { machineId: context.machine.id, account: await thisClaudeAccount(env).catch(() => null) });
     if (!sentHere && reason === null) return null;
+    // The remote confirms every claim, so while the store's last sync could not reach it a look claims nothing and writes nothing;
+    // its next look after a sync that reaches the remote claims again.
+    if (!(await remoteLastReached(projectRoot))) return null;
     // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
     if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
