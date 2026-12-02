@@ -20,6 +20,10 @@ export const ARTIFACT_ACCEPTED = "artifact-accepted";
 export const STATUS_RECORD_NAME = "status.json";
 // Each comment on an artifact is one file of its own at artifact-comments/<the artifact's location>/<time>-<random suffix>.json, so comments from two machines never change the same file.
 export const ARTIFACT_COMMENTS = "artifact-comments";
+// Each change to a note on an artifact is one file of its own at artifact-notes/<the artifact's location>/<note id>/<time>-<random suffix>.json, so changes from two machines never change the same file.
+export const ARTIFACT_NOTES = "artifact-notes";
+// A note's id: n- and 16 hexadecimal digits for a note, or c- and the comment's id for a comment that people left before notes existed.
+export const NOTE_ID = /^(?:n-[0-9a-f]{16}|c-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8})$/;
 // Every artifact has an identity, kept beside it at artifact-identity/<location> as one line of JSON {"id": <32 lowercase hexadecimal digits>}:
 // a create writes a new one, a move to another scope carries it, a removal removes it, and every other write keeps it,
 // so a store sync merges a change made on one machine into the artifact it was made on, wherever the other machine moved it, and never into a later file at its path.

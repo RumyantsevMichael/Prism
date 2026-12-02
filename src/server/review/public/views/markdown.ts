@@ -9,7 +9,7 @@ export const LINE_RANGE = /^L(\d+)(?:-(\d+))?$/;
 
 // GitHub-style slugs, so an anchor written for the repository host also lands here.
 // A Markdown file can name a section with an explicit anchor line, such as `<a id="1"></a>` above a requirement heading.
-const EXPLICIT_ANCHOR = /^\s*&lt;a\s+(?:id|name)=&quot;([^&]+)&quot;\s*&gt;\s*&lt;\/a&gt;\s*$/;
+export const EXPLICIT_ANCHOR = /^\s*&lt;a\s+(?:id|name)=&quot;([^&]+)&quot;\s*&gt;\s*&lt;\/a&gt;\s*$/;
 
 // Resolves an anchor to its heading, also when an explicit anchor stands just above the heading it names.
 // A source line range such as `L12-39` resolves to its first line.
@@ -120,8 +120,8 @@ function quoteParagraphs(lines: string[]) {
   return paragraphs.filter((paragraph) => paragraph.length);
 }
 
-// A line that starts a block of its own, so it ends an open paragraph instead of continuing it.
-function startsBlock(line: string, next = "") {
+// A line that starts a block of its own, so it ends an open paragraph instead of continuing it; the block module of notes splits a document by the same rule.
+export function startsBlock(line: string, next = "") {
   return FENCE.test(line.trim())
     || /^#{1,6}\s/.test(line)
     || /^\s{0,3}&gt;/.test(line)
@@ -145,7 +145,10 @@ function fencedBlock(html: any, language: any) {
 }
 
 // A fence opens with three or more backticks or tildes and closes on a line that starts with the same character.
-const FENCE = /^(`{3,}|~{3,})/;
+export const FENCE = /^(`{3,}|~{3,})/;
+// A list item and a quoted line, as escaped text: the renderer and the block module of notes read them alike.
+export const LIST_ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
+export const QUOTE = /^\s{0,3}&gt;\s?/;
 
 // Renders the small Markdown subset Prism artifacts use; any other file shows as preformatted text.
 export function renderText(path: any, content: any, options: any = {}) {
@@ -165,7 +168,6 @@ export function renderText(path: any, content: any, options: any = {}) {
     while (lists.length && lists.at(-1).indent > indent) output.push(`</li></${lists.pop().type}>`);
   };
   const closeList = () => closeLists();
-  const LIST_ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
   // A blank line ends the open lists unless a list item or an indented continuation follows it.
   const listContinues = (from: any) => {
     let next = from;
@@ -182,7 +184,6 @@ export function renderText(path: any, content: any, options: any = {}) {
     paragraph = null;
     quote = null;
   };
-  const QUOTE = /^\s{0,3}&gt;\s?/;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const item = line.match(LIST_ITEM);

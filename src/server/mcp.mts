@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import os from "node:os";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { pluginURL } from "./plugin-root.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
@@ -11,8 +12,8 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, restoreMigrationReports, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
-import { confirmSavedConflicts, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { confirmSavedConflicts, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
 import { launchHost } from "./session/launched-sessions.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
@@ -41,8 +42,8 @@ import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-disco
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
 import { INITIATIVE_TOOLS, InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
-import { ROADMAP_TOOLS, RoadmapError, getRoadmap, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
-import { ARTIFACT_TOOLS, artifactAtLocation, getArtifact, updateArtifact } from "./workflow/store-artifacts.mjs";
+import { ROADMAP_TOOLS, RoadmapError, getRoadmap, readRoadmapRecord, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
+import { ARTIFACT_TOOLS, artifactAtLocation, getArtifact, updateArtifact, updateNotes } from "./workflow/store-artifacts.mjs";
 import { WORK_ITEM_TOOLS, WorkItemError, getWorkItem, updateWorkItem } from "./workflow/work-items.mjs";
 import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
@@ -431,7 +432,7 @@ function stateErrorData(error: any) {
   }
   // A refused artifact read or update names the current version, the scopes that hold a path, the scope that already holds it, the edit that did not apply, the name that breaks the artifact name form, the declared components, a Draft ADR's options and findings, or the work items whose shaping an approval waits on.
   if (error?.name === "ArtifactError") {
-    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
+    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items", "note"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
   }
   // A refused work item update names the item, the decision that closed it, the current revision of its shaping record, the stage or pending proposal that refused a merge or split, its open questions, or what a split left out.
   if (error instanceof WorkItemError) {
@@ -1941,6 +1942,33 @@ async function callPersonalSettingsTool(name: string, argumentsValue: any) {
   return readPersonalSettings({ projectRoot });
 }
 
+// Whether the roadmap holds an entry, read once per call.
+function roadmapHolds(projectRoot: string) {
+  let ids: Promise<Set<string>> | null = null;
+  return async (id: string) => {
+    ids ??= readRoadmapRecord(projectRoot).then(({ record }) => new Set<string>((record?.initiatives ?? []).map((item: any) => item.id)), () => new Set<string>());
+    return (await ids).has(id);
+  };
+}
+
+/**
+ * The author an agent's note records: the client's own name, else the harness label; the harness and model only as Prism checked them for the calling session;
+ * the work item the call names when the roadmap holds it, else the initiative of the session's live claim in this checkout; the session's holder id; and the checkout's Git user name and the host name.
+ */
+async function noteAuthor(projectRoot: string, initiative: string | null) {
+  const session = claimHolder();
+  const harness = await callHarness(projectRoot, initiative);
+  const model = callIsMainAgent() ? await readAgentModel(session).catch(() => null) : null;
+  const named = initiative !== null && await roadmapHolds(projectRoot)(initiative) ? initiative : null;
+  const claimed = heldClaims().find((claim) => claim.holder === session && claim.root === projectRoot)?.initiative ?? null;
+  const startedBy = (await runGit(projectRoot, ["config", "user.name"]).catch(() => null))?.text.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+  const label = harnessLabel(harness);
+  return {
+    type: "agent", name: (claimClient() ?? label ?? "agent").slice(0, 200), harness: harness ?? null, model: typeof model === "string" && model ? model.slice(0, 200) : null,
+    workItem: named ?? claimed, session, startedBy, machine: os.hostname().split(".")[0].slice(0, 255)
+  };
+}
+
 async function callTool(name: string, argumentsValue: any = {}, metadata: any, requestId: any) {
   if (MIGRATION_SCOPE !== null) {
     if (argumentsValue?.[SCOPE_REFUSAL]) return scopeAnswer(argumentsValue[SCOPE_REFUSAL]);
@@ -2027,6 +2055,11 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
     await noteApprovalDelivery(name, input.projectRoot, value);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "update_notes") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = await updateNotes(input, { author: await noteAuthor(input.projectRoot, input.initiative ?? null), itemExists: roadmapHolds(input.projectRoot) });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (repositoryTools.has(name)) {
