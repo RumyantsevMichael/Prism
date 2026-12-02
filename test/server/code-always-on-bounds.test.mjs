@@ -126,7 +126,8 @@ test("clauses 1 and 2: a registration that leaves while its first clone waits on
   assert.equal(tree.status, 200, tree.body);
   assert.ok(remote.state.waiting.length > 0, "slow's clone still waits on its remote");
   remote.release();
-  const fast = `${sha16(`${remote.url.replace(/:\d+$/, "")}/fast`)}.git`;
+  // A clone folder keeps a remote's non-default port, so remotes that differ only by port never share a clone.
+  const fast = `${sha16(`${remote.url.replace(/:\d+$/, "")}/fast\0port ${new URL(remote.url).port}`)}.git`;
   assert.deepEqual(await settled(clones, [fast]), [fast], "slow's clone is deleted once its Git command ended, and fast's stays");
 });
 
