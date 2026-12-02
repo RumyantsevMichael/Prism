@@ -1,0 +1,70 @@
+/* prism-note-marker: a speech bubble with a count, the small control height square for one digit and a pill from two, round at every corner but the lower start one. */
+
+:host {
+  display: inline-flex;
+  flex: none;
+  height: var(--prism-control-height-sm);
+  vertical-align: middle;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--prism-control-height-sm);
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: var(--prism-stroke) solid var(--prism-color-accent);
+  border-radius: calc(var(--prism-control-height-sm) / 2);
+  border-end-start-radius: var(--prism-radius-xs);
+  background: var(--prism-color-accent-soft);
+  color: var(--prism-color-accent-text);
+  font: inherit;
+  font-size: var(--prism-font-size-2xs);
+  font-weight: var(--prism-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--prism-duration-fast) var(--prism-easing-standard), color var(--prism-duration-fast) var(--prism-easing-standard);
+}
+
+:host([wide]) button {
+  padding-inline: var(--prism-space-2);
+}
+
+button:hover {
+  background: var(--prism-color-selected);
+}
+
+:host([current]) button {
+  border-color: var(--prism-color-accent);
+  background: var(--prism-color-accent);
+  color: var(--prism-color-on-accent);
+}
+
+:host([state="addressed"]) button {
+  border-color: var(--prism-color-line-strong);
+  background: var(--prism-color-sunken);
+  color: var(--prism-color-ink-muted);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+:host([state="addressed"]) button:hover,
+:host([state="addressed"][current]) button {
+  border-color: var(--prism-color-line-control);
+  background: var(--prism-color-hover);
+  color: var(--prism-color-ink);
+}
+
+:host([state="changed"]) button {
+  border-color: var(--prism-color-warning);
+  background: var(--prism-color-warning-soft);
+  color: var(--prism-color-ink);
+}
+
+:host([state="changed"][current]) button {
+  background: var(--prism-color-warning);
+  color: var(--prism-color-on-accent);
+}
