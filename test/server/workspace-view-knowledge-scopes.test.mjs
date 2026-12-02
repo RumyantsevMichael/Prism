@@ -147,8 +147,11 @@ test("the glossary shows a banner with the findings of each scope's glossary tha
   await page.goto(`${prism.viewer}/w/${id}/review?artifact=glossary`);
   await settle(page);
   await table(page).waitFor({ timeout: 10000 });
+  // The broken glossary reached the store from another machine, so the app's clone holds it only once the open page's first store sync
+  // merged it, and the banner shows after the page reads the rebuilt index. On a loaded runner that sync and rebuild alone take most of
+  // ten seconds (about 9 s on Linux with the CPU oversubscribed, more on Windows), so the wait allows for them.
   const banners = page.locator("#artifact prism-banner[data-format-mark]");
-  await banners.first().waitFor({ timeout: 10000 });
+  await banners.first().waitFor({ timeout: 30000 });
   assert.equal(await banners.count(), 1, "only the workspace's glossary breaks its format");
   assert.equal(await banners.first().getAttribute("heading"), "The glossary of workspace breaks its format");
   assert.ok(await banners.first().locator(".format-finding").count() >= 1, "the banner lists what breaks");
