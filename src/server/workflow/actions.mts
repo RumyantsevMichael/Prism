@@ -906,6 +906,9 @@ export function claimedGoal(context: any, targeting: any, value: string | null, 
 // This computer as an answer's ownership check names it: its machine id and its Claude account by clause 1.
 const hereOf = async (context: any, env: NodeJS.ProcessEnv) => ({ machineId: context.machine?.id ?? null, account: await thisClaudeAccount(env).catch(() => null) });
 
+/** Whether a goal continues on this computer, so that it needs the read after the answer; a teammate's, another computer's, or no target settles without it. */
+export const goalRunsHere = (goal: any) => goal === null || goal.mode === "deferred" || (goal.mode === "target" && Boolean(goal.option.machine?.thisMachine));
+
 // The goal of a deferred answer from the read after it: its preset, a teammate's record for a teammate's gate, and no continuation
 // when that read lists no targets, never the first way that applies.
 function settledGoal(context: any, goal: any) {
@@ -1063,7 +1066,8 @@ const GATE_CONTINUE = {
  * A way that fails is recorded as failed with why, and never throws, since the answer it continues already stands.
  */
 async function continueClaimed({ projectRoot, context, env, claimed, goal, record = null }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; claimed: any; goal: any; record?: ((outcome: any) => Promise<unknown>) | null }) {
-  const chosen = !context.continuation ? { state: "none", kind: null, reason: "Prism cannot read how this question continues." } : goal ? goalWay(context, goal) : chooseWay(context);
+  // A goal that runs on no way of this computer settles without reading how the work continues here.
+  const chosen = goal && !goalRunsHere(goal) ? goalWay(context, goal) : !context.continuation ? { state: "none", kind: null, reason: "Prism cannot read how this question continues." } : goal ? goalWay(context, goal) : chooseWay(context);
   let outcome: any;
   if (chosen.way === "wake") outcome = await wakeAsker({ projectRoot, context, env });
   else if (chosen.way === "resume") outcome = await resumeAsker({ context, env });
@@ -1792,14 +1796,18 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
 // starts, sends, or fails adds a gate.continue entry to the history of the gate's initiative, which names no session id.
-async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via }: any) {
+// readAgain reads the gate after the answer, readTarget unless a caller names another.
+export async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via, readAgain = readTarget }: any) {
   let context: any;
   let unread: any = null;
-  if (parsed.kind === "approval") {
+  if (!goalRunsHere(goal)) {
+    // A goal that runs on another computer, or for the person whose session asked, or nowhere, needs no read of the gate after the answer.
+    context = { kind: parsed.kind, initiative: parsed.kind === "gate" ? parsed.initiative : undefined, gate: parsed.gate, continuation: read.continuation ?? null };
+  } else if (parsed.kind === "approval") {
     // An answered approval leaves its pending gates, so its read before the answer, with the answer, is what the continuation reads.
     context = { ...read, gateRecord: { ...read.gateRecord, answer: read.gateRecord.answer ?? { entry: claimed.answer } } };
   } else {
-    context = await readTarget(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions).catch((error) => {
+    context = await readAgain(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions).catch((error: any) => {
       unread = error;
       return null;
     });
