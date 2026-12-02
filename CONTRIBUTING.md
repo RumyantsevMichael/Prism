@@ -61,7 +61,7 @@ src/                 # editable server, native helper, and hook sources
   server/            # the mcp, cli, review-app, and plugin-root modules, and one directory per domain
     workflow/        # coordination state, artifact storage, decision history
     review/          # review server, review ledger, browser assets in public/
-    conservation/    # change map and conservation analysis
+    conservation/    # evidence store, review tools, and evidence schemas
     repository-intelligence/  # providers, native semantic runtime, unit types
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
@@ -244,7 +244,7 @@ Run a local human review from the repository root:
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
 That command starts the review app with a `PATH` from `scripts/hostless-path.mjs`, which holds no real Claude Code or Codex, because Prism launches a headless session by itself for each format migration run, and the demo holds a nonconforming file.
 The review demo scripts and the test command use the same `PATH`.
-The seed builds a temporary project whose roadmap, initiative records, change map, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
+The seed builds a temporary project whose roadmap, initiative records, verification run, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
 The project is a Git repository, so the browser also lists its source files.
 The browser opens on Attention, which lists the recorded user gates, and the rail's Work place groups the initiatives being worked on by state, lists a few unfinished slices of each, and expands an initiative whose page or slice is open or that has a slice in progress or claimed.
 Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes answered gates to the agent with the next user message until the agent resolves them.

@@ -68,6 +68,8 @@ test("§11 a gate wait in progress when the server stops ends at once and answer
   assert.equal(answer.status, 200, answer.raw);
   assert.deepEqual(answer.body.message, { jsonrpc: "2.0", id: 4, error: { code: -32603, message: RESTARTED, data: { code: "server_restarted" } } });
   assert.ok(Date.now() - stopped < 20000, "the wait ended without waiting out the 30 seconds that other calls get");
+  // The server ends its store syncs before it exits, and Windows refuses to remove the store while one of its Git commands still runs.
+  await gone(discovery.pid);
 });
 
 test("§12 a relay whose server stopped and is gone sends its next call to a new server it starts, in the same process", async (context) => {

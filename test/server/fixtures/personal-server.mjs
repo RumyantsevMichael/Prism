@@ -51,6 +51,10 @@ export function control(discovery, route, { method = "GET", body, timeoutMs = 60
 }
 
 // Stops the app or fake that a folder's discovery and lock files name, even when the test failed first.
+// Windows refuses to remove a folder while a process that is ending still holds a file in it, such as a Git command of a store sync the stopped
+// server bounded rather than awaited, so a teardown removal retries for a few seconds instead of failing the test that already passed.
+const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
+
 async function stopApp(directory) {
   const discovery = await readDiscovery(directory);
   if (discovery) await control(discovery, "/control/shutdown", { method: "POST", body: { handoff: false }, timeoutMs: 3000 }).catch(() => {});
@@ -66,7 +70,7 @@ export async function stateFolder(context) {
   const directory = path.join(parent, "prism");
   defer(context, async () => {
     await stopApp(directory);
-    await rm(parent, { recursive: true, force: true });
+    await rm(parent, REMOVE);
   });
   return { parent, directory, apart: path.join(parent, "apart") };
 }
@@ -96,7 +100,7 @@ export function hello(context = {}, fields = {}) {
 /** A project folder with one reviewable document and, with a store, a workflow config that names a bare Git remote as its record store. */
 export async function project(context, { store = false } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-personal-project-")));
-  defer(context, () => rm(parent, { recursive: true, force: true }));
+  defer(context, () => rm(parent, REMOVE));
   const root = path.join(parent, "project");
   await mkdir(path.join(root, "docs"), { recursive: true });
   await writeFile(path.join(root, "docs", "notes.md"), "# Notes\n");

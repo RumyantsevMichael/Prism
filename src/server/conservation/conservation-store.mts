@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { NativeRepositoryIntelligence, contentFingerprint, openNativeRepositoryIntelligence } from "../repository-intelligence/native-repository-intelligence.mjs";
 import { privateDirectory, regularBytes, semanticError } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "../workflow/artifact-store.mjs";
-import { CHANGE_MAP_FILES, resolveArtifactPath } from "./change-map.mjs";
+import { resolveProjectFile } from "../workflow/project-file-path.mjs";
 import { isManagedRecordFile, keyOfPath, recordPath, sliceDocumentFolder } from "../workflow/record-store.mjs";
 import type { Evidence, SnapshotEvidence, InventoryEntry } from "./conservation-types.mjs";
 import type { NativeSource, SourceSnapshot, SourceFile, Diagnostic } from "../repository-intelligence/repository-unit-types.mjs";
@@ -23,11 +23,6 @@ async function trackedIgnored(root: string) {
 export const conservationError = (code: string, message: string, details: Record<string, unknown> = {}) => Object.assign(semanticError(code, message), details);
 export const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b, "en"))) : item);
-// Agents often write a directory scope with a trailing slash, which must cover the same files as the bare directory.
-export const withinScope = (file: string, scope: string[]) => scope.some(entry => {
-  const prefix = entry.replace(/\/+$/, "");
-  return prefix !== "" && (file === prefix || file.startsWith(`${prefix}/`));
-});
 const validId = (id: string) => { if (!/^[a-f\d]{64}$/.test(id)) throw conservationError("validation_failed", "Evidence IDs must be SHA-256 values."); return id; };
 interface InventorySnapshot extends SourceSnapshot { inventory: (InventoryEntry & { absolutePath?: string })[]; omissions: SnapshotEvidence["omissions"]; unknownOmissions: boolean; diagnostics: Diagnostic[] }
 interface Registry { schemaVersion: 1; outputs: string[] }
@@ -40,7 +35,9 @@ async function retainImmutable(target: string, bytes: string | Uint8Array, expec
 }
 
 
-// A slice's change map keeps its ownership under either file name, so renaming concept-delta.json to change-map.json needs no re-registration.
+// Registries from before slice records moved under .prism may list a slice's change map, which Prism no longer writes, under either of its file names.
+// Both names stay owned, so a checkout that still holds the old file never counts it as source.
+const CHANGE_MAP_FILES = ["change-map.json", "concept-delta.json"];
 function withRenamedChangeMaps(outputs: string[]) {
   const names = [...CHANGE_MAP_FILES, ...CHANGE_MAP_FILES.map(name => `${name}.lock`)];
   const siblings = outputs.filter(file => names.includes(path.posix.basename(file))).flatMap(file => names.map(name => `${path.posix.dirname(file)}/${name}`));
@@ -83,7 +80,7 @@ export class ConservationStore {
   // A slice's records live under .prism, which snapshots never count; its generated review.md stays beside slice.md and is registered here.
   async sliceOutputs(projectRoot: string, initiative: string, slice: string) {
     const folder = await sliceDocumentFolder(projectRoot, initiative, slice);
-    const records = (["change-map", "review"] as const).map(kind => recordPath({ kind, initiative, slice }));
+    const records = [recordPath({ kind: "review", initiative, slice })];
     const projection = folder === null ? [] : [`${folder}/review.md`, `${folder}/review.md.lock`];
     return [...records, ...projection];
   }
@@ -96,7 +93,7 @@ export class ConservationStore {
       catch (error) { if (error.code === "ENOENT") continue; throw error; }
       throw conservationError("invalid_path", "Register evidence outputs before creating them; an existing source file cannot be claimed by filename.", { file: output });
     }
-    for (const output of outputs) if (!(owned.includes(output) && output.endsWith("/review.md"))) await resolveArtifactPath(root, output, false, path.posix.basename(output));
+    for (const output of outputs) if (!(owned.includes(output) && output.endsWith("/review.md"))) await resolveProjectFile(root, output, false, path.posix.basename(output));
     await withArtifactLock(registry, () => withFileLock(registry, async () => {
       const current = await this.outputs(root), next = [...new Set([...current, ...outputs])].sort();
       if (canonical(current) !== canonical(next)) await writeAtomically(registry, canonical({ schemaVersion: 1, outputs: next }), { mode: 0o600 });
@@ -108,7 +105,7 @@ export class ConservationStore {
     for (const output of outputs) {
       const name = path.posix.basename(output);
       if (!["state.json", "recovery.md", "initiative.json", "initiative.md", "roadmap.json", "roadmap.md"].includes(name)) throw conservationError("invalid_path", "Only coordination evidence can be registered here.");
-      await resolveArtifactPath(root, output, false, name);
+      await resolveProjectFile(root, output, false, name);
     }
     await withArtifactLock(registry, () => withFileLock(registry, async () => {
       const current = await this.outputs(root), additions: string[] = [];
@@ -141,21 +138,6 @@ export class ConservationStore {
     const records = await privateDirectory(path.join(directory, "records")), target = path.join(records, `${id}.json`);
     await retainImmutable(target, bytes, id, "Existing immutable evidence is corrupt.");
     return id;
-  }
-  async link(projectRoot: string, snapshotId: string, evidenceId: string) {
-    const { directory } = await this.location(projectRoot, true);
-    const links = await privateDirectory(path.join(directory, "analyses"));
-    const target = path.join(links, `${validId(snapshotId)}.json`);
-    await withArtifactLock(target, () => withFileLock(target, () => writeAtomically(target, canonical({ evidenceId: validId(evidenceId) }), { mode: 0o600 })));
-  }
-  async analysis(projectRoot: string, snapshotId: string) {
-    const { directory } = await this.location(projectRoot);
-    try {
-      const pointer = parseStoreJson((await regularBytes(path.join(directory, "analyses", `${validId(snapshotId)}.json`), 4096)).toString());
-      const record = await this.get<Extract<Evidence, { kind: "analysis" }>>(projectRoot, pointer.evidenceId, "analysis");
-      if (record.snapshotId !== snapshotId) throw conservationError("evidence_missing", "The retained analysis belongs to another snapshot.");
-      return record;
-    } catch (error) { if (error.code === "ENOENT") return null; throw error; }
   }
   async get<T extends Evidence = Evidence>(projectRoot: string, id: string, kind?: T["kind"]): Promise<T> {
     const { root, directory } = await this.location(projectRoot);

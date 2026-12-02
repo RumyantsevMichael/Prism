@@ -145,7 +145,7 @@ test("every registered preference starts at its default, is stored by a PUT, sur
   const { DEFAULT_PREFERENCES } = await import("../../dist/server/review/public/kit/preference-registry.js");
   const first = await serve(context, await project(context));
   assert.deepEqual((await readAll(first.base)).body, DEFAULT_PREFERENCES);
-  const change = { "roadmap.view": "graph", "roadmap.groupBy": "status", "roadmap.showArchived": true, "roadmap.collapsedLanes": ["Later", "Next"], "sidebar.collapsed": true, "sidePanel.width": 480, "initiative.view": "list", "changeMap.view": "graph", "changeMap.groupBy": "file" };
+  const change = { "roadmap.view": "graph", "roadmap.groupBy": "status", "roadmap.showArchived": true, "roadmap.collapsedLanes": ["Later", "Next"], "sidebar.collapsed": true, "sidePanel.width": 480, "initiative.view": "list" };
   assert.deepEqual((await put(first.base, change)).all, { ...DEFAULT_PREFERENCES, ...change });
   const second = await serve(context, await project(context));
   await first.close();

@@ -201,7 +201,7 @@ const SPECIMENS: Record<string, any> = {
     interactive: `<prism-chip interactive>Filter by status</prism-chip>`,
     pressed: `<prism-chip interactive pressed="true">api<span slot="meta">3</span></prism-chip><prism-chip interactive pressed="false">web<span slot="meta">1</span></prism-chip>`,
     start: `<prism-chip interactive tone="accent"><prism-icon slot="start" name="question" size="xs"></prism-icon>2 open questions</prism-chip><prism-chip interactive label="Needs Harden request retries"><prism-icon slot="start" name="needs" size="xs"></prism-icon>1</prism-chip>`,
-    meta: `<prism-chip tone="danger">Open findings<span slot="meta">3</span></prism-chip><prism-chip>Change map<span slot="meta">12 planned</span></prism-chip>`,
+    meta: `<prism-chip tone="danger">Open findings<span slot="meta">3</span></prism-chip><prism-chip>Views<span slot="meta">4 drawings</span></prism-chip>`,
     "long-text": `<prism-chip tone="warning">${LONG}</prism-chip>`,
     "unbroken-name": `<prism-chip>${UNBROKEN}</prism-chip>`
   },
@@ -235,7 +235,7 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": tabsOf([UNBROKEN, "Files"])
   },
   "prism-tabs": {
-    default: tabsOf(["Design", "Diagram", "Verification", "Review ledger", "Change map", "Files"]),
+    default: tabsOf(["Design", "Diagram", "Verification", "Review ledger", "Files"]),
     "second-selected": tabsOf(["Design", "Diagram", "Verification"], 1),
     "disabled-tab": tabsOf(["Design", "Diagram", "Files"], 0, "disabled"),
     "many-items": tabsOf(Array.from({ length: 24 }, (_, index) => (index % 4 ? `Tab ${index + 1}` : `${UNBROKEN} ${index + 1}`))),
@@ -243,31 +243,31 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": tabsOf([UNBROKEN, "Diagram"])
   },
   "prism-doc-tab": {
-    kept: docTabsOf([["Design", "selected"], ["Change map"]], "Kept tabs"),
+    kept: docTabsOf([["Design", "selected"], ["Views"]], "Kept tabs"),
     preview: docTabsOf([["Design"], ["Review ledger", "selected preview"]], "Preview tab"),
     agent: docTabsOf([["Retry requirements", "selected agent"], ["Total deadline", "agent"]], "Agent tabs"),
     missing: docTabsOf([["Roadmap"], ["docs/notes/removed.md", "selected missing"]], "Missing tab"),
     "long-text": docTabsOf([[LONG, "selected preview"], ["Files"]], "Long title"),
     "unbroken-name": docTabsOf([[UNBROKEN, "selected agent"], ["Files"]], "Unbroken title"),
-    grouped: groupedTabsOf([["Roadmap"], { name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }], "Grouped tabs")
+    grouped: groupedTabsOf([["Roadmap"], { name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }], "Grouped tabs")
   },
   "prism-doc-tab-group": {
-    expanded: groupedTabsOf([{ name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, ["Roadmap"]], "Expanded group"),
-    collapsed: groupedTabsOf([["Roadmap", "selected"], { name: "Retry requests", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Change map", "agent"]] }], "Collapsed group"),
+    expanded: groupedTabsOf([{ name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, ["Roadmap"]], "Expanded group"),
+    collapsed: groupedTabsOf([["Roadmap", "selected"], { name: "Retry requests", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Views", "agent"]] }], "Collapsed group"),
     tones: groupedTabsOf(["1", "2", "3", "4", "5", "6"].map((tone) => ({ name: `Tone ${tone}`, tone, tabs: [[`Page ${tone}`, tone === "1" ? "selected" : ""]] })), "Group tones"),
-    "opened-by-agent": groupedTabsOf([{ name: "Retry requests", tone: "1", opener: "Claude Code", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, { name: "Indexing", tone: "4", opener: "An agent harness with a long name", collapsed: true, tabs: [["Requirements", "agent"]] }, ["Roadmap"]], "Groups opened by agents"),
+    "opened-by-agent": groupedTabsOf([{ name: "Retry requests", tone: "1", opener: "Claude Code", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, { name: "Indexing", tone: "4", opener: "An agent harness with a long name", collapsed: true, tabs: [["Requirements", "agent"]] }, ["Roadmap"]], "Groups opened by agents"),
     "long-name": groupedTabsOf([{ name: "Share Prism state across repositories and worktrees", tone: "4", opener: "Codex", tabs: [["Design", "selected agent"]] }], "Long group name"),
     "long-text": groupedTabsOf([{ name: LONG.slice(0, 60), tone: "3", tabs: [[LONG, "selected agent"]] }], "Long text"),
     "unbroken-name": groupedTabsOf([{ name: UNBROKEN.slice(0, 60), tone: "5", collapsed: true, tabs: [[UNBROKEN, "selected agent"], ["Files"]] }], "Unbroken name")
   },
   "prism-doc-tabs": {
-    default: docTabsOf([["Attention"], ["Design", "selected"], ["Change map", "agent"], ["Review ledger", "preview"]]),
+    default: docTabsOf([["Attention"], ["Design", "selected"], ["Views", "agent"], ["Review ledger", "preview"]]),
     "many-tabs": docTabsOf(Array.from({ length: 18 }, (_, index) => [index % 5 ? `Document ${index + 1}` : `${UNBROKEN} ${index + 1}`, index === 12 ? "selected" : index === 17 ? "preview" : index % 4 === 1 ? "agent" : ""]), "Many tabs"),
     "many-items": docTabsOf(Array.from({ length: 30 }, (_, index) => [`Tab ${index + 1}`, index === 0 ? "selected" : ""]), "Many items"),
     "long-text": docTabsOf([[LONG, "selected"], [LONG, "preview"]], "Long titles"),
     "unbroken-name": docTabsOf([[UNBROKEN, "selected"], [UNBROKEN, "missing"]], "Unbroken titles"),
-    groups: groupedTabsOf([["Attention"], { name: "Components", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, { name: "Indexing", tone: "4", tabs: [["Requirements", "agent"]] }, ["Review ledger", "preview"]], "Groups"),
-    "collapsed-group": groupedTabsOf([["Roadmap"], { name: "Components", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Change map", "selected agent"], ["Requirements", "agent"]] }, ["Files"]], "Collapsed group")
+    groups: groupedTabsOf([["Attention"], { name: "Components", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, { name: "Indexing", tone: "4", tabs: [["Requirements", "agent"]] }, ["Review ledger", "preview"]], "Groups"),
+    "collapsed-group": groupedTabsOf([["Roadmap"], { name: "Components", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Views", "selected agent"], ["Requirements", "agent"]] }, ["Files"]], "Collapsed group")
   },
   "prism-menu": {
     closed: menuFor(`${themeItems}${densityItems}<prism-menu-item value="catalog">Component catalog</prism-menu-item>`, { caption: "Display" }),
@@ -393,7 +393,7 @@ const SPECIMENS: Record<string, any> = {
     card: `<prism-panel heading="Design" eyebrow="Slice"><p>The contract and its frozen tests.</p></prism-panel>`,
     plain: `<prism-panel heading="Diagram" variant="plain"><p>The slice's components.</p></prism-panel>`,
     inset: `<prism-panel heading="Verification" variant="inset"><p>The last passing run.</p></prism-panel>`,
-    island: `<prism-panel heading="Change map" variant="island"><p>Planned changes.</p></prism-panel>`,
+    island: `<prism-panel heading="Views" variant="island"><p>Declared drawings.</p></prism-panel>`,
     "tools-and-footer": `<prism-panel heading="Review ledger" level="3"><prism-button slot="tools" size="sm" variant="ghost">Copy link</prism-button><p>Two open findings.</p><span slot="footer"><prism-button size="sm" variant="primary">Answer</prism-button></span></prism-panel>`,
     maximizable: `<prism-panel heading="Diagram" eyebrow="Slice" maximizable><p>Maximize fills the window; Restore or Escape brings it back.</p></prism-panel>`,
     region: `<prism-panel heading="In what order do the client and the server talk?" eyebrow="Sequence view" region><p>A region landmark named by its heading.</p></prism-panel>`,
@@ -520,7 +520,7 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": `<prism-disclosure summary="${UNBROKEN}" open><p>${UNBROKEN}</p></prism-disclosure>`
   },
   "prism-empty-state": {
-    default: `<prism-empty-state heading="No change map yet"><p>The slice records one when it starts.</p></prism-empty-state>`,
+    default: `<prism-empty-state heading="No views yet"><p>The slice declares them when its design is written.</p></prism-empty-state>`,
     "with-action": `<prism-empty-state heading="Nothing waits for you"><p>Answered gates move to Earlier.</p><prism-button size="sm">Open the roadmap</prism-button></prism-empty-state>`,
     "long-text": `<prism-empty-state heading="${LONG}"><p>${LONG}</p></prism-empty-state>`,
     "unbroken-name": `<prism-empty-state heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-empty-state>`

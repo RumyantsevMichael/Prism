@@ -150,8 +150,8 @@ test("clauses 77, 79: the slice page shows its lifecycle, claim, and sub-tabs, a
   assert.equal(await stepper.locator('[aria-current="step"]').count(), 1, "one phase is current");
   assert.match(steps[0], /done/i, "requirements are done");
   const tabs = view.getByRole("tablist", { name: "Slice" });
-  // A tab may end with its count, such as the review ledger's open findings or the slice folder's files, and the change map's tab says it is deprecated.
-  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+(\d+|Deprecated)$/, "")), ["Requirements", "Design", "Views", "Verification", "Review", "Files", "Change map"]);
+  // A tab may end with its count, such as the review ledger's open findings or the slice folder's files.
+  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+\d+$/, "")), ["Requirements", "Design", "Views", "Verification", "Review", "Files"]);
   const bar = page.locator("#page-bar");
   assert.equal(await bar.getByRole("button", { name: "Copy link", exact: true }).count(), 1);
   const side = bar.getByRole("button", { name: "Side panel", exact: true });
@@ -189,12 +189,12 @@ test("clauses 69, 80: every workflow view names Prism's records by title and kin
   assert.deepEqual(failures, []);
   const page = await openPage(browser, reviewUrl(base, "attention"));
   await waitForView(page);
-  const gate = page.locator("#artifact").locator("article, section, prism-panel").filter({ hasText: "Review the change map and the total-deadline ADR" }).filter({ hasText: /Documents · \d+/ }).last();
+  const gate = page.locator("#artifact").locator("article, section, prism-panel").filter({ hasText: "Review the design and the total-deadline ADR" }).filter({ hasText: /Documents · \d+/ }).last();
   const rows = (card) => card.locator(".gate-documents prism-row").evaluateAll((elements) => elements.map((row) => `${row.querySelector(".prism-row-title")?.textContent.trim()} | ${row.querySelector(".prism-row-description")?.textContent.trim()}`).join("\n"));
   const text = await rows(gate);
   assert.match(text, /\| Design · \d+ clauses? · \d+ frozen tests?/, "the slice's design is named by kind with its counts");
   assert.match(text, /^\S.* \| Decision · (Proposed|Accepted|Superseded)$/m, "the decision is named by title and kind");
-  assert.match(text, /^Change map \| \d+ planned changes?$/m, "the change map is named by kind with its count");
+  assert.doesNotMatch(text, /Change map/, "no gate names a change map");
   const decision = page.locator("#artifact").locator("article, section, prism-panel").filter({ hasText: "deletes the only handler that retries dropped connections" }).filter({ hasText: /Documents · \d+/ }).last();
   const other = await rows(decision);
   assert.match(other, /^Review ledger \| \d+ open findings?$/m, "the review ledger is named by kind with its count");

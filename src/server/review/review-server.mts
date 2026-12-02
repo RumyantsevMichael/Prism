@@ -7,7 +7,6 @@ import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PLUGIN_ROOT, pluginVersion } from "../plugin-root.mjs";
-import { CHANGE_MAP_FILES, getChangeMap } from "../conservation/change-map.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { listComponents } from "../workflow/components.mjs";
 import { artifactKinds, parseWorkflowConfig, readWorkflowConfig } from "../workflow/workflow-config.mjs";
@@ -299,6 +298,8 @@ async function listCheckoutArtifacts(projectRoot: string) {
   for (const file of [...results]) if (isArtifact((file as any))) results.delete(file);
   // Machine records live under .prism, which the walk above skips as a hidden folder.
   await walkArtifacts(projectRoot, `${RECORD_DIRECTORY}/initiatives`, results);
+  // A slice's change map from an earlier Prism version stays in the records, unread, so the app never lists it.
+  for (const file of [...results]) if (/(^|\/)(change-map|concept-delta)\.json$/.test(file as string)) results.delete(file);
   const roadmap = recordPath({ kind: "roadmap" });
   if (await resolveRecordFile(projectRoot, roadmap).then(({ target }) => stat(target)).then((info) => info.isFile(), () => false)) results.add(roadmap);
   return [...results].sort();
@@ -497,9 +498,6 @@ export function artifactKind(artifactPath: string, data: any) {
   if (!isRecord(data)) {
     return "json";
   }
-  if (CHANGE_MAP_FILES.includes(name) && Array.isArray(data.concepts)) {
-    return "change-map";
-  }
   if (name === "review.json" && Array.isArray(data.waves) && Array.isArray(data.findings)) {
     return "review-ledger";
   }
@@ -518,16 +516,6 @@ async function loadJsonArtifact(projectRoot: string, artifactPath: string, conte
   }
   const kind = artifactKind(artifactPath, data);
   const result: any = { kind, data };
-  if (kind === "change-map") {
-    try {
-      const key = await keyOfPath(projectRoot, artifactPath);
-      if (key?.kind !== "change-map") throw new Error("Only a slice change map record has a readiness summary.");
-      const { concepts, selectedCount, nextOffset, ...summary } = await getChangeMap({ projectRoot, initiative: key.initiative, slice: key.slice, limit: 1 });
-      result.summary = summary;
-    } catch (error) {
-      result.summaryError = error.message;
-    }
-  }
   if (kind === "review-ledger") {
     const key = await keyOfPath(projectRoot, artifactPath).catch(() => null);
     result.runTotals = key?.kind === "review" ? await readReviewRunTotals(projectRoot, (key as any)) : null;

@@ -14,14 +14,14 @@ export const ACTIVE_OPERATIONS_SCHEMA = arr({ oneOf: [
 ] });
 export interface ActiveEntry { slice: string; activity: string; workers: string[]; workspace: string; [key: string]: unknown }
 const gated = (op: string, entry?: ActiveEntry) => Boolean(entry) && (op === "finish" || (op !== "release" && ["implementation", "integration"].includes(entry!.activity)));
-// Each active slice's review and change map are the records of that slice, so their locks are taken in path order before the state changes.
+// Each active slice's review is a record of that slice, so the reviews' locks are taken in path order before the state changes.
 export async function withReviewGatesLocked<T>(projectRoot: string, initiative: string, active: ActiveEntry[], operations: unknown, action: () => Promise<T>): Promise<T> {
   assertInput(ACTIVE_OPERATIONS_SCHEMA, operations);
   const simulated = new Map(active.map(entry => [entry.slice, entry])), paths = new Set<string>();
   for (const operation of operations as { op: string; entry?: ActiveEntry; slice?: string; set?: Partial<ActiveEntry> }[]) {
     const slice = operation.entry?.slice || operation.slice!, current = simulated.get(slice);
     const entry = operation.entry || (current ? { ...current, ...operation.set } : undefined);
-    if (gated(operation.op, entry)) for (const kind of ["review", "change-map"] as const) paths.add((await locateRecord(projectRoot, { kind, initiative, slice })).target);
+    if (gated(operation.op, entry)) paths.add((await locateRecord(projectRoot, { kind: "review", initiative, slice })).target);
     if (["finish", "release"].includes(operation.op)) simulated.delete(slice); else if (entry) simulated.set(slice, entry);
   }
   const ordered = [...paths].sort();

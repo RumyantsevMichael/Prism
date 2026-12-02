@@ -56,9 +56,9 @@ test("clauses 40, 43: answered lists the questions answered or closed in the las
   assert.equal(page.kind, "attention");
   const answered = page.data.answered;
   assert.deepEqual(answered.map((entry) => entry.question), [
-    "Review the change map and the total-deadline ADR before implementation starts.",
+    "Review the design and the total-deadline ADR before the review finishes.",
     "Keep the old socket wrapper?",
-    "Review the first draft of the change map."
+    "Review the first draft of the design."
   ], "newest first, the one closed 10 days ago left out");
   assert.equal(answered[0].answer.choice, "approve");
   assert.equal(answered[1].answer.note, "Keep it until connection retries land.");

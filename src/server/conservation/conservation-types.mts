@@ -29,25 +29,10 @@ export interface AnalysisReceipt {
   groups?: unknown[]; modules?: unknown[]; delegatingClasses?: unknown[]; containers?: unknown[]; units?: unknown[]; shapes?: unknown[];
 }
 export interface GrowthJustification { dimensions: string[]; conceptIds: string[]; requirements: Reference[]; reason: string }
-export interface AdditionEvidence {
-  method?: string; receiptIds?: string[]; candidates: { reference: Reference; candidateId?: string; receiptId?: string; disposition: "REUSE" | "REJECT" | "PARTIAL"; reason: string }[];
-  justification: string; emptyResultReason?: string;
-}
-export interface DeltaEntry {
-  id: string; kind: string; label: string; action: "KEEP" | "MODIFY" | "REPLACE" | "DELETE" | "ADD";
-  before: Reference[]; after: Reference[]; reason: string; requirements?: Reference[]; reuseEvidence?: AdditionEvidence;
-}
-export interface DeltaDocument {
-  schemaVersion: 1 | 2; scope: string[]; concepts: DeltaEntry[]; baselineId?: string;
-  requirements?: Reference[]; growthJustifications?: GrowthJustification[];
-  growthThresholds?: { dimension: string; maximumIncrease: number }[];
-  expectedGrowth?: { dimension: string; increase: number | null; reason: string }[];
-  consolidations?: { initiative?: string; slice?: string; deltaPath?: string; reason: string }[];
-}
 export interface ResolvedUnit { key: string; file: string; kind: string; selector: string; start: number; end: number; hash: string; public: boolean | null }
-export interface Resolution { status: "resolved" | "missing" | "ambiguous" | "unsupported"; reference: Reference; units: ResolvedUnit[]; reason?: string }
 export interface Measurement { dimension: string; before: number | null; after: number | null; increase: number | null; provenance: "computed" | "declared"; reason?: string }
 export interface Observation { id: string; code: string; severity: "failure" | "review_required"; file?: string; conceptId?: string; side?: "before" | "after"; unit?: ResolvedUnit; startSnapshotId?: string; message: string }
+// A comparison that an earlier Prism version retained for a change map review stays readable as evidence.
 export interface ComparisonEvidence {
   kind: "comparison"; schemaVersion: 1; project: string; deltaPath: string; deltaRevision: string; baselineId: string; resultSnapshotId: string;
   // The task-start snapshot T, or null when the comparison has none; older retained comparisons omit the field.
