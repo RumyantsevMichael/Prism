@@ -28,6 +28,8 @@ async function mount(page, html) {
     const region = document.createElement("div");
     region.id = "fixture";
     region.innerHTML = html;
+    // The catalog's policy refuses inline style attributes, so each one is applied through the CSSOM, which the policy allows.
+    for (const element of region.querySelectorAll("[style]")) element.style.cssText = element.getAttribute("style");
     document.body.prepend(region);
     window.scrollTo(0, 0);
     window.__events = [];
@@ -35,6 +37,8 @@ async function mount(page, html) {
   }, html);
   await repainted(page);
 }
+// The catalog renders a live specimen of every kit element, so every locator is scoped to the mounted fixture.
+const fixture = (page) => page.locator("#fixture");
 const events = (page, tag) => page.evaluate((tag) => window.__events.filter((event) => event.tag === tag), tag);
 const box = (locator) => locator.boundingBox();
 const px = (value) => Number.parseFloat(value);
@@ -98,7 +102,7 @@ test("clause 72: prism-note-marker is an exact circle for one digit, a pill from
     <prism-note-marker count="12" state="open" label="12 open notes"></prism-note-marker>
     <prism-note-marker count="2" state="addressed" label="2 addressed notes"></prism-note-marker>`);
   const height = px(await rootToken(page, "--prism-control-height-sm"));
-  const one = page.getByRole("button", { name: "1 open note", exact: true });
+  const one = fixture(page).getByRole("button", { name: "1 open note", exact: true });
   const oneBox = await box(one);
   assert.ok(Math.abs(oneBox.width - height) <= 0.5 && Math.abs(oneBox.height - height) <= 0.5, `one digit is ${height}px square, was ${oneBox.width}x${oneBox.height}`);
   const corners = await one.evaluate((element) => {
@@ -107,9 +111,9 @@ test("clause 72: prism-note-marker is an exact circle for one digit, a pill from
   });
   for (const corner of corners.slice(0, 3)) assert.ok(corner >= height / 2 - 0.5, `three corners are fully round, were ${corners}`);
   assert.ok(corners[3] < height / 2 - 1, `the lower start corner is not, was ${corners[3]}`);
-  const twelve = await box(page.getByRole("button", { name: "12 open notes" }));
+  const twelve = await box(fixture(page).getByRole("button", { name: "12 open notes" }));
   assert.ok(twelve.width > twelve.height + 1, "two digits make a pill");
-  const fill = (name) => page.getByRole("button", { name, exact: true }).evaluate((element) => getComputedStyle(element).backgroundColor);
+  const fill = (name) => fixture(page).getByRole("button", { name, exact: true }).evaluate((element) => getComputedStyle(element).backgroundColor);
   assert.notEqual(await fill("2 addressed notes"), await fill("1 open note"), "an addressed marker is muted");
 });
 
@@ -129,17 +133,17 @@ test("clauses 41 and 73: prism-note-nav shows the open-note count in one weight,
   });
   assert.deepEqual(weights, ["400"], "the count has one plain weight");
   const outer = await box(nav);
-  const previous = await box(page.getByRole("button", { name: "Previous open note" }));
-  const next = await box(page.getByRole("button", { name: "Next open note" }));
+  const previous = await box(fixture(page).getByRole("button", { name: "Previous open note" }));
+  const next = await box(fixture(page).getByRole("button", { name: "Next open note" }));
   const insets = [previous.y - outer.y, outer.y + outer.height - previous.y - previous.height, previous.x - outer.x, outer.x + outer.width - next.x - next.width];
   for (const inset of insets) assert.ok(Math.abs(inset - insets[0]) <= 0.5, `the buttons sit an equal inset from every edge, were ${insets}`);
-  await page.getByRole("button", { name: "Next open note" }).click();
-  await page.getByRole("button", { name: "Previous open note" }).click();
+  await fixture(page).getByRole("button", { name: "Next open note" }).click();
+  await fixture(page).getByRole("button", { name: "Previous open note" }).click();
   assert.deepEqual((await events(page, "prism-note-nav")).map((event) => event.detail), [{ step: 1 }, { step: -1 }]);
   await nav.evaluate((element) => { element.setAttribute("total", "0"); element.removeAttribute("index"); });
   await repainted(page);
   assert.match(await nav.innerText(), /No open notes/);
-  assert.equal(await page.getByRole("button", { name: "Next open note" }).isDisabled(), true);
+  assert.equal(await fixture(page).getByRole("button", { name: "Next open note" }).isDisabled(), true);
 });
 
 const THREAD = Array.from({ length: 40 }, (_, index) => `<p>Reply ${index + 1} in a long thread.</p>`).join("");
@@ -155,8 +159,8 @@ async function anchored(page, { columnWidth, thread = "" }) {
   await repainted(page);
   const after = await page.evaluate(() => [document.scrollingElement.scrollWidth, document.scrollingElement.scrollHeight]);
   assert.deepEqual(after, before, "opening the popover never changes the page's scroll size");
-  const dialog = page.getByRole("dialog", { name: "Note on 1. Signed export" });
-  return { dialog, popover: await box(dialog), words: await box(page.locator("#words")), column: await box(page.locator("#column")) };
+  const dialog = fixture(page).getByRole("dialog", { name: "Note on 1. Signed export" });
+  return { dialog, popover: await box(dialog), words: await box(fixture(page).locator("#words")), column: await box(fixture(page).locator("#column")) };
 }
 
 test("clauses 38, 39, and 74: an anchored popover sits in the margin beside its words when the margin is wide enough, and covers no text", { skip }, async (context) => {
@@ -167,8 +171,8 @@ test("clauses 38, 39, and 74: an anchored popover sits in the margin beside its 
   assert.ok(popover.x + popover.width <= 1440, "it stays inside the window");
   await page.evaluate(() => window.scrollBy(0, 120));
   await repainted(page);
-  const moved = await box(page.getByRole("dialog", { name: "Note on 1. Signed export" }));
-  const wordsAfter = await box(page.locator("#words"));
+  const moved = await box(fixture(page).getByRole("dialog", { name: "Note on 1. Signed export" }));
+  const wordsAfter = await box(fixture(page).locator("#words"));
   assert.ok(Math.abs((moved.y - wordsAfter.y) - (popover.y - words.y)) <= 1, "it keeps its place beside its words while the page scrolls");
 });
 
@@ -195,15 +199,15 @@ test("clauses 47 and 75: a collapsed prism-note shows one line and opens its thr
       <span slot="author"><prism-avatar name="Dana Okafor-Lindqvist"></prism-avatar><strong>Dana Okafor-Lindqvist</strong></span>${LONG}
       <ol slot="thread"><li>A reply that only the open thread shows.</li></ol>
     </prism-note>`);
-  const note = page.locator("prism-note");
+  const note = fixture(page).locator("prism-note");
   const height = (await box(note)).height;
   assert.ok(height < 64, `a collapsed note is one line, was ${height}px`);
   assert.deepEqual(await escapes(page, "#fixture"), [], "the cut text stays inside the window at 390 px");
-  assert.equal(await page.getByText("A reply that only the open thread shows.").isVisible(), false);
-  await page.getByRole("button", { name: "Open the whole thread" }).click();
+  assert.equal(await fixture(page).getByText("A reply that only the open thread shows.").isVisible(), false);
+  await fixture(page).getByRole("button", { name: "Open the whole thread" }).click();
   await repainted(page);
   assert.equal(await note.evaluate((element) => element.hasAttribute("collapsed")), false);
-  assert.equal(await page.getByText("A reply that only the open thread shows.").isVisible(), true);
+  assert.equal(await fixture(page).getByText("A reply that only the open thread shows.").isVisible(), true);
   assert.deepEqual(await events(page, "prism-note"), [{ type: "toggle", tag: "prism-note", detail: { open: true } }]);
 });
 
@@ -218,9 +222,9 @@ test("clause 75: an open prism-note aligns its content with the author's name pa
       <div slot="actions"><prism-button size="sm">Reply</prism-button></div>
     </prism-note>`);
   for (const text of ["Claude", "Should links expire after one hour?", "Reply one.", "Reply"]) assert.equal(await page.locator("#fixture").getByText(text, { exact: true }).first().isVisible(), true, `${text} shows`);
-  assert.match(await page.locator("prism-note").innerText(), /Text changed since/);
+  assert.match(await fixture(page).locator("prism-note").innerText(), /Text changed since/);
   const name = await box(page.locator("#fixture strong"));
-  const text = await box(page.locator("#note-text"));
+  const text = await box(fixture(page).locator("#note-text"));
   assert.ok(Math.abs(text.x - name.x) <= 1, `the text starts under the name, ${text.x} against ${name.x}`);
 });
 
@@ -231,15 +235,15 @@ test("clauses 54 and 76: prism-mention is one chip that names its target and its
     <prism-mention kind="session" state="delivered">Claude · Authorize report access</prism-mention>,
     <prism-mention kind="session" state="pending">Claude · Review</prism-mention>, and
     <prism-mention kind="session" state="not-reached" reason="The session ended.">Claude · Retries</prism-mention>.</p>`);
-  const names = await page.locator("prism-mention").evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label") ?? element.textContent.trim()));
+  const names = await fixture(page).locator("prism-mention").evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label") ?? element.textContent.trim()));
   assert.match(names[0], /Export activity reports.*reached its running session/);
   assert.match(names[1], /kept for agents that start on it/);
   assert.match(names[2], /reached/);
   assert.match(names[3], /waits for the session/);
   assert.match(names[4], /did not reach/);
-  const glyphs = await page.locator("prism-mention").evaluateAll((elements) => elements.map((element) => (element.shadowRoot ?? element).querySelectorAll("prism-icon").length));
+  const glyphs = await fixture(page).locator("prism-mention").evaluateAll((elements) => elements.map((element) => (element.shadowRoot ?? element).querySelectorAll("prism-icon").length));
   for (const count of glyphs) assert.ok(count >= 2, "a chip draws the kind's glyph and its delivery glyph");
-  const first = await box(page.locator("prism-mention").first());
+  const first = await box(fixture(page).locator("prism-mention").first());
   assert.ok(first.height < 28, "a chip sits within the line of text");
 });
 
@@ -256,12 +260,12 @@ const PICKER = `<div id="composer" style="width: 400px">
       </prism-mention-kind>
     </prism-mention-picker>
   </div>`;
-const options = async (page) => (await page.locator("#composer").getByRole("option").allInnerTexts()).map((text) => text.split("\n")[0].trim());
+const options = async (page) => (await fixture(page).locator("#composer").getByRole("option").allInnerTexts()).map((text) => text.split("\n")[0].trim());
 
 test("clauses 51 and 77: typing @ opens the picker inside the composer under the text box, kinds first, then the names that match what follows the @", { skip }, async (context) => {
   const page = await catalog(context);
   await mount(page, PICKER);
-  const field = page.locator("#composer").getByRole("textbox", { name: "Your note" });
+  const field = fixture(page).locator("#composer").getByRole("textbox", { name: "Your note" });
   await field.click();
   await field.pressSequentially("Look @");
   await repainted(page);
@@ -269,14 +273,14 @@ test("clauses 51 and 77: typing @ opens the picker inside the composer under the
   assert.equal(kinds.length, 2);
   assert.match(kinds[0], /Work item/);
   assert.match(kinds[1], /Agent session/);
-  assert.match(await page.locator("#composer").getByRole("option").first().innerText(), /2/, "a kind shows its target count");
-  const picker = await box(page.locator("prism-mention-picker"));
-  const fieldBox = await box(page.locator("#note-text"));
-  const composer = await box(page.locator("#composer"));
+  assert.match(await fixture(page).locator("#composer").getByRole("option").first().innerText(), /2/, "a kind shows its target count");
+  const picker = await box(fixture(page).locator("prism-mention-picker"));
+  const fieldBox = await box(fixture(page).locator("#note-text"));
+  const composer = await box(fixture(page).locator("#composer"));
   assert.ok(picker.y >= fieldBox.y + fieldBox.height - 0.5, "the picker sits under the text box");
   assert.ok(picker.x >= composer.x - 0.5 && picker.x + picker.width <= composer.x + composer.width + 0.5, "inside the composer");
-  assert.equal(await page.locator("prism-mention-picker").evaluate((element) => getComputedStyle(element).position), "static", "not another floating layer");
-  assert.equal(await page.getByRole("button", { name: "Mention" }).count(), 0, "there is no Mention button");
+  assert.equal(await fixture(page).locator("prism-mention-picker").evaluate((element) => getComputedStyle(element).position), "static", "not another floating layer");
+  assert.equal(await fixture(page).getByRole("button", { name: "Mention" }).count(), 0, "there is no Mention button");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await repainted(page);
@@ -284,23 +288,23 @@ test("clauses 51 and 77: typing @ opens the picker inside the composer under the
   await page.keyboard.type("codex");
   await repainted(page);
   assert.deepEqual(await options(page), ["Codex · Retry timed-out requests"]);
-  assert.match(await page.locator("#composer").innerText(), /Agent session matching “codex”/);
+  assert.match(await fixture(page).locator("#composer").innerText(), /Agent session matching “codex”/);
   await page.keyboard.press("Enter");
   await repainted(page);
   assert.deepEqual((await events(page, "prism-mention-picker")).map((event) => event.detail), [{ kind: "session", id: "session-fedcba9876543210", query: "codex" }]);
-  assert.equal(await page.locator("#composer").getByRole("option").count(), 0, "choosing closes the picker");
+  assert.equal(await fixture(page).locator("#composer").getByRole("option").count(), 0, "choosing closes the picker");
 });
 
 test("clause 77: Escape closes the picker and keeps the focus in the text box", { skip }, async (context) => {
   const page = await catalog(context);
   await mount(page, PICKER);
-  const field = page.locator("#composer").getByRole("textbox", { name: "Your note" });
+  const field = fixture(page).locator("#composer").getByRole("textbox", { name: "Your note" });
   await field.click();
   await field.pressSequentially("@");
   await repainted(page);
-  assert.equal(await page.locator("#composer").getByRole("option").count(), 2);
+  assert.equal(await fixture(page).locator("#composer").getByRole("option").count(), 2);
   await page.keyboard.press("Escape");
   await repainted(page);
-  assert.equal(await page.locator("#composer").getByRole("option").count(), 0);
+  assert.equal(await fixture(page).locator("#composer").getByRole("option").count(), 0);
   assert.equal(await field.evaluate((element) => element === document.activeElement || element.getRootNode().activeElement === element), true);
 });
