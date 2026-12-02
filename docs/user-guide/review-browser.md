@@ -271,8 +271,9 @@ The card of an answered question then says, in place of the latest wake, how the
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
 
 The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
-It continues only an answer whose target names it and that one of your computers sent, by its machine id or by the Claude account it is signed in to, with the target's way alone, and when that way does not apply there, the continuation fails with why and nothing else starts.
-Before it starts anything, it records its claim on the answer, and with store sync on it syncs first and continues only when its claim is still the one the store holds, so two computers never continue the same answer.
+When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
+Otherwise it continues the answer with the target's way alone, but only when one of your computers sent it, by its machine id or by the Claude account it is signed in to, and an answer that another account's computer sent there starts nothing.
+Before it starts anything or records a failure, it records its claim on the answer, and with store sync on it syncs first and continues only when its claim is still the one the store holds, so two computers never continue the same answer.
 When the store's remote cannot be reached, it puts the record back and tries again at its next look, and a claim of another computer, made within the last 10 minutes, keeps it from continuing.
 An answer recorded without a target, as by an agent or by an earlier release, is never continued by itself.
 

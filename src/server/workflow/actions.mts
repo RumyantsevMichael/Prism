@@ -991,6 +991,8 @@ function goalWay(context: any, goal: any): any {
   if (goal.mode === "none") return { state: "none", kind: null, reason: goal.reason };
   const { kind, machine } = goal.option;
   if (!machine?.thisMachine) return { state: "pending", kind, reason: waitingReason(machine.host, kind) };
+  // A record that another computer sent here only ever fails, with the reason read before its claim, so nothing starts for it.
+  if (typeof goal.failure === "string") return { state: "failed", kind, reason: goal.failure };
   const c = context.continuation;
   const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
   return reason === null ? { way: kind } : { state: "failed", kind, reason };
@@ -1900,7 +1902,7 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     if (!sentHere && reason === null) return null;
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy });
     if ((await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
-    const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } } };
+    const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
