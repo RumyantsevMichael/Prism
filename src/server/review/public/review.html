@@ -128,10 +128,6 @@
           <prism-tree-item value="layout" label="Layout"><prism-icon slot="start" name="panel-left" size="sm"></prism-icon></prism-tree-item>
           <prism-tree-item value="personal" label="Personal"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
         </prism-tree>
-        <h3 class="prism-group-heading"><span>This workspace</span></h3>
-        <prism-tree label="This workspace's settings">
-          <prism-tree-item value="store" label="Record store"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
-        </prism-tree>
         <h3 class="prism-group-heading"><span>This computer</span></h3>
         <prism-tree label="This computer's settings">
           <prism-tree-item value="prism-runs" label="Prism's own runs"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
@@ -219,13 +215,6 @@
               <span value="ask">Ask</span>
               <span value="off">Off</span>
             </prism-segmented>
-          </div>
-        </section>
-        <section class="settings-section" data-section="store" aria-labelledby="settings-store" hidden>
-          <h3 id="settings-store">Record store</h3>
-          <div class="settings-row">
-            <div><strong id="settings-store-name">Records</strong><span class="settings-hint" id="settings-store-state">Where Prism keeps this workspace's records and whether they are synced.</span></div>
-            <prism-button id="settings-store-open" size="sm">Open the store's details</prism-button>
           </div>
         </section>
         <section class="settings-section" data-section="prism-runs" aria-labelledby="settings-prism-runs" hidden>

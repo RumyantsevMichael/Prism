@@ -28,7 +28,7 @@ test("§45: the status bar starts with a Settings button as tall as the bar that
   await button.click();
   await settings(page).waitFor();
   const sections = await settings(page).getByRole("treeitem").allInnerTexts();
-  assert.deepEqual(sections.map((name) => name.trim()), ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"]);
+  assert.deepEqual(sections.map((name) => name.trim()), ["Appearance", "Layout", "Personal", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"]);
   const theme = settings(page).getByRole("radiogroup", { name: "Theme" });
   const density = settings(page).getByRole("radiogroup", { name: "Density" });
   for (const name of ["System", "Light", "Dark"]) assert.equal(await theme.getByRole("radio", { name, exact: true }).count(), 1, `Theme offers ${name}`);
@@ -41,8 +41,7 @@ test("§45: the status bar starts with a Settings button as tall as the bar that
   await layout.getByRole("radiogroup", { name: "Sidebar" }).getByRole("radio", { name: "Hidden" }).click();
   assert.equal(await settled(async () => (await preferences(base))["sidebar.collapsed"], true), true, "choosing Hidden hides the sidebar and stores it");
   await layout.getByRole("radiogroup", { name: "Sidebar" }).getByRole("radio", { name: "Shown" }).click();
-  await settings(page).getByRole("treeitem", { name: "Record store" }).click();
-  assert.equal(await settings(page).getByRole("region", { name: "Record store" }).isVisible(), true, "Record store shows where the records live");
+  assert.equal(await settings(page).getByRole("treeitem", { name: "Record store" }).count(), 0, "the store's details open from the status bar's store button, not from Settings");
   await settings(page).getByRole("treeitem", { name: "About Prism" }).click();
   const about = settings(page).getByRole("region", { name: "About Prism" });
   assert.match(await about.innerText(), /Version /, "About names the version");

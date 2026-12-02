@@ -11,6 +11,7 @@ import { createLinkPreview } from "./views/preview.js";
 import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
+import { openWorkspaceSettings } from "./views/workspace-settings.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
 import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
@@ -392,6 +393,10 @@ function watchWorkspaceMenu() {
     if (url === "workspace:add") workspaceForms().openAdd();
     else if (url === "workspace:remove") void removeCurrentWorkspace();
     else if (url && url !== location.href) location.href = url;
+  });
+  projectMenu!.addEventListener("prism-action", (event) => {
+    const detail = (event as any).detail;
+    if (detail?.action === "settings") openSettingsOf(detail.value);
   });
 }
 
@@ -1101,7 +1106,30 @@ function workspaceItem(entry: any, current: any) {
   const hint = stateHint(entry);
   if (hint) item.append(hint);
   item.append(detailLine(workspaceDetail(entry)));
+  item.append(settingsGear(entry));
   return item;
+}
+
+// Each workspace's settings gear, at the end of its item, opens that workspace's settings window over the page without leaving it.
+function settingsGear(entry: any) {
+  const gear = document.createElement("prism-button");
+  gear.slot = "action";
+  gear.setAttribute("value", "settings");
+  gear.setAttribute("variant", "ghost");
+  gear.setAttribute("size", "sm");
+  gear.setAttribute("shape", "square");
+  gear.setAttribute("label", `Settings of ${entry.name}`);
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "settings");
+  icon.setAttribute("size", "sm");
+  gear.append(icon);
+  return gear;
+}
+
+function openSettingsOf(url: string) {
+  const entry = listedWorkspaces.find((item) => item.url === url);
+  if (!entry) return;
+  openWorkspaceSettings({ id: entry.id, name: entry.name }, { appRoot, writeHeaders, canWrite: () => Boolean(writeSession()), toast: (message, options) => showToast(message, options) });
 }
 
 // A session server has no list of workspaces, so its menu holds the one project it serves.
@@ -1536,10 +1564,6 @@ function startSettings() {
   for (const choice of settingsDialog!.querySelectorAll<HTMLElement>("prism-segmented[data-setting]")) {
     choice.addEventListener("change", (event) => savePersonalSetting(choice.dataset.setting, (event as any).detail?.value));
   }
-  document!.getElementById("settings-store-open")!.addEventListener("click", () => {
-    (settingsDialog! as any).close();
-    document!.getElementById("store-status")!.click();
-  });
   document!.getElementById("about-catalog")!.addEventListener("click", () => {
     (settingsDialog! as any).close();
     openCatalog();
@@ -1548,10 +1572,6 @@ function startSettings() {
 
 // Opens Settings on its list of sections, or, with `section`, at that section, also on a phone.
 function openSettings(section: string | null = null) {
-  const store = document.getElementById("store-status");
-  document!.getElementById("settings-store-name")!.textContent = store!.hidden ? "No record store" : store!.getAttribute("data-name") || "Record store";
-  document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
-  document!.getElementById("settings-store-open")!.hidden = store!.hidden;
   // The quiet-branch threshold belongs to the Code place, so Settings offers it in a workspace that has one.
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));

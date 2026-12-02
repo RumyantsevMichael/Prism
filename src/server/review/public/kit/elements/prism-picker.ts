@@ -52,7 +52,7 @@ export class PrismPicker extends Base {
       { name: "slot=\"extra\"", values: ["children"], default: "", description: "Controls below the options, such as an effort; with them the popover stays open after a choice." },
       { name: "slot=\"empty\"", values: ["children"], default: "", description: "What the popover shows when no option is listed or none matches the filter; without it the popover says Nothing matches." }
     ],
-    states: ["default", "open", "filtered", "empty", "busy", "invalid", "disabled", "combobox"],
+    states: ["default", "open", "filtered", "empty", "busy", "invalid", "disabled"],
     keyboard: [
       "A click, Enter, Space, or ArrowDown on the button opens the popover, and focus moves to its filter.",
       "Typing filters the options by their text; ArrowDown and ArrowUp move the active option, and Enter or a click chooses it and sends change with detail.value.",

@@ -39,7 +39,8 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+A workspace's own settings open from its gear in the workspace switcher, as [Workspace settings](#workspace-settings) describes, and the record store's details open from the store button in the status bar.
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
 When a section suggests a change, the Settings button shows it after the gear in the accent color, such as **Update Prism plugins**, or a shorter form such as **Update plugins** in a window 720 pixels wide or narrower, and its tooltip lists what the suggestion is about.
 With two or more suggestions it reads **2 suggested changes**, or **2 suggestions** in a narrow window, shows the count on the gear, and its tooltip lists each suggestion in the order of the sections.
@@ -55,7 +56,6 @@ A choice saves at once on this machine, reaches no one else, and the row then sa
 Settings reads your settings again each time it opens, so it shows a change an agent made meanwhile.
 Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled, under the read-only banner at the top of the page.
 When Prism cannot read `personal-settings.json` in its application folder, the section warns that it uses the repository's values and its defaults, and it refuses every change until you fix or remove the file, so nothing in it is overwritten.
-**Record store** says where the project's records live and opens the store's details.
 **Prism's own runs** chooses, once for this computer, the host and model of the runs that Prism starts on its own, such as a run that moves records to a new format.
 Its **Host** select offers **Any available host** and every host Prism supports, a host this computer lacks shown as unavailable with its reason, and its **Model** picker offers the models, efforts, and provider that the chosen host reports, as the models of an initiative's **Settings** do, or a model name typed as written.
 **Any available host**, like no stored choice, starts each run with Codex and its GPT-6 Luna model where Codex lists it, and otherwise on the first host Prism finds on this computer with a small model, Claude Code's `haiku` or Codex's first listed model whose name ends in `-luna` or `-mini`, so its **Model** picker takes no choice.
@@ -404,6 +404,33 @@ Each component that `## Components` declares has its own index target, named `<r
 Rebuilding a component's index prepares only that component, also one that has no index yet, retries it when its last build failed, and reuses its index without a build while it is up to date.
 A rebuild is refused while that component's index is already being built, and a rebuild of another component waits for the running build without stopping it.
 In a repository without components, the root component's rebuild prepares the checkout's one index.
+
+### Workspace settings
+
+Each workspace in the workspace switcher ends with a gear named **Settings of <workspace>**, which shows without hovering.
+Choosing the gear, or ArrowRight on the workspace and then Enter, opens the **Workspace settings** window of that workspace over the page you are on, without opening its page, and choosing the workspace's name still opens its page.
+The window reads and saves the settings at that workspace's own address, so configuring another workspace leaves the open page as it was.
+
+The window lists **Project** and **Repositories**, and under the heading **Repositories** one item per repository that the workspace's store registers.
+**Project** holds what everyone in the workspace shares: **Workspace name**, **Workspace address** with **Copy**, the store's address to paste into Add workspace on another computer, and then, under **Product**, **Issues**, **Commits**, and **Rules for agents**, each project-wide setting with a sentence on what it is for.
+**Issue tracker** is a choice of GitHub Issues, GitLab Issues, Jira, Linear, or Other beside its **Project address**, **Issue labels** and **Commit scopes** are lists where Enter adds a value and each value's button removes it, and **Run statistics** is On or Off.
+**Repositories** lists each repository with its address, default branch, and number of components, or its state while Prism is still cloning it or cannot reach it, and **Settings** opens that repository's section.
+A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
+A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
+
+Every change waits for **Save**, and the footer counts the unsaved changes, adding `running agents keep the settings they started with` while agent sessions of the workspace run.
+Leaving a field checks every change, and a value that breaks a rule is marked with the reason beside it and holds Save back until it passes.
+Save stores the project settings in the record store and commits and pushes each changed repository's settings to its default branch with this computer's Git credentials, through the clone that Prism keeps, without asking again, since each repository's section says so.
+The window stays open, and its footer says what was saved and what was not, such as `Project settings saved · api not saved yet`, or `All changes saved`.
+
+- When a repository's settings changed since the window opened, its section says so, keeps your values, and shows `Saved now:` and the current value beside each setting that changed; Save then replaces it with yours.
+- When the default branch does not accept the change, such as a protected branch, your change is kept, **Show Git's message** shows why, and **Push to a new branch** pushes it to `prism/settings-<repository>` instead.
+  The section then offers **Open pull request**, which opens the link the Git server answered with in a new tab, and the change takes effect on the default branch once the pull request is merged.
+- When Git cannot finish the push, such as an unreachable remote, the section shows Git's reason and keeps your values.
+
+**Cancel**, **Close**, and Escape close a window without changes at once; with changes they first ask **Discard <n> unsaved changes?**, naming the settings that would go back to their saved values, and **Keep editing**, which has the focus, returns to the window with every change kept.
+A tab that [can only read](#which-tabs-can-make-changes) shows every value with its controls disabled and the read-only notice.
+On a phone the window fills the screen and shows its sections first, and a chosen section shows alone with **All sections** to go back.
 
 ### Project and repository settings
 

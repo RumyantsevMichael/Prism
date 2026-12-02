@@ -523,7 +523,6 @@ const SPECIMENS: Record<string, any> = {
     busy: pickerOf({ busy: true, display: "Reading the host’s models…", detail: "" }),
     invalid: pickerOf({ invalid: true, error: "Not offered: this host does not offer the model old-model." }),
     disabled: pickerOf({ disabled: true, hint: "Any available host chooses its model itself." }),
-    combobox: `<prism-picker combobox label="Issue tracker" heading="Issue trackers" filter-label="Filter trackers" value="github" display="GitHub Issues"><prism-list-item value="github">GitHub Issues</prism-list-item><prism-list-item value="gitlab">GitLab Issues</prism-list-item><prism-list-item value="jira">Jira</prism-list-item><prism-list-item value="linear">Linear</prism-list-item><prism-list-item value="other">Other</prism-list-item></prism-picker>`,
     "long-text": pickerOf({ label: LONG, heading: LONG, display: LONG, detail: LONG, hint: LONG, options: `<prism-list-item value="long">${LONG}<span slot="detail">${LONG}</span></prism-list-item>`, value: "long" }),
     "unbroken-name": pickerOf({ label: UNBROKEN, heading: UNBROKEN, display: UNBROKEN, detail: "High effort", options: `<prism-list-item value="u">${UNBROKEN}<span slot="detail">${UNBROKEN}</span></prism-list-item>`, value: "u" })
   },

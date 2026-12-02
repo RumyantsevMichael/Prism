@@ -1,0 +1,674 @@
+// The workspace settings window: the gear beside a workspace in the context selector opens it over the page, at that workspace's own base.
+// It reads GET <base>/api/project-settings, shows a Project section, a Repositories section, and one section per repository, keeps every change
+// until one Save, checks the changes when a field loses focus, and saves them through settings.save, which writes the store and commits and pushes
+// each repository's settings through Prism's own clone. The window stays open after Save and shows each part's outcome.
+import { READ_ONLY_NOTICE } from "./actions.js";
+import { escapeHtml, plural } from "./util.js";
+
+const html = escapeHtml;
+
+const PROJECT_LEAD = "Shared with everyone in this workspace. Agents read these when they plan and commit.";
+const REPOSITORIES_LEAD = "The code this workspace works on. Agents plan and change code in these repositories.";
+const NAME_HINT = "How this workspace is named in the context selector and on every page.";
+const ADDRESS_HINT = "The repository where Prism keeps this workspace's plans and records. Paste it into Add workspace on another computer to connect it.";
+const SESSIONS_NOTE = "running agents keep the settings they started with";
+const TRACKERS: [string, string][] = [["github", "GitHub Issues"], ["gitlab", "GitLab Issues"], ["jira", "Jira"], ["linear", "Linear"], ["other", "Other"]];
+// The project-wide settings under their group titles, in the window's order; a text setting of several sentences takes a text area.
+const GROUPS: [string, string[]][] = [
+  ["Product", ["project.product.name", "project.product.description"]],
+  ["Issues", ["project.tracker.kind", "project.tracker.labels"]],
+  ["Commits", ["project.commits.scopes", "project.commits.notes"]],
+  ["Rules for agents", ["project.constraints", "project.runStatistics.collection"]]
+];
+const TEXT_AREAS = new Set(["project.product.description", "project.commits.notes", "project.constraints"]);
+const LISTS: Record<string, string> = { "project.tracker.labels": "Add a label…", "project.commits.scopes": "Add a scope…" };
+// How the discard question names each kind of change.
+const PHRASES: Record<string, string> = {
+  workspaceName: "the workspace name",
+  "project.product.name": "the product name",
+  "project.product.description": "the product description",
+  "project.tracker.kind": "the issue tracker",
+  "project.tracker.address": "the project address",
+  "project.tracker.labels": "the issue labels",
+  "project.commits.scopes": "the commit scopes",
+  "project.commits.notes": "the commit rules",
+  "project.constraints": "the constraints",
+  "project.runStatistics.collection": "the run statistics choice"
+};
+const OUTCOMES_SAVED = new Set(["saved", "pushed_branch"]);
+
+/** The window's dependencies: the app's root path, the tab's write session header, whether the tab can write, and the page's toast. */
+export interface WorkspaceSettingsOptions {
+  appRoot: string;
+  writeHeaders: () => Record<string, string>;
+  canWrite: () => boolean;
+  toast: (message: string, options?: any) => void;
+}
+
+// One field of the window: the project-wide setting, the workspace name, or a repository's setting or conversion.
+const projectKey = (key: string) => `project:${key}`;
+const repositoryKey = (name: string, key: string) => `repository:${name}:${key}`;
+
+// A value as the server reads it, so a value typed back to what is stored is no change: blank text and an empty list are null.
+function normalized(value: any) {
+  if (typeof value === "string") return value.trim() ? value.replace(/\r\n/g, "\n") : null;
+  if (Array.isArray(value)) return value.length ? value : null;
+  return value ?? null;
+}
+const same = (left: any, right: any) => JSON.stringify(normalized(left)) === JSON.stringify(normalized(right));
+
+// The address of a repository as a person reads it: without its scheme, user, and .git.
+function shortAddress(address: string | null) {
+  return String(address ?? "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[^@/]+@/, "").replace(/\.git$/, "");
+}
+
+function listed(parts: string[]) {
+  if (parts.length <= 1) return parts.join("");
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
+}
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function valueText(key: string, value: any) {
+  const shown = normalized(value);
+  if (shown === null) return "empty";
+  if (key === "components") return shown.map((component: any) => component.name).join(", ");
+  if (Array.isArray(shown)) return shown.join(", ");
+  return String(shown);
+}
+
+let open: any = null;
+
+/** Opens the settings window of one listed workspace, { id, name }, closing a window that is already open. */
+export function openWorkspaceSettings(workspace: { id: string; name: string }, options: WorkspaceSettingsOptions) {
+  open?.dispose();
+  open = createWindow(workspace, options);
+  return open;
+}
+
+function createWindow(workspace: { id: string; name: string }, { appRoot, writeHeaders, canWrite, toast }: WorkspaceSettingsOptions) {
+  const base = `${appRoot}w/${workspace.id}`;
+  const writable = canWrite();
+  const dialog: any = document.createElement("prism-dialog");
+  dialog.className = "workspace-settings";
+  dialog.setAttribute("heading", "Workspace settings");
+  dialog.setAttribute("subheading", workspace.name);
+  dialog.setAttribute("size", "lg");
+  dialog.setAttribute("height", "fixed");
+  const panes = document.createElement("div");
+  panes.className = "settings workspace-settings-panes";
+  panes.dataset.pane = "list";
+  const nav = document.createElement("nav");
+  nav.className = "settings-sections prism-groups";
+  nav.setAttribute("aria-label", "Workspace settings sections");
+  const body = document.createElement("div");
+  body.className = "settings-body";
+  panes.append(nav, body);
+  const note = document.createElement("span");
+  note.slot = "footer-note";
+  note.className = "workspace-settings-note";
+  const dismiss: any = document.createElement("prism-button");
+  dismiss.slot = "footer";
+  const save: any = document.createElement("prism-button");
+  save.slot = "footer";
+  save.setAttribute("variant", "primary");
+  save.textContent = "Save";
+  dialog.append(panes, note, dismiss, save);
+
+  // What the window read, the values it shows, and what the latest save and check said.
+  let data: any = null;
+  let problem: string | null = null;
+  let section = "project";
+  const read = new Map<string, any>();
+  const values = new Map<string, any>();
+  const invalid = new Map<string, string>();
+  const outcomes = new Map<string, any>();
+  const savedNow = new Map<string, any>();
+  const gitMessage = new Set<string>();
+  let outcomeNote: string | null = null;
+  let saving = false;
+  let checks = 0;
+  let disposed = false;
+
+  const repositories = () => (data?.repositories ?? []) as any[];
+  const repositoryOf = (name: string) => repositories().find((item) => item.name === name) ?? null;
+  const projectSetting = (key: string) => data?.project?.settings?.find((item: any) => item.key === key) ?? null;
+  const repositorySetting = (repository: any, key: string) => repository?.settings?.find((item: any) => item.key === key) ?? null;
+  const editable = (repository: any) => writable && repository.state === "on" && repository.format !== "markdown";
+
+  // The read values of every field, from the latest read.
+  function readValues() {
+    read.clear();
+    read.set("workspaceName", data.workspace?.name ?? null);
+    for (const setting of data.project?.settings ?? []) read.set(projectKey(setting.key), setting.value ?? null);
+    for (const repository of repositories()) {
+      for (const setting of repository.settings ?? []) read.set(repositoryKey(repository.name, setting.key), setting.value ?? null);
+      read.set(repositoryKey(repository.name, "convert"), false);
+    }
+  }
+
+  // Every field whose value differs from what the window read, in the window's order.
+  function changedKeys() {
+    return [...values.keys()].filter((key) => read.has(key) && !same(values.get(key), read.get(key)));
+  }
+
+  function phrase(key: string) {
+    if (key === "workspaceName") return PHRASES.workspaceName;
+    if (key.startsWith("project:")) return PHRASES[key.slice(8)] ?? "a project setting";
+    const [, name, setting] = key.split(":");
+    if (setting === "convert") return `the format update of ${name}`;
+    if (setting === "components") return `the components of ${name}`;
+    return `how to check a change in ${name}`;
+  }
+
+  // The request's changes: the name, the project-wide values, and each repository's values, conversion, and push, only the parts that changed.
+  function changesOf(keys: string[], push: Record<string, string> = {}) {
+    const changes: any = {};
+    if (keys.includes("workspaceName")) changes.workspaceName = { revision: data.workspace.revision, value: normalized(values.get("workspaceName")) };
+    const project = keys.filter((key) => key.startsWith("project:"));
+    if (project.length) changes.project = { revision: data.project.revision, settings: Object.fromEntries(project.map((key) => [key.slice(8), normalized(values.get(key))])) };
+    const names = [...new Set(keys.filter((key) => key.startsWith("repository:")).map((key) => key.split(":")[1]))];
+    if (names.length) {
+      changes.repositories = names.map((name) => {
+        const own = keys.filter((key) => key.startsWith(`repository:${name}:`)).map((key) => key.split(":")[2]);
+        const settings = Object.fromEntries(own.filter((key) => key !== "convert").map((key) => [key, normalized(values.get(repositoryKey(name, key)))]));
+        return { name, revision: repositoryOf(name)?.revision ?? "none", settings, convert: own.includes("convert"), push: push[name] ?? "default" };
+      });
+    }
+    return changes;
+  }
+
+  async function apply(action: string, changes: any) {
+    const response = await fetch(`${base}/api/actions/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...writeHeaders() },
+      body: JSON.stringify({ action, target: "settings:workspace", input: { changes: JSON.stringify(changes) }, revision: "workspace", confirmed: true })
+    }).catch(() => null);
+    if (!response) return { status: 0, json: { message: "The review app did not answer, so nothing was saved. Try again in a moment." } };
+    return { status: response.status, json: await response.json().catch(() => ({ message: "The review app returned an unreadable answer." })) };
+  }
+
+  // ---- The footer ----
+
+  function syncFooter() {
+    const changed = changedKeys().length;
+    if (outcomeNote !== null && !saving) note.textContent = outcomeNote;
+    else if (saving) note.textContent = "Saving…";
+    else {
+      const count = changed ? `${plural(changed, "unsaved change")}` : "No unsaved changes";
+      note.textContent = data?.sessions?.running > 0 ? `${count} · ${SESSIONS_NOTE}` : count;
+    }
+    dismiss.textContent = changed ? "Cancel" : "Close";
+    save.toggleAttribute("disabled", !writable || !data || !changed || saving || invalid.size > 0);
+  }
+
+  // A change ends the latest save's note, so the footer counts the changes again.
+  function changed(key: string, value: any) {
+    values.set(key, value);
+    outcomeNote = null;
+    syncFooter();
+  }
+
+  // ---- Navigation ----
+
+  function treeItem(value: string, label: string, icon: string) {
+    return `<prism-tree-item value="${html(value)}" label="${html(label)}"${section === value ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon></prism-tree-item>`;
+  }
+
+  function renderNav() {
+    const list = repositories();
+    nav.innerHTML = `<prism-tree label="Sections">${treeItem("project", "Project", "layers")}${treeItem("repositories", "Repositories", "store")}</prism-tree>`
+      + (list.length ? `<h3 class="prism-group-heading"><span>Repositories</span></h3><prism-tree label="Repositories">${list.map((item) => treeItem(`repository:${item.name}`, item.name, "branch")).join("")}</prism-tree>` : "");
+  }
+
+  function show(name: string) {
+    section = name;
+    for (const item of nav.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
+    panes.dataset.pane = "section";
+    renderSection();
+    body.scrollTop = 0;
+  }
+
+  nav.addEventListener("prism-select", (event: any) => {
+    const value = event.detail?.value;
+    if (value) show(value);
+  });
+
+  // ---- Sections ----
+
+  function head(id: string, title: string, lead: string) {
+    return `<div class="workspace-settings-head"><h3 id="${id}">${html(title)}</h3><p>${html(lead)}</p></div>`;
+  }
+
+  const disabledIf = (off: boolean) => (off ? " disabled" : "");
+  const savedNowHtml = (key: string) => (savedNow.has(key) ? `<p class="workspace-settings-saved-now">Saved now: ${html(valueText(key.split(":").at(-1)!, savedNow.get(key)))}</p>` : "");
+
+  function fieldHtml(key: string, setting: any, { type = "text", off = false } = {}) {
+    const error = invalid.get(key);
+    return `<prism-field data-key="${html(key)}" type="${type}" label="${html(setting.label)}" hint="${html(setting.description)}"${error ? ` invalid error="${html(error)}"` : ""}${disabledIf(off)}></prism-field>${savedNowHtml(key)}`;
+  }
+
+  function projectHtml() {
+    const off = !writable;
+    const parts = [
+      fieldHtml("workspaceName", { label: "Workspace name", description: NAME_HINT }, { off }),
+      `<div class="workspace-settings-address"><prism-field data-address label="Workspace address" hint="${html(ADDRESS_HINT)}" readonly></prism-field><prism-button data-copy size="sm" variant="ghost"><prism-icon slot="start" name="copy" size="sm"></prism-icon>Copy</prism-button></div>`
+    ];
+    for (const [title, keys] of GROUPS) {
+      parts.push(`<p class="workspace-settings-group">${html(title)}</p>`);
+      for (const key of keys) {
+        const setting = projectSetting(key);
+        if (!setting) continue;
+        const field = projectKey(key);
+        if (key === "project.tracker.kind") {
+          const address = projectSetting("project.tracker.address");
+          const error = invalid.get(projectKey("project.tracker.address"));
+          parts.push(`<div class="workspace-settings-setting"><div class="workspace-settings-pair"><prism-picker combobox data-key="${html(field)}" label="${html(setting.label)}" heading="Issue trackers" filter-label="Filter trackers"${disabledIf(off)}>${TRACKERS.map(([value, label]) => `<prism-list-item value="${value}">${html(label)}</prism-list-item>`).join("")}</prism-picker>`
+            + `<prism-field data-key="${html(projectKey("project.tracker.address"))}" label="${html(address?.label ?? "Project address")}"${error ? ` invalid error="${html(error)}"` : ""}${disabledIf(off)}></prism-field></div><p class="workspace-settings-description">${html(setting.description)}</p>${savedNowHtml(field)}${savedNowHtml(projectKey("project.tracker.address"))}</div>`);
+        } else if (LISTS[key]) {
+          const error = invalid.get(field);
+          parts.push(`<prism-chip-list data-key="${html(field)}" label="${html(setting.label)}" placeholder="${html(LISTS[key])}" hint="${html(setting.description)}"${error ? ` invalid error="${html(error)}"` : ""}${disabledIf(off)}></prism-chip-list>${savedNowHtml(field)}`);
+        } else if (key === "project.runStatistics.collection") {
+          parts.push(`<div class="workspace-settings-setting"><span class="workspace-settings-label">${html(setting.label)}</span><prism-segmented data-key="${html(field)}" label="${html(setting.label)}"${disabledIf(off)}><span value="on">On</span><span value="off">Off</span></prism-segmented><p class="workspace-settings-description">${html(setting.description)}</p></div>`);
+        } else parts.push(fieldHtml(field, setting, { type: TEXT_AREAS.has(key) ? "textarea" : "text", off }));
+      }
+    }
+    return `<section class="settings-section workspace-settings-section" aria-labelledby="workspace-settings-project">${head("workspace-settings-project", "Project", PROJECT_LEAD)}<div class="workspace-settings-form">${parts.join("")}</div></section>`;
+  }
+
+  function componentCount(repository: any) {
+    const components = values.get(repositoryKey(repository.name, "components")) ?? [];
+    return components.length === 1 ? "1 component" : `${components.length} components`;
+  }
+
+  function repositoriesHtml() {
+    const list = repositories();
+    const rows = list.map((repository) => {
+      const state = repository.state === "on" ? `${repository.defaultBranch ?? "no default branch"} · ${componentCount(repository)}` : repository.state === "preparing" ? "Preparing" : "Unreachable";
+      return `<div class="workspace-settings-row"><div><strong>${html(repository.name)}</strong><span class="workspace-settings-sub">${html(shortAddress(repository.address))} · ${html(state)}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-open="${html(`repository:${repository.name}`)}">Settings</prism-button></div></div>`;
+    }).join("");
+    const content = list.length ? `<div class="workspace-settings-list">${rows}</div>` : `<prism-empty-state heading="No repositories yet"><p>Register a repository with this workspace's store, and its settings show here.</p></prism-empty-state>`;
+    return `<section class="settings-section workspace-settings-section" aria-labelledby="workspace-settings-repositories">${head("workspace-settings-repositories", "Repositories", REPOSITORIES_LEAD)}<div class="workspace-settings-form">${content}</div></section>`;
+  }
+
+  function outcomeHtml(repository: any) {
+    const outcome = outcomes.get(repository.name);
+    if (!outcome) return "";
+    const branch = repository.defaultBranch ?? "The default branch";
+    switch (outcome.outcome) {
+      case "config_changed":
+        return `<prism-banner tone="warning" heading="${html(`${repository.name}'s settings changed since this window opened`)}">Your values are kept. Each field shows what is saved now, and Save replaces it with yours.</prism-banner>`;
+      case "push_refused": {
+        const message = gitMessage.has(repository.name) ? `<pre class="workspace-settings-git">${html(outcome.reason ?? "")}</pre>` : "";
+        return `<prism-banner tone="warning" heading="${html(`${branch} did not accept the change`)}">Your change to ${html(repository.name)} is kept but not saved yet. Prism can put it on its own branch, and you open a pull request from there.<prism-button slot="actions" variant="primary" data-new-branch${disabledIf(!writable || saving)}>Push to a new branch</prism-button><prism-button slot="actions" variant="ghost" data-git-message>${gitMessage.has(repository.name) ? "Hide Git's message" : "Show Git's message"}</prism-button></prism-banner>${message}`;
+      }
+      case "pushed_branch":
+        return outcome.link
+          ? `<prism-banner tone="success" heading="${html(`Pushed to ${outcome.branch}`)}">Open the pull request and merge it to make the change take effect on ${html(branch)}.<prism-button slot="actions" variant="primary" data-pull-request><prism-icon slot="start" name="external" size="sm"></prism-icon>Open pull request</prism-button></prism-banner>`
+          : `<prism-banner tone="success" heading="${html(`Pushed to ${outcome.branch}`)}">Open a pull request from ${html(outcome.branch)} and merge it to make the change take effect on ${html(branch)}.</prism-banner>`;
+      case "push_failed":
+        return `<prism-banner tone="danger" heading="${html(`${repository.name}'s settings were not saved`)}">${html(outcome.reason ?? "Git could not push the change.")}</prism-banner>`;
+      case "git_identity_missing":
+        return `<prism-banner tone="danger" heading="${html(`${repository.name}'s settings were not saved`)}">${html(outcome.reason ?? "Git has no name and email for this computer, so Prism cannot commit. Set user.name and user.email in Git's configuration, then save again.")}</prism-banner>`;
+      default:
+        return "";
+    }
+  }
+
+  function repositoryHtml(repository: any) {
+    const id = `workspace-settings-repository-${repositories().indexOf(repository)}`;
+    const branch = repository.defaultBranch ?? "its default branch";
+    const lead = `Saved in this repository and committed to ${branch}, so every branch made from ${branch} gets it.`;
+    const parts = [outcomeHtml(repository)];
+    if (repository.state !== "on") {
+      parts.push(`<prism-banner tone="${repository.state === "preparing" ? "info" : "warning"}" heading="${repository.state === "preparing" ? "Preparing" : "Unreachable"}">${html(repository.message ?? (repository.state === "preparing" ? `Prism is still cloning ${repository.name}. Its settings show once the clone ends.` : ""))}</prism-banner>`);
+    } else if (repository.format === "markdown") {
+      const converting = values.get(repositoryKey(repository.name, "convert")) === true;
+      parts.push(`<prism-banner tone="info" heading="These settings use an older format">Update them to change them here. Shared settings move to Project, and Save commits the new file to ${html(branch)}.<prism-button slot="actions" variant="primary" data-convert${disabledIf(!writable || converting)}>${converting ? "Updates on Save" : "Update format"}</prism-button></prism-banner>`);
+    }
+    const off = !editable(repository);
+    const components = repositorySetting(repository, "components");
+    if (components) {
+      const list = values.get(repositoryKey(repository.name, "components")) ?? [];
+      const rows = list.map((component: any) => {
+        const uses = component.dependsOn?.length ? ` · uses ${component.dependsOn.join(", ")}` : "";
+        return `<div class="workspace-settings-row"><div><strong>${html(component.name)}</strong><span class="workspace-settings-sub">${html(`${component.folder ?? ""}${uses}`)}</span></div></div>`;
+      }).join("");
+      parts.push(`<div class="workspace-settings-setting"><span class="workspace-settings-label">${html(components.label)}</span><p class="workspace-settings-description">${html(components.description)}</p>${rows ? `<div class="workspace-settings-list">${rows}</div>` : ""}${savedNowHtml(repositoryKey(repository.name, "components"))}</div>`);
+    }
+    if (repository.state === "on") {
+      const languages = repository.languages ?? [];
+      parts.push(`<div class="workspace-settings-setting"><span class="workspace-settings-label">Languages</span><div class="workspace-settings-chips">${languages.length ? languages.map((language: string) => `<prism-chip>${html(language)}</prism-chip>`).join("") : `<span class="workspace-settings-description">None found</span>`}</div><p class="workspace-settings-description">Found by Prism from the repository's files.</p></div>`);
+    }
+    const verification = repositorySetting(repository, "verification");
+    if (verification) parts.push(fieldHtml(repositoryKey(repository.name, "verification"), verification, { type: "textarea", off }));
+    return `<section class="settings-section workspace-settings-section" data-repository="${html(repository.name)}" aria-labelledby="${id}">${head(id, repository.name, lead)}<div class="workspace-settings-form">${parts.join("")}</div></section>`;
+  }
+
+  // The chosen section, drawn from the window's state; its controls take their values once they are in the page.
+  function renderSection() {
+    if (!data) {
+      body.innerHTML = problem ? `<prism-banner tone="danger" heading="Prism cannot read this workspace's settings">${html(problem)}</prism-banner>` : `<div class="workspace-settings-loading"><prism-spinner></prism-spinner><span>Reading the settings…</span></div>`;
+      return;
+    }
+    const repository = section.startsWith("repository:") ? repositoryOf(section.slice(11)) : null;
+    if (section.startsWith("repository:") && !repository) section = "repositories";
+    const content = section === "project" ? projectHtml() : section === "repositories" ? repositoriesHtml() : repositoryHtml(repository);
+    const back = `<prism-button class="settings-back" variant="ghost" size="sm" data-back><prism-icon slot="start" name="chevron-left" size="sm"></prism-icon>All sections</prism-button>`;
+    const readOnly = writable ? "" : `<prism-banner tone="info" class="workspace-settings-read-only">${html(READ_ONLY_NOTICE)}</prism-banner>`;
+    body.innerHTML = `${back}${readOnly}${content}`;
+    for (const control of body.querySelectorAll<any>("[data-key]")) {
+      const key = control.dataset.key;
+      const value = values.get(key);
+      if (control.tagName === "PRISM-CHIP-LIST") control.values = value ?? [];
+      else if (control.tagName === "PRISM-PICKER") {
+        control.setAttribute("value", value ?? "");
+        control.setAttribute("display", TRACKERS.find(([kind]) => kind === value)?.[1] ?? "Not set");
+      } else if (control.tagName === "PRISM-SEGMENTED") control.setAttribute("value", value ?? "on");
+      else control.value = value ?? "";
+    }
+    const address: any = body.querySelector("[data-address]");
+    if (address) address.value = data.workspace?.address ?? "";
+  }
+
+  // ---- Editing ----
+
+  body.addEventListener("input", (event: any) => {
+    const field = event.target.closest?.("prism-field[data-key]");
+    if (field) changed(field.dataset.key, field.value);
+  });
+
+  body.addEventListener("change", (event: any) => {
+    const control = event.target.closest?.("[data-key]");
+    if (!control) return;
+    const key = control.dataset.key;
+    if (control.tagName === "PRISM-CHIP-LIST") changed(key, event.detail?.values ?? control.values);
+    else if (control.tagName === "PRISM-PICKER") {
+      const value = event.detail?.value ?? control.value;
+      control.setAttribute("display", TRACKERS.find(([kind]) => kind === value)?.[1] ?? "Not set");
+      changed(key, value);
+      void check();
+    } else if (control.tagName === "PRISM-SEGMENTED") changed(key, event.detail?.value ?? control.value);
+    else if (control.tagName === "PRISM-FIELD") changed(key, control.value);
+  });
+
+  // A field that loses focus checks every change, so a value that breaks a rule is marked before Save.
+  body.addEventListener("focusout", (event: any) => {
+    if (event.target.closest?.("prism-field[data-key], prism-chip-list[data-key]")) void check();
+  });
+
+  function mark(key: string | null, message: string | null) {
+    invalid.clear();
+    if (key && message) invalid.set(key, message);
+    for (const control of body.querySelectorAll<any>("[data-key]")) {
+      const error = invalid.get(control.dataset.key);
+      if (control.tagName === "PRISM-PICKER") continue;
+      control.toggleAttribute("invalid", Boolean(error));
+      if (error) control.setAttribute("error", error);
+      else control.removeAttribute("error");
+    }
+    syncFooter();
+  }
+
+  // The field a refusal names: the workspace name, a project-wide key, or a repository's key.
+  const refusedKey = (answer: any) => answer.key === "workspaceName" ? "workspaceName" : answer.repository ? repositoryKey(answer.repository, answer.key) : projectKey(answer.key);
+
+  async function check() {
+    if (!writable || !data) return;
+    const keys = changedKeys();
+    if (!keys.length) {
+      mark(null, null);
+      return;
+    }
+    // Only the latest check marks the fields, since an earlier one read values that have changed since.
+    const sequence = (checks += 1);
+    const answer = await apply("settings.check", changesOf(keys));
+    if (sequence !== checks || disposed) return;
+    if (answer.status === 200) mark(null, null);
+    else if (answer.json?.code === "setting_invalid") mark(refusedKey(answer.json), answer.json.message);
+    else syncFooter();
+  }
+
+  // ---- Saving ----
+
+  async function saveChanges(keys: string[], push: Record<string, string> = {}) {
+    if (!keys.length || saving) return;
+    saving = true;
+    syncFooter();
+    const answer = await apply("settings.save", changesOf(keys, push));
+    saving = false;
+    if (answer.status !== 200 || !answer.json?.save) {
+      if (answer.json?.code === "setting_invalid") {
+        mark(refusedKey(answer.json), answer.json.message);
+        outcomeNote = "Nothing was saved: a value breaks a rule.";
+      } else outcomeNote = `Nothing was saved: ${answer.json?.message ?? "the review app refused the change."}`;
+      syncFooter();
+      return;
+    }
+    await settle(keys, answer.json.save);
+  }
+
+  // After a save the window reads the workspace again: a saved part takes the saved values as its read values, a part saved on a new branch keeps
+  // the person's values as read, and a part that was not saved keeps the person's values as changes, with what is saved now beside a changed field.
+  async function settle(keys: string[], result: any) {
+    const sent = new Map(keys.map((key) => [key, values.get(key)]));
+    const before = new Map(read);
+    const fresh = await fetchSettings();
+    if (fresh) data = fresh;
+    const reported = (result.repositories ?? []) as any[];
+    // A repository whose configuration changed meanwhile reads as it is saved now, so saving again sends its current revision.
+    for (const outcome of reported) {
+      if (outcome.outcome === "config_changed" && outcome.current && data) data.repositories = data.repositories.map((item: any) => (item.name === outcome.name ? outcome.current : item));
+    }
+    readValues();
+    const parts: { name: string; saved: boolean }[] = [];
+    const projectKeys = keys.filter((key) => key === "workspaceName" || key.startsWith("project:"));
+    if (projectKeys.length) {
+      parts.push({ name: "Project settings", saved: result.workspaceName !== "stale_revision" && result.project !== "stale_revision" });
+      for (const key of projectKeys) if ((key === "workspaceName" ? result.workspaceName : result.project) !== "stale_revision") values.set(key, read.get(key));
+    }
+    for (const outcome of reported) {
+      const name = outcome.name;
+      const own = keys.filter((key) => key.startsWith(`repository:${name}:`));
+      outcomes.set(name, outcome);
+      gitMessage.delete(name);
+      parts.push({ name, saved: OUTCOMES_SAVED.has(outcome.outcome) });
+      for (const key of [...savedNow.keys()]) if (key.startsWith(`repository:${name}:`)) savedNow.delete(key);
+      if (outcome.outcome === "saved") for (const key of own) values.set(key, read.get(key));
+      else if (outcome.outcome === "pushed_branch") {
+        // The new branch holds the change, so its values count as read until the pull request is merged, and the window holds no change of it.
+        for (const key of own) {
+          if (key.endsWith(":convert")) values.set(key, false);
+          else read.set(key, sent.get(key));
+        }
+      } else if (outcome.outcome === "config_changed") {
+        for (const setting of outcome.current?.settings ?? []) {
+          const key = repositoryKey(name, setting.key);
+          if (!same(setting.value, before.get(key))) savedNow.set(key, setting.value);
+        }
+      }
+    }
+    // The other fields keep the person's values; a field that the read no longer lists drops out.
+    for (const key of [...values.keys()]) if (!read.has(key)) values.delete(key);
+    for (const key of read.keys()) if (!values.has(key)) values.set(key, read.get(key));
+    const saved = parts.filter((part) => part.saved).map((part) => part.name);
+    const unsaved = parts.filter((part) => !part.saved).map((part) => part.name);
+    outcomeNote = !unsaved.length ? "All changes saved" : [saved.length ? `${saved.join(", ")} saved` : "", `${unsaved.join(", ")} not saved yet`].filter(Boolean).join(" · ");
+    renderNav();
+    renderSection();
+    syncFooter();
+  }
+
+  body.addEventListener("click", (event: any) => {
+    const target = event.target.closest?.("prism-button");
+    if (!target) return;
+    if (target.hasAttribute("data-back")) {
+      panes.dataset.pane = "list";
+      nav.querySelector<HTMLElement>("prism-tree-item[selected]")?.focus();
+    } else if (target.dataset.open) show(target.dataset.open);
+    else if (target.hasAttribute("data-copy")) {
+      const address = data?.workspace?.address ?? "";
+      void navigator.clipboard?.writeText(address).then(() => toast("Copied the workspace address."), () => toast("The browser did not allow copying; select the address and copy it."));
+    } else if (target.hasAttribute("data-convert")) {
+      const name = section.slice(11);
+      changed(repositoryKey(name, "convert"), true);
+      renderSection();
+    } else if (target.hasAttribute("data-git-message")) {
+      const name = section.slice(11);
+      if (gitMessage.has(name)) gitMessage.delete(name);
+      else gitMessage.add(name);
+      renderSection();
+    } else if (target.hasAttribute("data-new-branch")) {
+      const name = section.slice(11);
+      void saveChanges(changedKeys().filter((key) => key.startsWith(`repository:${name}:`)), { [name]: "new-branch" });
+    } else if (target.hasAttribute("data-pull-request")) {
+      const link = outcomes.get(section.slice(11))?.link;
+      if (link) globalThis.open(link, "_blank", "noopener,noreferrer");
+    }
+  });
+
+  save.addEventListener("click", () => void saveChanges(changedKeys()));
+
+  // ---- Closing ----
+
+  // The question before unsaved changes are dropped, an alert dialog whose Keep editing has the focus.
+  let ask: any = null;
+  function askToDiscard() {
+    const keys = changedKeys();
+    ask?.remove();
+    ask = document.createElement("prism-dialog");
+    ask.className = "workspace-settings-discard";
+    ask.setAttribute("alert", "");
+    ask.setAttribute("size", "sm");
+    ask.setAttribute("heading", `Discard ${keys.length === 1 ? "1 unsaved change" : `${keys.length} unsaved changes`}?`);
+    const phrases = [...new Set(keys.map(phrase))];
+    const sentence = `${capital(listed(phrases))} ${phrases.length === 1 ? "goes back to its saved value" : "go back to their saved values"}.`;
+    const text = document.createElement("p");
+    text.textContent = sentence;
+    const discard: any = document.createElement("prism-button");
+    discard.slot = "footer";
+    discard.setAttribute("variant", "danger");
+    discard.textContent = "Discard";
+    const keep: any = document.createElement("prism-button");
+    keep.slot = "footer";
+    keep.setAttribute("variant", "primary");
+    keep.setAttribute("autofocus", "");
+    keep.textContent = "Keep editing";
+    ask.append(text, discard, keep);
+    document.body.append(ask);
+    discard.addEventListener("click", () => {
+      ask.close();
+      dialog.close();
+    });
+    keep.addEventListener("click", () => ask.close());
+    ask.addEventListener("prism-close", (event: any) => {
+      if (event.target !== event.currentTarget) return;
+      const done = ask;
+      queueMicrotask(() => done.remove());
+      if (ask === done) ask = null;
+    });
+    ask.show();
+  }
+
+  function requestClose() {
+    if (changedKeys().length) askToDiscard();
+    else dialog.close();
+  }
+
+  dismiss.addEventListener("click", requestClose);
+  // Escape, the header's Close, and the scrim ask first while the window holds a change. Escape is caught on the document before the browser's
+  // own dialog handling, wherever focus is, unless an open popover of the window takes it.
+  const onEscape = (event: any) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !dialog.isOpen || ask?.isOpen || !changedKeys().length) return;
+    if ([...body.querySelectorAll<any>("prism-picker")].some((picker) => picker.isOpen)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    askToDiscard();
+  };
+  document.addEventListener("keydown", onEscape, true);
+  dialog.addEventListener("cancel", (event: any) => {
+    if (!changedKeys().length) return;
+    event.preventDefault();
+    if (!ask?.isOpen) askToDiscard();
+  }, true);
+  dialog.addEventListener("click", (event: any) => {
+    if (!changedKeys().length) return;
+    const surface = dialog.surface;
+    const path = event.composedPath();
+    const closing = path.includes(dialog.closeButton);
+    let outside = false;
+    if (event.target === surface) {
+      const box = surface.getBoundingClientRect();
+      outside = !(event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom);
+    }
+    if (!closing && !outside) return;
+    event.preventDefault();
+    event.stopPropagation();
+    askToDiscard();
+  }, { capture: true });
+
+  // While the window is open the page behind it is hidden from assistive technology, as the browser already keeps it from the keyboard and pointer.
+  const shell = document.getElementById("shell");
+  let hidShell = false;
+  function hidePage() {
+    if (!shell || shell.getAttribute("aria-hidden") === "true") return;
+    shell.setAttribute("aria-hidden", "true");
+    hidShell = true;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    document.removeEventListener("keydown", onEscape, true);
+    if (hidShell) shell?.removeAttribute("aria-hidden");
+    ask?.remove();
+    if (dialog.isOpen) dialog.close();
+    dialog.remove();
+    if (open?.dialog === dialog) open = null;
+  }
+  // A popover inside the window, such as the tracker picker's, sends its own prism-close, which bubbles here and closes nothing.
+  dialog.addEventListener("prism-close", (event: any) => {
+    if (event.target === dialog) queueMicrotask(dispose);
+  });
+
+  // ---- Reading ----
+
+  async function fetchSettings() {
+    const response = await fetch(`${base}/api/project-settings`, { cache: "no-store", headers: writeHeaders() }).catch(() => null);
+    if (!response) {
+      problem = "The review app did not answer. Close the window and try again in a moment.";
+      return null;
+    }
+    const answer = await response.json().catch(() => null);
+    if (!response.ok || !answer) {
+      problem = answer?.message ?? "The review app could not read this workspace's settings.";
+      return null;
+    }
+    problem = null;
+    return answer;
+  }
+
+  async function load() {
+    const answer = await fetchSettings();
+    if (disposed) return;
+    if (answer) {
+      data = answer;
+      readValues();
+      values.clear();
+      for (const [key, value] of read) values.set(key, value);
+    }
+    renderNav();
+    renderSection();
+    syncFooter();
+  }
+
+  // The window opens once it has read the settings, so it shows its sections and values whole from the start.
+  document.body.append(dialog);
+  void load().then(() => {
+    if (disposed) return;
+    hidePage();
+    dialog.show();
+  });
+  return { dialog, dispose };
+}
