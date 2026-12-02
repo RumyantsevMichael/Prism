@@ -888,6 +888,32 @@ function answerGoal(context: any, value: string | null) {
   return { mode: "target", option };
 }
 
+/**
+ * Where an answer goes, decided on context, the read that decides whether this computer claims the answer, with the targets that
+ * the page listed: the Goes to value is checked against those targets, a gate that context's asker makes a teammate's only records
+ * the answer whatever the page listed, and an answer of the person's own for which the page listed no targets is "deferred", to go
+ * to the preset of the read after the answer, so it never continues by a way that no ownership check chose. Null where no
+ * continuation runs here.
+ */
+export function claimedGoal(context: any, targeting: any, value: string | null, here: { machineId: string | null; account: string | null }) {
+  const listed = targeting?.options ? answerGoal({ ...context, targeting }, value) : null;
+  if (!continuesHere(context)) return listed;
+  const asker = context.asker ?? { known: false, machineId: null, account: null };
+  if (gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) === "teammate") return { mode: "teammate" };
+  return listed ?? { mode: "deferred" };
+}
+
+// This computer as an answer's ownership check names it: its machine id and its Claude account by clause 1.
+const hereOf = async (context: any, env: NodeJS.ProcessEnv) => ({ machineId: context.machine?.id ?? null, account: await thisClaudeAccount(env).catch(() => null) });
+
+// The goal of a deferred answer from the read after it: its preset, a teammate's record for a teammate's gate, and no continuation
+// when that read lists no targets, never the first way that applies.
+function settledGoal(context: any, goal: any) {
+  if (goal?.mode !== "deferred") return goal;
+  if (context.targeting) return answerGoal(context, null);
+  return { mode: "none", reason: context.continuation ? nothingReason(context) : "Prism cannot read how this question continues." };
+}
+
 // The target a continuation record names for a goal, or null.
 const goalTarget = (goal: any) => (goal?.mode === "target" && goal.option.machine ? { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } : null);
 
@@ -944,8 +970,11 @@ const nothingReason = (context: any) => (context.asker?.cloud ? wakeReason(conte
 /** The way the work continues on this computer: { way } for the first of wake, resume, and new-session that applies, else { state: "none", reason }. */
 function chooseWay(context: any): any {
   const c = context.continuation;
-  if (wakeReason(context, c) === null) return { way: "wake" };
-  if (resumeReason(context, c) === null) return { way: "resume" };
+  // The session that asked a teammate's gate is the teammate's, so this computer never wakes or resumes it; a read that could not tell
+  // whose the gate is counts it as a teammate's.
+  const own = context.targeting?.owner === "own";
+  if (own && wakeReason(context, c) === null) return { way: "wake" };
+  if (own && resumeReason(context, c) === null) return { way: "resume" };
   if (newSessionReason(c) === null) return { way: "new-session" };
   return { state: "none", reason: nothingReason(context) };
 }
@@ -1041,7 +1070,8 @@ async function continueClaimed({ projectRoot, context, env, claimed, goal, recor
   else if (chosen.way === "new-session") outcome = await startAnsweredSession({ projectRoot, context, env });
   else outcome = { kind: chosen.kind ?? null, state: chosen.state, reason: chosen.reason, launch: null };
   const at = outcome.wake?.at ?? new Date().toISOString();
-  const finished = finishContinuation(projectRoot, gateKey(context) as any, claimed, { state: outcome.state, kind: outcome.kind, reason: outcome.reason, at }).catch(() => {});
+  // A goal names its target, also one that a deferred answer took from the read after it; Continue keeps the claimed record's.
+  const finished = finishContinuation(projectRoot, gateKey(context) as any, claimed, { state: outcome.state, kind: outcome.kind, reason: outcome.reason, at, ...(goal ? { target: goalTarget(goal) } : {}) }).catch(() => {});
   // The history entry is written beside the record's final state, which names nothing it holds.
   if (record) await Promise.all([finished, record(outcome)]);
   else await finished;
@@ -1624,7 +1654,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who approved; set one with git config user.name and answer again.");
     // Where the answer goes is checked before anything is recorded, and the continuation is claimed before the answer is recorded,
     // and an answer that is refused puts the earlier record back.
-    goal = definition.id === "gate.answer" ? answerGoal(read, checked!.values.goesTo ?? null) : null;
+    goal = definition.id === "gate.answer" ? claimedGoal(read, read.targeting ?? null, checked!.values.goesTo ?? null, await hereOf(read, env)) : null;
     if (continuesHere(read)) claim = await claimContinuation(projectRoot, { gate: parsed.gate }, applied.id, env, { target: goalTarget(goal) });
     // The store update repeats the gate and version checks under the artifact lock, so a change that lands after the read above is refused, never overwritten.
     await answerArtifactApproval(projectRoot, { path: gate.artifact.path, scope: gate.artifact.scope, id: gate.id, choice: checked!.after.choice, note: checked!.after.note, by: { name: applied.by.name, host: os.hostname() }, entry: applied }).catch((error) => {
@@ -1714,8 +1744,8 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       const checked = await check(definition, context, request);
       if (!checked) return null;
       if (guard) await guard(checked.after, coordination);
-      // An unavailable target is refused before anything is recorded.
-      if (definition.id === "gate.answer") goal = answerGoal(context, checked.values.goesTo ?? null);
+      // An unavailable target is refused before anything is recorded, and whose the gate is comes from this read, which decides the claim.
+      if (definition.id === "gate.answer") goal = claimedGoal(context, read.targeting ?? null, checked.values.goesTo ?? null, await hereOf(context, env));
       const entry = await entryOf(checked, context);
       // The continuation is claimed before the answer is recorded; the first claim keeps the record it replaced, so a refusal puts that back.
       if (definition.id === "gate.answer" && continuesHere(context)) {
@@ -1783,7 +1813,7 @@ async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, i
   };
   // A gate that cannot be read again after its answer continues by no way, so its claim finishes as failed with why, which Try again retries.
   if (!context) return finishUnread({ projectRoot, key: { initiative: parsed.initiative, gate: parsed.gate }, claimed, error: unread, record });
-  return continueClaimed({ projectRoot, context, env, claimed, goal, record });
+  return continueClaimed({ projectRoot, context, env, claimed, goal: settledGoal(context, goal), record });
 }
 
 async function finishUnread({ projectRoot, key, claimed, error, record }: any) {
