@@ -54,6 +54,7 @@ A Markdown file's blocks are its headings, each with an explicit anchor line dir
 `get_artifact` returns each block that overlaps the lines a read returns, whole and numbered as in the whole file, with its lines, its source text, and its shown text, the words a reader sees without Markdown marks, and the file's notes, 20 at a time from `noteOffset`, oldest first.
 A block whose source text holds more than 64 KiB comes back with its text and shown text empty (`null`), so a read stays the size of its page; it still takes notes and words.
 Each note has its author, its text and earlier texts, its replies, its mentions of work items, its state, `open` or `addressed`, with every change of state and who made it, and the block it was written at with its words.
+A note's block, too, comes back with its text and shown text empty when its source text holds more than 64 KiB, while the note keeps the whole block to find its place on later versions.
 On a later version a note is placed `same` at a block with exactly the text it was written on, `changed` at the most similar block of the same kind, or `gone` when no block is similar enough, and a note on words says whether its words are still in that block.
 A note on a diagram is `changed` on any later version of the diagram and never `gone`.
 A comment that you left before notes existed reads as an open note at the block that held its line on its version, with the id `c-` and the comment's id, and one whose version the store's history no longer holds reads as `gone` with its line.

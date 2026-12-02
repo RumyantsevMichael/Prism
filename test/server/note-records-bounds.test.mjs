@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { documentBlocks, placeNote } from "../../dist/server/review/public/views/document-blocks.js";
+import { documentBlocks, placeNote, placeWords, wordStart } from "../../dist/server/review/public/views/document-blocks.js";
 import { renderText } from "../../dist/server/review/public/views/markdown.js";
 import { checkout, isolateGit, ok, refused, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
@@ -81,6 +81,16 @@ test("comments on versions that the store's history lacks cost a few Git command
   ok(await agent.call("get_artifact", { path: file, noteOffset: 21 }));
   const afterSecond = await commands();
   assert.ok(afterSecond - afterFirst <= 1, `a later read at the same HEAD ran ${afterSecond - afterFirst} history commands`);
+  // A HEAD move that adds no revision of the artifact lists its history again but reads no blob it hashed before.
+  await writeFile(path.join(place.store, "unrelated.txt"), "moved\n");
+  git(place.store, "add", "-A");
+  git(place.store, "commit", "-q", "-m", "elsewhere");
+  const batches = async () => (await readFile(trace, "utf8").catch(() => "")).split("\n").filter((line) => /trace: built-in: git cat-file --batch$/.test(line)).length;
+  assert.ok(await batches() >= 1, "the first listing read the history's blobs");
+  const beforeMove = await batches();
+  const moved = ok(await agent.call("get_artifact", { path: file, noteOffset: 1 }));
+  assert.equal(moved.notes.find((note) => note.carriedOver?.line === 5).block.text, "More.");
+  assert.equal(await batches(), beforeMove, "a read after a HEAD move that adds no revision reads no blob again");
 });
 
 test("a note folder that a sync filled past its bound reads as its oldest change files on every machine", async (context) => {
@@ -102,4 +112,62 @@ test("a note folder that a sync filled past its bound reads as its oldest change
   assert.equal(note.replies[0].text, "Reply 0.");
   assert.equal(note.replies.at(-1).text, "Reply 998.");
   refused(await agent.call("update_notes", { path: file, operations: [{ op: "reply", note: note.id, text: "One more." }] }), "note_limit");
+});
+
+test("a later read of notes whose files hold several hundred MB stats them and parses none again", async (context) => {
+  const place = await workspace(context);
+  const api = await checkout(place, "api");
+  const agent = await server(context, place, api, { env: { CLAUDE_CODE_SESSION_ID: "6a0c1f2e-6666-4a8e-9d21-7f0c3b9e4a16" } });
+  const file = "docs/plans/billing/large.md";
+  const words = Array.from({ length: 1000 }, (_, index) => `w${index}`).join(" ");
+  const paragraph = Array.from({ length: 200 }, () => words).join(" ");
+  const written = await writeArtifact(agent, file, `# Large\n\n${paragraph}\n`);
+  const { results } = ok(await agent.call("update_notes", { path: file, operations: [{ op: "write", version: written.version, line: 3, text: "A note on a large block." }] }));
+  const folder = path.join(place.store, "artifact-notes", "plans", "billing", "large.md");
+  const [firstName] = await readdir(path.join(folder, results[0].note));
+  const first = JSON.parse(await readFile(path.join(folder, results[0].note, firstName), "utf8"));
+  // 159 more notes on that block, as other machines wrote them, make 160 files of about 1.9 MB.
+  for (let index = 0; index < 159; index += 1) {
+    const id = `n-${(index + 1).toString(16).padStart(16, "0")}`;
+    const at = new Date(Date.UTC(2026, 10, 7) + index * 1000).toISOString();
+    await mkdir(path.join(folder, id), { recursive: true });
+    await writeFile(path.join(folder, id, `${at.replace(/[:.]/g, "-")}-${index.toString(16).padStart(8, "0")}.json`), `${JSON.stringify({ ...first, text: `Note ${index}.`, at })}\n`);
+  }
+  let total = 0;
+  for (const id of await readdir(folder)) for (const name of await readdir(path.join(folder, id))) total += (await readFile(path.join(folder, id, name))).length;
+  assert.ok(total > 300 * 1000 * 1000, `the note files hold ${total} bytes`);
+  const cold = ok(await agent.call("get_artifact", { path: file, limit: 1 }));
+  assert.equal(cold.totalNotes, 160);
+  const started = performance.now();
+  const later = ok(await agent.call("get_artifact", { path: file, limit: 1, noteOffset: 21 }));
+  const ms = performance.now() - started;
+  assert.equal(later.totalNotes, 160);
+  assert.ok(later.notes.every((note) => note.placement.status === "same" && note.block.text === null));
+  assert.ok(ms < 1500, `a later read of 160 notes on a 1 MB block took ${ms} ms`);
+  // A new version that changes the block places the notes by the text each first file holds, and reads after it are quick again.
+  const changed = await writeArtifact(agent, file, `# Large\n\n${paragraph} extra\n`, { expectedVersion: written.version });
+  const onChanged = ok(await agent.call("get_artifact", { path: file, limit: 1 }));
+  assert.equal(onChanged.version, changed.version);
+  assert.ok(onChanged.notes.every((note) => note.placement.status === "changed" && note.placement.index === 1));
+  const again = performance.now();
+  ok(await agent.call("get_artifact", { path: file, limit: 1, noteOffset: 41 }));
+  assert.ok(performance.now() - again < 1500, "a later read of the changed version places nothing again");
+});
+
+test("1000 notes with 1000-character words on an 8 MiB block of one repeated character place in about a second", () => {
+  const shown = "a".repeat(8 * 1024 * 1024);
+  const block = { index: 0, kind: "paragraph", startLine: 1, endLine: 1, text: shown, shown };
+  const text = "a".repeat(1000);
+  const placed = timed(() => Array.from({ length: 1000 }, (_, index) => placeWords({ text, start: index * 8000 + 3 }, block)));
+  assert.deepEqual(placed.result[5], { status: "kept", start: 40003 });
+  assert.ok(placed.ms < 1000, `1000 notes placed in ${placed.ms} ms`);
+  // Words that the block does not hold cost a search or two of the block each, and the 1000th appearance a write asks for stops there.
+  const gone = timed(() => Array.from({ length: 1000 }, () => placeWords({ text: `b${text.slice(1)}`, start: 0 }, block)));
+  assert.deepEqual(gone.result[0], { status: "gone", start: null });
+  assert.ok(gone.ms < 2500, `1000 notes whose words are gone placed in ${gone.ms} ms`);
+  const counted = timed(() => wordStart(shown, text, 1000));
+  assert.deepEqual(counted.result, { start: 999, found: 1000 });
+  assert.ok(counted.ms < 1000, `the 1000th appearance found in ${counted.ms} ms`);
+  // Of two appearances as near as each other, the earlier one is kept.
+  assert.deepEqual(placeWords({ text: "ab", start: 2 }, { ...block, shown: "abxxab" }), { status: "kept", start: 0 });
 });

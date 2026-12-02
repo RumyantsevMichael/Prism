@@ -8,8 +8,8 @@ import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, storePathFits } f
 import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile, STORE_TREE_FILES_MAX } from "./record-store.mjs";
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStarts } from "../review/public/views/document-blocks.js";
-import type { Block, WrittenBlock, Words } from "../review/public/views/document-blocks.js";
+import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
+import type { Block, BlockKind, Placement, WrittenBlock, Words } from "../review/public/views/document-blocks.js";
 
 // Notes on a store artifact: each change to a note is one file of its own below artifact-notes/<the artifact's location>/<note id>/,
 // so changes that two machines make never change the same file and a store sync brings each one as it is.
@@ -22,9 +22,10 @@ export const NOTE_TEXT_MAX = 4000;
 export const NOTE_WORDS_MAX = 1000;
 /** The most notes one read returns. */
 export const NOTE_PAGE = 20;
+/** The most bytes of a block's text that a read returns; a larger block comes with text and shown null, so a read's blocks and notes grow with its page and never with the file. */
+export const BLOCK_TEXT_MAX = 64 * 1024;
 // A note file holds its block's text twice, as written and as shown, and a block may be a whole diagram, so its bound is well above the largest artifact a write takes.
 const NOTE_FILE_MAX = 4 * 1024 * 1024;
-const MENTIONS_MAX = 100;
 const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
@@ -77,7 +78,7 @@ function storedAuthor(author: any) {
 export const sameAuthor = (left: any, right: any) => left?.type === right?.type && (left.type === "person" ? left.name === right.name && left.host === right.host : left.session === right.session);
 
 const storedMention = (mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, 200);
-const storedMentions = (mentions: any) => Array.isArray(mentions) && mentions.length <= MENTIONS_MAX && mentions.every(storedMention)
+const storedMentions = (mentions: any) => Array.isArray(mentions) && mentions.every(storedMention)
   && new Set(mentions.map((mention: any) => `${mention.kind}:${mention.id}`)).size === mentions.length;
 const storedBlock = (block: any) => hasKeys(block, ["index", "kind", "text", "shown"]) && Number.isSafeInteger(block.index) && block.index >= 0
   && BLOCK_KINDS.includes(block.kind) && typeof block.text === "string" && typeof block.shown === "string";
@@ -161,7 +162,10 @@ const keptFiles = (entries: Entry[]) => entries.filter((entry) => entry.file && 
 // The folder of an artifact's notes, or null when a link at artifact-notes/ or a folder below it would lead a read elsewhere.
 const resolvedFolder = (seen: any, scope: any, address: any) => resolveStatusFile(seen, notesFolder(scope, address)).catch(() => null);
 
-/** Every note folder of an artifact with its change files in name order, as [{ id, target, files: [{ name, target, change }] }], change null for a file that holds none. */
+/**
+ * Every note folder of an artifact with its change files in name order, as [{ id, target, files: [{ name, target, change }] }], change null for a file that holds none,
+ * and a note's first change holding its written block as { index, kind, hash, bytes } without its text, which keptChange explains.
+ */
 async function noteFolders(seen: any, scope: any, address: any) {
   const target = await resolvedFolder(seen, scope, address);
   if (!target) return [];
@@ -170,8 +174,8 @@ async function noteFolders(seen: any, scope: any, address: any) {
     const folder = path.join(target, entry.name);
     const files = [];
     for (const file of keptFiles(await folderEntries(folder))) {
-      const bytes = await readNoteFile(path.join(folder, file.name));
-      files.push({ name: file.name, target: path.join(folder, file.name), change: bytes ? storedChange(file.name, bytes) : null });
+      const at = path.join(folder, file.name);
+      files.push({ name: file.name, target: at, change: await keptChange(at, file.name) });
     }
     folders.push({ id: entry.name, target: folder, files });
   }
@@ -235,6 +239,102 @@ class Recent<T> {
   }
 }
 
+// A change file never changes once written, since its name holds its time and a random suffix, so what a read takes from it is kept by its path and size:
+// a later read stats each kept file and reads and parses only the files it has not seen, whatever the note files hold in all.
+// A note's first change is kept without its block's text, which only a page's notes and a placement on text changed since need, so a kept change holds a reply's or note's own text and no block.
+const changes = new Recent<any>(200000, 256 * 1024 * 1024);
+const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+type WrittenRef = { index: number; kind: BlockKind; hash: string; bytes: number };
+
+// A change as a read keeps it: a note's block as { index, kind, hash, bytes }, any other change as it is.
+function keptForm(change: any) {
+  if (change?.kind !== "note") return change;
+  const { block, ...rest } = change;
+  return { ...rest, block: { index: block.index, kind: block.kind, hash: textHash(block.text), bytes: Buffer.byteLength(block.text) } satisfies WrittenRef };
+}
+
+/** The change a regular note file holds as a read keeps it, or null: parsed once per path and size. */
+async function keptChange(target: string, name: string) {
+  const info = await lstat(target).catch(() => null);
+  if (!info?.isFile() || info.size > NOTE_FILE_MAX) return null;
+  const key = `${target}\0${info.size}`;
+  const known = changes.get(key);
+  if (known !== undefined) return known;
+  const bytes = await readNoteFile(target);
+  const change = bytes ? keptForm(storedChange(name, bytes)) : null;
+  // A file that changed size while it was read is a file being replaced, which a later read takes as it then is.
+  if (bytes?.length === info.size) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) : info.size);
+  return change;
+}
+
+// The whole block that a note's first file holds, read again when a read returns it or places the note on text changed since; small blocks are kept a while.
+const writtenBlocks = new Recent<WrittenBlock>(512, 32 * 1024 * 1024);
+async function writtenBlockAt(target: string, name: string, hash: string): Promise<WrittenBlock | null> {
+  const key = `${target}\0${hash}`;
+  const known = writtenBlocks.get(key);
+  if (known) return known;
+  const bytes = await readNoteFile(target);
+  const change = bytes ? storedChange(name, bytes) : null;
+  if (change?.kind !== "note" || textHash(change.block.text) !== hash) return null;
+  const block = { index: change.block.index, kind: change.block.kind, text: change.block.text, shown: change.block.shown };
+  if (Buffer.byteLength(block.text) <= BLOCK_TEXT_MAX) writtenBlocks.set(key, block, 2 * Buffer.byteLength(block.text) + Buffer.byteLength(block.shown));
+  return block;
+}
+
+// The hash of each block's text of one version, and its blocks by that hash, made once per blocks array.
+const hashLookups = new WeakMap<Block[], { hashes: string[]; byHash: Map<string, Block> }>();
+function blockHashes(blocks: Block[]) {
+  let found = hashLookups.get(blocks);
+  if (found) return found;
+  found = { hashes: [], byHash: new Map() };
+  for (const block of blocks) {
+    const hash = textHash(block.text);
+    found.hashes[block.index] = hash;
+    if (!found.byHash.has(hash)) found.byHash.set(hash, block);
+  }
+  hashLookups.set(blocks, found);
+  return found;
+}
+
+// Where a note shows on a version, kept by its first file and that version, since neither changes.
+// A block of the version with the written text's hash places the note as its text would, so a placement reads the written block again only when no block of the version holds its text.
+const placements = new Recent<Placement>(100000, Infinity);
+const GONE: Placement = { status: "gone", index: null, line: null, words: null };
+async function notePlacement(model: any, blocks: Block[], artifact: Artifact): Promise<Placement> {
+  const ref = model.block as WrittenRef;
+  const key = `${model.firstTarget}\0${ref.hash}\0${isMarkdown(artifact.name)}\0${artifact.version}`;
+  const known = placements.get(key);
+  if (known) return known;
+  const { hashes, byHash } = blockHashes(blocks);
+  const sameVersion = model.version === artifact.version;
+  let written: WrittenBlock | null;
+  if (ref.kind === "file") {
+    // A note on a file block is placed by whether the file's text is the written one, never by its words.
+    const file = blocks.length === 1 && blocks[0].kind === "file" ? blocks[0] : null;
+    written = { index: ref.index, kind: "file", text: file && hashes[0] === ref.hash ? file.text : `${file?.text ?? ""}\0`, shown: "" };
+  } else {
+    const match = byHash.get(ref.hash);
+    written = match ? { index: ref.index, kind: ref.kind, text: match.text, shown: match.shown } : await writtenBlockAt(model.firstTarget, model.firstFile, ref.hash);
+  }
+  if (!written) return GONE;
+  const placement = placeNote({ block: written, words: model.words, sameVersion }, blocks);
+  placements.set(key, placement);
+  return placement;
+}
+
+/** A block as a read returns it: its text and shown null when its text holds more than BLOCK_TEXT_MAX bytes. */
+const boundedBlock = (block: WrittenBlock) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX ? { index: block.index, kind: block.kind, text: null, shown: null } : block;
+
+// The block a note was written on as a read returns it: a carried-over comment's from the version that the history holds, a note's from its first file when it holds at most BLOCK_TEXT_MAX bytes.
+async function returnedBlock(model: any) {
+  if (model.carriedOver) return model.block === null ? null : boundedBlock(model.block);
+  const ref = model.block as WrittenRef;
+  const unread = { index: ref.index, kind: ref.kind, text: null, shown: null };
+  if (ref.bytes > BLOCK_TEXT_MAX) return unread;
+  const block = await writtenBlockAt(model.firstTarget, model.firstFile, ref.hash);
+  return block ? { index: block.index, kind: block.kind, text: block.text, shown: block.shown } : unread;
+}
+
 // A version is the hash of its bytes, so its text and its blocks never change: both are kept by version, the blocks also by whether the file is Markdown, which decides how it splits.
 const versionTexts = new Recent<string>(256, 64 * 1024 * 1024);
 const versionBlocks = new Recent<Block[]>(256, 64 * 1024 * 1024);
@@ -256,6 +356,8 @@ const HISTORY_REVISIONS_MAX = 500;
 const HISTORY_BYTES_MAX = 128 * 1024 * 1024;
 const BATCH_BYTES_MAX = 48 * 1024 * 1024;
 const VERSION_BYTES_MAX = 16 * 1024 * 1024;
+// A blob's id names its bytes, so the version it holds is kept by that id across HEAD moves, and a listing rebuilt after one reads and hashes only blobs it has not hashed before.
+const blobVersions = new Recent<string>(100000, Infinity);
 const versionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
 // The blobs that git cat-file --batch printed, by id.
@@ -318,9 +420,18 @@ async function versionTextsOf(seen: any, location: string, wanted: Set<string>) 
       if (found && Number(found[2]) <= VERSION_BYTES_MAX) blobs.set(found[1], Number(found[2]));
     }
     let bytes = 0;
-    const read = [...blobs].map(([id, size]) => ({ id, size })).filter((blob) => (bytes += blob.size) <= HISTORY_BYTES_MAX);
-    fetched = await readBlobs(base, read);
-    for (const [id, value] of fetched) history.blobs.set(versionOf(value), { id, size: value.length });
+    const unknown = [];
+    for (const [id, size] of blobs) {
+      const known = blobVersions.get(id);
+      if (known !== undefined) history.blobs.set(known, { id, size }); else unknown.push({ id, size });
+    }
+    const read = unknown.filter((blob) => (bytes += blob.size) <= HISTORY_BYTES_MAX);
+    fetched = read.length ? await readBlobs(base, read) : new Map();
+    for (const [id, value] of fetched) {
+      const version = versionOf(value);
+      blobVersions.set(id, version);
+      history.blobs.set(version, { id, size: value.length });
+    }
     histories.set(key, history);
   }
   const needed = missing.map((version) => history!.blobs.get(version)).filter((blob) => blob !== undefined && !fetched.has(blob.id));
@@ -362,7 +473,7 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
     const first = folder.files.find((file) => file.change?.kind === "note");
     if (!first) continue;
     const value = first.change;
-    models.push(base(folder.id, { type: value.type, author: value.author, at: value.at, version: value.version, block: value.block, words: value.words, text: value.text, mentions: value.mentions, carriedOver: null, firstFile: first.name }, {}));
+    models.push(base(folder.id, { type: value.type, author: value.author, at: value.at, version: value.version, block: value.block, words: value.words, text: value.text, mentions: value.mentions, carriedOver: null, firstFile: first.name, firstTarget: first.target }, {}));
   }
   // A comment that people left before notes existed is an open note at the block holding its line on its version, which the record store's history gives by the version's hash.
   const comments = (await commentFolderOf(seen, scope, address)).entries.filter((entry: any) => entry.comment);
@@ -376,13 +487,18 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
       mentions: [], carriedOver: { comment: id, line: comment.line }, firstFile: null
     }, {}));
   }
-  const notes = models.map((model) => buildNote(model, blocks, artifact.version));
+  const notes = [];
+  for (const model of models) {
+    const placement = model.carriedOver ? placeNote({ block: model.block, words: null, sameVersion: model.version === artifact.version }, blocks) : await notePlacement(model, blocks, artifact);
+    notes.push(buildNote(model, placement));
+  }
   notes.sort((left, right) => left.note.at < right.note.at ? -1 : left.note.at > right.note.at ? 1 : left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0);
   return { blocks, notes, location };
 }
 
 // A note from its first record and its change files in name order: replies, edits of the note's and each reply's text by their own author, and every change of state.
-function buildNote(model: any, blocks: Block[], version: string) {
+// Its block is filled in by returnedNote for the notes that a read returns.
+function buildNote(model: any, placement: Placement) {
   let text = model.text, mentions = model.mentions, textAt = model.at;
   const earlierTexts: any[] = [];
   const stateHistory: any[] = [];
@@ -403,17 +519,17 @@ function buildNote(model: any, blocks: Block[], version: string) {
       stateHistory.push({ state: change.state, by: change.by, at: change.at });
     }
   }
-  const placement = placeNote({ block: model.block, words: model.words, sameVersion: model.version === version }, blocks);
   const note = {
-    id: model.id, type: model.type, state: stateHistory.at(-1)?.state ?? "open", author: model.author, at: model.at, version: model.version, block: model.block, words: model.words, placement,
+    id: model.id, type: model.type, state: stateHistory.at(-1)?.state ?? "open", author: model.author, at: model.at, version: model.version, block: null as any, words: model.words, placement,
     text, edited: earlierTexts.length > 0, earlierTexts, mentions, deliveries: [], stateHistory,
     replies: [...replies.values()].map(({ textAt, ...reply }) => { void textAt; return reply; }), gate: null, carriedOver: model.carriedOver
   };
-  return { note, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
+  return { note, model, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
 }
 
-/** The most bytes of a block's text that a read returns; a larger block comes with text and shown null, so a read's blocks grow with its line page and never with the file. */
-export const BLOCK_TEXT_MAX = 64 * 1024;
+/** A note as a read returns it, with the block it was written on bounded as blocks are. */
+const returnedNote = async (entry: { note: any; model: any }) => ({ ...entry.note, block: await returnedBlock(entry.model) });
+
 
 /**
  * One page of the notes on an artifact as get_artifact returns them, with the blocks of the version it returns:
@@ -427,7 +543,9 @@ export async function listNotes(seen: any, scope: any, address: any, artifact: A
   const next = start + page.length;
   const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last)
     .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX ? { ...block, text: null, shown: null } : block);
-  return { notes: page.map((entry) => entry.note), totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
+  const returned = [];
+  for (const entry of page) returned.push(await returnedNote(entry));
+  return { notes: returned, totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
 }
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
@@ -453,8 +571,8 @@ function checkShape(operations: any) {
     if (Object.hasOwn(operation, "occurrence") && (!Number.isSafeInteger(operation.occurrence) || operation.occurrence < 1)) throw invalid(index, "needs occurrence, a whole number from 1");
     for (const key of ["text", "words", "note", "reply"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
     if (Object.hasOwn(operation, "state") && !STATES.has(operation.state)) throw invalid(index, "needs state open or addressed");
-    if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || operation.mentions.length > MENTIONS_MAX || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, 200)))) {
-      throw invalid(index, `needs mentions as at most ${MENTIONS_MAX} of { kind: "item" | "session", id }`);
+    if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, 200)))) {
+      throw invalid(index, 'needs mentions as a list of { kind: "item" | "session", id }');
     }
   });
 }
@@ -511,14 +629,14 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       let words: Words | null = null;
       if (operation.words !== undefined) {
         if (!textOf(operation.words, 1, NOTE_WORDS_MAX) || operation.words.trim() === "") throw fail("text_invalid", `A note's words hold 1 to ${NOTE_WORDS_MAX} characters and not only whitespace; nothing was stored.`);
-        const starts = block.kind === "file" ? [] : wordStarts(block.shown, operation.words);
         const occurrence = operation.occurrence ?? 1;
-        if (starts.length < occurrence) {
+        const found = block.kind === "file" ? { start: null, found: 0 } : wordStart(block.shown, operation.words, occurrence);
+        if (found.start === null) {
           throw fail("words_not_found", block.kind === "file"
             ? `A note on ${artifact.name} is about the whole file, so it takes no words; write it without words; nothing was stored.`
-            : `The block at line ${operation.line} shows ${JSON.stringify(operation.words)} ${starts.length === 0 ? "nowhere" : `only ${starts.length} time${starts.length === 1 ? "" : "s"}`}; quote the words as the block's shown text in get_artifact's blocks gives them, without Markdown marks; nothing was stored.`);
+            : `The block at line ${operation.line} shows ${JSON.stringify(operation.words)} ${found.found === 0 ? "nowhere" : `only ${found.found} time${found.found === 1 ? "" : "s"}`}; quote the words as the block's shown text in get_artifact's blocks gives them, without Markdown marks; nothing was stored.`);
         }
-        words = { text: operation.words, start: starts[occurrence - 1] };
+        words = { text: operation.words, start: found.start };
       }
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const open = [...byId.values()].find((note) => note.open && note.author.type === "agent" && sameAuthor(note.author, author) && note.index === block.index);
@@ -527,7 +645,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const id = `n-${randomBytes(8).toString("hex")}`;
       const written = { index: block.index, kind: block.kind, text: block.text, shown: block.shown };
       add(id, { kind: "note", location: model.location, version: artifact.version, block: written, words, type: "comment", text: operation.text, author, mentions });
-      byId.set(id, { note: { id } as any, author, files: 1, replies: new Map(), open: true, index: block.index });
+      byId.set(id, { note: { id } as any, model: null, author, files: 1, replies: new Map(), open: true, index: block.index });
       total += 1;
       results.push({ note: id });
     } else if (operation.op === "reply") {
@@ -571,5 +689,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   if (files.length && seen.store.sync) scheduleRecordSync(seen.store.base);
   const touched = new Set(results.map((result) => result.note));
   const after = await readModel(seen, scope, address, artifact);
-  return { results, notes: after.notes.filter((entry) => touched.has(entry.note.id)).map((entry) => entry.note) };
+  const notes = [];
+  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
+  return { results, notes };
 }

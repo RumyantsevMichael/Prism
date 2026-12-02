@@ -206,19 +206,31 @@ function lookup(blocks: Block[]) {
 
 const wordSet = (text: string) => new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []));
 
-/** The starts of every appearance of words in a block's shown text, in order, overlapping ones too. */
-export function wordStarts(shown: string, text: string) {
-  const starts: number[] = [];
-  if (!text) return starts;
-  for (let at = shown.indexOf(text); at !== -1; at = shown.indexOf(text, at + 1)) starts.push(at);
-  return starts;
+/**
+ * The start of the occurrence-th (1-based) appearance of words in a block's shown text, overlapping ones counted, with how many appearances it found:
+ * { start, found }, start null when the text holds fewer; it searches no further than that appearance, so its cost grows with occurrence and never with the appearances past it.
+ */
+export function wordStart(shown: string, text: string, occurrence = 1) {
+  let found = 0;
+  if (!text) return { start: null, found };
+  for (let at = shown.indexOf(text); at !== -1; at = shown.indexOf(text, at + 1)) {
+    found += 1;
+    if (found === occurrence) return { start: at, found };
+  }
+  return { start: null, found };
 }
 
-/** Where a note's words show in a block: kept at the appearance whose start is nearest the written start, or gone when the block's shown text no longer holds them; null for a note about its whole block. */
+/**
+ * Where a note's words show in a block: kept at the appearance whose start is nearest the written start, the earlier of two as near, or gone when the block's shown text no longer holds them; null for a note about its whole block.
+ * The nearest appearance is the first at or after the written start or the last before it, so two searches find it however many appearances the text holds.
+ */
 export function placeWords(words: Words | null, block: Block): WordsPlacement | null {
   if (words === null) return null;
-  const starts = wordStarts(block.shown, words.text);
-  if (!starts.length) return { status: "gone", start: null };
-  const start = starts.reduce((best, candidate) => Math.abs(candidate - words.start) < Math.abs(best - words.start) ? candidate : best);
+  const shown = block.shown;
+  const from = Math.min(Math.max(words.start, 0), shown.length);
+  const after = shown.indexOf(words.text, from);
+  const before = from > 0 ? shown.lastIndexOf(words.text, from - 1) : -1;
+  if (after === -1 && before === -1) return { status: "gone", start: null };
+  const start = before === -1 ? after : after === -1 ? before : from - before <= after - from ? before : after;
   return { status: "kept", start };
 }
