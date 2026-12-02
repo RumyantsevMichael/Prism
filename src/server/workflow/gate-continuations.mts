@@ -169,15 +169,27 @@ async function write(projectRoot: string, key: GateTarget, record: ContinuationR
   return record;
 }
 
+// Whether the record on disk is still the one that a decision read: both missing, or the same write with the same state and target.
+const sameRecord = (current: ContinuationRecord | null, expected: ContinuationRecord | null) => {
+  if (current === null || expected === null) return current === expected;
+  return current.nonce === expected.nonce && current.state === expected.state && current.at === expected.at && current.machine.id === expected.machine.id
+    && (current.target?.kind ?? null) === (expected.target?.kind ?? null) && (current.target?.machine.id ?? null) === (expected.target?.machine.id ?? null);
+};
+
 /**
- * Writes this computer's claim on continuing the answer, with a new nonce, and returns it with the record it replaced; the claim names
- * the answer's target and who recorded the answer and chose the target, this computer unless the caller names them.
+ * Writes this computer's claim on continuing the answer, with a new nonce, under the record's lock, and returns it with the record it
+ * replaced; the claim names the answer's target and who recorded the answer and chose the target, this computer unless the caller
+ * names them. With expected, the record that the decision to claim read, or null for none, the claim is written only while the record
+ * still is that one, so a switch or another computer's claim that a sync brought here since is never overwritten, and it answers null.
  */
-export async function claimContinuation(projectRoot: string, key: GateTarget, answer: string, env = process.env, names: { target?: ContinuationTarget | null; answeredBy?: ContinuationParty; sentBy?: ContinuationParty } = {}) {
-  const previous = await readContinuation(projectRoot, key);
+export async function claimContinuation(projectRoot: string, key: GateTarget, answer: string, env = process.env, names: { target?: ContinuationTarget | null; answeredBy?: ContinuationParty; sentBy?: ContinuationParty; expected?: ContinuationRecord | null } = {}): Promise<{ record: ContinuationRecord; previous: ContinuationRecord | null } | null> {
   const party = await thisParty(env);
-  const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party };
-  return { record: await write(projectRoot, key, record), previous };
+  return withRecordLock(projectRoot, recordKey(key), async () => {
+    const previous = await readContinuation(projectRoot, key);
+    if (names.expected !== undefined && !sameRecord(previous, names.expected)) return null;
+    const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party };
+    return { record: await write(projectRoot, key, record), previous };
+  });
 }
 
 /** Writes the final state of a claimed continuation, keeping its answer, machine, nonce, and who recorded and sent it, and its target unless the outcome names one. */

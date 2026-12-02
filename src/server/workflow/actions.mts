@@ -28,7 +28,7 @@ import { answerRequest, launchRequests } from "../session/permission-requests.mj
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
-import { claimContinuation, effectiveState, finishContinuation, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
 import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
@@ -1057,6 +1057,7 @@ function continueLabel(context: any) {
 }
 
 const LOCAL_SYNC = new Set(["no_upstream", "not_a_repository"]);
+const CONTINUATION_CHANGED = "The answer's continuation changed since the page read it; read it again.";
 const CLAIM_UNREACHABLE = "The record store's remote could not be reached, so this computer did not continue the work; try again once it is reachable.";
 
 /**
@@ -1107,7 +1108,13 @@ const GATE_CONTINUE = {
     const earlier = context.continuationRecord ?? null;
     // An unavailable target is refused before anything is written; a target on another computer is only recorded for it, with this computer as the one that sent it.
     const goal = continueGoal(context, input?.goesTo ?? null);
-    const claim = await claimContinuation(projectRoot, key as any, answerEntryOf(context), env, { ...(earlier ? { answeredBy: earlier.answeredBy } : {}), target: goal ? goalTarget(goal) : earlier?.target ?? null });
+    // The claim is written only while the record is still the one this decision read, so a switch or a claim that a sync brought here since is never overwritten.
+    const claim = await claimContinuation(projectRoot, key as any, answerEntryOf(context), env, { ...(earlier ? { answeredBy: earlier.answeredBy } : {}), target: goal ? goalTarget(goal) : earlier?.target ?? null, expected: earlier });
+    if (!claim) {
+      const now = await readContinuation(projectRoot, key as any);
+      const reason = liveClaim(now) && now!.machine.id !== context.machine?.id ? `${now!.machine.host} is continuing the work.` : CONTINUATION_CHANGED;
+      throw fail("action_unavailable", reason, { reason });
+    }
     // A continuation on this computer holds only once the store's remote confirms the claim.
     if (goalRunsHere(goal)) {
       const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
@@ -1827,7 +1834,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       const entry = await entryOf(checked, context);
       // The continuation is claimed before the answer is recorded; the first claim keeps the record it replaced, so a refusal puts that back.
       if (definition.id === "gate.answer" && continuesHere(context)) {
-        const claimed = await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env, { target: goalTarget(goal) });
+        const claimed = (await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env, { target: goalTarget(goal) }))!;
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }
       return { entry, ...definition.change(context, checked.after) };
@@ -1900,8 +1907,9 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     // Only an answer that one of the person's computers sent starts anything here; any record whose kind does not apply here fails with why.
     const sentHere = partyIsHere(record.sentBy, { machineId: context.machine.id, account: await thisClaudeAccount(env).catch(() => null) });
     if (!sentHere && reason === null) return null;
-    const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy });
-    if ((await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+    // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
+    const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
+    if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
     const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
