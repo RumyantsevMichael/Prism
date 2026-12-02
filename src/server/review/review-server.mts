@@ -988,7 +988,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   // While the review app runs, it says in the shared records that this computer can run sessions, so an answer can be sent here from another computer.
   const stopComputerRecord = keepComputerRecord(() => projectRoot);
   // After each sync of this project's record store, the answers that the sync brought for this computer are continued.
-  const stopSyncContinues = onRecordStoreSynced((base) => continueAfterSync(projectRoot, base));
+  const stopSyncContinues = onRecordStoreSynced((base, status) => continueAfterSync(projectRoot, base, status));
   let fingerprint: any = null;
   function currentFingerprint() {
     if (!fingerprint || Date.now() - fingerprint.at >= rebuildTiming.freshnessMs) fingerprint = { at: Date.now(), value: gitFingerprint(projectRoot).catch(() => null) };

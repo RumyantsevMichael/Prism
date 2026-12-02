@@ -1037,10 +1037,13 @@ function continueTargetedInBackground(projectRoot: string, items: any[]) {
   }
 }
 
-// After a sync of a project's record store, Attention is listed again apart from any page, so the answers the sync brought for this computer continue.
+// After a sync of a project's record store that reached its remote, Attention is listed again apart from any page, so the answers the
+// sync brought for this computer continue; a sync that did not reach the remote brought nothing, and a look after it would claim and
+// put back the same answer after every sync that its own writes schedule, so the next look waits for a sync that reaches the remote or a listing.
 const syncScans = new Set<string>();
-export function continueAfterSync(projectRoot: string, base: string) {
-  if (syncScans.has(projectRoot)) return;
+const REACHED_REMOTE = new Set(["ok", "conflicts"]);
+export function continueAfterSync(projectRoot: string, base: string, status: { state?: string } | null) {
+  if (!REACHED_REMOTE.has(status?.state ?? "") || syncScans.has(projectRoot)) return;
   syncScans.add(projectRoot);
   import("../workflow/store-artifacts.mjs")
     .then(({ storeSyncBase }) => storeSyncBase(projectRoot))
