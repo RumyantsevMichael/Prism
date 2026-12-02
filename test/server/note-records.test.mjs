@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { checkout, isolateGit, ok, refused, requirementFile, server, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
@@ -146,6 +146,49 @@ test("clauses 4 to 8 and 14: an agent's note records its block, text, author, an
   assert.ok("harness" in note.author && "model" in note.author && "startedBy" in note.author);
   assert.equal(typeof note.author.machine, "string");
   assert.ok(Number.isFinite(Date.parse(note.at)));
+});
+
+test("clauses 6, 14, and 22: a note on a block over 64 KiB keeps the whole block in its first file, and every read returns that block's text and shown null", async (context) => {
+  const { place, agentA } = await project(context);
+  const file = "docs/plans/billing/fence.md";
+  const location = "plans/billing/fence.md";
+  const fence = ["```text", ...Array.from({ length: 1400 }, (_, index) => `line ${String(index).padStart(4, "0")} ${"x".repeat(50)}`), "```"];
+  const source = `# Fence\n\n${fence.join("\n")}\n\nAfter.\n`;
+  const written = await writeArtifact(agentA, file, source);
+  const bigText = fence.join("\n");
+  const large = { index: 1, kind: "code", text: null, shown: null };
+  // update_notes writes a note with words on the large block, and its result returns the block bounded.
+  const result = ok(await agentA.call("update_notes", { path: file, operations: [{ op: "write", version: written.version, line: 700, words: "line 0700", text: "Why this line?" }] }));
+  const id = result.results[0].note;
+  assert.deepEqual(result.notes[0].block, large);
+  assert.deepEqual(result.notes[0].placement, { status: "same", index: 1, line: 3, words: { status: "kept", start: result.notes[0].words.start } });
+  // The note's first file holds the whole block, which later versions place the note by.
+  const folder = noteFolder(place.store, location);
+  const [firstName] = await readdir(path.join(folder, id));
+  const first = JSON.parse(await readFile(path.join(folder, id, firstName), "utf8"));
+  assert.equal(first.block.text, bigText);
+  assert.ok(first.block.shown.startsWith("line 0000 "));
+  // 19 more notes on that block, as another machine's Prism wrote them, make a full page that stays small.
+  const author = { type: "person", name: "Grace", host: "laptop" };
+  for (let index = 0; index < 19; index += 1) {
+    const other = `n-${(index + 1).toString(16).padStart(16, "0")}`;
+    const at = new Date(Date.UTC(2026, 10, 7) + index * 1000).toISOString();
+    await mkdir(path.join(folder, other), { recursive: true });
+    const note = { ...first, words: null, text: `Note ${index}.`, author, mentions: [], at };
+    await writeFile(path.join(folder, other, `${at.replace(/[:.]/g, "-")}-${index.toString(16).padStart(8, "0")}.json`), `${JSON.stringify(note)}\n`);
+  }
+  const read = await notesOf(agentA, file, { limit: 1 });
+  assert.equal(read.totalNotes, 20);
+  assert.equal(read.notes.length, 20);
+  for (const note of read.notes) {
+    assert.deepEqual(note.block, large, `note ${note.id} returns its large block bounded`);
+    assert.equal(note.placement.status, "same");
+    assert.equal(note.placement.index, 1);
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(read.notes)) < 64 * 1024, "a page of 20 notes on an 84 KB block stays within 64 KiB");
+  // A note on a block of at most 64 KiB still reads back with its whole text and shown.
+  const small = ok(await agentA.call("update_notes", { path: file, operations: [{ op: "write", version: written.version, line: 1, text: "Name it." }] }));
+  assert.deepEqual(small.notes[0].block, { index: 0, kind: "heading", text: "# Fence", shown: "Fence" });
 });
 
 test("clause 9: a mention names an item or a session, any number of them, and a text holds 1 to 4000 characters", async (context) => {
