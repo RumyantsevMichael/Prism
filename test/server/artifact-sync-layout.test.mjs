@@ -8,7 +8,7 @@ import { checkout, isolateGit, ok, remoteFile, server, syncedWorkspace, text, wr
 // Each checkout's server leaves sync off, and the test syncs each machine's store on demand, so every step runs in a known order.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
-const { syncRecordStoreNow: syncRecordStore, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { listSavedConflicts, listSavedCopies, syncRecordStoreNow: syncRecordStore, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { locationArtifact } = await import("../../dist/server/workflow/artifact-paths.mjs");
 
 async function machines(context) {
@@ -171,6 +171,10 @@ test("a saved artifact is reported once by its store and location, and a locatio
   assert.deepEqual(taken.map(({ location }) => location), ["plans/c/slice.md"]);
   assert.equal(await text(taken[0].savedAs), "# C\n\nOne line from b.\n");
   assert.deepEqual((await takeSavedConflicts()).filter((item) => item.store === place.storeB), []);
+  // The copy still counts once a later sync went through, as one that the record list leaves out and the other copies name.
+  assert.equal((await syncRecordStore(place.storeB)).state, "ok");
+  assert.deepEqual((await listSavedCopies(place.storeB)).map(({ path, record }) => [path, record]), [["artifacts/plans/c/slice.md", false]]);
+  assert.deepEqual(await listSavedConflicts(place.storeB), []);
   assert.deepEqual(locationArtifact("plans/c/slice.md"), { scope: { kind: "workspace", label: "workspace" }, kind: "plans", rest: "c/slice.md" });
   assert.deepEqual(locationArtifact("repositories/api/components/core/adrs/x.md"), { scope: { kind: "component", repository: "api", component: "core", label: "api/core" }, kind: "adrs", rest: "x.md" });
   assert.deepEqual(locationArtifact("repositories/api/glossary.md"), { scope: { kind: "repository", repository: "api", label: "api" }, kind: "glossary", rest: null });

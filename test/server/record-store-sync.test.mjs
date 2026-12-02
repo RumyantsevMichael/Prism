@@ -16,7 +16,7 @@ Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
 delete process.env.CLAUDE_PLUGIN_DATA;
-const { cancelRecordSyncs, configureRecordSync, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { canonicalJson, MergeConflict, nestedDeeperThan, parseVersions } = await import("../../dist/server/workflow/record-merge.mjs");
 const { forgetMigrations, listInitiatives, readRecord, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
@@ -171,6 +171,32 @@ test("makes a record read wait while the merge step replaces record files", asyn
   assert.equal((await read).bytes.toString(), complete);
 });
 
+test("keeps counting a saved conflict copy after a later sync and after a tool result told an agent", async (context) => {
+  const { a, b, storeA, storeB } = await machines(context);
+  await writeRecord(a, STATE, "{\"v\":0}\n");
+  await syncRecordStore(storeA);
+  await syncRecordStore(storeB);
+  await writeRecord(a, STATE, "{\"v\":\"a\"}\n");
+  await writeRecord(b, STATE, "{\"v\":\"b\"}\n");
+  await syncRecordStore(storeB);
+  assert.equal((await syncRecordStore(storeA)).state, "conflicts");
+  // A tool result carries the conflict to an agent, which clears its pending notice, and the next sync finds nothing new.
+  await confirmSavedConflicts(await takeSavedConflicts());
+  assert.deepEqual(await readdir(path.join(storeA, ".prism-sync/notices")).catch(() => []), []);
+  const later = await syncRecordStore(storeA);
+  assert.equal(later.state, "ok");
+  assert.deepEqual(later.conflicts, []);
+  const review = await startReviewServer({ projectRoot: a });
+  try {
+    assert.equal((await fetchJson(`${review.baseUrl}/api/index`)).storeSync.savedCopies, 1, "the copy still waits for the person");
+    // Once the person removes the copy, nothing waits and the count drops.
+    await rm(path.join(storeA, ".prism-sync/conflicts"), { recursive: true, force: true });
+    assert.equal((await fetchJson(`${review.baseUrl}/api/index`)).storeSync.savedCopies, 0);
+  } finally {
+    await review.close();
+  }
+});
+
 test("lists saved conflicts and serves each saved copy beside its current record, and nothing else", async (context) => {
   const { a, b, storeA, storeB } = await machines(context);
   await writeRecord(a, STATE, "{\"v\":0}\n");
@@ -193,7 +219,7 @@ test("lists saved conflicts and serves each saved copy beside its current record
     const { watching, ...recordStore } = index.recordStore;
     assert.deepEqual(recordStore, { kind: "folder", label: "../store-a", location: storeA, sync: true, workspaceName: null });
     assert.ok(Array.isArray(watching?.unwatched), "the index says which record folders are checked instead of watched");
-    assert.deepEqual((await fetchJson(`${review.baseUrl}/api/store/conflicts`)).conflicts, listed);
+    assert.deepEqual(await fetchJson(`${review.baseUrl}/api/store/conflicts`), { conflicts: listed, others: [] });
     assert.equal((await fetchJson(`${review.baseUrl}/api/store/conflict?savedAs=${encodeURIComponent(listed[0].savedAs)}`)).saved, "{\"v\":\"a\"}\n");
   } finally {
     await review.close();
