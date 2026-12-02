@@ -90,7 +90,7 @@ async function checkOneServer(name, appFolder, texts) {
   const discovery = await readServerDiscovery(appFolder);
   if (!(discovery?.protocol >= 2)) throw new Error(`${name}: no personal server of protocol 2 published its discovery file in ${appFolder}`);
   const controlRequest = await personalServerControl();
-  const health = await controlRequest(discovery, "GET", "/control/health").catch((error) => { throw new Error(`${name}: the personal server in ${appFolder} did not answer: ${error.message}`); });
+  const health = await controlRequest(discovery, "GET", "/control/health").catch(async (error) => { throw new Error(`${name}: the personal server in ${appFolder} did not answer: ${error.message}\n--- discovery file\n${JSON.stringify({ pid: discovery.pid, port: discovery.port, pluginVersion: discovery.pluginVersion ?? null })}\n--- personal server log\n${await serverLog(appFolder)}`); });
   if (health.startedBy !== "plugin") throw new Error(`${name}: the personal server says it was started by ${health.startedBy}, not by the plugin's relays`);
 }
 
