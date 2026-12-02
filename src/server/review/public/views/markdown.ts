@@ -169,11 +169,13 @@ export function renderText(path: any, content: any, options: any = {}) {
   };
   const closeList = () => closeLists();
   // A blank line ends the open lists unless a list item or an indented continuation follows it.
-  const listContinues = (from: any) => {
-    let next = from;
-    while (next < lines.length && !lines[next].trim()) next += 1;
-    if (next >= lines.length || !lists.length) return false;
-    return LIST_ITEM.test(lines[next]) || /^\s{2,}\S/.test(lines[next]);
+  // The next line that is not blank is remembered across the blank lines of one run, so a run of blank lines costs time in its length, not its square.
+  let filled = -1;
+  const listContinues = (from: number) => {
+    if (!lists.length) return false;
+    if (filled < from) for (filled = from; filled < lines.length && !lines[filled].trim();) filled += 1;
+    if (filled >= lines.length) return false;
+    return LIST_ITEM.test(lines[filled]) || /^\s{2,}\S/.test(lines[filled]);
   };
   // Consecutive text lines form one paragraph, and consecutive quoted lines one quote, as in CommonMark: a single line break inside them is a space.
   let paragraph: any = null;

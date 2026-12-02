@@ -58,11 +58,13 @@ export function documentBlocks(path: string, content: string): Block[] {
     while (lists.length && lists.at(-1)!.indent > indent) lists.pop();
     if (!lists.length) endItem();
   };
+  // The next line that is not blank is remembered across the blank lines of one run, so a run of blank lines costs time in its length, not its square.
+  let filled = -1;
   const listContinues = (from: number) => {
-    let next = from;
-    while (next < lines.length && !lines[next].trim()) next += 1;
-    if (next >= lines.length || !lists.length) return false;
-    return LIST_ITEM.test(lines[next]) || /^\s{2,}\S/.test(lines[next]);
+    if (!lists.length) return false;
+    if (filled < from) for (filled = from; filled < lines.length && !lines[filled].trim();) filled += 1;
+    if (filled >= lines.length) return false;
+    return LIST_ITEM.test(lines[filled]) || /^\s{2,}\S/.test(lines[filled]);
   };
   const flush = () => {
     if (paragraph) spans.push({ kind: "paragraph", ...paragraph });
@@ -164,22 +166,42 @@ export function placeNote(written: { block: WrittenBlock | null; words: Words | 
   // Of two blocks as near as each other, the later one wins, since text added above a block moves it down.
   const nearer = (candidate: Block, best: Block) => Math.abs(candidate.index - block.index) < Math.abs(best.index - block.index) || (Math.abs(candidate.index - block.index) === Math.abs(best.index - block.index) && candidate.index > best.index);
   const nearest = (candidates: Block[]) => candidates.reduce<Block | null>((best, candidate) => best === null || nearer(candidate, best) ? candidate : best, null);
-  const exact = nearest(blocks.filter((candidate) => candidate.text === block.text));
+  const found = lookup(blocks);
+  const exact = nearest(found.byText.get(block.text) ?? []);
   if (exact) return at("same", exact);
+  // Only the blocks of the same kind that share a word with the written text can share a part of it, so the count of shared words is taken from each word's blocks.
   const words = wordSet(block.shown);
+  const shared = new Map<Block, number>();
+  for (const word of words) for (const candidate of found.byWord.get(word) ?? []) if (candidate.kind === block.kind) shared.set(candidate, (shared.get(candidate) ?? 0) + 1);
   let best: Block | null = null, bestShare = 0;
-  for (const candidate of blocks) {
-    if (candidate.kind !== block.kind) continue;
-    const other = wordSet(candidate.shown);
-    const larger = Math.max(words.size, other.size);
-    if (larger === 0) continue;
-    let shared = 0;
-    for (const word of words) if (other.has(word)) shared += 1;
-    const share = shared / larger;
+  for (const [candidate, count] of shared) {
+    const share = count / Math.max(words.size, found.sizes[candidate.index]);
     if (share < 0.4) continue;
     if (share > bestShare || (share === bestShare && best !== null && nearer(candidate, best))) { best = candidate; bestShare = share; }
   }
   return best ? at("changed", best) : gone;
+}
+
+// The blocks of one version by their text and by each distinct word they show, with each block's count of distinct words, made once per blocks array and kept while it lives,
+// so placing many notes on one version reads each block's words once rather than once per note.
+type Lookup = { byText: Map<string, Block[]>; byWord: Map<string, Block[]>; sizes: number[] };
+const lookups = new WeakMap<Block[], Lookup>();
+function lookup(blocks: Block[]) {
+  let found = lookups.get(blocks);
+  if (found) return found;
+  found = { byText: new Map(), byWord: new Map(), sizes: [] };
+  for (const candidate of blocks) {
+    const sameText = found.byText.get(candidate.text);
+    if (sameText) sameText.push(candidate); else found.byText.set(candidate.text, [candidate]);
+    const words = wordSet(candidate.shown);
+    found.sizes[candidate.index] = words.size;
+    for (const word of words) {
+      const holding = found.byWord.get(word);
+      if (holding) holding.push(candidate); else found.byWord.set(word, [candidate]);
+    }
+  }
+  lookups.set(blocks, found);
+  return found;
 }
 
 const wordSet = (text: string) => new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []));
