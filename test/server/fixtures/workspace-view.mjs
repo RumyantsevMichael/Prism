@@ -70,11 +70,22 @@ const mac = (key, value) => createHmac("sha256", key).update(value).digest("hex"
 /** One HTTP request: { status, headers, body, json }, with json the parsed body or null. */
 // A body names its length, as a browser's does: Node's client sends the body of a DELETE unframed, which the app reads as a malformed
 // next request and answers by closing the keep-alive connection, so the request after it could find that connection reset.
-export function request(url, { method = "GET", headers = {}, body } = {}) {
+// A test that blocks its event loop, as a synchronous Git command does, can send a request on a kept-alive connection whose idle time ran out meanwhile,
+// which the app in this same process then closes, so a reset on a reused connection, which the app never read the request from, is sent once again on a connection of its own.
+export async function request(url, options = {}) {
+  try {
+    return await requestOnce(url, options);
+  } catch (error) {
+    if (error.code !== "ECONNRESET" || !error.reusedSocket) throw error;
+    return requestOnce(url, options, false);
+  }
+}
+
+function requestOnce(url, { method = "GET", headers = {}, body } = {}, agent = undefined) {
   const payload = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
   const framing = payload === undefined ? {} : { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(payload)) };
   return new Promise((resolve, reject) => {
-    const outgoing = http.request(url, { method, headers: { ...framing, ...headers } }, (response) => {
+    const outgoing = http.request(url, { method, agent, headers: { ...framing, ...headers } }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
@@ -84,7 +95,7 @@ export function request(url, { method = "GET", headers = {}, body } = {}) {
         resolve({ status: response.statusCode, headers: response.headers, body: text, json });
       });
     });
-    outgoing.once("error", reject);
+    outgoing.once("error", (error) => reject(Object.assign(error, { reusedSocket: outgoing.reusedSocket })));
     if (payload !== undefined) outgoing.write(payload);
     outgoing.end();
   });
