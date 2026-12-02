@@ -537,11 +537,13 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   function askToDiscard() {
     const keys = changedKeys();
     ask?.remove();
-    ask = document.createElement("prism-dialog");
-    ask.className = "workspace-settings-discard";
-    ask.setAttribute("alert", "");
-    ask.setAttribute("size", "sm");
-    ask.setAttribute("heading", `Discard ${keys.length === 1 ? "1 unsaved change" : `${keys.length} unsaved changes`}?`);
+    // Each handler acts on its own question: a late prism-close from a removed question must not remove a newer one.
+    const question: any = document.createElement("prism-dialog");
+    ask = question;
+    question.className = "workspace-settings-discard";
+    question.setAttribute("alert", "");
+    question.setAttribute("size", "sm");
+    question.setAttribute("heading", `Discard ${keys.length === 1 ? "1 unsaved change" : `${keys.length} unsaved changes`}?`);
     const phrases = [...new Set(keys.map(phrase))];
     const sentence = `${capital(listed(phrases))} ${phrases.length === 1 ? "goes back to its saved value" : "go back to their saved values"}.`;
     const text = document.createElement("p");
@@ -555,20 +557,19 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     keep.setAttribute("variant", "primary");
     keep.setAttribute("autofocus", "");
     keep.textContent = "Keep editing";
-    ask.append(text, discard, keep);
-    document.body.append(ask);
+    question.append(text, discard, keep);
+    document.body.append(question);
     discard.addEventListener("click", () => {
-      ask.close();
+      question.close();
       dialog.close();
     });
-    keep.addEventListener("click", () => ask.close());
-    ask.addEventListener("prism-close", (event: any) => {
+    keep.addEventListener("click", () => question.close());
+    question.addEventListener("prism-close", (event: any) => {
       if (event.target !== event.currentTarget) return;
-      const done = ask;
-      queueMicrotask(() => done.remove());
-      if (ask === done) ask = null;
+      queueMicrotask(() => question.remove());
+      if (ask === question) ask = null;
     });
-    ask.show();
+    question.show();
   }
 
   function requestClose() {
