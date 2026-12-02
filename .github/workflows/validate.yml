@@ -91,6 +91,49 @@ jobs:
           npm run build:native
           node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
 
+  # The tests that time the app against a wall-clock bound, such as a file opening within 500 milliseconds on the person's machine, run in no shard:
+  # here they run one file at a time with no other test beside them, so the runner's other work does not count toward the bound.
+  # scripts/test-shard.mjs names these files in TIMING_FILES.
+  timing-tests:
+    name: timing tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright for the browser tests
+        run: npm install -g playwright@1.63.0
+
+      - name: Install Chromium with its system dependencies
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Chromium
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
+
+      - name: Test the wall-clock bounds alone
+        env:
+          PRISM_REQUIRE_BROWSER: "1"
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+          node scripts/test-shard.mjs --timing -- --test-timeout=1200000
+
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -220,11 +263,11 @@ jobs:
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
   validate:
-    needs: [checks, server-tests, server-latest-node, windows-smoke]
+    needs: [checks, server-tests, timing-tests, server-latest-node, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require every check, test shard, and smoke test
+      - name: Require every check, test shard, timing test, and smoke test
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
@@ -232,11 +275,11 @@ jobs:
           for result in $RESULTS; do [ "$result" = success ] || exit 1; done
 
   windows:
-    needs: [server-tests, windows-smoke]
+    needs: [server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require the test shards and the Windows smoke tests
+      - name: Require the test shards, the timing tests, and the Windows smoke tests
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
