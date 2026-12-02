@@ -268,9 +268,21 @@ A question counts as yours when it was asked on this computer, by a session of t
 A teammate's question offers no **Goes to**: your answer is only recorded, the card says `Only recorded: the person whose session asked continues the work.`, and nothing starts or wakes.
 
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
-A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**.
-**Continue**, or **Try again** after a failure, continues the work again on this computer by the first way that applies here, also when the answer left the work to another computer.
-It is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, once the work continued, while another computer continues it, and when no way applies on this computer, each with why.
+A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
+
+The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
+It continues only an answer whose target names it and that one of your computers sent, by its machine id or by the Claude account it is signed in to, with the target's way alone, and when that way does not apply there, the continuation fails with why and nothing else starts.
+Before it starts anything, it records its claim on the answer, and with store sync on it syncs first and continues only when its claim is still the one the store holds, so two computers never continue the same answer.
+When the store's remote cannot be reached, it puts the record back and tries again at its next look, and a claim of another computer, made within the last 10 minutes, keeps it from continuing.
+An answer recorded without a target, as by an agent or by an earlier release, is never continued by itself.
+
+**Continue** lists **Goes to** too, preset to the answer's target while that target is available, else to the first target that is.
+It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
+A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
+**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
+
+A teammate's answer starts nothing by itself on any computer.
+When a teammate answers your question, the answer waits under **Needs you**, marked as a teammate's with their name, until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
 Which computer continued an answer, how, and how far it got is a shared record beside the question that names the answer's history entry and holds no session id, launch, choice, or note, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
 An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays under Answered, or under **Needs you** while its continuation failed, with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
 Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.

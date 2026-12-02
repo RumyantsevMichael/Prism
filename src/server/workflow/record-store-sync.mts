@@ -750,7 +750,22 @@ export function syncRecordStore(base: string, options: any = {}) {
   running.set(base, pending);
   if (written.delete(base)) writing.add(base);
   updateWatcher();
+  // Each sync that ran tells the listeners, apart from its caller, so a review app can act on what the sync brought.
+  pending.then((status: any) => {
+    if (status?.state === "skipped") return;
+    for (const listener of syncListeners) {
+      try { listener(base, status); } catch {}
+    }
+  }, () => {});
   return pending;
+}
+
+const syncListeners = new Set<(base: string, status: any) => void>();
+
+/** Calls listener with each store's base and outcome after each sync that ran, and returns a function that stops it. */
+export function onRecordStoreSynced(listener: (base: string, status: any) => void) {
+  syncListeners.add(listener);
+  return () => { syncListeners.delete(listener); };
 }
 
 const headOf = async (base: string) => { const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]); return head.ok ? head.text : null; };

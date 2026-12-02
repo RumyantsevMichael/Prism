@@ -8,6 +8,8 @@ export const NO_WAKER = "A wake must be sent from your own computer, and none of
 export const UNKNOWN_COMPUTER = "Prism does not know which computer this session ran on.";
 /** The note of a teammate's gate, whose answer is only recorded for the person whose session asked. */
 export const TEAMMATE_NOTE = "Only recorded: the person whose session asked continues the work.";
+/** Why Continue is unavailable for a teammate's gate: the person whose session asked continues its work. */
+export const TEAMMATE_CONTINUE = "The person whose session asked continues the work.";
 const RESUMABLE_HARNESSES = new Set(["Claude Code", "Codex"]);
 export const offline = (host: string) => `${host} is offline.`;
 

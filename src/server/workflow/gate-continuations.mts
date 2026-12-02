@@ -198,8 +198,17 @@ export async function restoreContinuation(projectRoot: string, key: GateTarget, 
   });
 }
 
-/** A record as Attention's card reads it: { kind, state, reason, at, machine, thisMachine }, or null without one. */
-export function continuationView(record: ContinuationRecord | null, machineId: string | null, now = Date.now()) {
+/** Whether a party of a record is this computer: it names this computer's machine id, or this computer's Claude account when that is named. */
+export const partyIsHere = (party: ContinuationParty, here: { machineId: string | null; account: string | null }) =>
+  (here.machineId !== null && party.machine.id === here.machineId) || (here.account !== null && party.account === here.account);
+
+/**
+ * A record as Attention's card reads it: { kind, state, reason, at, machine, thisMachine, target, teammate }, or null without one, where
+ * target is { kind, machine, thisMachine } with the target's host, or null, and teammate whether the answer is not this computer's.
+ */
+export function continuationView(record: ContinuationRecord | null, here: { machineId: string | null; account: string | null }, now = Date.now()) {
   if (!record) return null;
-  return { kind: record.kind, state: effectiveState(record, now), reason: record.reason, at: record.at, machine: record.machine.host, thisMachine: machineId !== null && record.machine.id === machineId };
+  const { machineId } = here;
+  const target = record.target ? { kind: record.target.kind, machine: record.target.machine.host, thisMachine: machineId !== null && record.target.machine.id === machineId } : null;
+  return { kind: record.kind, state: effectiveState(record, now), reason: record.reason, at: record.at, machine: record.machine.host, thisMachine: machineId !== null && record.machine.id === machineId, target, teammate: !partyIsHere(record.answeredBy, here) };
 }
