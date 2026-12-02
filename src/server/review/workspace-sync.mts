@@ -87,7 +87,6 @@ export function watchWorkspace({ base, label, intervalMs = WORKSPACE_FETCH_MS, m
         wait = intervalMs;
       }
       dueAt = startedAt + wait;
-      console.error(`[diag] workspace fetch of ${label()}: sync ${outcome?.state} ${outcome?.message ?? ""} took ${now() - startedAt} ms, next in ${wait} ms`);
     })().finally(() => {
       running = null;
       schedule();

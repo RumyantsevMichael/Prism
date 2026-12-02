@@ -152,13 +152,8 @@ const marksKey = (projectRoot: string) => `format-marks:${projectRoot}`;
  */
 export function loadFormatMarks(projectRoot: string): Promise<(file: string, scope?: any) => any> {
   return remember(projectRoot, marksKey(projectRoot), async () => {
-    const startedAt = Date.now();
-    try {
-      const artifacts = (await checkArtifacts({ projectRoot, startRuns: false })).artifacts;
-      console.error(`[diag] format marks took ${Date.now() - startedAt} ms: ${JSON.stringify(artifacts.map((artifact: any) => [artifact.path, artifact.scope?.label ?? artifact.scope ?? null, artifact.conforms]))}`);
-      return markLookup(artifacts);
-    }
-    catch (error) { console.error(`[diag] format marks failed after ${Date.now() - startedAt} ms`, error); return () => null; }
+    try { return markLookup((await checkArtifacts({ projectRoot, startRuns: false })).artifacts); }
+    catch { return () => null; }
   });
 }
 
@@ -956,7 +951,6 @@ export async function loadGlossary(projectRoot: string) {
       if (content !== null) glossaries.push({ ref: item.ref, scope: item.label, terms: glossaryEntries(content).map(({ term, text }) => ({ term, text: text.replace(/\s+/g, " ").trim() })), format: item.path ? markOf(item.path, item.label) : null });
     }
     const mine = glossaryPath ? await readText(projectRoot, glossaryPath) : null;
-    console.error(`[diag] scoped glossaries: ${JSON.stringify(scoped.entries.map((item: any) => [item.ref, item.path, item.label]))} marks ${JSON.stringify(glossaries.map((glossary: any) => [glossary.scope, Boolean(glossary.format)]))}`);
     return { path: glossaryPath, exists: glossaries.length > 0, content: mine, glossaries };
   }
   const content = glossaryPath ? await readText(projectRoot, glossaryPath) : null;
