@@ -24,7 +24,7 @@ test("clause 30: Settings lists only its You, This computer, and Prism groups, a
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await dialog.waitFor();
   const items = await dialog.getByRole("treeitem").allInnerTexts();
-  assert.deepEqual(items.map((item) => item.trim()), ["Appearance", "Layout", "Personal", "Prism's own runs", "Coding agents", "About Prism"]);
+  assert.deepEqual(items.map((item) => item.trim()), ["Appearance", "Layout", "Personal", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"]);
   const shown = await text(dialog);
   for (const group of ["You", "This computer", "Prism"]) assert.match(shown, escaped(group));
   assert.doesNotMatch(shown, /Record store/);
