@@ -123,7 +123,8 @@ test("clauses 11, 13: Try again continues a failed wake with one press and moves
   await s.setWake({ code: 1, stderr: "Error: not signed in" });
   assert.equal((await answerNow(review, id)).status, 200);
   const action = await continueAction(review, id);
-  assert.deepEqual([action.available, action.label, action.group, action.effect, action.fields], [true, "Try again", "Question", CONTINUE_EFFECT, []]);
+  // Try again lists where the answer goes, which remote-answer-continues clause 18 adds and which this assertion first expected empty.
+  assert.deepEqual([action.available, action.label, action.group, action.effect, action.fields.map((field) => field.name)], [true, "Try again", "Question", CONTINUE_EFFECT, ["goesTo"]]);
   await s.setWake({ code: 0 });
   const retried = await continueNow(review, id);
   assert.equal(retried.status, 200, retried.text);

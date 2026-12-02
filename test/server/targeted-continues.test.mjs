@@ -23,6 +23,8 @@ const listedHere = async (s) => {
 };
 // The person's phone: a cloud review app signed in to the person's Claude account, which sends no wake itself.
 const phoneOf = (t) => otherComputer(t, { env: { ...IN_CLOUD, CLAUDE_CODE_ACCOUNT_UUID: ACCOUNT } });
+// A second teammate's Claude account, so that a gate the first teammate asked is not this computer's own either.
+const OTHER_TEAMMATE_ACCOUNT = "5f0a9c3e-1b7d-4e2a-8c6f-3d4b5a6e7f80";
 const noHosts = () => ({ PATH: controlledPath(path.join(os.tmpdir(), "prism-no-hosts"), process.env.PATH) });
 const continueAction = async (review, id) => actionOf(await listing(review.base, target(id), review.headers), "gate.continue");
 const continueTo = async (review, id, to) => {
@@ -118,6 +120,21 @@ test("clauses 4, 15: a record that a teammate's computer sent here starts nothin
   await attention(review);
   await pause(800, "a teammate's answer must start nothing, which no event signals");
   assert.deepEqual([s.wakes(), s.runs()], [[], []]);
+  assert.deepEqual([continuationRecord(s.root, id).state, continuationRecord(s.root, id).target.machine.id], ["pending", here], "a record that another computer sent, whose way applies here, stays as it is");
+});
+
+test("clauses 4, 15: a record that a teammate's computer sent here fails with its reason when its target's way does not apply here, and starts nothing", { skip: posixOnly }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: CLOUD_ENV });
+  const here = await listedHere(s);
+  const teammate = await otherComputer(t, { account: TEAMMATE_ACCOUNT });
+  await teammate.answer(s.root, target(id), { choice: "drop" });
+  const by = { account: TEAMMATE_ACCOUNT, machine: { id: teammate.machine(), host: "grace-laptop" } };
+  // This computer's Claude Code signs out, so the wake that the record names no longer applies here.
+  await claudeConfig(path.dirname(s.app), null);
+  await writeRecord(s.root, id, { kind: "wake", target: { kind: "wake", machine: { id: here, host: MACHINE } }, answeredBy: by, sentBy: by });
+  const record = await settled(async () => { await attention(review); return continuationRecord(s.root, id); }, (value) => value?.state === "failed");
+  assert.deepEqual([record.kind, record.reason, record.target.machine.id], ["wake", NO_LOCAL_ACCOUNT, here]);
+  assert.deepEqual([s.wakes(), s.runs()], [[], []]);
 });
 
 test("clauses 17, 18, 19: the person switches a waiting answer to this computer, and only this computer continues it", { skip: posixOnly }, async (t) => {
@@ -181,7 +198,9 @@ test("clause 20: a teammate's answer to a teammate's gate lists in Answered and 
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { ...LOCAL_ENV, CLAUDE_CONFIG_DIR: await claudeConfig(elsewhere, TEAMMATE_ACCOUNT) }, app: elsewhere });
   const id = await askGate(server);
   const review = await s.page();
-  const teammate = await otherComputer(t, { account: TEAMMATE_ACCOUNT });
+  // The answering computer is signed in to neither the person's nor the asking teammate's account, so the gate is not its own and its answer is a teammate's everywhere.
+  const teammate = await otherComputer(t, { account: OTHER_TEAMMATE_ACCOUNT });
+  assert.equal(goesToField(await teammate.action(s.root, target(id), "gate.answer")), undefined);
   await teammate.answer(s.root, target(id), { choice: "drop" });
   await attention(review);
   await pause(500, "a teammate's answer must start nothing, which no event signals");
