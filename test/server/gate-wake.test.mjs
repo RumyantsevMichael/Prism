@@ -4,7 +4,7 @@ import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ASKER_ENV, CLOUD_SESSION, INITIATI
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §9, §14, §16, §17, §18, §24, §26.
-// Contract: docs/plans/late-gate-answers/slice.md clauses 22 to 24; docs/plans/answer-continues-work/slice.md clauses 2, 3, 5, and 13.
+// Contract: docs/plans/late-gate-answers/slice.md clauses 22 to 24; docs/plans/answer-continues-work/slice.md clauses 2, 3, 5, and 13; docs/plans/answer-continues-work/remote-answer-continues/slice.md clauses 7 and 9.
 // Answering a gate of a cloud session wakes that session, from the person's own computer, with a pointer to the answer and no
 // confirmation outside the page; the card shows whether the harness delivered it, and a review app in a cloud session leaves the wake.
 
@@ -37,10 +37,11 @@ test("clause 22: a cloud asker is woken from a computer that is not a cloud sess
 test("clause 22: a wake does not apply to a session outside the cloud, from a cloud session, or without claude", { skip: posixOnly }, async (t) => {
   const local = await answered(t, { env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
   assert.notEqual(local.continuation.kind, "wake");
+  // With none of the person's other computers online to send the wake, the answer goes to the next target, such as a new session here.
   const inCloud = await answered(t, { pageEnv: { CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01TheReviewAppsOwnCloud" } });
-  assert.deepEqual([inCloud.continuation.state, inCloud.continuation.reason], ["pending", "Waiting for one of your computers to wake the cloud session that asked."]);
+  assert.notEqual(inCloud.continuation.kind, "wake");
   const noClaude = await answered(t, { hosts: ["codex"] });
-  assert.deepEqual([noClaude.continuation.state, noClaude.continuation.reason], ["pending", "Waiting for one of your computers to wake the cloud session that asked."]);
+  assert.notEqual(noClaude.continuation.kind, "wake");
   assert.deepEqual([inCloud.s.wakes(), noClaude.s.wakes()], [[], []]);
 });
 

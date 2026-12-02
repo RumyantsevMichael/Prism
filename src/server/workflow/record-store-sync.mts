@@ -128,11 +128,13 @@ const GENERATED_VIEW = Buffer.from("This file is a generated view of ");
 const isRegistrationFile = (relative: string) => /^repositories\/[^/]+\.json$/.test(relative);
 // Format migrations and reported format findings are workspace records, so they sync as the roadmap does: a conflict keeps the upstream version and saves this machine's.
 // An approval gate's continuation record syncs as an initiative's does, so the first one that reaches the remote is the one every machine keeps.
-const isRecordFile = (relative: string) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
+// A computer's record, in which it says it can run sessions, syncs as a record too; only that computer writes it.
+const isComputerFile = (relative: string) => /^computers\/[^/]+\.json$/.test(relative);
+const isRecordFile = (relative: string) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
 const isClaimFile = (relative: string) => /^initiatives\/[^/]+\/claims\/[^/]+\.json$/.test(relative);
 const isContinuationFile = (relative: string) => /^(?:initiatives\/[^/]+\/continuations|approval-continuations)\/[^/]+\.json$/.test(relative);
 // A claim, a continuation, or a registration that lost a race is its holder's news, reported through the refusal or acceptance it causes, so no conflict list shows it.
-const isQuietConflict = (relative: string) => isClaimFile(relative) || isContinuationFile(relative) || isRegistrationFile(relative);
+const isQuietConflict = (relative: string) => isClaimFile(relative) || isContinuationFile(relative) || isRegistrationFile(relative) || isComputerFile(relative);
 // A person's artifact keeps the upstream version on a line conflict, as a record does, and its local version is saved and reported by its location.
 const isArtifactFile = (relative: string) => relative.startsWith(`${ARTIFACTS}/`);
 // An artifact's status record, its identity, and its accepted bytes change with the artifact under the artifact lock, so a sync stages them with the artifacts, and a status record that changed on both sides keeps the upstream one as a record does.

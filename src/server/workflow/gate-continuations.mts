@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
@@ -11,6 +12,8 @@ import { parseStoreJson } from "./store-json.mjs";
 // The continuation of an answered gate: a shared record of its own beside the gate, which says which computer continues the work with
 // the answer, how, and how far it got, so every computer that shares the records reads the same card and no two continue the same answer.
 // It never holds a session id, a launch id, the choice, or the note; this computer's id is kept in machine.json in its review app folder.
+// It names the answer's target, the computer that recorded the answer, and the computer that last chose the target, each with its
+// Claude account, so only the computer that the target names continues the answer, and only when one of the person's computers sent it.
 
 const SCHEMA_VERSION = 1;
 const MACHINE_FILE = "machine.json";
@@ -25,6 +28,10 @@ export const CONTINUATION_STATES = ["claimed", "delivered", "started", "failed",
 export const CONTINUATION_KINDS = ["wake", "resume", "new-session"] as const;
 export type ContinuationState = (typeof CONTINUATION_STATES)[number];
 export type ContinuationKind = (typeof CONTINUATION_KINDS)[number];
+/** A computer as a continuation record names it with its Claude account: the one that recorded the answer, or that chose its target. */
+export interface ContinuationParty { account: string | null; machine: { id: string; host: string } }
+/** Where an answer goes: the kind of continuation and the computer that carries it. */
+export interface ContinuationTarget { kind: ContinuationKind; machine: { id: string; host: string } }
 export interface ContinuationRecord {
   schemaVersion: 1;
   gate: string;
@@ -35,6 +42,9 @@ export interface ContinuationRecord {
   at: string;
   machine: { id: string; host: string };
   nonce: string;
+  target: ContinuationTarget | null;
+  answeredBy: ContinuationParty;
+  sentBy: ContinuationParty;
 }
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -76,6 +86,23 @@ function validRecord(value: any, target: string): value is ContinuationRecord {
     && typeof value.nonce === "string" && NONCE.test(value.nonce);
 }
 
+const machineOf = (value: any) => (isRecord(value) && typeof value.id === "string" && MACHINE_ID.test(value.id) && typeof value.host === "string" ? { id: value.id as string, host: value.host as string } : null);
+const targetFrom = (value: any): ContinuationTarget | null => {
+  const machine = isRecord(value) && CONTINUATION_KINDS.includes(value.kind) ? machineOf(value.machine) : null;
+  return machine ? { kind: value.kind, machine } : null;
+};
+// A party that a record without one names, as one that root clause 10 wrote: its machine, with no account.
+const partyFrom = (value: any, machine: { id: string; host: string }): ContinuationParty => {
+  const named = isRecord(value) ? machineOf(value.machine) : null;
+  return named ? { account: claudeAccountId(value.account), machine: named } : { account: null, machine: { ...machine } };
+};
+
+/** This computer as a continuation record names who recorded an answer or chose its target: its machine and its Claude account. */
+export async function thisParty(env = process.env): Promise<ContinuationParty> {
+  const [machine, account] = await Promise.all([thisMachine(env), thisClaudeAccount(env)]);
+  return { account, machine };
+}
+
 /** The gate's continuation record, or null when it is missing, damaged, or names another gate. */
 export async function readContinuation(projectRoot: string, key: GateTarget): Promise<ContinuationRecord | null> {
   try {
@@ -83,7 +110,9 @@ export async function readContinuation(projectRoot: string, key: GateTarget): Pr
     if (bytes === null) return null;
     const value = parseStoreJson(bytes);
     if (!validRecord(value, targetOf(key))) return null;
-    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine: { id: value.machine.id, host: value.machine.host }, nonce: value.nonce };
+    const machine = { id: value.machine.id, host: value.machine.host };
+    const raw: any = value;
+    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine) };
   } catch {
     return null;
   }
@@ -140,17 +169,21 @@ async function write(projectRoot: string, key: GateTarget, record: ContinuationR
   return record;
 }
 
-/** Writes this computer's claim on continuing the answer, with a new nonce, and returns it with the record it replaced. */
-export async function claimContinuation(projectRoot: string, key: GateTarget, answer: string, env = process.env) {
+/**
+ * Writes this computer's claim on continuing the answer, with a new nonce, and returns it with the record it replaced; the claim names
+ * the answer's target and who recorded the answer and chose the target, this computer unless the caller names them.
+ */
+export async function claimContinuation(projectRoot: string, key: GateTarget, answer: string, env = process.env, names: { target?: ContinuationTarget | null; answeredBy?: ContinuationParty; sentBy?: ContinuationParty } = {}) {
   const previous = await readContinuation(projectRoot, key);
-  const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: await thisMachine(env), nonce: randomBytes(16).toString("hex") };
+  const party = await thisParty(env);
+  const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party };
   return { record: await write(projectRoot, key, record), previous };
 }
 
-/** Writes the final state of a claimed continuation, keeping its answer, machine, and nonce. */
-export function finishContinuation(projectRoot: string, key: GateTarget, claimed: ContinuationRecord, outcome: { state: ContinuationState; kind: ContinuationKind | null; reason: string | null; at?: string }) {
+/** Writes the final state of a claimed continuation, keeping its answer, machine, nonce, and who recorded and sent it, and its target unless the outcome names one. */
+export function finishContinuation(projectRoot: string, key: GateTarget, claimed: ContinuationRecord, outcome: { state: ContinuationState; kind: ContinuationKind | null; reason: string | null; at?: string; target?: ContinuationTarget | null }) {
   const reason = outcome.reason === null ? null : outcome.reason.slice(0, REASON_MAX);
-  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? new Date().toISOString() });
+  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? new Date().toISOString(), target: outcome.target === undefined ? claimed.target : outcome.target });
 }
 
 /**

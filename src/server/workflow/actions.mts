@@ -27,8 +27,10 @@ import { installAgent, removeAgent, updateAgent } from "../session/agent-install
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
-import { signedInClaudeAccount } from "../session/claude-account.mjs";
+import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
 import { claimContinuation, effectiveState, finishContinuation, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { answerTargets, gateOwner, presetTarget, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
+import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } from "../session/launch-records.mjs";
 import { AUTOMATIC, AUTOMATIC_LABEL, PrismRunsError, readPrismRunsChoice, writePrismRunsChoice } from "../session/prism-runs.mjs";
@@ -213,7 +215,10 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!gates.length) throw unknownTarget(parsed.reference);
     const context: any = { ...parsed, gateRecord: gates[0], ambiguous: gates.length > 1 ? ambiguousApprovalMessage(parsed.gate, gates) : null, asker };
     await withContinuationRecord(projectRoot, context, env);
-    if (state === undefined) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    if (state === undefined) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
     return context;
   }
   if (parsed.kind === "launch") {
@@ -280,7 +285,10 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
     await withContinuationRecord(projectRoot, context, env);
     // The ways to continue read the initiative's launch and this machine's hosts, which only a listing or a continuation needs, never an answer under the state lock.
-    if (state === undefined) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    if (state === undefined) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
   }
   return context;
 }
@@ -293,7 +301,7 @@ async function askerOf(projectRoot: string, key: { initiative?: string; gate: st
   const target = targetOf(key as any);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
 }
 
 // The gate's shared continuation record and this computer as records name it, which Continue's label and reasons read.
@@ -589,7 +597,7 @@ const GATE_ANSWER = {
   group: "Question",
   effect: "Records your answer, and the agent waiting on the question resumes with it.",
   target: (context: any) => context.reference,
-  fields: (context: any) => gateFields(context.gateRecord),
+  fields: (context: any) => [...gateFields(context.gateRecord), ...goesToFields(context)],
   value: () => null,
   context: (context: any) => typeof context.gateRecord.context === "string" && context.gateRecord.context ? context.gateRecord.context : null,
   recommended: (context: any) => gateRecommendation(context.gateRecord),
@@ -607,7 +615,7 @@ const APPROVAL_ANSWER = {
   ...GATE_ANSWER,
   kinds: ["approval"],
   effect: "Records your answer; approving sets the file's status, and the agent that asked resumes with it.",
-  fields: () => gateFields({ kind: "approval" }),
+  fields: (context: any) => [...gateFields({ kind: "approval" }), ...goesToFields(context)],
   context: (context: any) => context.ambiguous ? null : GATE_ANSWER.context(context),
   recommended: () => null,
   // An id that several pending gates hold names no version to answer against.
@@ -788,14 +796,10 @@ const NO_INITIATIVE = "The question names no initiative, so a new session has no
 const NOT_LISTED = "The roadmap does not list this initiative, so a new session has nothing to resume from.";
 const SUPERSEDED = "The initiative was superseded, so it is history.";
 const LAUNCHED_ASKER = "Prism launched the session that asked, so answering resumes it from its launched session.";
-const DEFER_WAKE = "Waiting for one of your computers to wake the cloud session that asked.";
-const DEFER_OTHER_ACCOUNT = "Waiting for a computer signed in to the Claude account that started the cloud session that asked.";
 const NO_ASKER_ACCOUNT = "Prism does not know which Claude account started the cloud session that asked, so no computer wakes it.";
 const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
 const OTHER_ACCOUNT = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
 const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Prism wakes the cloud session that asked, resumes the session that asked, or starts a new orchestration session, whichever applies first.";
-// The harnesses whose sessions Prism resumes by their id, as the asker record names them.
-const RESUMABLE_HARNESSES = new Set(HOSTS.filter((item: any) => item.host === "claude-code" || item.host === "codex").map((item: any) => item.label));
 
 // What the ways to continue read: the initiative the gate names, its roadmap entry, whether it shipped, the launch a new session runs
 // and why it is unavailable, this machine's hosts, and whether a launched session of the initiative runs here.
@@ -809,7 +813,7 @@ async function continuationOf(projectRoot: string, context: any, env: NodeJS.Pro
   const askerRunning = typeof sessionId === "string" && sessionId ? await hostSessionRunning(env, sessionId).catch(() => false) : false;
   // A wake applies only to a cloud session that the Claude account this computer is signed in to started.
   const account = context.asker?.cloud ? await signedInClaudeAccount(env) : null;
-  if (named === null) return { initiative: null, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning, account };
+  if (named === null) return { initiative: null, inRoadmap: false, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning, account };
   const [{ entry }, shipped, running] = await Promise.all([
     roadmapEntry(projectRoot, named).catch(() => ({ entry: undefined })),
     context.kind === "gate" ? context.shipped : shippedDecision(projectRoot, named).catch(() => null),
@@ -822,8 +826,70 @@ async function continuationOf(projectRoot: string, context: any, env: NodeJS.Pro
     const target = initiative ? await readTarget(projectRoot, initiative, null, undefined, env, null, readOptions ?? runOptionsReader(projectRoot, env)).catch(() => null) : null;
     launch = target ? { context: target, reason: LAUNCH_RUN.unavailable(target) } : null;
   }
-  return { initiative: named, listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning, account };
+  return { initiative: named, inRoadmap: Boolean(entry), listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning, account };
 }
+
+// The new-session reason that names no computer: the initiative that the gate does not name, the roadmap does not list, shipped, or was superseded.
+function initiativeReason(c: any) {
+  if (c.initiative === null) return NO_INITIATIVE;
+  if (c.superseded) return SUPERSEDED;
+  if (c.shipped) return shippedActionReason(c.shipped);
+  return c.inRoadmap ? null : NOT_LISTED;
+}
+
+/**
+ * Whose the gate is and where its answer can go: { owner, options, preset }, where options are the Goes to targets of a gate that
+ * counts here as the person's own and null for a teammate's; null while a wait holds the gate or its asker is open or launched, or
+ * while this computer cannot name itself.
+ */
+async function targetingOf(projectRoot: string, context: any, env: NodeJS.ProcessEnv) {
+  const c = context.continuation;
+  if (!c || !context.asker || !continuesHere(context) || !context.machine) return null;
+  const account = await thisClaudeAccount(env);
+  const asker = context.asker;
+  const owner = gateOwner(asker, { machineId: context.machine.id, account });
+  if (owner === "teammate") return { owner, options: null, preset: null };
+  const computers = await readComputers(projectRoot);
+  const persons = personsComputers(computers, { machineId: context.machine.id, account });
+  const launchContext = c.launch?.context ?? null;
+  const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item: any) => item.available)?.label ?? "a session host";
+  const options = answerTargets(
+    { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
+    { machine: context.machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: asker.known && !asker.cloud ? resumeReason(context, c) : null, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
+    computers,
+    persons
+  );
+  return { owner, options, preset: presetTarget(options) };
+}
+
+// The Goes to field of an answer, listed after its other fields for a gate that counts here as the person's own.
+function goesToFields(context: any) {
+  const targeting = context.targeting;
+  if (!targeting?.options) return [];
+  return [choice("goesTo", "Goes to", targeting.options, { required: false, preset: targeting.preset })];
+}
+
+/**
+ * Where an answer goes, from the Goes to value it was sent with or the preset: { mode: "target", option } for a target, "teammate"
+ * for a teammate's gate, and "none" when no target is available; null where no continuation runs. An unavailable target is refused.
+ */
+function answerGoal(context: any, value: string | null) {
+  const targeting = context.targeting;
+  if (!targeting) return null;
+  if (targeting.owner === "teammate") return { mode: "teammate" };
+  const chosen = value ?? targeting.preset;
+  const option = chosen === null ? null : targeting.options.find((item: any) => item.value === chosen) ?? null;
+  if (option && option.reason !== null) throw notOffered("Goes to", option.reason);
+  if (!option) {
+    // With no target available, nothing continues the work: the wake's reason for a cloud asker, else the new session's here.
+    const fallback = targeting.options.find((item: any) => (context.asker?.cloud ? item.kind === "wake" : item.kind === "new-session" && item.machine?.thisMachine));
+    return { mode: "none", reason: fallback?.reason ?? nothingReason(context) };
+  }
+  return { mode: "target", option };
+}
+
+// The target a continuation record names for a goal, or null.
+const goalTarget = (goal: any) => (goal?.mode === "target" && goal.option.machine ? { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } : null);
 
 function newSessionReason(c: any) {
   if (c.initiative === null) return NO_INITIATIVE;
@@ -865,9 +931,6 @@ function wakeReason(context: any, c: any) {
   return null;
 }
 
-// Why the wake of a cloud asker waits for another computer: one signed in to the asker's account, when this one is signed in to another.
-const deferredWake = (context: any) => (context.continuation.account && context.continuation.account !== context.asker.cloudAccount ? DEFER_OTHER_ACCOUNT : DEFER_WAKE);
-
 // An answer continues here only while no wait holds the gate, its asker is not open, and Prism did not launch it; a launched asker, also one
 // whose launched session of this machine marked the gate without an asker record, resumes from its launched session.
 const continuesHere = (context: any) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched && !context.launchedGate;
@@ -878,20 +941,27 @@ const gateKey = (context: any) => (context.kind === "gate" ? { initiative: conte
 // Why nothing continues the work: the wake's reason for a cloud asker, else the new session's.
 const nothingReason = (context: any) => (context.asker?.cloud ? wakeReason(context, context.continuation) : newSessionReason(context.continuation));
 
-/**
- * The way the work continues on this computer: { way } for the first of wake, resume, and new-session that applies, else, with defer, { state: "pending", reason }
- * when the asker is a cloud session or a Claude Code or Codex session of another computer, which another computer of the person continues, else { state: "none", reason }.
- */
-function chooseWay(context: any, defer: boolean): any {
+/** The way the work continues on this computer: { way } for the first of wake, resume, and new-session that applies, else { state: "none", reason }. */
+function chooseWay(context: any): any {
   const c = context.continuation;
   if (wakeReason(context, c) === null) return { way: "wake" };
   if (resumeReason(context, c) === null) return { way: "resume" };
-  const asker = context.asker;
-  // A cloud asker whose record names no account is woken from no computer, so it does not wait for one.
-  if (defer && asker.cloud && asker.cloudAccount) return { state: "pending", reason: deferredWake(context) };
-  if (defer && asker.known && !asker.launched && !asker.kept && RESUMABLE_HARNESSES.has(asker.harness)) return { state: "pending", reason: `Waiting for ${asker.machine ?? "another computer"} to resume the session that asked.` };
   if (newSessionReason(c) === null) return { way: "new-session" };
   return { state: "none", reason: nothingReason(context) };
+}
+
+/**
+ * The way that a goal continues the work: a target on this computer with its kind alone, failed with that kind's reason when it does
+ * not apply here now; a target on another computer waits for it; a teammate's answer waits for the person whose session asked.
+ */
+function goalWay(context: any, goal: any): any {
+  if (goal.mode === "teammate") return { state: "pending", kind: null, reason: TEAMMATE_NOTE };
+  if (goal.mode === "none") return { state: "none", kind: null, reason: goal.reason };
+  const { kind, machine } = goal.option;
+  if (!machine?.thisMachine) return { state: "pending", kind, reason: waitingReason(machine.host, kind) };
+  const c = context.continuation;
+  const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
+  return reason === null ? { way: kind } : { state: "failed", kind, reason };
 }
 
 // The record's state as this computer reads it now: a lapsed claim counts as pending.
@@ -911,7 +981,7 @@ function continueUnavailable(context: any) {
   const state = recordState(context);
   if (state === "delivered" || state === "started") return `The work already continued on ${record.machine.host}.`;
   if (state === "claimed" && record.machine.id !== context.machine?.id) return `${record.machine.host} is continuing the work.`;
-  if (!c || chooseWay(context, false).way === undefined) return `Nothing continues the work from this computer: ${c ? nothingReason(context) : "Prism cannot read how this question continues."}`;
+  if (!c || chooseWay(context).way === undefined) return `Nothing continues the work from this computer: ${c ? nothingReason(context) : "Prism cannot read how this question continues."}`;
   return null;
 }
 
@@ -941,8 +1011,9 @@ const GATE_CONTINUE = {
   after: () => null,
   async launch({ projectRoot, context, env }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv }) {
     const key = gateKey(context);
-    const { record } = await claimContinuation(projectRoot, key as any, answerEntryOf(context), env);
-    const done = await continueClaimed({ projectRoot, context, env, claimed: record, defer: false });
+    const earlier = context.continuationRecord ?? null;
+    const { record } = await claimContinuation(projectRoot, key as any, answerEntryOf(context), env, earlier ? { answeredBy: earlier.answeredBy } : {});
+    const done = await continueClaimed({ projectRoot, context, env, claimed: record, goal: null });
     const initiative = context.continuation.initiative;
     return {
       launch: done.launch,
@@ -957,17 +1028,18 @@ const GATE_CONTINUE = {
 };
 
 /**
- * Continues a claimed answer on this computer by the first way that applies, or leaves it pending or with nothing to continue it,
- * writes the record's final state, and answers { continuation: { kind, state, reason, at, machine, launch }, launch, wake }.
+ * Continues a claimed answer: with a goal, the way its target names, or leaves it waiting for the computer the target names or for
+ * the person whose session asked; without one, by the first way that applies on this computer. It writes the record's final state,
+ * and answers { continuation: { kind, state, reason, at, machine, launch }, launch, wake }.
  * A way that fails is recorded as failed with why, and never throws, since the answer it continues already stands.
  */
-async function continueClaimed({ projectRoot, context, env, claimed, defer, record = null }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; claimed: any; defer: boolean; record?: ((outcome: any) => Promise<unknown>) | null }) {
-  const chosen = context.continuation ? chooseWay(context, defer) : { state: "none", reason: "Prism cannot read how this question continues." };
+async function continueClaimed({ projectRoot, context, env, claimed, goal, record = null }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; claimed: any; goal: any; record?: ((outcome: any) => Promise<unknown>) | null }) {
+  const chosen = !context.continuation ? { state: "none", kind: null, reason: "Prism cannot read how this question continues." } : goal ? goalWay(context, goal) : chooseWay(context);
   let outcome: any;
   if (chosen.way === "wake") outcome = await wakeAsker({ projectRoot, context, env });
   else if (chosen.way === "resume") outcome = await resumeAsker({ context, env });
   else if (chosen.way === "new-session") outcome = await startAnsweredSession({ projectRoot, context, env });
-  else outcome = { kind: null, state: chosen.state, reason: chosen.reason, launch: null };
+  else outcome = { kind: chosen.kind ?? null, state: chosen.state, reason: chosen.reason, launch: null };
   const at = outcome.wake?.at ?? new Date().toISOString();
   const finished = finishContinuation(projectRoot, gateKey(context) as any, claimed, { state: outcome.state, kind: outcome.kind, reason: outcome.reason, at }).catch(() => {});
   // The history entry is written beside the record's final state, which names nothing it holds.
@@ -1489,7 +1561,7 @@ async function check(definition: any, context: any, { revision, input, confirmed
   if (current.confirm && (current.confirm.field === null || current.confirm.values.includes(values[current.confirm.field] ?? null)) && confirmed !== true) {
     throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
   }
-  return { current, after };
+  return { current, after, values };
 }
 
 /**
@@ -1528,8 +1600,9 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
-  // This computer's claim on continuing an answer, written before the answer is recorded: { record, previous }.
+  // This computer's claim on continuing an answer, written before the answer is recorded: { record, previous }, and where the answer goes.
   let claim: any = null;
+  let goal: any = null;
   // The comment as stored, whose id names its own file, so the review app hands it to another checkout's tabs by reading that one file.
   let stored = null;
   if (parsed.kind === "approval") {
@@ -1549,8 +1622,10 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     }
     // An approval records who gave it, so a checkout whose Git names no user is refused rather than recording an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who approved; set one with git config user.name and answer again.");
-    // The continuation is claimed before the answer is recorded, and an answer that is refused puts the earlier record back.
-    if (continuesHere(read)) claim = await claimContinuation(projectRoot, { gate: parsed.gate }, applied.id, env);
+    // Where the answer goes is checked before anything is recorded, and the continuation is claimed before the answer is recorded,
+    // and an answer that is refused puts the earlier record back.
+    goal = definition.id === "gate.answer" ? answerGoal(read, checked!.values.goesTo ?? null) : null;
+    if (continuesHere(read)) claim = await claimContinuation(projectRoot, { gate: parsed.gate }, applied.id, env, { target: goalTarget(goal) });
     // The store update repeats the gate and version checks under the artifact lock, so a change that lands after the read above is refused, never overwritten.
     await answerArtifactApproval(projectRoot, { path: gate.artifact.path, scope: gate.artifact.scope, id: gate.id, choice: checked!.after.choice, note: checked!.after.note, by: { name: applied.by.name, host: os.hostname() }, entry: applied }).catch((error) => {
       if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
@@ -1634,13 +1709,17 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     // guard, which a work item's kill passes, refuses an answer under the state's lock before anything is recorded.
     const record = async (guard?: (after: any, coordination: any) => Promise<void>) => (await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination: any) => {
       const context = await readTarget(projectRoot, parsed, indexer, coordination, env, checkouts, readOptions);
+      // Where an answer can go is read with the page's listing, outside the state lock, so the answer is checked against the same targets.
+      if (definition.id === "gate.answer") context.targeting = read.targeting ?? null;
       const checked = await check(definition, context, request);
       if (!checked) return null;
       if (guard) await guard(checked.after, coordination);
+      // An unavailable target is refused before anything is recorded.
+      if (definition.id === "gate.answer") goal = answerGoal(context, checked.values.goesTo ?? null);
       const entry = await entryOf(checked, context);
       // The continuation is claimed before the answer is recorded; the first claim keeps the record it replaced, so a refusal puts that back.
       if (definition.id === "gate.answer" && continuesHere(context)) {
-        const claimed = await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env);
+        const claimed = await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env, { target: goalTarget(goal) });
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }
       return { entry, ...definition.change(context, checked.after) };
@@ -1663,7 +1742,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     }
   }
   // An answer that no wait, open asker, or launched asker reads continues its work on this computer in the same request.
-  const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
+  const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, goal, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
   if (parsed.kind === "approval") {
     return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, ...(definition.id === "gate.answer" ? { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null } : {}) };
@@ -1683,7 +1762,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
 // starts, sends, or fails adds a gate.continue entry to the history of the gate's initiative, which names no session id.
-async function continueAnswer({ projectRoot, parsed, read, claimed, env, indexer, checkouts, readOptions, by, via }: any) {
+async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via }: any) {
   let context: any;
   let unread: any = null;
   if (parsed.kind === "approval") {
@@ -1704,7 +1783,7 @@ async function continueAnswer({ projectRoot, parsed, read, claimed, env, indexer
   };
   // A gate that cannot be read again after its answer continues by no way, so its claim finishes as failed with why, which Try again retries.
   if (!context) return finishUnread({ projectRoot, key: { initiative: parsed.initiative, gate: parsed.gate }, claimed, error: unread, record });
-  return continueClaimed({ projectRoot, context, env, claimed, defer: true, record });
+  return continueClaimed({ projectRoot, context, env, claimed, goal, record });
 }
 
 async function finishUnread({ projectRoot, key, claimed, error, record }: any) {

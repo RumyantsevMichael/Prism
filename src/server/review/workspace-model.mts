@@ -1033,7 +1033,9 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 /**
  * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake },
  * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id;
- * and its continuation: { kind, state, reason, at, machine, thisMachine } from its shared continuation record, or null without one.
+ * and its continuation: { kind, state, reason, at, machine, thisMachine } from its shared continuation record, or null without one,
+ * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
+ * is only recorded for the person whose session asked, and { own: true, note: null } for every other gate.
  */
 async function withAskers(projectRoot: string, items: any[]) {
   if (!items.some((item) => item?.type === "gate")) return items;
@@ -1041,14 +1043,17 @@ async function withAskers(projectRoot: string, items: any[]) {
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
   const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
+  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
   const machine = await thisMachine().then((own) => own.id, () => null);
+  const account = await thisClaudeAccount().catch(() => null);
   // The latest wake that this machine sent for each gate, which only this machine's review app folder holds.
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
     const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return { ...item, continuation: null };
+    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
     const target = key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
@@ -1056,7 +1061,9 @@ async function withAskers(projectRoot: string, items: any[]) {
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
     const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
     const continuation = continuationView(await readContinuation(projectRoot, key as any), machine);
-    return { ...item, asker, continuation };
+    // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
+    const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null } };
   }));
 }
 

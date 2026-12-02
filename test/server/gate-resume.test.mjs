@@ -3,11 +3,11 @@ import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ASKER_ENV, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ASKER_ENV, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §9, §12, §13, §23, §24, §25, §26.
-// Contract: docs/plans/late-gate-answers/slice.md clauses 19 to 21; docs/plans/answer-continues-work/slice.md clauses 2, 3, 4, and 6.
+// Contract: docs/plans/late-gate-answers/slice.md clauses 19 to 21; docs/plans/answer-continues-work/slice.md clauses 2, 3, 4, and 6; docs/plans/answer-continues-work/remote-answer-continues/slice.md clauses 7 and 9.
 // On the machine where the asker ran, answering a gate whose asker is not running resumes that very session in the same press, with no
 // confirmation outside the page, headless in its own checkout, and it shows and stops as a launched session; elsewhere another way applies.
 
@@ -38,7 +38,8 @@ test("clause 19: a Claude Code asker that ran here and is not running is resumed
 test("clause 19: an asker on another machine, in the cloud, of another harness, or of unknown state is not resumed here", { skip: posixOnly }, async (t) => {
   const elsewhere = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-other-machine-")));
   const other = await answered(t, { app: elsewhere, state: "unknown" });
-  assert.deepEqual([other.continuation.state, other.continuation.reason], ["pending", `Waiting for ${MACHINE} to resume the session that asked.`]);
+  // The computer it ran on says nothing about running sessions, so it counts as offline and the answer goes to the next target.
+  assert.notEqual(other.continuation.kind, "resume");
   const cloud = await answered(t, { env: CLOUD_ASKER_ENV, state: "unknown" });
   assert.equal(cloud.continuation.kind, "wake");
   const gemini = await answered(t, { client: { name: "gemini-cli", title: "Gemini CLI", version: "1.0.0" }, env: {}, state: "unknown" });

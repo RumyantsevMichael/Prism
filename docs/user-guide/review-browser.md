@@ -225,8 +225,8 @@ Withdraw closes the question without an answer and removes it from Attention, re
 It is unavailable while a session waits on the question, while the asking session is open, and once the question has an answer.
 Withdrawing a requirement's or ADR's approval leaves the file's recorded status and accepted version as they were.
 A session that later waits on a withdrawn question learns at once that you withdrew it, and does not act on it as answered.
-When no wait holds a question, its asking session is not open, and Prism did not launch that session, your answer also continues its work, in the same press and on this computer.
-Prism takes the first of three ways that applies here:
+When no wait holds a question, its asking session is not open, and Prism did not launch that session, your answer also continues its work, in the same press, where its **Goes to** choice names.
+A continuation is one of three ways, each on one named computer:
 
 1. **Wake the cloud session that asked** posts one turn into the Claude Code on the web session that asked, from your own computer, through `claude -p <pointer> --cloud <session>` run in this checkout.
    The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
@@ -241,7 +241,32 @@ Prism takes the first of three ways that applies here:
    It applies only to a question of an initiative that the roadmap lists and that has neither shipped nor been superseded.
 
 None of the three asks you outside the browser: the write session of the review page that Prism opened for you, which [Which tabs can make changes](#which-tabs-can-make-changes) describes, is the only guard, while **Launch** and **Resume** of a launched session still ask.
-When the session that asked is a cloud session whose record names its account, or a Claude Code or Codex session of another of your computers, and neither a wake nor a resume applies here, the answer starts nothing here and waits for one of your computers, and the card says `Waiting for a computer signed in to the Claude account that started the cloud session that asked.` when this computer is signed in to another account, `Waiting for one of your computers to wake the cloud session that asked.` for any other cloud session, or `Waiting for <computer> to resume the session that asked.`.
+
+**Goes to** lists where the answer can go, in this order, and is preset to the first one that is available, so an answer sent without picking goes there:
+
+1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it.
+   A review app that runs in a cloud session cannot send a wake, and with none of your computers online that can, the wake is unavailable with `A wake must be sent from your own computer, and none of yours that can send it is online.`.
+2. For a Claude Code or Codex session that asked, its resume on the computer where it ran, which is unavailable while that computer is offline, and with `Prism does not know which computer this session ran on.` for a question that an earlier release asked on another computer.
+   A session of another harness cannot be resumed by its id.
+3. A new orchestration session on this computer.
+4. A new orchestration session on each of your other computers that can start one, unavailable while that computer is offline.
+
+Your other computers are those whose review app says, in the project's shared records, that they can run sessions.
+Each review app that runs on a computer with Claude Code or Codex on `PATH`, and not in a Claude Code cloud session, writes that record when it starts and again every 2 minutes while it runs, at `computers/<machine id>.json` in the record store, or under `.prism/` without one.
+The record names the computer's machine id and host name, its Claude account, whether it can wake a cloud session, which needs Claude Code signed in to an account, and whether it can start a new session, and when it last said so; it holds no path, session id, or launch.
+Only records of the Claude account that this computer is signed in to count as your computers, and a computer that has not said so for 10 minutes is offline.
+A target that is unavailable shows why, and an answer sent to one is refused with `Goes to: <reason>` before anything is recorded.
+With no target available, the answer is recorded and nothing continues the work.
+
+An answer whose target names this computer continues the work here with that way alone, and when that way no longer applies, its continuation fails with why.
+An answer whose target names another of your computers is only recorded with its target, starts nothing here, and its card says `Waiting for <computer> to wake the cloud session that asked.`, `Waiting for <computer> to resume the session that asked.`, or `Waiting for <computer> to start a new orchestration session.`.
+
+Whose question it is is told by the Claude account, never by a Git name or email.
+In a Claude Code cloud session the account is the session's own, and elsewhere it is the account that this computer's Claude Code is signed in to.
+The session that asks records its computer's machine id and its Claude account with the question.
+A question counts as yours when it was asked on this computer, by a session of the account this computer is signed in to, or by a session whose account is unknown.
+A teammate's question offers no **Goes to**: your answer is only recorded, the card says `Only recorded: the person whose session asked continues the work.`, and nothing starts or wakes.
+
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**.
 **Continue**, or **Try again** after a failure, continues the work again on this computer by the first way that applies here, also when the answer left the work to another computer.

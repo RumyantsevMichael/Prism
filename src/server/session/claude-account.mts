@@ -23,3 +23,15 @@ export async function signedInClaudeAccount(env: NodeJS.ProcessEnv = process.env
     return null;
   }
 }
+
+/** Whether this process runs in a Claude Code cloud session. */
+export const inCloudSession = (env: NodeJS.ProcessEnv = process.env) => env.CLAUDE_CODE_REMOTE === "true" || Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID);
+
+/**
+ * This computer's Claude account, which tells whose a question or an answer is: in a Claude Code cloud session the session's
+ * CLAUDE_CODE_ACCOUNT_UUID, and elsewhere the account that this computer's Claude Code is signed in to; null when it names none.
+ * No Git name or email ever stands in for it.
+ */
+export async function thisClaudeAccount(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return inCloudSession(env) ? claudeAccountId(env.CLAUDE_CODE_ACCOUNT_UUID) : signedInClaudeAccount(env);
+}

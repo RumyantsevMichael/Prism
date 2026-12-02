@@ -339,6 +339,8 @@ const ARCHIVE_SESSION = (launch: any) => `<prism-button variant="ghost" data-arc
 export function answerFormOptions(item: any) {
   return {
     heading: "Your answer",
+    // Where the answer goes is its Goes to preset until the card draws its own picker for it.
+    hidden: ["goesTo"],
     tone: (option: any) => option.value === "request-changes" ? "danger" : null,
     leading: () => item.launch ? "" : sendTo(item),
     trailing: () => item.launch ? ARCHIVE_SESSION(item.launch) : "",

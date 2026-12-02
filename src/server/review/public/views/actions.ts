@@ -264,10 +264,11 @@ function formHintHtml(id: string, words: any) {
 
 // One action drawn as a form, such as a question's answer: its fields, then the line that says what is missing or that it is ready, its submit button, and what the form adds after it.
 // The page around the form shows the action's context and recommendation unless the form asks for them.
+// A field that the form names in hidden is not drawn, so it sends its empty value, which the action reads as its preset.
 function formHtml(action: any, entry: any, state: any, { disabled, layout, renderMarkdown, form, id }: any) {
   const { key } = entry;
   const words = formWords(form, action, state);
-  const fields = shownFields(action, state.input).map((field: any) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
+  const fields = shownFields(action, state.input).filter((field: any) => !form.hidden?.includes(field.name)).map((field: any) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
   const guidance = form.guidance ? `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, null)}` : "";
   const heading = !fields.includes("action-cards") && form.heading ? `<p class="label-caps">${escapeHtml(form.heading)}</p>` : "";
   const ready = !disabled && state.ready;
