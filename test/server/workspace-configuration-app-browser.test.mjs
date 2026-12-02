@@ -31,7 +31,7 @@ test("clause 32: the gear of another listed workspace configures only that works
   await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Other things");
   await window().getByRole("button", { name: "Save", exact: true }).click();
   assert.equal(await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 }), "All changes saved");
-  assert.deepEqual([...new Set(writes)], [`/w/${otherId}/api/actions/apply`], "the save goes to the other workspace's base");
+  assert.deepEqual([...new Set(writes)], [new URL(`${prism.viewer}/w/${otherId}/api/actions/apply`).pathname], "the save goes to the other workspace's base");
   const otherSettings = await prism.get(`/w/${otherId}/api/project-settings`);
   assert.equal(otherSettings.json.workspace.name, "Other things");
   assert.notEqual((await settings()).workspace.name, "Other things", "this page's workspace is unchanged");

@@ -52,7 +52,8 @@ test("clause 31: each workspace item carries its settings gear, which opens the 
 });
 
 test("clauses 32, 33: the window is named Workspace settings, reads that workspace's base, and lists its sections and repositories", { skip, timeout: 120000 }, async (context) => {
-  const { page, id, openWindow, window } = await settingsPage(context);
+  const { page, base, openWindow, window } = await settingsPage(context);
+  const route = new URL(`${base}/api/project-settings`).pathname;
   const reads = [];
   page.on("request", (request) => { if (request.url().includes("/api/project-settings")) reads.push(new URL(request.url()).pathname); });
   await openWindow();
@@ -60,7 +61,7 @@ test("clauses 32, 33: the window is named Workspace settings, reads that workspa
   assert.match(await text(window()), /store/, "the header names the workspace");
   assert.deepEqual((await window().getByRole("tree", { name: "Sections", exact: true }).getByRole("treeitem").allInnerTexts()).map((item) => item.trim()), ["Project", "Repositories"]);
   assert.deepEqual((await window().getByRole("tree", { name: "Repositories", exact: true }).getByRole("treeitem").allInnerTexts()).map((item) => item.trim()), ["api", "web"]);
-  assert.ok(reads.length > 0 && reads.every((route) => route === `/w/${id}/api/project-settings`), `the window reads its workspace's base: ${reads.join(", ")}`);
+  assert.ok(reads.length > 0 && reads.every((read) => read === route), `the window reads its workspace's base: ${reads.join(", ")}`);
 });
 
 test("clause 34: the Project section shows the name, the address, and the project-wide settings with their labels, descriptions, and controls", { skip, timeout: 120000 }, async (context) => {
@@ -186,6 +187,7 @@ test("clauses 42, 43: a refused push keeps the change, shows Git's message, and 
   await settled(() => text(api), (value) => value.includes("Pushed to prism/settings-api"), { timeout: 60000 });
   assert.match(await text(api), escaped("Open the pull request and merge it to make the change take effect on main."));
   assert.match(git(remotes.api, "show", "prism/settings-api:.prism/workflow.yaml"), /Checked by a reviewer\./);
+  await page.context().route("https://github.com/**", (request) => request.fulfill({ contentType: "text/html", body: "<title>Pull request</title>" }));
   const popup = page.waitForEvent("popup");
   await api.getByRole("button", { name: "Open pull request", exact: true }).click();
   assert.equal((await popup).url(), "https://github.com/acme/api/pull/new/prism/settings-api");
