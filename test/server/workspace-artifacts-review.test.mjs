@@ -749,7 +749,8 @@ test("clause 42: get_artifact returns at most 20 comments in one read, with thei
   const response = await prism.call("get_artifact", { path: FILE });
   const first = ok(response);
   assert.deepEqual([first.comments.length, first.totalComments, first.nextCommentOffset], [20, MANY, 21], "the first read carries the first 20 comments and says where the next begin");
-  assert.ok(JSON.stringify(response).length < 300000, `one read holds ${JSON.stringify(response).length} characters`);
+  // The same read also carries these comments as carried-over notes, at most 20 of them, so its bound covers both pages.
+  assert.ok(JSON.stringify(response).length < 600000, `one read holds ${JSON.stringify(response).length} characters`);
   // A page of lines carries a page of comments too, from the comment offset it names.
   const seen = [...first.comments];
   let next = first.nextCommentOffset;
