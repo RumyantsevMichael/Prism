@@ -171,7 +171,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard passed.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
 When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
@@ -180,6 +180,14 @@ Run one shard locally the way CI does, or list its files:
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --shard 2/4 -- --test-timeout=1200000
 node scripts/test-shard.mjs --shard 2/4 --list
+```
+
+A test file that asserts a wall-clock bound of the app, such as a file opening within 500 milliseconds, runs in no shard.
+CI's `timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
+Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them locally the way CI does:
+
+```bash
+PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
 
 When a shard runs much longer than the others, record the durations again with a full run on that system and commit the rewritten file.
