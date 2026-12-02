@@ -12,20 +12,22 @@ export class PrismInboxItem extends Base {
   declare titleElement: any;
   static tag = "prism-inbox-item";
   static tooltipBoundary = true;
-  static observedAttributes = ["selected", "unread", "icon", "tone"];
+  static observedAttributes = ["selected", "unread", "icon", "tone", "tile-tip"];
   static catalog = {
     purpose: "One item of a prism-inbox: a kind tile or a leading avatar, its title and description on one line each, and a time; unread items mark their time with a dot.",
     options: [
       { name: "value", values: ["text"], default: "", description: "The value the inbox sends in prism-select." },
       { name: "selected", values: ["boolean"], default: "false", description: "Whether it is the picked item; exposed as aria-selected." },
       { name: "unread", values: ["boolean"], default: "false", description: "Marks an item the person has not answered yet with a dot before its time." },
+      { name: "fresh", values: ["boolean"], default: "false", description: "Marks an item that just changed state, such as a question answered a moment ago: it glows in the success tone once and settles, and stands still under reduced motion." },
       { name: "icon", values: ICON_NAMES, default: "", description: "Draws a kind tile with this glyph at the start." },
       { name: "tone", values: TONES, default: "neutral", description: "The kind tile's color." },
+      { name: "tile-tip", values: ["text"], default: "", description: "The tooltip of the kind tile under the pointer, such as the kind of question it stands for." },
       { name: "slot=\"start\"", values: ["children"], default: "", description: "Leading content in place of the kind tile, such as a claim's avatar." },
       { name: "slot=\"description\"", values: ["children"], default: "", description: "The second line, such as the kind and where the item belongs." },
       { name: "slot=\"end\"", values: ["children"], default: "", description: "Quiet text at the end of the first line, such as how long ago the item arrived." }
     ],
-    states: ["default", "selected", "unread", "avatar"],
+    states: ["default", "selected", "unread", "avatar", "tile-tip", "fresh"],
     keyboard: ["The inbox moves the selection; Enter or a click picks the item."]
   };
 
@@ -48,6 +50,10 @@ export class PrismInboxItem extends Base {
     (this as any).tile.hidden = !icon || this.regions.start.childNodes.length > 0;
     if (icon) this.tileIcon.setAttribute("name", icon);
     setAttribute((this as any).tile, "data-tone", this.getAttribute("tone") || null);
+    // A tile with a tip is an image that the page's tooltip names on hover; the row's description already says the same to a screen reader.
+    const tip = this.getAttribute("tile-tip") || null;
+    setAttribute((this as any).tile, "role", tip ? "img" : null);
+    setAttribute((this as any).tile, "tip", tip);
   }
 
   build() {

@@ -7,7 +7,7 @@ import { pendingRequests } from "../session/permission-requests.mjs";
 import { listLaunches } from "../session/launched-sessions.mjs";
 import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
-import { isLive, parseClaim } from "../workflow/slice-claims.mjs";
+import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
 import { getWorkItem } from "../workflow/work-items.mjs";
@@ -24,7 +24,7 @@ import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
 import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
@@ -463,7 +463,7 @@ async function withExpiredClaims(projectRoot: string, id: string, read: any) {
     const { claim }: any = parseClaim(slice, bytes);
     if (!claim || isLive(claim as any, now) || !Object.hasOwn(slices, slice) || slices[slice].claim) continue;
     copy ??= { ...slices };
-    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
+    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
   }
   return copy ? { ...read, loaded: { ...read.loaded, record: { ...read.loaded.record, slices: copy } } } : read;
 }
@@ -474,7 +474,7 @@ function sliceClaims(slices: any, { holders = false }: any = {}) {
   for (const [slug, slice] of Object.entries<any>(slices ?? {})) {
     const claim = slice?.claim ?? slice?.expiredClaim;
     if (!claim || typeof claim.label !== "string") continue;
-    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
+    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, client: typeof claim.client === "string" ? claim.client : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
   }
   return claims;
 }
@@ -731,8 +731,36 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch((): any[] => []),
     runTotals
   };
+}
+
+// The requirements a slice builds, one entry per requirements file in the order the slice cites them: the file's title and each cited section's
+// number, title, pattern, and statement; a reference without an anchor cites every numbered section, and a file that cannot be read keeps its numbers alone.
+async function sliceRequirements(projectRoot: string, references: string[]) {
+  const files = new Map<string, Set<number> | null>();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch((): null => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section: any) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section: any = sections.find((entry: any) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 
 // A slice's presence line, such as "in progress in feature-x on vm, not pushed", which names where work is without showing any of it.
@@ -1054,8 +1082,8 @@ async function withAskers(projectRoot: string, items: any[]) {
 }
 
 /**
- * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed run
- * that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
+ * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed
+ * or partly applied run that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
  */
 async function runItems(projectRoot: string) {
   const runs = await allRuns(projectRoot).catch((): any[] => []);
@@ -1074,8 +1102,11 @@ async function runItems(projectRoot: string) {
         byFile.set(key, entry);
       }
       needsYou.push({ type: "migration-question", ...base, points: points.length, asking: [...byFile.values()], askedAt: run.question?.askedAt ?? null });
-    } else if (run.status === "failed" && !followedRun(runs, run)) {
-      needsYou.push({ type: "migration-failed", ...base, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: run.set.artifacts.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
+    } else if ((run.status === "failed" || run.status === "partly-applied") && !followedRun(runs, run)) {
+      // A partly applied run lists only the files that did not apply, and counts those that did.
+      const applied = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied");
+      const failed = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied");
+      needsYou.push({ type: "migration-failed", ...base, applied: applied.length, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: failed.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
     } else if (run.status === "waiting-for-host") {
       watch.push({ type: "migration-waiting", ...base, reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
     }
@@ -1090,7 +1121,7 @@ const isRecord = (value: any) => value !== null && typeof value === "object" && 
 // ---- Format migration runs ----
 
 // The Attention page that lists a run in its state, which the run's trail passes through.
-const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "waiting-for-host": "problems" });
+const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "partly-applied": "failed", "waiting-for-host": "problems" });
 
 /** A run's name as its page, its tab, its Attention item, and its launched session read it: Format migration with the type's label. */
 export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
@@ -1127,7 +1158,8 @@ function runPoint(point: any, { number, answers, conflicts, sourceEntries, conte
 
 /**
  * A format migration run as its page shows it: its status, cause, and times, each artifact of its set with its current findings, and for each migration
- * its source and target, its summary, its statement map, and its points numbered across the run, with each answer and whether a later run follows a failed one.
+ * its source and target, its group and outcome, its summary, its statement map, and its points numbered across the run, with each answer,
+ * each artifact's outcome, and whether a later run follows a failed or partly applied one.
  * An id that names no run is refused as a missing item.
  */
 async function loadMigrationRunView(projectRoot: string, id: string) {
@@ -1137,6 +1169,7 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
   const answers = record.answers ?? null;
   const asked = record.migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked));
   const numbers = new Map(asked.map((point: any, index: number) => [point.id, index + 1]));
+  const groups = new Map<string, any>(shown.migrations.map((migration: any) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
   const migrations = record.migrations.map((migration: any) => {
     const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
     const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
@@ -1148,18 +1181,20 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
     return {
       id: migration.id, type: migration.type, source: migration.source, target: migration.target, separateSource: migration.separateSource, summary: migration.summary,
       status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null,
+      group: groups.get(migration.id)?.group ?? migration.id, outcome: groups.get(migration.id)?.outcome ?? null,
       map,
       points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines }))
     };
   });
-  const runs = record.status === "failed" ? await allRuns(projectRoot).catch((): any[] => []) : [];
+  const ended = record.status === "failed" || record.status === "partly-applied";
+  const runs = ended ? await allRuns(projectRoot).catch((): any[] => []) : [];
   const answered = answers ? Object.values<any>(answers).find((answer) => answer?.by) ?? null : null;
   return {
     id: record.id, title: migrationRunTitle(record), type: record.set.type, typeLabel: FORMAT_LABELS[record.set.type] ?? record.set.type, scope: record.set.scope ?? null, formatVersion: record.set.formatVersion ?? null,
     cause: record.cause, status: record.status, startedAt: record.startedAt ?? null, endedAt: record.endedAt ?? null, reason: typeof record.reason === "string" ? record.reason : null,
     failure: record.failure ?? null, launch: record.launch ?? null, rerunOf: record.rerunOf ?? null, by: record.by ?? null,
-    followedBy: record.status === "failed" ? followingRun(runs, record)?.id ?? null : null,
-    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings }: any) => ({ path: file, scope: scope ?? null, version, findings })),
+    followedBy: ended ? followingRun(runs, record)?.id ?? null : null,
+    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }: any) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
     askedAt: record.question?.askedAt ?? null, points: asked.length, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
     migrations
   };
@@ -1967,7 +2002,8 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
   // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
   if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
-  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
+  // A code file's crumb names it by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
@@ -2030,6 +2066,12 @@ function bandRank(roadmap: any, id: string) {
 
 // A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
 const CODE_FILE_REF = /^code:[^:/]+:./;
+
+/** The label of a code file's address, code:<repository>:<path>: its repository, folders, and name joined by ` › `. */
+function codeFileLabel(ref: string) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" › ");
+}
 
 // The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
 async function codeNarrowingLabel(projectRoot: string, parsed: any) {

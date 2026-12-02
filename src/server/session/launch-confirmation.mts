@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { askerResumeOf, askerSubject, hostDefinition, type AskerResume } from "./launch-hosts.mjs";
-import { shownForm } from "./permission-requests.mjs";
+import { HIDDEN_CHARACTER, shownForm } from "./permission-requests.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { LaunchError, launchesDirectory, prepareLaunchesDirectory } from "./launch-records.mjs";
 
@@ -34,6 +34,7 @@ const CLOUD_LINK = /^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]{8,120}$/;
 const LAUNCH_BUTTONS = Object.freeze({ ok: "Launch", cancel: "Cancel" });
 const APPROVAL_BUTTONS = Object.freeze({ ok: "Allow", cancel: "Refuse" });
 const INSTALL_BUTTONS = Object.freeze({ ok: "Install", cancel: "Cancel" });
+const HARNESS_BUTTONS = Object.freeze({ ok: "Set up", cancel: "Cancel" });
 const zenityArgs = (buttons: { ok: string; cancel: string }) => ["--question", "--default-cancel", "--title=Prism", `--ok-label=${buttons.ok}`, `--cancel-label=${buttons.cancel}`, "--timeout=120"];
 const osascriptDialog = (buttons: { ok: string; cancel: string }) => `display dialog (item 1 of argv) with title "Prism" buttons {"${buttons.cancel}", "${buttons.ok}"} default button "${buttons.cancel}" cancel button "${buttons.cancel}" with icon caution giving up after 120`;
 const POWERSHELL_COMMAND = "$r = (New-Object -ComObject WScript.Shell).Popup($env:PRISM_LAUNCH_CONFIRM_TEXT, 120, 'Prism', 4 + 48 + 256); if ($r -eq 6) { exit 10 } elseif ($r -eq 7) { exit 11 } elseif ($r -eq -1) { exit 12 } else { exit 13 }";
@@ -100,6 +101,31 @@ export function installText({ name, id, version, from = null, authors, license, 
     "",
     "Prism checks the download against the registry and runs no install script. It runs with your permissions on this computer."
   ].join("\n");
+}
+
+// A folder or command reaches the harness dialog whole, and one that holds a hidden character shows in its shown form.
+const shownWhole = (value: string) => (HIDDEN_CHARACTER.test(value) ? shownForm(value) : value);
+
+// A quoted word escapes each double quote, and the backslashes before a double quote or the closing quote, so its end is unambiguous.
+const quoted = (word: string) => `"${word.replace(/(\\*)("|$)/g, (_match, slashes: string, quote: string) => `${slashes}${slashes}${quote ? '\\"' : ""}`)}"`;
+
+/**
+ * A command as the person reads it: its words joined by spaces, a word that is empty or holds white space or a double quote in double
+ * quotes, with each double quote inside it written as \" and each backslash before one doubled.
+ */
+export const commandLine = (words: string[]) => words.map((word) => (word === "" || /[\s"]/.test(word) ? quoted(word) : word)).join(" ");
+
+/**
+ * The text of a harness change's dialog: the release, then per harness its name, its folder, and each command it runs as commandLine
+ * writes it, then where the harnesses take their plugin afterwards, and for Codex that it asks to trust Prism's hooks again.
+ */
+export function harnessChangeText({ release, harnesses }: { release: string; harnesses: { id: string; name: string; folder: string; commands: string[][] }[] }) {
+  const codex = harnesses.some((harness) => harness.id === "codex");
+  return [
+    `Set up the Prism plugin of release ${shownWhole(release)} in these harnesses?`,
+    ...harnesses.map(({ name, folder, commands }) => `${name} in ${shownWhole(folder)}: Prism runs ${commands.map((words) => shownWhole(commandLine(words))).join(", then ")}.`),
+    `Afterwards each of these harnesses takes its Prism plugin from a catalog in Prism's own folder, which changes only when you confirm a change here again.${codex ? " Codex then asks you to trust Prism's hooks again through /hooks." : ""}`
+  ].join("\n\n");
 }
 
 function unavailable(missing: any, { verbatim = false }: any = {}) {
@@ -445,15 +471,15 @@ export async function confirmLaunch({ initiative, host, checkout, resume = null,
 }
 
 /**
- * Confirms one approval of a launched session's permission request outside the page, every time: no launch window and no cool-down
- * apply, and the dialog's default refuses. Resolves once the person allowed it, or rejects with a LaunchError whose code names why not,
- * confirmation_declined when the person refused.
+ * Asks once outside the page with the given buttons, every time: no launch window and no cool-down apply, and the dialog's default
+ * cancels. Resolves once the person confirmed, or rejects with a LaunchError whose code names why not, with the given messages for a
+ * cancel and for no answer.
  */
-export async function confirmApproval({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
+async function confirmOnce({ text, env, platform, buttons, declined, unanswered }: { text: string; env: NodeJS.ProcessEnv; platform: any; buttons: { ok: string; cancel: string }; declined: string; unanswered: string }) {
   await prepareLaunchesDirectory(env);
   const pending = () => new LaunchError("confirmation_pending", "Another confirmation is waiting for your answer.");
   if (await dialogOpen(env)) throw pending();
-  const dialog = await nativeDialog({ text, env, platform, buttons: APPROVAL_BUTTONS });
+  const dialog = await nativeDialog({ text, env, platform, buttons });
   if (dialog instanceof LaunchError) throw dialog;
   const release = await takePendingSlot(env, Date.now());
   if (!release) throw pending();
@@ -463,11 +489,20 @@ export async function confirmApproval({ text, env = process.env, platform = proc
     const answer = dialog.read(outcome);
     if (answer instanceof LaunchError) throw answer;
     if (answer === "confirmed") return { asked: true };
-    if (answer === "declined") throw new LaunchError("confirmation_declined", "You refused the request in the confirmation, so it still waits.");
-    throw new LaunchError("confirmation_timeout", "Nobody answered the confirmation within 2 minutes, so the request still waits.");
+    if (answer === "declined") throw new LaunchError("confirmation_declined", declined);
+    throw new LaunchError("confirmation_timeout", unanswered);
   } finally {
     await release();
   }
+}
+
+/**
+ * Confirms one approval of a launched session's permission request outside the page, every time: no launch window and no cool-down
+ * apply, and the dialog's default refuses. Resolves once the person allowed it, or rejects with a LaunchError whose code names why not,
+ * confirmation_declined when the person refused.
+ */
+export function confirmApproval({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
+  return confirmOnce({ text, env, platform, buttons: APPROVAL_BUTTONS, declined: "You refused the request in the confirmation, so it still waits.", unanswered: "Nobody answered the confirmation within 2 minutes, so the request still waits." });
 }
 
 /**
@@ -475,23 +510,14 @@ export async function confirmApproval({ text, env = process.env, platform = proc
  * dialog's default cancels. Resolves once the person confirmed, or rejects with a LaunchError whose code names why not,
  * confirmation_declined when the person cancelled.
  */
-export async function confirmInstall({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
-  await prepareLaunchesDirectory(env);
-  const pending = () => new LaunchError("confirmation_pending", "Another confirmation is waiting for your answer.");
-  if (await dialogOpen(env)) throw pending();
-  const dialog = await nativeDialog({ text, env, platform, buttons: INSTALL_BUTTONS });
-  if (dialog instanceof LaunchError) throw dialog;
-  const release = await takePendingSlot(env, Date.now());
-  if (!release) throw pending();
-  try {
-    const outcome = await runDialog(dialog);
-    if (outcome.spawnError && !dialog.readsStartFailure) throw unavailable(`${path.basename(dialog.command)} could not be started`);
-    const answer = dialog.read(outcome);
-    if (answer instanceof LaunchError) throw answer;
-    if (answer === "confirmed") return { asked: true };
-    if (answer === "declined") throw new LaunchError("confirmation_declined", "You cancelled the install in the confirmation, so nothing was installed.");
-    throw new LaunchError("confirmation_timeout", "Nobody answered the confirmation within 2 minutes, so nothing was installed.");
-  } finally {
-    await release();
-  }
+export function confirmInstall({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
+  return confirmOnce({ text, env, platform, buttons: INSTALL_BUTTONS, declined: "You cancelled the install in the confirmation, so nothing was installed.", unanswered: "Nobody answered the confirmation within 2 minutes, so nothing was installed." });
+}
+
+/**
+ * Confirms one change of the Prism plugin in the person's harnesses outside the page, every time, as an install of a coding agent does:
+ * the dialog's default cancels, and it shares the one dialog slot of every other confirmation.
+ */
+export function confirmHarnessChange({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
+  return confirmOnce({ text, env, platform, buttons: HARNESS_BUTTONS, declined: "You cancelled the change in the confirmation, so no harness changed.", unanswered: "Nobody answered the confirmation within 2 minutes, so no harness changed." });
 }

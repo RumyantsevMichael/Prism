@@ -16,8 +16,9 @@
 import { createHash } from "node:crypto";
 
 const BRANCHES = "refs/heads/";
-// How many Git commands of one model run at a time.
-const PARALLEL = 8;
+// How many Git commands of one model run at a time: on a busy machine more of them finish a read hardly sooner,
+// while each takes a share of the processor that the server's other requests then wait for.
+const PARALLEL = 2;
 // How many of the first ranked branches, and of the owned branches ranked nearest before an owned branch, are a branch's candidate bases.
 const CANDIDATES = 32;
 // How many branches the ranking or the base choice handles before it gives way to the server's other work.
@@ -89,13 +90,6 @@ async function eachLine(git: Git, args: string[], take: (line: string) => boolea
 /** The key of a clone's branch tips and default branch, from its HEAD ref and its branches as { name, commit } in name order, which a newer fetch changes. */
 export const tipsKeyOf = (headRef: string, branches: { name: string; commit: string }[]) => [headRef, ...branches.map((branch) => `${branch.name}\0${branch.commit}`)].join("\n");
 
-// The paths that differ between two commits, read from their trees alone, with a rename as a removal and an addition.
-async function changedPaths(git: Git, from: string, to: string) {
-  if (from === to) return new Set<string>();
-  const listed = await git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]);
-  return new Set(listed.ok ? listed.stdout.toString("utf8").split("\0").filter(Boolean) : []);
-}
-
 // The paths that differ between two commits, read from their trees alone, with a rename as a removal and an addition,
 // each with its object at from and at to, or null where that commit holds nothing at the path.
 async function changedBlobs(git: Git, from: string, to: string) {
@@ -120,35 +114,65 @@ const WALK_LINE = 64 * 1024 * 1024;
 const WALK_TIPS = 8192;
 
 // A set of tip positions of one walk as a bit array that commits share while no tip joins it, with the commits and merges counted for every tip that it holds,
-// and how many pending commits hold it.
-type Reach = { bits: Uint32Array; commits: number; merges: number; holders: number };
+// the author names of those commits when the walk reads them, and how many pending commits hold it.
+type Reach = { bits: Uint32Array; commits: number; merges: number; names: Set<string> | null; holders: number };
+
+// How a branch's people hold an author name: as it is up to NAME_KEPT characters, and otherwise as 12 bytes of its digest, which no name can equal because no author name holds a NUL.
+const nameKey = (name: string) => (name.length <= NAME_KEPT ? name : `\0${createHash("sha1").update(name).digest().toString("base64", 0, 12)}`);
+
+/**
+ * What a walk from the default branch also gives each tip, by tip position, so that a branch based on the default branch or on its nearest tip needs no Git command of its own:
+ * ownOfNearest, own(tip, its nearest tip), and nearNames, the author names of those commits, both held only where nearValid is 1;
+ * fork, its merge base with the default branch, null when they share no commit, or undefined where the walk cannot tell it, as when the tip reaches more than one commit that the default branch holds;
+ * names, the author names of the commits that the default branch lacks; and author, the author of the tip's own commit when the default branch lacks it.
+ */
+type Sides = { ownOfNearest: Uint32Array; nearValid: Uint8Array; fork: (string | null | undefined)[]; names: (Set<string> | undefined)[]; nearNames: (Set<string> | undefined)[]; author: (string | undefined)[] };
 
 /**
  * Walks of the commits that each tip holds and the commit negative lacks, children before parents, which give every tip, by tip position, own(tip, negative) in own,
  * and, when merges and nearest are given, its merge commits that negative lacks and the position of its nearest tip, the first commit of its first-parent history
- * after itself that is a tip and that negative lacks, or -1.
+ * after itself that is a tip and that negative lacks, or -1, and, when sides are given with them, what Sides holds.
  * The tips are walked WALK_TIPS at a time, each walk its own Git command handed those tips from the facts' own listing on its standard input, so every count reads
  * the tips that the facts listed, whatever a fetch moves meanwhile, and a newer read stops the walks between and within them.
  * Each commit of one walk is read once however many of its tips hold it, so branches that share a history through merges never walk it again each, and a first-parent history
  * is followed only through commits that negative lacks, up to its nearest tip. As Git's ahead-behind does, a walk keeps the set of its tips that reach each pending commit,
  * shared by the commits of one line of history, and a commit or merge counts once for the set that reaches it, which its tips take when no pending commit holds that set any more.
+ * A tip's count against its nearest tip takes only the sets without that tip, and holds once every commit that negative holds and the tip reaches is also reached by its nearest tip,
+ * so no commit outside the walk separates them; the commits that negative holds and a walk reaches are the pending commits left at its end,
+ * and a tip that reaches exactly one of them forks from negative there, since every commit that both hold is reached through it.
  * It throws Superseded once live() is false, also when it stopped a listing, so a stopped walk never counts as whole, and an Error when Git could not list a walk
  * or listed a line longer than WALK_LINE, which a later read tries again.
  */
 async function walkTips(git: Git, negative: string, tips: string[], tipIndex: Map<string, number>, live: Live,
-  { own, merges, nearest }: { own: Uint32Array; merges?: Uint32Array; nearest?: Int32Array }) {
+  { own, merges, nearest, sides }: { own: Uint32Array; merges?: Uint32Array; nearest?: Int32Array; sides?: Sides }) {
   for (let from = 0; from < tips.length; from += WALK_TIPS) {
     stopUnless(live);
     const batch = tips.slice(from, from + WALK_TIPS);
     const words = Math.ceil(batch.length / 32);
     const pending = new Map<string, { reach: Reach | null; seekers: number[] | null }>();
+    const holds = (reach: Reach, row: number) => row >= from && row < from + batch.length && (reach.bits[(row - from) >>> 5] & (1 << ((row - from) & 31))) !== 0;
+    const rowsOf = function* (reach: Reach) {
+      for (let word = 0; word < words; word += 1) {
+        for (let bits = reach.bits[word]; bits; bits &= bits - 1) yield from + word * 32 + 31 - Math.clz32(bits & -bits);
+      }
+    };
     const release = (reach: Reach | null) => {
       if (!reach || --reach.holders > 0 || !(reach.commits || reach.merges)) return;
-      for (let word = 0; word < words; word += 1) {
-        for (let bits = reach.bits[word]; bits; bits &= bits - 1) {
-          const row = from + word * 32 + 31 - Math.clz32(bits & -bits);
-          own[row] += reach.commits;
-          if (merges) merges[row] += reach.merges;
+      for (const row of rowsOf(reach)) {
+        own[row] += reach.commits;
+        if (merges) merges[row] += reach.merges;
+        if (!sides) continue;
+        if (reach.names) {
+          const names = (sides.names[row] ??= new Set());
+          for (const name of reach.names) names.add(name);
+        }
+        // A nearest tip not found yet is not listed yet, so no set holds it.
+        if (nearest![row] < 0 || !holds(reach, nearest![row])) {
+          sides.ownOfNearest[row] += reach.commits;
+          if (reach.names) {
+            const names = (sides.nearNames[row] ??= new Set());
+            for (const name of reach.names) names.add(name);
+          }
         }
       }
     };
@@ -159,23 +183,16 @@ async function walkTips(git: Git, negative: string, tips: string[], tipIndex: Ma
     // A set that no other commit holds and that counted nothing yet is changed in place, and otherwise copied, so no tip takes a count made before it joined.
     const ownSet = (reach: Reach | null) => {
       if (reach && reach.holders === 1 && !reach.commits && !reach.merges) return reach;
-      const made: Reach = { bits: reach ? reach.bits.slice() : new Uint32Array(words), commits: 0, merges: 0, holders: 1 };
+      const made: Reach = { bits: reach ? reach.bits.slice() : new Uint32Array(words), commits: 0, merges: 0, names: null, holders: 1 };
       release(reach);
       return made;
     };
     let read = 0;
     let stopped = false;
     let long = false;
-    const listed = await eachLine(git, ["rev-list", "--topo-order", "--parents", "--stdin"], (line) => {
-      if (++read % 4096 === 0 && !live()) {
-        stopped = true;
-        return false;
-      }
-      if (line.startsWith("\0")) {
-        long = true;
-        return false;
-      }
-      const [commit, ...parents] = line.split(" ");
+    // With sides, each commit is listed as a line of itself and its parents after "commit ", and then a line of its author's name after ">".
+    let listedCommit: string[] | null = null;
+    const visit = (commit: string, parents: string[], author: string | null) => {
       const found = pending.get(commit) ?? { reach: null, seekers: null };
       pending.delete(commit);
       let { reach } = found;
@@ -189,10 +206,12 @@ async function walkTips(git: Git, negative: string, tips: string[], tipIndex: Ma
       if (row !== undefined && row >= from && row < from + batch.length) {
         reach = ownSet(reach);
         reach.bits[(row - from) >>> 5] |= 1 << ((row - from) & 31);
+        if (sides && author !== null) sides.author[row] = author;
       }
-      if (!reach) reach = hold({ bits: new Uint32Array(words), commits: 0, merges: 0, holders: 0 });
+      if (!reach) reach = hold({ bits: new Uint32Array(words), commits: 0, merges: 0, names: null, holders: 0 });
       reach.commits += 1;
       if (parents.length > 1) reach.merges += 1;
+      if (author !== null) (reach.names ??= new Set()).add(nameKey(author));
       parents.forEach((parent, index) => {
         const next = pending.get(parent) ?? { reach: null, seekers: null };
         if (!next.reach) next.reach = hold(reach!);
@@ -213,13 +232,50 @@ async function walkTips(git: Git, negative: string, tips: string[], tipIndex: Ma
         pending.set(parent, next);
       });
       release(reach);
+    };
+    const listed = await eachLine(git, ["rev-list", "--topo-order", "--parents", ...(sides ? ["--format=>%aN"] : []), "--stdin"], (line) => {
+      if (++read % 4096 === 0 && !live()) {
+        stopped = true;
+        return false;
+      }
+      if (line.startsWith("\0")) {
+        long = true;
+        return false;
+      }
+      if (!sides) {
+        const [commit, ...parents] = line.split(" ");
+        visit(commit, parents, null);
+      } else if (line.startsWith("commit ")) listedCommit = line.slice("commit ".length).split(" ");
+      else if (listedCommit && line.startsWith(">")) {
+        const [commit, ...parents] = listedCommit;
+        listedCommit = null;
+        visit(commit, parents, line.slice(1));
+      }
       return true;
     }, { maxRecord: WALK_LINE, input: `${batch.join("\n")}\n^${negative}\n` });
     if (stopped) throw new Superseded("a newer read superseded this one");
     if (long) throw new Error("Git listed a commit with more parents than a branch read keeps");
     if (!listed) throw new Error("Git could not list the commits that a branch read counts");
     // The parents left are those that negative holds, which the walk does not list: their first-parent histories reach no nearest tip, and their sets count their commits.
-    for (const { reach } of pending.values()) release(reach);
+    const reached = sides ? new Uint32Array(batch.length) : null;
+    const reachedOne: (string | undefined)[] = [];
+    for (const [commit, { reach }] of pending) {
+      if (sides && reach) {
+        for (const row of rowsOf(reach)) {
+          reached![row - from] += 1;
+          reachedOne[row - from] = commit;
+          if (nearest![row] >= 0 && !holds(reach, nearest![row])) sides.nearValid[row] = 0;
+        }
+      }
+      release(reach);
+    }
+    if (!sides) continue;
+    for (let row = from; row < from + batch.length; row += 1) {
+      // A nearest tip of another walk holds no bit of this one, so this walk cannot tell which sets lack it.
+      if (nearest![row] >= 0 && (nearest![row] < from || nearest![row] >= from + batch.length)) sides.nearValid[row] = 0;
+      const count = reached![row - from];
+      sides.fork[row] = own[row] === 0 ? tips[row] : count === 0 ? null : count === 1 ? reachedOne[row - from] : undefined;
+    }
   }
 }
 
@@ -232,9 +288,10 @@ async function ownColumn(git: Git, commit: string, tips: string[], tipIndex: Map
 
 /**
  * The facts of a clone's branches that depend only on their tips and default branch:
- * { key, defaultBranch, branches, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, columns, pairs },
+ * { key, defaultBranch, branches, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, sides, columns, pairs },
  * with each branch { name, commit, committedAt, tip } in name order and tip its position in tips, and, by tip position, own(tip, default branch),
- * its merge commits that the default branch lacks, the position of the nearest tip of its first-parent history or -1, and own(tip, that nearest tip).
+ * its merge commits that the default branch lacks, the position of the nearest tip of its first-parent history or -1, and own(tip, that nearest tip),
+ * with sides holding what the walk from the default branch also tells of each tip, which a branch's fork and people take where it can.
  * columns and pairs keep the counts that a base choice for the current owners read, so a later read reuses them.
  * It answers null when the clone names no default branch that it holds, throws Superseded once live() is false,
  * and throws an Error when Git cannot read HEAD or list the branches, as while another Git process rewrites HEAD on Windows, so no answer is kept for that failed read.
@@ -268,12 +325,15 @@ export async function readBranchFacts(git: Git, live: Live = () => true) {
   const ownOfMain = new Uint32Array(size);
   const merges = new Uint32Array(size);
   const nearest = new Int32Array(size).fill(-1);
-  const ownOfNearest = new Uint32Array(size);
-  await walkTips(git, main.commit, tips, tipIndex, live, { own: ownOfMain, merges, nearest });
-  await mapLimit(tips, PARALLEL, async (tip, row) => {
-    if (nearest[row] >= 0) ownOfNearest[row] = await count(git, [tip, `^${tips[nearest[row]]}`]);
+  const sides: Sides = { ownOfNearest: new Uint32Array(size), nearValid: new Uint8Array(size).fill(1), fork: new Array(size), names: new Array(size), nearNames: new Array(size), author: new Array(size) };
+  await walkTips(git, main.commit, tips, tipIndex, live, { own: ownOfMain, merges, nearest, sides });
+  const { ownOfNearest } = sides;
+  for (let row = 0; row < size; row += 1) if (nearest[row] < 0) ownOfNearest[row] = 0;
+  // A count against the nearest tip that the walk could not tell is read on its own.
+  await mapLimit(tips.flatMap((tip, row) => (nearest[row] >= 0 && !sides.nearValid[row] ? [row] : [])), PARALLEL, async (row) => {
+    ownOfNearest[row] = await count(git, [tips[row], `^${tips[nearest[row]]}`]);
   }, live);
-  return { key, defaultBranch, branches: read, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, columns: new Map<number, Uint32Array>(), pairs: new Map<number, number>() };
+  return { key, defaultBranch, branches: read, tips, mainTip, ownOfMain, merges, nearest, ownOfNearest, sides, columns: new Map<number, Uint32Array>(), pairs: new Map<number, number>() };
 }
 
 type Facts = NonNullable<Awaited<ReturnType<typeof readBranchFacts>>>;
@@ -445,54 +505,156 @@ export async function readBranches(git: Git, facts: Facts, owned: Set<string>, {
     bases.set(branch.name, chosen);
   }
   const used = new Set<string>();
-  const described = await mapLimit(facts.branches, PARALLEL, async (branch: any, index) => {
+  const missing = new Map<string, { branch: Branch; base: Branch | null }>();
+  for (let index = 0; index < facts.branches.length; index += 1) {
     if (index % TURN === TURN - 1) await pause();
-    if (branch === main) return { name: branch.name, commit: branch.commit, default: true, base: null, fork: null, files: 0, paths: [], blobs: [], committedAt: branch.committedAt, people: { last: null, count: 0 } };
-    const base = bases.get(branch.name);
+    const branch = facts.branches[index];
+    if (branch === main) continue;
+    const base = bases.get(branch.name)!;
     const key = `${branch.commit}\0${base?.commit ?? ""}`;
     used.add(key);
-    if (!derived.has(key)) derived.set(key, await derive(git, branch.commit, base?.commit ?? null));
-    const { fork, files, paths, blobs, people } = derived.get(key);
-    return { name: branch.name, commit: branch.commit, default: false, base: fork === null ? null : base!.name, fork, files, paths, blobs, committedAt: branch.committedAt, people };
-  }, live);
+    if (!derived.has(key) && !missing.has(key)) missing.set(key, { branch, base });
+  }
   for (const key of derived.keys()) if (!used.has(key)) derived.delete(key);
+  await deriveAll(git, facts, [...missing.entries()], derived, known, live);
+  const described = [];
+  for (let index = 0; index < facts.branches.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const branch = facts.branches[index];
+    if (branch === main) {
+      described.push({ name: branch.name, commit: branch.commit, default: true, base: null, fork: null, files: 0, paths: [], blobs: [], committedAt: branch.committedAt, people: { last: null, count: 0 } });
+      continue;
+    }
+    const base = bases.get(branch.name)!;
+    const { fork, files, paths, blobs, people } = derived.get(`${branch.commit}\0${base?.commit ?? ""}`);
+    described.push({ name: branch.name, commit: branch.commit, default: false, base: fork === null ? null : base!.name, fork, files, paths, blobs, committedAt: branch.committedAt, people });
+  }
   return { defaultBranch: facts.defaultBranch, branches: described };
 }
 
-// A branch's fork with its base, the files it changes in code-point order with their objects at the fork and the tip and their number, and its people since the fork, read from commits and trees alone.
-async function derive(git: Git, tip: string, baseTip: string | null) {
-  let fork: string | null = null;
-  let files: number | null = null;
-  let paths: string[] | null = null;
-  let blobs: [string | null, string | null][] | null = null;
-  if (baseTip) {
-    const found = await git(["merge-base", tip, baseTip]);
-    fork = found.ok && found.text ? lines(found.text)[0] : null;
+// How many comparisons of two commits one diff-tree command reads from its standard input.
+const DIFFS_PER_COMMAND = 128;
+
+// The changed files of each pair [from, to], as changedBlobs reads them, with the pairs read DIFFS_PER_COMMAND at a time by one diff-tree each,
+// which prints each pair's later commit and then its changes; a command that fails or answers otherwise than asked has its pairs read one at a time.
+async function changedBlobsOf(git: Git, pairs: [string, string][], live: Live) {
+  const chunks: [string, string][][] = [];
+  for (let at = 0; at < pairs.length; at += DIFFS_PER_COMMAND) chunks.push(pairs.slice(at, at + DIFFS_PER_COMMAND));
+  const read = await mapLimit(chunks, PARALLEL, async (chunk) => {
+    const listed = await git(["diff-tree", "--stdin", "--always", "-r", "-z", "--no-renames", "--raw", "--no-abbrev"], { input: chunk.map(([from, to]) => `${to} ${from}\n`).join("") });
+    const fields = listed.ok ? listed.stdout.toString("utf8").split("\0") : null;
+    const answers: Map<string, [string | null, string | null]>[] = [];
+    const object = (value: string) => (/^0+$/.test(value) ? null : value);
+    let whole = fields !== null;
+    for (let index = 0; whole && index < fields!.length; index += 1) {
+      const field = fields![index];
+      if (!field) continue;
+      if (field.startsWith(":")) {
+        const [, , before, after] = field.split(" ");
+        const file = fields![index + 1];
+        index += 1;
+        if (!answers.length || before === undefined || after === undefined || !file) whole = false;
+        else answers[answers.length - 1].set(file, [object(before), object(after)]);
+      } else if (field === chunk[answers.length]?.[1]) answers.push(new Map());
+      else whole = false;
+    }
+    if (whole && answers.length === chunk.length) return answers;
+    const each: Map<string, [string | null, string | null]>[] = [];
+    for (const [from, to] of chunk) {
+      stopUnless(live);
+      each.push(await changedBlobs(git, from, to));
+    }
+    return each;
+  }, live);
+  return read.flat();
+}
+
+/**
+ * Each branch's fork with its base, the files it changes in code-point order with their objects at the fork and the tip and their number, and its people since the fork,
+ * read from commits and trees alone, into derived by key. A fork or people that the walk from the default branch, the nearest tip, or a count already tells needs no Git command,
+ * every comparison of trees is read in batches, and only what none of those tells is read for one branch at a time.
+ */
+async function deriveAll(git: Git, facts: Facts, jobs: [string, { branch: Branch; base: Branch | null }][], derived: Map<string, any>,
+  known: (branch: Branch, other: Branch) => number, live: Live) {
+  // Facts made without a walk's sides, as a caller may hand in, tell no fork or people, which are then read for each branch.
+  const sides: Partial<Sides> = (facts as Partial<Facts>).sides ?? {};
+  // The base's fork, from the facts where they tell it: a branch at its base's tip or holding no commit that its base lacks forks at its own tip,
+  // a branch based on the default branch takes the fork that the walk found, and one based on its nearest tip, which its first-parent history holds, forks at that tip.
+  const forkOf = ({ branch, base }: { branch: Branch; base: Branch | null }): string | null | undefined => {
+    if (!base) return null;
+    if (base.tip === branch.tip || known(branch, base) === 0) return branch.commit;
+    if (base.tip === facts.mainTip && sides.fork?.[branch.tip] !== undefined) return sides.fork[branch.tip];
+    if (facts.nearest[branch.tip] === base.tip) return base.commit;
+    return undefined;
+  };
+  const forks = new Map<string, string | null>();
+  const unknown: [string, { branch: Branch; base: Branch | null }][] = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const fork = forkOf(jobs[index][1]);
+    if (fork === undefined) unknown.push(jobs[index]);
+    else forks.set(jobs[index][0], fork);
   }
-  if (fork) {
-    // A changed file differs between the fork and the tip, and the base does not hold it as the tip does now.
-    const sinceFork = await changedBlobs(git, fork, tip);
-    const fromBase = sinceFork.size ? await changedPaths(git, baseTip!, tip) : new Set<string>();
-    paths = [...sinceFork.keys()].filter((file) => fromBase.has(file)).sort(byText);
-    files = paths.length;
-    blobs = paths.map((file) => sinceFork.get(file)!);
+  await mapLimit(unknown, PARALLEL, async ([key, { branch, base }]) => {
+    const found = await git(["merge-base", branch.commit, base!.commit]);
+    forks.set(key, found.ok && found.text ? lines(found.text)[0] : null);
+  }, live);
+  // A changed file differs between the fork and the tip, and the base does not hold it as the tip does now; a base at the fork holds every file as the fork does.
+  const forked = jobs.filter(([key, { branch }]) => forks.get(key) && forks.get(key) !== branch.commit);
+  const sinceFork = new Map<string, Map<string, [string | null, string | null]>>();
+  (await changedBlobsOf(git, forked.map(([key, { branch }]) => [forks.get(key)!, branch.commit]), live)).forEach((changed, index) => sinceFork.set(forked[index][0], changed));
+  const apart = forked.filter(([key, { base }]) => sinceFork.get(key)!.size && base!.commit !== forks.get(key));
+  const fromBase = new Map<string, Set<string>>();
+  (await changedBlobsOf(git, apart.map(([, { branch, base }]) => [base!.commit, branch.commit]), live)).forEach((changed, index) => fromBase.set(apart[index][0], new Set(changed.keys())));
+  // The people since the fork, from the walk where the commits that the tip holds and the fork lacks are those it walked:
+  // all that the default branch lacks for a fork that the walk found, and those that the nearest tip does not reach for a fork at the nearest tip.
+  const peopleOf = (key: string, { branch, base }: { branch: Branch; base: Branch | null }) => {
+    const fork = forks.get(key)!;
+    if (fork === branch.commit) return { last: null, count: 0 };
+    if (base && base.tip === facts.mainTip && sides.fork?.[branch.tip] !== undefined && fork === sides.fork[branch.tip]) return { last: sides.author![branch.tip] ?? null, count: sides.names![branch.tip]?.size ?? 0 };
+    if (base && facts.nearest[branch.tip] === base.tip && sides.nearValid?.[branch.tip]) return { last: sides.author![branch.tip] ?? null, count: sides.nearNames![branch.tip]?.size ?? 0 };
+    return undefined;
+  };
+  const people = new Map<string, { last: string | null; count: number }>();
+  const unread: [string, { branch: Branch; base: Branch | null }][] = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    if (index % TURN === TURN - 1) await pause();
+    const found = peopleOf(...jobs[index]);
+    if (found) people.set(jobs[index][0], found);
+    else unread.push(jobs[index]);
   }
-  // The author log is read line by line, so only its distinct names are held, however long the history, and a long name is held as its digest,
-  // which no name can equal because no author name holds a NUL. A name longer than a streamed runner keeps reaches it as a NUL and its digest,
-  // so the newest author's name, when it is such a name, is read again on its own.
+  await mapLimit(unread, PARALLEL, async ([key, { branch }]) => {
+    people.set(key, await peopleSince(git, branch.commit, forks.get(key)!));
+  }, live);
+  for (const [key, { base }] of jobs) {
+    const fork = forks.get(key)!;
+    const changed = sinceFork.get(key);
+    let paths: string[] | null = null;
+    if (fork) {
+      const held = changed ?? new Map();
+      const differs = fromBase.get(key) ?? (base!.commit === fork ? new Set(held.keys()) : new Set<string>());
+      paths = [...held.keys()].filter((file) => differs.has(file)).sort(byText);
+    }
+    derived.set(key, { fork, files: paths ? paths.length : null, paths, blobs: paths ? paths.map((file) => changed!.get(file)!) : null, people: people.get(key)! });
+  }
+}
+
+// A branch's people since its fork, read from its author log line by line, so only its distinct names are held, however long the history, and a long name is held as its digest.
+// A name longer than a streamed runner keeps reaches it as a NUL and its digest, so the newest author's name, when it is such a name, is read again on its own.
+async function peopleSince(git: Git, tip: string, fork: string | null) {
   const since = [tip, ...(fork ? [`^${fork}`] : [])];
   let last: string | null = null;
   const names = new Set<string>();
-  await eachLine(git, ["log", "--format=%an", ...since], (name) => {
+  await eachLine(git, ["log", "--format=%aN", ...since], (name) => {
     last ??= name;
-    names.add(name.length <= NAME_KEPT ? name : `\0${createHash("sha1").update(name).digest().toString("base64", 0, 12)}`);
+    names.add(nameKey(name));
     return true;
   });
   if ((last as string | null)?.startsWith("\0")) {
-    const newest = await git(["log", "-1", "--format=%an", ...since]);
+    const newest = await git(["log", "-1", "--format=%aN", ...since]);
     last = newest.ok ? newest.text : null;
   }
-  return { fork, files, paths, blobs, people: { last, count: names.size } };
+  return { last, count: names.size };
 }
 
 /**

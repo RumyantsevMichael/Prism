@@ -28,3 +28,24 @@
   background: var(--tone);
   transition: width var(--prism-duration-normal) var(--prism-easing-standard);
 }
+
+/* parts: segments in their tones, each as wide as its share, with a hairline between them and a visible sliver for the smallest. */
+.track:has(.part) {
+  display: flex;
+  gap: var(--prism-stroke);
+  background: none;
+}
+
+.track:has(.part) .fill { display: none; }
+
+.part {
+  flex: var(--meter-share) 1 0;
+  min-width: var(--prism-space-1);
+  height: 100%;
+  background: var(--prism-color-accent);
+}
+
+.part[data-tone="danger"] { background: var(--prism-color-danger); }
+.part[data-tone="warning"] { background: var(--prism-color-warning); }
+.part[data-tone="success"] { background: var(--prism-color-success); }
+.part[data-tone="info"] { background: var(--prism-color-info); }

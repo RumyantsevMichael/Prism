@@ -17,7 +17,8 @@ export function publicRemote(url: unknown): string | null {
     } catch { return null; }
   }
   // A scp-like address such as git@host:owner/repo names its user, and sometimes a password, before the host.
-  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):([^:?#\s][^?#\s]*)$/.exec(url.split(/[?#]/)[0]);
+  // A path that begins with // makes the value a URL of transport <host>, as Git reads it, so it names no scp address.
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):(?!\/\/)([^:?#\s][^?#\s]*)$/.exec(url.split(/[?#]/)[0]);
   return scp ? `${scp[1]}:${scp[2]}` : null;
 }
 
@@ -27,7 +28,18 @@ const STORE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const NETWORK_URL = /^(?:https?|ssh|git):\/\//i;
 const PLAINTEXT_URL = /^(?:http|git):\/\//i;
 // A path that begins with a second ':' is Git's <transport>::<address> form, which starts the remote helper git-remote-<transport>, so it names no network store.
-const STORE_SCP = /^(?:[^@/\\\s]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:[^:\s][^\s]*$/;
+// A path that begins with // is Git's <transport>://<address> form, which starts git-remote-<transport> for any transport Git does not know, so it names no scp address either.
+const STORE_SCP = /^(?:[^@/\\\s]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:(?!\/\/)[^:\s][^\s]*$/;
+const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/** The transport of a URL value that names no transport Prism reaches, such as evil of evil://host/x, for which Git would start the remote helper git-remote-evil; null for any other value. */
+export function unknownTransport(value: unknown): string | null {
+  if (typeof value !== "string" || !ANY_URL.test(value) || STORE_URL.test(value)) return null;
+  return value.slice(0, value.indexOf(":"));
+}
+
+/** The transports every Git command that Prism runs for a store may use, as GIT_ALLOW_PROTOCOL lists them: the network remotes, and file for a folder or file:// remote; Git refuses every other transport and remote helper. */
+export const STORE_PROTOCOLS = "https:http:ssh:git:file";
 
 /** Whether a Workspace Store value names a Git remote rather than a folder. */
 export function isRemoteStore(value: unknown): value is string {
@@ -107,10 +119,10 @@ function networkStoreIdentity(value: string) {
 /**
  * The identity of a Workspace Store value, which every spelling of one store shares: host/path for an https://, ssh://, or scp-form remote, without scheme, user information, port, query, fragment, or a trailing .git,
  * the same after its scheme for an http:// or git:// remote, which Git reaches without encryption, so a plaintext spelling never shares a clone with an encrypted one,
- * or file: and the real path of a folder store or a file:// URL, a relative path resolved from root; null when the value names no usable store.
+ * or file: and the real path of a folder store or a file:// URL, a relative path resolved from root; null when the value names no usable store, such as a URL of a transport that Prism does not reach.
  */
 export async function storeIdentity(value: unknown, { root = process.cwd() }: { root?: string } = {}): Promise<string | null> {
-  if (typeof value !== "string" || !value.trim()) return null;
+  if (typeof value !== "string" || !value.trim() || unknownTransport(value)) return null;
   if (NETWORK_URL.test(value)) return networkStoreIdentity(value);
   if (/^file:\/\//i.test(value)) {
     let parsed;

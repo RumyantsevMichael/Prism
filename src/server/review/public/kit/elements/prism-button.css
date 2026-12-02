@@ -65,6 +65,25 @@ button {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.content::after {
+  content: "";
+  display: block;
+}
+
+/* Content with a slotted icon is a row centred on the line, so the icon and the words share one middle whatever the font's metrics; a span of words still shortens. */
+.content.has-icon {
+  display: flex;
+  align-items: center;
+}
+
+.content.has-icon ::slotted(span) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The icon that the icon attribute draws keeps the distance a leading slotted icon keeps. */
 .lead {
   margin-inline-end: var(--prism-space-3);
@@ -122,7 +141,7 @@ button:active:not(:disabled) {
 
 :host([variant="ghost"]) button:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="danger"]) button {
@@ -142,7 +161,7 @@ button[aria-pressed="true"],
 
 button[aria-expanded="true"] {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([label]) {
@@ -213,7 +232,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="status"]) button:hover {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="status"]) button:hover::before {
@@ -222,7 +241,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="status"]) button[aria-expanded="true"] {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="status"]) button[aria-expanded="true"]::before {
@@ -249,12 +268,12 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="chrome"]) button:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="chrome"]) button[aria-expanded="true"] {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }
 
@@ -283,7 +302,7 @@ button:disabled[aria-pressed="true"],
 
 :host([variant="search"]) button:hover {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="search"]) .content {
@@ -342,7 +361,8 @@ button:disabled[aria-pressed="true"],
   padding: 0;
 }
 
-:host([shape="square"]) ::slotted(prism-icon) {
+:host([shape="square"]) ::slotted(prism-icon),
+:host([shape="square"]) .lead {
   margin-inline-end: 0;
 }
 
@@ -358,7 +378,7 @@ button:disabled[aria-pressed="true"],
 
 :host([shape="round"]:not([variant])) button[aria-pressed="false"]:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([shape="round"]) button[aria-pressed="true"] {
@@ -366,4 +386,72 @@ button:disabled[aria-pressed="true"],
   background: var(--prism-color-accent-soft);
   color: var(--prism-color-accent-text);
   font-weight: var(--prism-font-weight-semibold);
+}
+
+/* status tone: the words and icons take the tone's text color and the fill its soft color, at rest and on hover, such as the Settings gear while it advises a change. */
+:host([variant="status"][tone="accent"]) button,
+:host([variant="status"][tone="accent"]) button:hover {
+  color: var(--prism-color-accent-text);
+}
+
+:host([variant="status"][tone="accent"]) button::before,
+:host([variant="status"][tone="accent"]) button:hover::before {
+  background: var(--prism-color-accent-soft);
+}
+
+:host([variant="status"][tone="warning"]) button,
+:host([variant="status"][tone="warning"]) button:hover {
+  color: var(--prism-color-warning);
+}
+
+:host([variant="status"][tone="warning"]) button::before,
+:host([variant="status"][tone="warning"]) button:hover::before {
+  background: var(--prism-color-warning-soft);
+}
+
+/* caption: words after the button's own content, shown only while set; the short form takes their place in a narrow window. */
+.caption,
+.caption-short {
+  margin-inline-start: var(--prism-space-3);
+  white-space: nowrap;
+}
+
+.caption[hidden],
+.caption-short,
+.caption-short[hidden] {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .caption[data-has-short] {
+    display: none;
+  }
+
+  .caption-short:not([hidden]) {
+    display: inline;
+  }
+}
+
+/* A captioned square or labelled button is as wide as its content, with the room a status item keeps at its ends. */
+:host([caption][shape="square"]),
+:host([caption][label]) {
+  width: auto;
+  aspect-ratio: auto;
+}
+
+:host([caption][shape="square"]) button,
+:host([caption][label]) button {
+  padding: 0 var(--prism-space-3);
+}
+
+:host([caption]) ::slotted(prism-icon),
+:host([caption][shape="square"]) ::slotted(prism-icon) {
+  margin-inline-end: 0;
+}
+
+/* With a caption the badge sits on the top end corner of the leading icon, so a count reads as the icon's own. */
+:host([caption]) .badge {
+  top: 0;
+  right: auto;
+  inset-inline-start: calc(var(--prism-space-3) + var(--prism-icon-size-sm) / 2);
 }

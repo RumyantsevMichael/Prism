@@ -35,6 +35,26 @@ const CLONE_RETRY_MAX_MS = 60 * 60 * 1000;
 const CLONE_NAME = /^[0-9a-f]{16}\.git$/;
 
 const sha16 = (value: any) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+// The ports that Git reaches a network remote on when its URL names none, so a URL that spells its scheme's default port shares a clone with one that leaves it out.
+const DEFAULT_PORTS: Record<string, string> = { "http:": "80", "https:": "443", "ssh:": "22", "git:": "9418" };
+
+/**
+ * The key of a remote's code clone: its store identity, with the port when a network URL names one other than its scheme's default,
+ * since two ports of one host can serve two repositories, while a store identity leaves the port out; null when the remote names no network store.
+ */
+async function cloneKey(remote: any) {
+  const identity = await storeIdentity(remote);
+  if (!identity || identity.startsWith("file:")) return null;
+  let port = "";
+  if (/^(?:https?|ssh|git):\/\//i.test(remote)) {
+    try {
+      const parsed = new URL(remote);
+      port = parsed.port === DEFAULT_PORTS[parsed.protocol] ? "" : parsed.port;
+    } catch { /* storeIdentity already parsed it, so this never fails. */ }
+  }
+  return port ? `${identity}\0port ${port}` : identity;
+}
+
 const byText = (left: any, right: any) => (left < right ? -1 : left > right ? 1 : 0);
 const exists = (target: string) => stat(target).then(() => true, () => false);
 
@@ -583,9 +603,9 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   async function entryFor(workspace: any, repository: string, remotes: string[]) {
     for (const remote of remotes) {
       if (!networkRemote(remote)) continue;
-      const identity = await storeIdentity(remote).catch((): null => null);
-      if (!identity || identity.startsWith("file:")) continue;
-      const clone = `${sha16(identity)}.git`;
+      const key = await cloneKey(remote).catch((): null => null);
+      if (!key) continue;
+      const clone = `${sha16(key)}.git`;
       // A clone that a run before a restart left in code/ has ended its first clone, so it answers from that clone until its next fetch ends.
       const state = await exists(path.join(codeDirectory, clone)) ? "on" : "preparing";
       return { workspace, repository, remote, clone, state, message: null, fetchedAt: null };

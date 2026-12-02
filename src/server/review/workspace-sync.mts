@@ -10,7 +10,7 @@ export const WORKSPACE_FETCH_MAX_MS = 15 * 60 * 1000;
 
 // The sync outcomes after which the store's upstream was fetched, whatever the merge or the push did next; a failed fetch or Git command is a failed attempt.
 const FAILED = new Set(["fetch_failed", "git_failed", "not_a_repository"]);
-const FETCHED = new Set(["ok", "conflicts", "push_rejected", "merge_failed"]);
+const FETCHED = new Set(["ok", "conflicts", "push_rejected", "merge_failed", "format_newer"]);
 
 /** Git's reason, from its last line that says something, without credentials and without Git's own fatal: or error: prefix. */
 export function gitReason(message: any) {

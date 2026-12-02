@@ -62,6 +62,25 @@ test("the initiative page heads with its lane and rank, its state and intent, it
   assert.deepEqual(page.errors, []);
 });
 
+test("the initiative page tabs its slices, its root slice's design and views, and its runs", { skip, timeout: 60000 }, async (context) => {
+  const { base, browser } = await placesDemo(context);
+  const page = await open(browser, base, INITIATIVE);
+  const artifact = page.locator("#artifact");
+  const tabs = artifact.getByRole("tablist", { name: "Initiative" });
+  assert.deepEqual((await eventually(async () => (await tabs.getByRole("tab").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim()), ["Slices 4", "Design", "Views 1", "Runs"])), ["Slices 4", "Design", "Views 1", "Runs"], "the Views tab counts the root slice's views once it is read");
+  assert.equal(await artifact.getByRole("tabpanel", { name: "Slices" }).locator(".initiative-toolbar").count(), 1, "the board, list, and graph choice stays on the Slices tab");
+  await tabs.getByRole("tab", { name: /Design/ }).click();
+  const design = artifact.getByRole("tabpanel", { name: "Design" });
+  await design.locator("[data-narrative] h2").first().waitFor();
+  assert.equal(await artifact.getByRole("tabpanel", { name: "Slices" }).isHidden(), true, "one tab's pane shows at a time");
+  await tabs.getByRole("tab", { name: /Views/ }).click();
+  await artifact.getByRole("tabpanel", { name: "Views" }).locator(".view-region").first().waitFor();
+  await tabs.getByRole("tab", { name: /Runs/ }).click();
+  const runs = artifact.getByRole("tabpanel", { name: "Runs" });
+  assert.equal(await runs.locator("[data-run-totals]").count(), 1, "the Runs tab shows the initiative's run totals");
+  assert.match(await runs.innerText(), /Open in Agents/);
+});
+
 test("the run totals open a popover, and Launch opens the run configuration of the initiative's host in place of a launch menu", { skip, timeout: 60000 }, async (context) => {
   const { base, browser } = await placesDemo(context);
   const page = await open(browser, base, INITIATIVE);

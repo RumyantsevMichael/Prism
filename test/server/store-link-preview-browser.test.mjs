@@ -44,8 +44,14 @@ const previewReads = (page) => [...new Set(page.reads)].filter((read) => read !=
 async function hover(page, locator) {
   await page.mouse.move(1, 1);
   await page.waitForFunction(() => !document.querySelector(".link-preview:not([hidden])"));
-  await locator.hover();
-  await shown(page).waitFor({ timeout: 5000 });
+  // A page still loading can move the link from under a resting pointer, which then rests beside it as a person's would, so the pointer moves onto the link again.
+  for (let attempt = 0; ; attempt += 1) {
+    await locator.hover();
+    const handle = await locator.elementHandle();
+    await page.waitForFunction((link) => document.querySelector(".link-preview:not([hidden])") || !link.matches(":hover"), handle, { timeout: 5000 });
+    if (await shown(page).count()) break;
+    if (attempt === 2) assert.fail("the link moved from under the pointer three times");
+  }
   return page.evaluate(() => {
     const card = document.querySelector(".link-preview:not([hidden])");
     const body = card.querySelector(".prism-hover-card-body");
@@ -113,7 +119,7 @@ test("a store document shown in the side panel from its checkout path links to o
   });
   await hover(page, page.getByText("billing by checkout path"));
   page.reads.length = 0;
-  await shown(page).getByText("Show in side panel").click();
+  await shown(page).getByRole("button", { name: "Show in side panel" }).click();
   const link = page.locator("#side-panel a", { hasText: /^rounding$/ });
   await link.waitFor();
   assert.deepEqual([...new Set(page.reads)], ["ref=store:repositories/api/requirements/billing.md"], "the panel reads the store ref, as opening the link does");

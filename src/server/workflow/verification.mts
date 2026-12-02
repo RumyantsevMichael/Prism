@@ -273,7 +273,7 @@ function tail(value: any, limit: number) {
 }
 
 // Windows has no process groups and killing the shell leaves the command it started running, so there the whole tree is ended by taskkill.
-function killGroup(child: any, signal: any) {
+export function killGroup(child: any, signal: any) {
   if (process.platform === "win32") {
     if (!child.pid) return;
     const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
@@ -287,7 +287,8 @@ function killGroup(child: any, signal: any) {
 // The plugin's MCP definitions set NODE_USE_ENV_PROXY for the server's own downloads, and the host sets the plugin's root and data
 // directories for the server. A test command inherits none of them, so it runs as it would in the user's shell: Node would warn on
 // stderr under the proxy setting, and a project that reads plugin data, such as Prism itself, would read the host's.
-const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT)$/;
+// The store Git settings that the personal server hands a context are its store clones' alone, so a test command never sees them either.
+const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
 function commandEnvironment() {
   return Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }

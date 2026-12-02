@@ -440,6 +440,46 @@ test("clauses 37, 38: shortened text shows its full text in a tooltip on hover a
   assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap", "a tip shows on focus");
 });
 
+test("an icon-only square button fits its icon, so no browser draws an ellipsis after it", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="small" size="sm" variant="ghost" shape="square" icon="panel" label="Open in the side panel"></prism-button>
+    <prism-button id="regular" shape="square" icon="settings" label="Settings"></prism-button>`);
+  await repainted(page);
+  for (const id of ["small", "regular"]) {
+    const content = await page.evaluate((id) => {
+      const words = document.getElementById(id).shadowRoot.querySelector(".content");
+      return { overflow: words.scrollWidth - words.clientWidth, shortened: document.getElementById(id).hasAttribute("shortened") };
+    }, id);
+    assert.deepEqual(content, { overflow: 0, shortened: false }, `${id}: the icon fits the button's content box`);
+  }
+});
+
+test("a shown tooltip is warm: the next element under the pointer shows its tooltip at once, until the grace after hiding ends", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="first" tip="Opens the roadmap">Roadmap</prism-button>
+    <prism-button id="second" tip="Opens the library">Library</prism-button>
+    <prism-button id="third" tip="Opens the settings">Settings</prism-button>`);
+  await repainted(page);
+  await page.locator("#first").hover();
+  assert.equal(await shownTooltip(page), null, "a cold tooltip waits for the hover delay");
+  assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap");
+  // The kit shows a warm tooltip in the pointer's own event, so it reads as shown as soon as the hover lands, with no wait.
+  await page.locator("#second").hover();
+  assert.equal(await shownTooltip(page), "Opens the library", "moving to another element while a tooltip shows shows its tooltip at once");
+  await page.mouse.move(700, 700);
+  assert.equal(await shownTooltip(page), null, "leaving hides the tooltip");
+  await page.locator("#third").hover();
+  assert.equal(await shownTooltip(page), "Opens the settings", "an element hovered within the grace shows its tooltip at once");
+  await page.mouse.move(700, 700);
+  await pause(900, "the grace after hiding is a span of time with no event, so the test waits it out");
+  await page.locator("#first").hover();
+  assert.equal(await shownTooltip(page), null, "after the grace the tooltip waits for the hover delay again");
+  assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap");
+  await page.keyboard.press("Escape");
+  await page.locator("#second").hover();
+  assert.equal(await shownTooltip(page), null, "Escape cools the tooltip, so the next one waits for the delay");
+});
+
 test("clause 39: a field creates a labelled native control whose value and events reach the page", { skip }, async (context) => {
   const { page } = await catalog(context);
   await mount(page, `<form id="form">

@@ -29,7 +29,7 @@ export type PlaceState = {
   models: Map<string, { defaultBranch: string | null; branches: any[] }>;
   owners: Map<string, Owner[]>;
   // The title and agent of a slice, as the Work sidebar names its claim's host.
-  slice: (owner: Owner) => { title: string; agent: string };
+  slice: (owner: Owner) => { title: string; agent: string; initiativeTitle?: string };
 };
 
 // Each item's action, at most limit at a time, in which a failure stops every worker before its next item, so a failed read starts no further reads.

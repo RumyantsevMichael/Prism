@@ -99,6 +99,15 @@ export async function callAgentRole(meta: any, { session = claimHolder(), direct
   return use.agentId ? "subagent" : "main";
 }
 
+/**
+ * Whether Prism's Claude Code PreToolUse hook recorded the call's tool use for the call's claim holder less than 24 hours ago, whether the main agent's or a sub-agent's,
+ * so the call positively runs in Claude Code; a tool use id that no hook recorded, as a script's own Prism server sends, names nothing.
+ */
+export async function toolUseRecorded(meta: any, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() }: any = {}) {
+  const toolUseId = text(meta?.["claudecode/toolUseId"]);
+  return toolUseId ? (await recordedUse(session, toolUseId, directory, now)) !== null : false;
+}
+
 /** Run one tool call as its agent, so every step of the call reads the same agent. */
 export const withCallAgent = (agent: any, run: any) => current.run(agent, run);
 export const currentCallAgent = () => current.getStore() ?? MAIN_AGENT;

@@ -12,16 +12,18 @@ import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
+import { createHarnesses } from "./views/harnesses.js";
+import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
@@ -33,6 +35,7 @@ import { createEventRelay } from "./views/event-relay.js";
 import { shippedHistoryHtml } from "./views/shipped-history.js";
 import { bindViewLinks, requestClause, viewKind, viewNoteHtml } from "./views/design-views.js";
 import { arrangeGroups } from "./views/tab-groups.js";
+import { captureScroll, restoreScroll } from "./views/scroll-memory.js";
 
 const project = document.getElementById("project");
 const navRoot = document.getElementById("nav");
@@ -52,13 +55,53 @@ const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
 // A tab that cannot write says so once, across the top of the page, with why; dismissing it keeps it hidden in this page until the reason changes.
 const readOnlyBanner = document.getElementById("read-only");
+const readOnlyOpen = document.getElementById("read-only-open");
 let readOnlyShown = "";
+function showReadOnlyText(text: string, tone = "info") {
+  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner!.setAttribute("tone", tone);
+}
 onReadOnly((text) => {
   if (!readOnlyBanner || text === readOnlyShown) return;
   readOnlyShown = text;
-  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  showReadOnlyText(text);
+  setWriteTabButton(WRITE_TAB_OFFER);
   readOnlyBanner.hidden = false;
 });
+
+// A read-only tab on a review app that opens tabs in the person's browser offers a button that opens a new tab that can make changes, as prism review does.
+// The new tab gets its own one-time link, which only the browser receives, so this tab stays read-only and says the person can close it.
+const WRITE_TAB_OFFER = "Open a tab that can make changes";
+const WRITE_TAB_OPENED = "Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.";
+const WRITE_TAB_FAILED = "Prism could not open your browser, so run prism review in this project to get a tab that can make changes.";
+
+function setWriteTabButton(text: string, busy = false) {
+  readOnlyOpen?.setAttribute("text", text);
+  readOnlyOpen?.toggleAttribute("disabled", busy);
+}
+
+function offerWriteTabButton(offered: boolean) {
+  if (readOnlyOpen) readOnlyOpen.hidden = !offered;
+  offerWriteTab(offered);
+}
+
+async function openWriteTab() {
+  setWriteTabButton("Opening a tab…", true);
+  const artifact = new URLSearchParams(location.search).get("artifact");
+  const response = await appFetch("./api/write-tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: currentReadOnlyReason(), ...(artifact ? { artifact } : {}) }) }).catch(() => null);
+  const answer = response ? await response.json().catch(() => ({})) : {};
+  if (response?.ok) {
+    showReadOnlyText(WRITE_TAB_OPENED);
+    setWriteTabButton("Open another tab");
+  } else if (answer.code === "write_tab_too_soon") {
+    setWriteTabButton(WRITE_TAB_OFFER);
+    showToast(answer.message);
+  } else {
+    showReadOnlyText(WRITE_TAB_FAILED, "warning");
+    setWriteTabButton("Try again");
+  }
+}
+readOnlyOpen?.addEventListener("click", () => void openWriteTab());
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -449,11 +492,14 @@ const WRITE_SESSION_KEY = "prism-write-session";
 // A host's run options take at most a minute to read, so their request waits a little longer than that.
 const RUN_OPTIONS_DEADLINE_MS = 75000;
 
+// Where the browser's storage cannot be used, the tab keeps its write session for as long as the page stays loaded.
+let keptWriteSession: string | null = null;
+
 function writeSession() {
   try {
-    return sessionStorage.getItem(WRITE_SESSION_KEY);
+    return sessionStorage.getItem(WRITE_SESSION_KEY) ?? keptWriteSession;
   } catch {
-    return null;
+    return keptWriteSession;
   }
 }
 
@@ -534,9 +580,17 @@ async function takeWriteGrant() {
   try {
     const response = await appFetch("./api/write-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant }) });
     const answer = await response.json().catch(() => ({}));
-    if (response.ok && typeof answer.token === "string") sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
-    // Only a refusal of the grant itself means it was used or expired; any other answer, or none in time, says the app did not take it.
-    else noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
+    if (response.ok && typeof answer.token === "string") {
+      keptWriteSession = answer.token;
+      try {
+        sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
+      } catch {
+        // The tab keeps the session in keptWriteSession instead.
+      }
+    } else {
+      // Only a refusal of the grant itself means it was used or expired; any other answer, or none in time, says the app did not take it.
+      noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
+    }
   } catch {
     noteReadOnlyReason("unanswered");
   }
@@ -566,8 +620,40 @@ function updateLocation(path: any, push = false) {
 }
 
 // The artifact area says it is busy from the moment a page starts loading until its view has rendered.
+// A page that loads in place of another takes the other's view away at once, so a tab never shows the page it came from,
+// and shows the mark loader where the page will be once the load takes longer than --prism-loader-delay; a refresh of the page showing keeps it.
+let loaderTimer: any = null;
+// The page that replaces the loader shows before its scroll position comes back and its current section is marked,
+// since a hidden page has no height to scroll and no headings to measure.
+function endSwitching() {
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  artifact!.removeAttribute("data-switching");
+  artifact!.querySelector(":scope > .page-loader")?.remove();
+}
+
 function setBusy(busy: any) {
   artifact!.setAttribute("aria-busy", String(busy));
+  const switching = Boolean(busy) && renderedPath !== selectedPath;
+  artifact!.toggleAttribute("data-switching", switching);
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  if (!switching) {
+    artifact!.querySelector(":scope > .page-loader")?.remove();
+    return;
+  }
+  const value = getComputedStyle(artifact!).getPropertyValue("--prism-loader-delay").trim();
+  const delay = (parseFloat(value) || 0) * (value.endsWith("ms") ? 1 : 1000);
+  loaderTimer = setTimeout(() => {
+    loaderTimer = null;
+    if (!artifact!.hasAttribute("data-switching") || artifact!.querySelector(":scope > .page-loader")) return;
+    const holder = element("div", "page-loader");
+    const loader = document.createElement("prism-loader");
+    loader.setAttribute("size", "lg");
+    loader.setAttribute("label", "Loading the page");
+    holder.append(loader);
+    artifact!.append(holder);
+  }, delay);
 }
 
 // A window opened from a link of another window, by a middle click or a Shift click, holds its page as a kept tab of the session
@@ -798,6 +884,9 @@ function openRef(given: any, { keep = false, fromHistory = false, keepDrawer = f
   updateLocation(path, moved && !fromHistory);
   if ((navDrawer! as any).isOpen && !keepDrawer) (navDrawer! as any).close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  // A code file's address opens in the Code page that shows, which swaps only its file pane and starts reading the file before the context and entity answers come,
+  // so the page is the one rendered for the address and is never hidden as a page that loads in place of another.
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -1332,6 +1421,46 @@ function showCodingAgents(shown: any) {
   return ready;
 }
 
+// The harnesses are read as the page loads, after each change, and each time their section is chosen, since a harness set up or changed
+// elsewhere changes the list; each read sets or clears the Settings advice, and the section shows once the first read has answered.
+let harnessesShown: (() => void) | null = null;
+const harnesses = createHarnesses({
+  root: document.getElementById("settings-harnesses-list"),
+  request: (route: string, options: any) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  shown: () => { if (harnessesShown) queueMicrotask(harnessesShown); },
+  onListing: (listing: any, { first }: { first: boolean }) => { if (first) showUpdateToast(listing); }
+});
+function showHarnesses(shown: () => void) {
+  harnessesShown = shown;
+  const ready = harnesses.ready();
+  void harnesses.refresh();
+  return ready;
+}
+
+// After the personal server first starts at a newer release, the page that loads offers to update the plugins once per release in each
+// browser, remembered in the browser's own storage, or once while the page stays loaded where that storage cannot be used.
+const UPDATE_TOAST_KEY = "prism.review.update-toast";
+let updateToastShown: string | null = null;
+function showUpdateToast(listing: any) {
+  if (listing?.offer !== true || listing.updatedFrom === null || listing.updatedFrom === undefined || typeof listing.release !== "string") return;
+  if (updateToastShown === listing.release) return;
+  try {
+    if (localStorage.getItem(UPDATE_TOAST_KEY) === listing.release) return;
+  } catch {
+    // The page then remembers the toast only while it stays loaded.
+  }
+  updateToastShown = listing.release;
+  try {
+    localStorage.setItem(UPDATE_TOAST_KEY, listing.release);
+  } catch {
+  }
+  (toast! as any).show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
+}
+
+let showSettingsSection: (name: string) => void = () => {};
+
 function startSettings() {
   const sections = document.getElementById("settings-sections");
   let current = "appearance";
@@ -1340,9 +1469,16 @@ function startSettings() {
     current = name;
     const ready = name === "prism-runs" ? showPrismRuns(() => { if (current === "prism-runs") showSection("prism-runs"); })
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
+      : name === "harnesses" ? (chosen ? showHarnesses(() => { if (current === "harnesses") showSection("harnesses"); }) : harnesses.ready())
+      : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
+  };
+  // Opening Settings at a section chooses it again, so a section that reads its listing reads it once more.
+  showSettingsSection = (name: string) => {
+    if (current === name) current = "";
+    showSection(name);
   };
   // On a phone Settings shows the list of sections or one section; choosing a section opens it, and All settings goes back to the list.
   const panes = settingsDialog!.querySelector<HTMLElement>(".settings")!;
@@ -1358,7 +1494,9 @@ function startSettings() {
     panes.dataset.pane = "list";
     sections!.querySelector<HTMLElement>("prism-tree-item[selected]")?.focus();
   });
-  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings());
+  // With advice the button opens Settings at the first advised section.
+  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings(firstAdvised()));
+  startSettingsAdvice({ dialog: settingsDialog!, button: document.getElementById("settings-button")!, toast: (message, options) => showToast(message, options) });
   const root = document.documentElement;
   const theme = document.getElementById("settings-theme");
   const density = document.getElementById("settings-density");
@@ -1408,7 +1546,8 @@ function startSettings() {
   });
 }
 
-function openSettings() {
+// Opens Settings on its list of sections, or, with `section`, at that section, also on a phone.
+function openSettings(section: string | null = null) {
   const store = document.getElementById("store-status");
   document!.getElementById("settings-store-name")!.textContent = store!.hidden ? "No record store" : store!.getAttribute("data-name") || "Record store";
   document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
@@ -1417,11 +1556,26 @@ function openSettings() {
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
-  // On a phone Settings opens on its list of sections.
-  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
+  if (settingsDialog!.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {});
+  if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
+  if (section) showSettingsSection(section);
+  showNotifySetting();
+  // On a phone Settings opens on its list of sections, or on the section it was opened at.
+  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
+}
+
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  const slot = document.getElementById("settings-notify")!;
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
 }
 
 // A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
@@ -1500,13 +1654,51 @@ function openCatalog() {
   window.open(new URL("./kit/catalog", location.href).href, "_blank", "noopener");
 }
 
+// About Prism reads the personal server's release, who started it, and its sessions of another release each time the section opens,
+// and shows the section once the first read has answered, rather than a loading line; a failed read keeps what the section last showed.
+const STARTERS: Record<string, string> = { plugin: "Started by a Prism plugin", desktop: "Started by the Prism desktop app" };
+let releasesRead = false;
+let releaseReads = 0;
+function showReleases(shown: () => void) {
+  const read = ++releaseReads;
+  void fetchJson(`${appRoot}api/releases`).then((answer: any) => {
+    if (read === releaseReads) drawReleases(answer);
+  }, () => {}).finally(() => {
+    if (read !== releaseReads) return;
+    releasesRead = true;
+    shown();
+  });
+  return releasesRead;
+}
+
+function drawReleases(answer: any) {
+  if (typeof answer?.release === "string") showAboutVersion(answer.release);
+  const starter = document.getElementById("about-starter")!;
+  starter.textContent = STARTERS[answer?.startedBy] ?? "";
+  starter.hidden = !starter.textContent;
+  const holder = document.getElementById("about-releases")!;
+  const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
+  holder.hidden = sessions.length === 0;
+  holder.innerHTML = sessions.length === 0 ? "" : `<h4 id="about-releases-heading" class="about-releases-heading">Sessions on another release</h4><div class="prism-rows" role="list" aria-labelledby="about-releases-heading">${sessions.map(releaseSessionHtml).join("")}</div>`;
+}
+
+// One session of another release: its client, its project folder, its plugin release, and the sentence that says how to align it.
+function releaseSessionHtml(session: any) {
+  const client = typeof session?.client?.name === "string" ? [session.client.name, session.client.version].filter((part) => typeof part === "string" && part).join(" ") : "Unknown client";
+  const folder = typeof session?.projectDir === "string" && session.projectDir ? `<span class="about-release-folder">${escapeHtml(session.projectDir)}</span>` : `<span class="settings-hint">No project</span>`;
+  return `<prism-row icon="agent" tone="warning" wrap stack>${escapeHtml(client)}
+    <span slot="detail">${folder}<span>${escapeHtml(session?.alignment ?? "")}</span></span>
+    <prism-badge slot="kind" tone="warning">Plugin release ${escapeHtml(session?.release ?? "")}</prism-badge>
+  </prism-row>`;
+}
+
 function showAboutVersion(version: any) {
   const shown = document.getElementById("about-version");
   if (shown) shown.textContent = typeof version === "string" && version ? version : "not known";
 }
 
-function showToast(message: any, { tone = "neutral" }: any = {}) {
-  (toast! as any).show?.(message, { tone });
+function showToast(message: any, { tone = "neutral", action = undefined }: any = {}) {
+  (toast! as any).show?.(message, { tone, action });
 }
 
 function setDiagramScale(section: any, scale: any) {
@@ -1551,7 +1743,9 @@ function configureDiagram(section: any, source: any) {
       const sourcePanel = section.querySelector(".diagram-source");
       sourcePanel.hidden = !sourcePanel.hidden;
       control.setAttribute("aria-expanded", String(!sourcePanel.hidden));
-      control.textContent = sourcePanel.hidden ? "Show source" : "Hide source";
+      const word = sourcePanel.hidden ? "Show source" : "Hide source";
+      control.setAttribute("label", word);
+      control.setAttribute("tip", word);
     } else if (action === "copy") {
       try {
         await navigator.clipboard.writeText(source);
@@ -1664,11 +1858,11 @@ function diagramCard(diagram: any, { compact = false }: any = {}) {
   }
   section.innerHTML = `
     <div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">−</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="copy" tip="Copy PlantUML source">Copy</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="copy" label="Copy" tip="Copy PlantUML source"><prism-icon name="copy" size="sm" aria-hidden="true"></prism-icon></prism-button>
     </div>
     <prism-canvas class="diagram-output" pannable><prism-spinner label="Rendering diagram"></prism-spinner></prism-canvas>
     <div class="diagram-source" hidden><prism-code language="plantuml"><pre><code>${highlight(diagram.source, "plantuml")}</code></pre></prism-code></div>`;
@@ -1743,7 +1937,8 @@ function trailOf(path: any) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    // A code file's crumb keeps the label its context gives, its repository, folders, and name, rather than its address.
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before: any) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -2453,9 +2648,11 @@ function rememberCodeAddress(ref: any) {
 }
 
 // The latest answer of api/code/place for the person's quiet-branch preferences, and the read under way, one at a time;
-// while Prism still prepares the branches of new tips it answers 202, and the page asks again shortly.
+// while Prism still prepares the branches of new tips it answers 202, or names the repositories it still reads, and the page asks again shortly.
+// A read asked for while one runs follows it, once, since the running one may answer from before the push or preference that asked.
 let codePlace: any = null;
 let codePlaceRead: Promise<void> | null = null;
+let codePlaceNext: Promise<void> | null = null;
 let codePlaceRetry: any = null;
 const CODE_PREPARING_RETRY_MS = 1000;
 
@@ -2465,7 +2662,13 @@ function codeQuery() {
 
 function loadCodePlace(): Promise<void> {
   if (!codeRepositories.length) return Promise.resolve();
-  if (codePlaceRead) return codePlaceRead.then(() => (codePlace?.query === codeQuery() ? undefined : loadCodePlace()));
+  if (codePlaceRead) {
+    codePlaceNext ??= codePlaceRead.then(() => {
+      codePlaceNext = null;
+      return loadCodePlace();
+    });
+    return codePlaceNext;
+  }
   clearTimeout(codePlaceRetry);
   const query = codeQuery();
   codePlaceRead = (async () => {
@@ -2479,6 +2682,8 @@ function loadCodePlace(): Promise<void> {
     if (!answer || !Array.isArray(answer.work)) return;
     const changed = JSON.stringify(codePlace?.answer) !== JSON.stringify(answer);
     codePlace = { query, answer };
+    // No event follows once a repository's read ends, so an answer that names repositories still being read is asked again as a 202 is.
+    if (answer.preparing?.length) codePlaceRetry = setTimeout(() => void loadCodePlace(), CODE_PREPARING_RETRY_MS);
     if (currentPlace === "code") renderNavigation();
     // The Code page names its narrowing by the place's titles and shows what the work changes, so it reads again when the work or branches changed.
     if (changed) refreshCodePage();
@@ -2650,6 +2855,9 @@ function codeQuietNote(answer: any) {
 // and marks the open page only when the place lists it.
 let navigationKey = "";
 
+// The page whose sidebar row was last scrolled into view, so a redraw for the same page leaves the sidebar where it is.
+let revealedRow: any = undefined;
+
 function renderNavigation() {
   keepShownPlace();
   rememberCodeAddress(selectedPath);
@@ -2662,6 +2870,10 @@ function renderNavigation() {
   const key = JSON.stringify([currentPlace, selectedPath, scope, attention, navigation.initiatives, (navigation as any).places, navigation.glossary, (navigation as any).library, navigation.diagnostics, claims, [...treeToggles], workFilterField?.value ?? "", knowledgeQuery(), knowledgeResults, attentionMoreOpen, currentPlace === "knowledge" ? [lastSlice, touchedCount] : null, currentPlace === "code" ? [codePlace, codeQuery(), codeFilterField?.value ?? "", codeNarrowed] : null, storeSignature, scopeFilter && [...scopeFilter]]);
   if (key === navigationKey) return;
   navigationKey = key;
+  // A redraw keeps the sidebar where the person scrolled it, and only a newly selected page's row is scrolled into view.
+  // Its offsets are read before the place draws its rows, since drawing can move a kept element, such as Work's filter, out of the sidebar and shorten it.
+  const sidebar = navRoot!.closest(".sidebar") ?? navRoot;
+  const sidebarScroll = captureScroll(sidebar);
   const focused = document.activeElement?.closest?.("prism-tree-item");
   const refocus = focused && navRoot!.contains(focused) ? focused.getAttribute("value") : null;
   const place = placeNamed((currentPlace as any));
@@ -2678,6 +2890,7 @@ function renderNavigation() {
     drawingRows = null;
   }
   navRoot!.replaceChildren(...drawn);
+  restoreScroll(sidebar, sidebarScroll);
   if (typing && navRoot!.contains(typing.field) && (typing.field as any).control) {
     (typing.field as any).control.focus();
     try {
@@ -2686,8 +2899,9 @@ function renderNavigation() {
       // A control without a caret keeps the focus only.
     }
   }
-  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus();
-  navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus({ preventScroll: true });
+  if (selectedPath !== revealedRow) navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  revealedRow = selectedPath;
 }
 
 async function refreshContext(path: any) {
@@ -2806,6 +3020,7 @@ function dropStages() {
 function writeArtifact(html: any) {
   dropStages();
   rebuilding = false;
+  endSwitching();
   artifact!.innerHTML = html;
 }
 
@@ -2934,10 +3149,13 @@ function endRebuild(memory: any) {
 
 function swapIn(memory: any) {
   // The reader may have scrolled the page, moved the caret, or typed while the new view was built, so a refresh of the same page keeps where they are now.
+  // Boxes that scroll inside the page, such as Attention's list and its detail, keep their offsets the same way.
+  const inner = renderedPath === memory.path ? captureScroll(artifact) : null;
   if (renderedPath === memory.path) {
     memory.top = workspace!.scrollTop;
     if (artifact!.contains(document.activeElement)) captureFocus(memory);
   }
+  endSwitching();
   artifact!.replaceChildren(...memory.stage.childNodes);
   memory.stage.remove();
   const state = viewState(memory.path);
@@ -2980,6 +3198,7 @@ function swapIn(memory: any) {
   }
   if (!comment && !more && memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace!.scrollTop = memory.top;
+  restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
     scrollToAnchor(pendingAnchor.anchor);
     pendingAnchor = null;
@@ -3104,6 +3323,12 @@ async function showEntity(path: any, { check = false }: any = {}) {
     setBusy(false);
     return;
   }
+  // The Code page that opened this code file in place already shows it, so the entity's answer draws nothing again.
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -3141,9 +3366,11 @@ async function showEntity(path: any, { check = false }: any = {}) {
     narrowingLabel: (ref: string) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref: string, options: any = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     } });
   endRebuild(memory);
 }
@@ -3314,7 +3541,6 @@ function codeCloneRead(data: any) {
 const KIND_LABELS: Record<string, any> = {
   "change-map": "Change map",
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 
@@ -3463,7 +3689,7 @@ let recordStoreStatus: any = null;
 
 // The record store and its sync live in the status bar: where records live, and the sync state, which opens details with every saved conflict.
 function renderStoreSync(data: any) {
-  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync);
+  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync, data.storeFormat);
 }
 
 startSettings();
@@ -3537,10 +3763,17 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   if (Number.isFinite(width)) shell!.style.setProperty("--sidebar-width", `${width}px`);
   else shell!.style.removeProperty("--sidebar-width");
   // The width is the sidebar's column, the sidebar and the gap after it, as the person sees the edge move.
-  const shown = sidebar!.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0") : width;
+  // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
+  // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+// The gap after the sidebar, which only a measure reads.
+function sidebarGap() {
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -3624,8 +3857,11 @@ async function initialize() {
   await takeWriteGrant();
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
+  // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
+  void harnesses.refresh();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
     return;
@@ -3795,6 +4031,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref: any, anchor: any) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref: any, anchor: any) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -3804,7 +4044,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   // Links inside the panel preview too, and a followed link replaces the panel's file, since the panel holds one item.
   panelPreview = createLinkPreview({
@@ -3816,7 +4057,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event: any) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");
@@ -3928,7 +4170,7 @@ async function initialize() {
       // Ctrl+, or Meta+, opens Settings, as the gear's tooltip says, and closes it again.
       event.preventDefault();
       if ((settingsDialog! as any).isOpen) (settingsDialog! as any).close();
-      else openSettings();
+      else openSettings(firstAdvised());
     } else if (event.key === "[" && !typing && !overlayOpen() && wideWindow.matches && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSidebarCollapsed(!shell!.classList.contains("sidebar-collapsed"));

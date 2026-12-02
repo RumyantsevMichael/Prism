@@ -25,6 +25,7 @@ import { PrismSegmented } from "./elements/prism-segmented.js";
 import { PrismStat } from "./elements/prism-stat.js";
 import { PrismMeter } from "./elements/prism-meter.js";
 import { PrismSpinner } from "./elements/prism-spinner.js";
+import { PrismLoader } from "./elements/prism-loader.js";
 import { PrismAvatar } from "./elements/prism-avatar.js";
 import { PrismPanel } from "./elements/prism-panel.js";
 import { PrismTree } from "./elements/prism-tree.js";
@@ -49,6 +50,7 @@ import { PrismStep } from "./elements/prism-step.js";
 import { PrismBreadcrumbs } from "./elements/prism-breadcrumbs.js";
 import { PrismDoc } from "./elements/prism-doc.js";
 import { PrismCode } from "./elements/prism-code.js";
+import { PrismScrollMap } from "./elements/prism-scroll-map.js";
 import { PrismInbox } from "./elements/prism-inbox.js";
 import { PrismInboxItem } from "./elements/prism-inbox-item.js";
 import { PrismRow } from "./elements/prism-row.js";
@@ -86,6 +88,7 @@ export const KIT_ELEMENTS = [
   PrismStat,
   PrismMeter,
   PrismSpinner,
+  PrismLoader,
   PrismAvatar,
   PrismTabs,
   PrismDocTab,
@@ -124,6 +127,7 @@ export const KIT_ELEMENTS = [
   PrismCanvas,
   PrismContents,
   PrismCode,
+  PrismScrollMap,
   PrismInbox,
   PrismInboxItem,
   PrismRow,

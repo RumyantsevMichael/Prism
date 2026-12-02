@@ -10,16 +10,33 @@ export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run pr
 // Why this tab cannot write, which the page learns as it loads and as the review app refuses its write session; the read-only banner names it.
 export const READ_ONLY_REASONS: Record<string, string> = {
   link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
-  grant: "The link that Prism opened it with was already used or was more than two minutes old.",
+  grant: "The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.",
   unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
 let readOnlyReason = "link";
 let readOnlyListener: ((text: string) => void) | null = null;
+// Whether the review app opens a tab that can write when this tab asks, which the banner's own button offers in place of the remedy in words.
+let writeTabOffered = false;
+// Whether the page has shown the read-only banner, so a later change of its words updates a banner that is already there and shows none for a tab that can write.
+let readOnlyShown = false;
 
-/** The read-only banner's text after its heading: why this tab cannot write, then how to get a tab that can. */
+/** The read-only banner's text after its heading: why this tab cannot write, then how to get a tab that can, unless the banner's button offers it. */
 export function readOnlyText() {
-  return `${READ_ONLY_REASONS[readOnlyReason]} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+  const reason = READ_ONLY_REASONS[readOnlyReason];
+  return writeTabOffered ? reason : `${reason} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+}
+
+/** Why this tab cannot write, as a key of READ_ONLY_REASONS. */
+export function currentReadOnlyReason() {
+  return readOnlyReason;
+}
+
+/** Records whether the review app opens a tab that can write for this one, and shows the banner's text again if it changed. */
+export function offerWriteTab(offered: boolean) {
+  if (writeTabOffered === offered) return;
+  writeTabOffered = offered;
+  if (readOnlyShown) readOnlyListener?.(readOnlyText());
 }
 
 /** The page's banner, which shows readOnlyText whenever a view finds or the page learns that this tab cannot write. */
@@ -30,6 +47,7 @@ export function onReadOnly(listener: (text: string) => void) {
 /** Records why this tab cannot write, as one of READ_ONLY_REASONS, and shows the banner with it. */
 export function noteReadOnlyReason(reason: string) {
   if (reason in READ_ONLY_REASONS) readOnlyReason = reason;
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
 }
 export const STALE_MESSAGE = "Someone changed this since you opened it; it now shows the current value.";
@@ -147,6 +165,7 @@ export function valueText(action: any, input = currentInput(action)) {
 
 /** A view that finds this tab cannot write shows the page's read-only banner, once for the whole page, and places no notice of its own. */
 export function readOnlyNotice() {
+  readOnlyShown = true;
   readOnlyListener?.(readOnlyText());
   return "";
 }
@@ -357,10 +376,11 @@ const lastListings = new WeakMap();
  * form draws each action as a form, such as a question's answer: { heading, tone(option), wording(action, state), leading(action), trailing(action), unavailable(action), guidance }, where wording gives
  * { field: { <name>: { label, placeholder } }, submit: { label, variant }, hint, ready } for the form's state. A form keeps the person's input when the record changed
  * under it, and sends once more against the current revision when the action is still available, since its input does not depend on the record's other values.
+ * readOnly draws every action disabled whatever the listing allows, with no read-only notice when notice is false.
  * onApplied(action, input, result) replaces the toast of an applied change, and onRefused(action, result) may return the words to show for a refusal.
  * The list's loaded promise settles once its first listing is drawn, so a page built out of sight can wait for it before it shows; a list drawn from its targets' last listings is loaded at once.
  */
-export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null }: any) {
+export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null, readOnly = false }: any) {
   if (!lastListings.has(api)) lastListings.set(api, new Map());
   const known = lastListings.get(api);
   const listings = new Map(targets.filter((target: any) => known.has(target)).map((target: any) => [target, known.get(target)]));
@@ -384,7 +404,8 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   }
 
   const actionsOf = () => wanted.flatMap((target) => ((listings.get(target) as any)?.actions ?? []).filter((action: any) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action: any) => ({ target, action })));
-  const writable = () => wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
+  // readOnly shows the actions as they stand without letting them change, such as the settings of a shipped initiative.
+  const writable = () => !readOnly && wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
   const itemOf = (target: any, action: any, items: any[] = actionsOf()) => items.find((item: any) => item.target === target && item.action.id === action.id) ?? { target, action };
 
   // A run action follows the choice of host that another action of its list offers, such as the initiative's Host, and otherwise draws its own.

@@ -7,8 +7,9 @@ import { listComponents } from "./components.mjs";
 import { appendIndexHistory } from "./index-history.mjs";
 import { readInitiativeWithClaims } from "./initiative.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { isStoreWithoutCheckout, recordStoreOf } from "./record-store.mjs";
+import { isStoreWithoutCheckout, recordStoreOf, storeFormatOf } from "./record-store.mjs";
 import { runGit } from "./record-store-sync.mjs";
+import { storeFormatMessage } from "./store-format.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -17,7 +18,7 @@ import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-hi
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
-import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
+import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
@@ -201,7 +202,7 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
       throw typeof error?.code === "string" ? storeRefusal(error) : error;
     });
     if (!record) throw unknownTarget(parsed.reference);
-    const followed = record.status === "failed" ? followedRun(await allRuns(root).catch(() => []), record) : false;
+    const followed = RERUNNABLE.has(record.status) ? followedRun(await allRuns(root).catch(() => []), record) : false;
     return { ...parsed, runRecord: record, followed };
   }
   if (parsed.kind === "artifact") {
@@ -1019,7 +1020,7 @@ const MIGRATION_RUN_ANSWER = {
   kinds: ["migration-run"],
   label: "Send answers",
   group: "Format migration",
-  effect: "Records your answers, and Prism continues the run with them; it then applies every file of the run together, or none of them.",
+  effect: "Records your answers, and Prism continues the run with them; it then applies each file whose answers are in, and a file that fails holds back only itself.",
   target: (context: any) => context.reference,
   fields: (context: any) => answeredPoints(context).map((point: any) => pointField(context, point)),
   value: (context: any) => Object.fromEntries(answeredPoints(context).map((point: any) => [point.id, pointDefault(point)])),
@@ -1027,7 +1028,7 @@ const MIGRATION_RUN_ANSWER = {
   stored: () => null,
   context: () => null,
   recommended: () => null,
-  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies every file of the run together, or none of them. You cannot change the answers afterwards." }),
+  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies each file whose answers are in; a file that fails holds back only itself. You cannot change the answers afterwards." }),
   revision: (context: any) => context.runRecord.question?.askedAt ?? context.runRecord.status,
   unavailable: (context: any) => answerRefusal(context.runRecord),
   unavailableCode: (context: any) => context.runRecord.answers !== null && context.runRecord.answers !== undefined ? "already_answered" : "run_not_asking",
@@ -1056,8 +1057,8 @@ const MIGRATION_RUN_ANSWER = {
   }
 };
 
-// A failed run runs again as a new run of the artifacts of its set that still break their format.
-const runNotFailed = (context: any) => context.runRecord.status !== "failed" ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
+// A failed or partly applied run runs again as a new run of the artifacts of its set that still break their format.
+const runNotFailed = (context: any) => !RERUNNABLE.has(context.runRecord.status) ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed or partly applied run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
 
 const MIGRATION_RUN_RERUN = {
   id: "migration-run.rerun",
@@ -1613,14 +1614,26 @@ export const prismIndexer = Object.freeze({
 
 // ---- Listing ----
 
-/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names. */
+// The targets whose actions change only this computer's index, settings, or agents, so a store that refuses writes leaves them available.
+const LOCAL_TARGET_KINDS = new Set(["index", "machine", "agent"]);
+
+/** The refusal message while the project's record store holds a newer format than this process understands and the target's actions would change it, or null. */
+async function storeFormatRefusal(projectRoot: string, parsed: any) {
+  if (LOCAL_TARGET_KINDS.has(parsed.kind)) return null;
+  const check = await storeFormatOf(projectRoot).catch(() => null);
+  return check?.refused ? storeFormatMessage(check) : null;
+}
+
+/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names, and while the store refuses writes, each store action is unavailable with the refusal as its reason. */
 export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null, workspace = undefined }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any; workspace?: any }): Promise<{ target: string; actions: any[] }> {
   // workspace, given by the review app, is the access to a workspace's store and clones that its settings window's actions read and save through.
   if (workspace !== undefined) return workspaceAccess.run(workspace, () => listActions({ projectRoot, target, indexer, env, checkouts, reads }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
-  return { target, actions: definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context)) };
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  const actions = definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context));
+  return { target, actions: refusal === null ? actions : actions.map((item: any) => ({ ...item, available: false, reason: refusal })) };
 }
 
 // ---- Input ----
@@ -1759,6 +1772,9 @@ export async function applyAction({ projectRoot, target, action, input, revision
   if (workspace !== undefined) return workspaceAccess.run(workspace, () => applyAction({ projectRoot, target, action, input, revision, confirmed, via, indexer, env, checkouts }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
+  // A store that refuses writes refuses a store action before its revision or input is checked, so the page learns why at once and nothing changes.
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  if (refusal !== null) throw fail("store_format_newer", refusal);
   const definition: any = definitionsFor(parsed.kind).find((item) => item.id === action);
   const readOptions = runOptionsReader(projectRoot, env);
   const read = await readTarget(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions);

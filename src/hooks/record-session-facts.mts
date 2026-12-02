@@ -1,5 +1,6 @@
 import path from "node:path";
 import { realpath } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeHostAdapter } from "../server/session/host-adapters/claude-code.mjs";
 import { createCodexHostAdapter } from "../server/session/host-adapters/codex.mjs";
@@ -9,12 +10,15 @@ import {
   writeHostSessionFacts
 } from "../server/session/host-session-facts.mjs";
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
+import { codexSessionDirectory, writeCodexSession } from "../server/session/agent-harnesses.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
+import { apartLines, runHookCommand } from "../server/hook-relay.mjs";
+import { releaseNotice } from "../server/machine-environment.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = new Set(["SessionStart", "UserPromptSubmit"]);
 
-async function readHookInput(input = process.stdin) {
+async function readHookInput(input: AsyncIterable<any> = process.stdin) {
   const chunks = [];
   let size = 0;
   for await (const chunk of input) {
@@ -67,6 +71,10 @@ export async function recordSessionFacts({
   if (model && !hookInput.agent_id) {
     await writeAgentModel({ holder: holderOf(hookInput.session_id), model, directory: agentModelDirectory({ ...process.env, ...environment }) }).catch(() => {});
   }
+  // A Codex hook input that the Codex adapter captured notes its session, so a call whose metadata names that session records the harness codex.
+  if (capture.record?.host?.harness === "codex-cli" && typeof hookInput.session_id === "string") {
+    await writeCodexSession({ holder: holderOf(hookInput.session_id), directory: codexSessionDirectory({ ...process.env, ...environment }) }).catch(() => {});
+  }
   const dataDirectory = environment.PLUGIN_DATA || environment.CLAUDE_PLUGIN_DATA;
   let hookOutput = null;
   if (dataDirectory && (capture.record || claudeCodeSessionDigest)) {
@@ -85,17 +93,29 @@ export async function recordSessionFacts({
   return { ...capture, hookOutput };
 }
 
-async function main() {
+// A session served apart from the personal server learns it once, at its start, as its own line of the context this hook adds, and so
+// does a session of another plugin release than the personal server's, whose sentence is the last line.
+function withStartLines(hookOutput: any, event: unknown) {
+  const lines = event === "SessionStart" ? [...apartLines(), ...(releaseNotice ? [releaseNotice] : [])] : [];
+  if (!lines.length) return hookOutput;
+  const added = hookOutput?.hookSpecificOutput?.additionalContext;
+  return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...(added ? [added] : []), ...lines].join("\n") } };
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  let event: unknown = null;
+  let hookOutput = null;
   try {
-    const result = await recordSessionFacts();
-    if (result.hookOutput) {
-      process.stdout.write(`${JSON.stringify(result.hookOutput)}\n`);
-    }
+    const text = await readHookInput(input);
+    try { event = JSON.parse(text)?.hook_event_name; } catch {}
+    hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
   } catch {
   }
+  const output = withStartLines(hookOutput, event);
+  if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-session-facts", main);
 }

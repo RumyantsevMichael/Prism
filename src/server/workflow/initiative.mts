@@ -11,12 +11,12 @@ import { resolveArtifactPath } from "../conservation/change-map.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { revisionMismatch } from "./revision.mjs";
-import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { ARTIFACT_LOCATION_BYTES_MAX, ARTIFACT_NAME_FORM, artifactAddress as artifactAddressOf, collideInLetterCase, locationExcess, locationLimits, STORE_NAME_BYTES_MAX, wellFormedName } from "./artifact-paths.mjs";
 import { acceptArtifactVersions, ArtifactError, storeArtifactLocation } from "./store-artifacts.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { readAgentModel } from "../session/agent-models.mjs";
-import { blockingClaim, callIsMainAgent, claimedMessage, claimHolder, claimHost, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims } from "./slice-claims.mjs";
+import { blockingClaim, callHarness, callIsMainAgent, claimClient, claimedMessage, claimHolder, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims, shownClaimFacts } from "./slice-claims.mjs";
 import { mergeHistory, mergeKeyed, mergeUnit, MergeConflict, parseVersions } from "./record-merge.mjs";
 import { CONTRACT_TOKEN_BUDGET, designProblems, digestFrozenTests, installFrozenTests, latestDependentsRun, measureContract, restageFrozenTests, REVIEW_MARKS, stageFrozenTests, verifiedCode, withdrawFrozenTests } from "./slice-design.mjs";
 import { effectiveSettings, readCoordinationState } from "./state.mjs";
@@ -251,14 +251,14 @@ export function mergeInitiativeRecord(versions: any) {
       history: mergeHistory(base.history, local.history, upstream.history, HISTORY_LIMIT)
     };
     const contents = serialize(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB.", invalid: true };
     const raw = parseStoreJson(contents);
     const { errors } = validateRecord(raw, initiative);
     if (merged.schemaVersion !== 1) errors.unshift("schemaVersion must be 1.");
-    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}`, invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The initiative record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The initiative record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 
@@ -418,8 +418,8 @@ async function claimsView(resolved: any, loaded: any, { report = true } = {}) {
     record = { ...record, slices: { ...record.slices } };
     for (const [slug, claim] of claims) {
       if (!isLive(claim, now) || !Object.hasOwn(record.slices, slug)) continue;
-      record.slices[slug] = { ...record.slices[slug], claim: { holder: claim.holder, label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
-      listed[slug] = { label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
+      record.slices[slug] = { ...record.slices[slug], claim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
+      listed[slug] = { label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
     }
   }
   if (report) adoptClaims(resolved.root, resolved.initiative, claims, now);
@@ -752,7 +752,7 @@ function takeClaim(record: any, slugValue: any, activity: any, effects: any, ope
     claims.expired.push(claimView(previous));
     effects.notes.set(operation, { replacedClaim: { holder: previous.holder, label: previous.label, activity: previous.activity, expiresAt: previous.expiresAt } });
   }
-  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, host: claims.host, model: claims.model, session: claims.session, activity, now: claims.now }));
+  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, harness: claims.harness, client: claims.client, model: claims.model, session: claims.session, activity, now: claims.now }));
 }
 
 function endClaim(slugValue: any, effects: any) {
@@ -1363,12 +1363,13 @@ async function reviewPolicy(resolved: any, effects: any) {
 // An update that takes or releases a claim runs in two phases: its claim records first, confirmed with the store's remote, then the rest of the update.
 const takesClaims = (operation: any) => operation.op === "claim" || operation.op === "release_claim" || (operation.op === "set_status" && operation.status === "in-progress");
 
-// A claim records the harness of the server's client, and the session's main agent model only when the call is positively that agent's.
+// A claim records the harness that the call's checked facts name, the name the server's client gives itself, and the session's main agent model only when the call is positively that agent's.
 async function claimContext(resolved: any, mode: any, label: string | null = null) {
   const { claims } = await readClaims(resolved);
   const holder = claimHolder();
   const model = mode === "plan" && callIsMainAgent() ? await readAgentModel(holder) : null;
-  return { mode, holder, label, host: claimHost(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: new Set(), ended: new Set() };
+  const harness = mode === "plan" ? await callHarness(resolved.root, resolved.initiative) : null;
+  return { mode, holder, label, harness, client: claimClient(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: new Set(), ended: new Set() };
 }
 
 // Claim records change one process at a time per initiative, so two local starts never both pass the check for overlapping claims.
@@ -1647,6 +1648,8 @@ async function undoClaims(resolved: any, plan: any) {
 
 /** Renew one claim this process holds by rewriting only its claim record; returns { renewed } or { lost } with the reason. */
 export async function renewClaim(entry: any) {
+  // A store whose format this process does not understand takes no renewal, and the claim stays held, so a renewal after an update finds it as it was.
+  if (await storeWritesRefused(entry.root)) return { held: true };
   const resolved = await resolveInitiative(entry.root, entry.initiative);
   const model = entry.main ? await readAgentModel(entry.holder) : null;
   return withClaimsLock(resolved, async () => {

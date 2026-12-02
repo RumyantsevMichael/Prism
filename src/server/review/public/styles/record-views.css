@@ -669,6 +669,13 @@ body.has-maximized::after {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.graph-node-box strong::after,
+.graph-node-box span::after {
+  content: "";
+  display: block;
+}
+
 .graph-node-box strong {
   font-size: var(--prism-font-size-md);
   font-weight: var(--prism-font-weight-semibold);
@@ -1297,14 +1304,6 @@ body.has-maximized::after {
 
 /* ---------- Link previews: a kit hover card that shows the whole linked section or file and scrolls ---------- */
 
-.link-preview-content > :first-child {
-  margin-top: 0;
-}
-
-.link-preview-content > :last-child {
-  margin-bottom: 0;
-}
-
 .preview-source {
   margin: 0;
   overflow: hidden;
@@ -1312,6 +1311,12 @@ body.has-maximized::after {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.preview-source::after {
+  content: "";
+  display: block;
 }
 
 .preview-source[data-code-subject] {
@@ -1335,7 +1340,7 @@ body.has-maximized::after {
   margin: calc(-1 * var(--prism-space-2)) 0 var(--prism-space-5);
 }
 
-.link-preview-content > .shipped-history {
+.link-preview .shipped-history {
   margin-bottom: var(--prism-space-3);
 }
 
@@ -1361,6 +1366,13 @@ body.has-maximized::after {
 /* The page's content policy refuses inline styles, so a preview names each line number itself. */
 .preview-lines li::before {
   content: attr(data-line);
+}
+
+/* The line numbers stay in place while the lines scroll sideways. */
+.preview-lines li::before {
+  position: sticky;
+  left: 0;
+  background: var(--prism-color-sunken);
 }
 
 .preview-diagram {
@@ -1413,13 +1425,16 @@ body.has-maximized::after {
   }
 }
 
-/* A code location links to its file on the host in the ink color, and a mark after the commit says the work tree had uncommitted changes. */
+/* A code location links to its file on the host in the ink color without an underline, as the badge it sits in already reads as one item,
+   and a mark after the commit says the work tree had uncommitted changes. */
 a.code-link {
   color: inherit;
+  text-decoration: none;
 }
 
 a.code-link:hover {
   color: var(--prism-color-accent-text);
+  text-decoration: underline;
 }
 
 .code-dirty {
@@ -1473,14 +1488,22 @@ a.code-link:hover {
 }
 
 .code-place {
+  position: relative;
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: var(--prism-list-width) minmax(0, 1fr);
+  grid-template-columns: var(--code-files-width, var(--prism-list-width)) minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
 }
 
+/* The file tree's edge, which drags to set its width, stands on the line between the tree and the open file. */
+.code-place-resizer {
+  right: auto;
+  left: calc(var(--code-files-width, var(--prism-list-width)) - var(--prism-space-2) / 2);
+}
+
 .code-place-files {
+  --prism-tree-sticky-top: calc(-1 * var(--prism-space-4));
   display: flex;
   flex-direction: column;
   gap: var(--prism-space-4);
@@ -1519,51 +1542,104 @@ a.code-link:hover {
 .code-place-file {
   display: flex;
   flex-direction: column;
-  gap: var(--prism-space-4);
   min-width: 0;
   min-height: 0;
-  padding: var(--prism-space-5) var(--prism-space-6);
   overflow: auto;
 }
 
-.code-place-file-view {
+/* The file's head stays at the pane's top while the file scrolls, with the file's name, its badges, the version chips, and on a wide window the conflict notes. */
+.code-place-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-raised);
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  padding: var(--prism-space-3) var(--prism-space-6);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-surface);
+}
+
+.code-place-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  min-width: 0;
+}
+
+.code-place-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+/* The version picker takes the width its open version needs, up to half the row, and cuts a longer name off. */
+.code-place-versions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+}
+
+.code-place-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.code-place-grouping-label {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  white-space: nowrap;
+}
+
+.code-place-name {
+  min-width: 0;
+  font-family: var(--prism-font-code);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.code-place-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+/* The code rows beside the strip, which stands against the pane's scrollbar from the head's bottom edge to the pane's bottom edge. */
+.code-place-body {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--prism-space-4);
+  padding-inline-start: var(--prism-space-6);
+}
+
+.code-place-code {
+  align-self: start;
+  min-width: 0;
+  padding-block: var(--prism-space-4);
+}
+
+/* A note, a spinner, or an empty state in place of the code, and the conflict notes below the head on a phone, stand inside the pane's gutters. */
+.code-place-message,
+.code-place-file > .code-place-notes {
   display: flex;
   flex-direction: column;
   gap: var(--prism-space-4);
   min-width: 0;
-}
-
-.code-place-head,
-.code-place-versions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-3);
-  min-width: 0;
-}
-
-.code-place-path {
-  font-family: var(--prism-font-code);
-  font-size: var(--prism-font-size-md);
-  overflow-wrap: anywhere;
-}
-
-.code-place-repository {
-  color: var(--prism-color-ink-muted);
-}
-
-/* A version's difference shows the whole file, so it grows with the file and the pane scrolls it. */
-.code-place-diff {
-  max-height: none;
-}
-
-.code-place-diff .line-diff {
-  width: 100%;
+  padding: var(--prism-space-4) var(--prism-space-6) 0;
 }
 
 .code-place-back {
   display: none;
   align-self: flex-start;
+  margin: var(--prism-space-3) var(--prism-space-4) 0;
 }
 
 @media (max-width: 1100px) {
@@ -1575,6 +1651,10 @@ a.code-link:hover {
     border-inline-end: 0;
   }
 
+  .code-place-resizer {
+    display: none;
+  }
+
   .code-place[data-screen="tree"] > .code-place-file,
   .code-place[data-screen="file"] > .code-place-files {
     display: none;
@@ -1582,6 +1662,31 @@ a.code-link:hover {
 
   .code-place-back {
     display: inline-flex;
+  }
+}
+
+/* On a phone the version picker takes its own row under the file's name, and the conflict notes stand between the head and the code. */
+@media (max-width: 720px) {
+  .code-place-head {
+    padding-inline: var(--prism-space-4);
+  }
+
+  .code-place-head-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .code-place-versions {
+    max-width: none;
+  }
+
+  .code-place-body {
+    padding-inline-start: var(--prism-space-4);
+  }
+
+  .code-place-message,
+  .code-place-file > .code-place-notes {
+    padding-inline: var(--prism-space-4);
   }
 }
 
@@ -1611,13 +1716,19 @@ a.code-link:hover {
 
 /* ---------- Requirements, Decisions, and Diagrams: a filter and Group by above one library table ---------- */
 
+/* The filter and Group by stay at the top of the page while the records scroll under them. */
 .library-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--prism-space-3) var(--prism-space-6);
   min-width: 0;
-  margin-bottom: var(--prism-space-5);
+  margin-bottom: var(--prism-space-3);
+  padding: var(--prism-space-2) 0;
+  background: var(--prism-color-surface);
 }
 
 .library-filter {
