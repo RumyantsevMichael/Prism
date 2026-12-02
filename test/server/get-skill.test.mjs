@@ -13,8 +13,10 @@ import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SKILLS = readdirSync(path.join(PLUGIN, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
 
+// The server code answers get_skill itself, so the test runs it in this process as PRISM_REVIEW_APP=off does, rather than as a relay
+// that must reach or start a personal server first and serves its session apart, with a note in each answer, when that start is slow.
 async function mcp(context) {
-  const child = spawn(process.execPath, [path.join(PLUGIN, "dist/server/mcp.mjs")], { cwd: PLUGIN, env: isolatedEnv(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(process.execPath, [path.join(PLUGIN, "dist/server/mcp.mjs")], { cwd: PLUGIN, env: isolatedEnv({ PRISM_REVIEW_APP: "off" }), stdio: ["pipe", "pipe", "ignore"] });
   context.after(() => child.kill());
   const waiting = new Map();
   let buffer = "";
