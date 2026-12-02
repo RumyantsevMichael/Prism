@@ -5,6 +5,9 @@
 // Shards are balanced by recorded file durations, not by file order, since a few browser files take most of the time.
 // Each system reads its own table, test/server/durations.<platform>.json, when there is one, since Windows spends far more of its time in Git and browser files than Linux does; any other system reads test/server/durations.json.
 // A file without a recorded duration counts as the median one, so a new test file needs no update to run; --record runs every file and rewrites the durations.
+// The files that time the app against a wall-clock bound run in no shard: --timing runs them one at a time with no other test beside them,
+// since a bound such as a file opening within 500 milliseconds on the person's machine says nothing on a runner that other test files keep busy.
+//        node scripts/test-shard.mjs --timing [--list] [-- any node --test option ...]
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -24,6 +27,14 @@ export function durationsFile(platform = process.platform, root = ROOT) {
 
 export function testFiles(root = ROOT) {
   return readdirSync(path.join(root, TEST_DIRECTORY)).filter((name) => name.endsWith(".test.mjs")).sort();
+}
+
+// The test files whose tests assert a wall-clock bound of the app, which --timing runs alone; a file listed here that is gone fails the timing run.
+export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-view-browser.test.mjs"]);
+
+/** The test files that the shards split: every test file but the timing files. */
+export function shardedFiles(root = ROOT) {
+  return testFiles(root).filter((file) => !TIMING_FILES.includes(file));
 }
 
 export function parseShard(text) {
@@ -93,9 +104,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const own = split >= 0 ? args.slice(0, split) : args;
   const options = split >= 0 ? args.slice(split + 1) : [];
   if (own.includes("--record")) process.exit(await record(options));
+  if (own.includes("--timing")) {
+    const missing = TIMING_FILES.filter((file) => !testFiles().includes(file));
+    if (missing.length) throw new Error(`The timing files ${missing.join(", ")} are gone; update TIMING_FILES in scripts/test-shard.mjs.`);
+    if (own.includes("--list")) {
+      process.stdout.write(`${TIMING_FILES.join("\n")}\n`);
+      process.exit(0);
+    }
+    process.stdout.write(`Timing run: ${TIMING_FILES.length} files, one at a time.\n`);
+    process.exit(await runTests([...TIMING_FILES], [...options.filter((option) => !option.startsWith("--test-concurrency")), "--test-concurrency=1"]));
+  }
   const at = own.findIndex((arg) => arg === "--shard" || arg.startsWith("--shard="));
   const { part, parts } = parseShard(at < 0 ? undefined : own[at].includes("=") ? own[at].slice("--shard=".length) : own[at + 1]);
-  const shard = shardFiles(testFiles(), readDurations(), parts)[part - 1];
+  const shard = shardFiles(shardedFiles(), readDurations(), parts)[part - 1];
   if (own.includes("--list")) {
     process.stdout.write(`${shard.files.join("\n")}\n`);
     process.exit(0);
