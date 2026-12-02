@@ -28,14 +28,14 @@ In a project without a record store, all of these files stay in the checkout, an
 Each file in the store belongs to a scope: the whole workspace, one repository, or one component of a repository, labeled `workspace`, `<repository>`, or `<repository>/<component>`.
 A checkout sees the workspace's files, its own repository's files, and the files of its repository's components, and the review browser shows each file's scope.
 A new file takes the scope that the agent names, else the scope that holds the nearest folder above it, else the workspace scope.
-An agent moves a file to another scope with the `move_scope` operation of `update_artifact`, which takes its status and comments with it.
+An agent moves a file to another scope with the `move_scope` operation of `update_artifact`, which takes its status, comments, and notes with it.
 Two scopes can hold a file at the same path, such as `docs/ADRs/storage.md` in the workspace and in a repository; the agent then names the scope it means, and a read or change without one is refused with `artifact_ambiguous`, which lists both scopes.
 
 ### How agents read and change them
 
 Agents read these files with the `get_artifact` tool and change them with `update_artifact`, by their path in the project, never by editing files in the checkout.
 Ask an agent for a change to one of them, or comment on it in the review browser, rather than editing the store's copy yourself.
-A read returns the file's text in pages of at most 2000 lines and 64 KiB, with its scope, its version, its comments from the review browser, whether it changed since a person last accepted it, and, for a requirement or ADR, its recorded status and your latest answer to its approval.
+A read returns the file's text in pages of at most 2000 lines and 64 KiB, with its scope, its version, its comments from the review browser, its blocks and notes, whether it changed since a person last accepted it, and, for a requirement or ADR, its recorded status and your latest answer to its approval.
 Without a path, or with a folder, `get_artifact` lists the files that the checkout sees there.
 One update writes, edits, removes, or moves up to 50 files, each against the version that the agent last read, so a change that someone else made in the meantime refuses the whole update with `version_conflict` and changes nothing.
 A write or edit that would leave a requirement file, ADR, or glossary breaking its format refuses the whole update with `artifact_nonconforming` and changes nothing, as [Writes that break a format](workflow.md#writes-that-break-a-format) describes.
@@ -46,6 +46,22 @@ A new file whose place in the store would take more than 455 bytes, or hold a na
 The first move of a checkout's files keeps such a file in the checkout and reports it as `path_too_long`.
 Prism's skills choose every file, folder, and identifier name within that form, with at most 100 characters in a path, in every project, so a repository checks out on Windows, macOS, and Linux alike.
 Both tools refuse a file outside these paths, such as a feature file or a test, with `not_an_artifact`, refuse in a project without a record store with `store_not_configured`, and while the store cannot be used refuse with its reason, such as `store_unavailable`, without reading or writing the checkout's copies.
+
+### Notes on a file
+
+Notes replace line comments: a note is about one block of a file, or about words within one block, and it keeps its place when the file changes.
+A Markdown file's blocks are its headings, each with an explicit anchor line directly above it, its paragraphs, its top-level list items with their nested lines, its tables, its fenced blocks, and its quotes, numbered from 0 in order, and any other file, such as a diagram, is one block that is the whole file.
+`get_artifact` returns each block's lines, its source text, and its shown text, the words a reader sees without Markdown marks, and the file's notes, 20 at a time from `noteOffset`, oldest first.
+Each note has its author, its text and earlier texts, its replies, its mentions of work items, its state, `open` or `addressed`, with every change of state and who made it, and the block it was written at with its words.
+On a later version a note is placed `same` at a block with exactly the text it was written on, `changed` at the most similar block of the same kind, or `gone` when no block is similar enough, and a note on words says whether its words are still in that block.
+A note on a diagram is `changed` on any later version of the diagram and never `gone`.
+A comment that you left before notes existed reads as an open note at the block that held its line on its version, with the id `c-` and the comment's id, and one whose version the store's history no longer holds reads as `gone` with its line.
+
+An agent writes notes with the `update_notes` tool by the file's path: `write` adds a note on the block that holds a line of the current version, about given words in that block's shown text when it names them, `reply` answers a note, `edit` changes the agent's own note or reply and keeps the earlier text, and `set_state` marks a note `addressed` or `open` again.
+One call takes up to 20 operations and checks them all before it stores anything, so a refused call stores nothing.
+It refuses a version that is no longer current with `stale_version`, a line that holds no block with `block_not_found`, words that the block does not show with `words_not_found`, a second open note of the same agent session on one block with `note_open_on_block`, which asks it to reply instead, an edit of someone else's text with `not_author`, a mention of a work item the roadmap does not hold with `mention_unknown`, and an agent's mention of a session with `agent_mention_session`.
+A text holds 1 to 4000 characters and a note's words 1 to 1000, a file takes at most 1000 notes and a note at most 1000 changes, past which a change is refused with `note_limit`, and nothing removes a note, a reply, or an earlier text.
+A file's notes move with it to another scope and are removed with it.
 
 ### Statuses change only at gates
 
@@ -165,7 +181,7 @@ Store sync is on by default for a remote store, so Prism keeps the clone in step
 
 `- Store sync: off` keeps the clone but never fetches, commits, or pushes after the first clone.
 Prism never deletes, replaces, or rewrites the history of a clone it made.
-Prism shares the regular files at the paths it writes in a store: the records under `initiatives/`, `roadmap.json`, the registrations under `repositories/`, the migration files under `migrations/`, the ledgers of moved artifacts under `artifact-migrations/`, the format migration runs under `format-migrations/`, the reported format findings under `format-findings/`, the artifacts under `artifacts/` whose every name follows the artifact name form, the comments on them under `artifact-comments/`, and the store's `.gitignore` and `.gitattributes`.
+Prism shares the regular files at the paths it writes in a store: the records under `initiatives/`, `roadmap.json`, the registrations under `repositories/`, the migration files under `migrations/`, the ledgers of moved artifacts under `artifact-migrations/`, the format migration runs under `format-migrations/`, the reported format findings under `format-findings/`, the artifacts under `artifacts/` whose every name follows the artifact name form, the comments on them under `artifact-comments/`, the notes on them under `artifact-notes/`, and the store's `.gitignore` and `.gitattributes`.
 It also shares a `README`, `README.md`, `README.txt`, `LICENSE`, `LICENSE.md`, `LICENSE.txt`, or `COPYING` at the store's root, spelled exactly so, which Prism never reads.
 A `legacy-marks/` folder that an earlier Prism wrote is no longer part of this layout: nothing reads it, and a sync no longer writes it to disk.
 Prism uses Git in the store only to keep these files' bytes: the clone and every sync write each file as the remote's branch holds it, and every commit holds each file as it is on disk.
@@ -264,6 +280,7 @@ Every kind of file that a store shares has a size limit well above the largest f
 | Status record | `artifact-status/<location>/status.json` | 16 MiB |
 | Identity file | `artifact-identity/<location>` | 256 bytes |
 | Comment | `artifact-comments/<location>/<name>.json` | 64 KiB |
+| Note change | `artifact-notes/<location>/<note id>/<name>.json` | 4 MiB |
 | Move ledger | `artifact-migrations/<name>.json` | 16 MiB |
 | Record migration file | `migrations/<name>.json` | 16 MiB |
 | Format migration run | `format-migrations/<run id>.json` | 16 MiB |
@@ -495,7 +512,7 @@ A change of a file's or folder's letter case on another machine, such as a remov
 The machine whose push lost keeps the upstream artifact and saves its own files under `.prism-sync/conflicts/<time>/artifacts/` in the store, so no bytes are lost.
 Every artifact in the store has an identity, kept beside it in the file `artifact-identity/<location>`, which syncs like a status record.
 Writing a file where the store holds none gives it a new identity, also when an earlier file at that path was removed, while editing or rewriting a file keeps its identity.
-Moving a file to another scope with `move_scope`, or a generated view's move to its plans folder's scope, takes its identity, status record, and comments to the new place and leaves nothing of it at the old one.
+Moving a file to another scope with `move_scope`, or a generated view's move to its plans folder's scope, takes its identity, status record, comments, and notes to the new place and leaves nothing of it at the old one.
 Removing a file removes its identity with it.
 A file stored before Prism wrote identities, or whose identity file is damaged or copied from another file, has the identity that its place in the store gives, so an older store needs no migration.
 No two files of a store share an identity, also when copied identity files would chain one onto another, so a merge never removes a file that neither machine removed.

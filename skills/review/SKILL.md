@@ -34,7 +34,8 @@ It reviews the result that the slice's last passing verification run tested.
 2. For each `FIXED` finding, check its implementer evidence and the code:
    - When the condition to close holds, set it `VERIFIED`.
    - Otherwise set it `REOPENED` with the remaining failure.
-3. Submit the lane with `submit_lane`: `CLEAN` when no finding remains open, otherwise `FINDINGS`.
+3. When a finding is about a store artifact's text, such as a `slice.md` or a requirement, also leave it on that artifact as a note through `update_notes`, on the words it is about or else at its block, and reply to an open note that already says it instead of adding one.
+4. Submit the lane with `submit_lane`: `CLEAN` when no finding remains open, otherwise `FINDINGS`.
 
 Each `update_review` call names your reviewer identifier with the `reviewer` role and the revision that `get_review` returned.
 
