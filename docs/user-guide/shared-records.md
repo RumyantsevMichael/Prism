@@ -51,7 +51,8 @@ Both tools refuse a file outside these paths, such as a feature file or a test, 
 
 Notes replace line comments: a note is about one block of a file, or about words within one block, and it keeps its place when the file changes.
 A Markdown file's blocks are its headings, each with an explicit anchor line directly above it, its paragraphs, its top-level list items with their nested lines, its tables, its fenced blocks, and its quotes, numbered from 0 in order, and any other file, such as a diagram, is one block that is the whole file.
-`get_artifact` returns each block's lines, its source text, and its shown text, the words a reader sees without Markdown marks, and the file's notes, 20 at a time from `noteOffset`, oldest first.
+`get_artifact` returns each block that overlaps the lines a read returns, whole and numbered as in the whole file, with its lines, its source text, and its shown text, the words a reader sees without Markdown marks, and the file's notes, 20 at a time from `noteOffset`, oldest first.
+A block whose source text holds more than 64 KiB comes back with its text and shown text empty (`null`), so a read stays the size of its page; it still takes notes and words.
 Each note has its author, its text and earlier texts, its replies, its mentions of work items, its state, `open` or `addressed`, with every change of state and who made it, and the block it was written at with its words.
 On a later version a note is placed `same` at a block with exactly the text it was written on, `changed` at the most similar block of the same kind, or `gone` when no block is similar enough, and a note on words says whether its words are still in that block.
 A note on a diagram is `changed` on any later version of the diagram and never `gone`.

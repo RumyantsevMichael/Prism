@@ -5,7 +5,7 @@ import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { commentFolderOf, storedTime } from "./artifact-comments.mjs";
 import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, storePathFits } from "./artifact-paths.mjs";
-import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile } from "./record-store.mjs";
+import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile, STORE_TREE_FILES_MAX } from "./record-store.mjs";
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStarts } from "../review/public/views/document-blocks.js";
@@ -133,20 +133,30 @@ async function readNoteFile(target: string) {
   finally { await handle.close().catch(() => {}); }
 }
 
-// The names of a folder's entries, read one batch at a time and no further than a bound, or [] for a missing folder.
-async function boundedEntries(target: string, max: number) {
-  const entries: { name: string; folder: boolean; file: boolean }[] = [];
+type Entry = { name: string; folder: boolean; file: boolean };
+const byName = (left: Entry, right: Entry) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+
+// The entries of a folder in name order, or [] for a missing folder, read one batch at a time and no further than a store tree's files, which no folder a sync brings holds more of.
+async function folderEntries(target: string) {
+  const entries: Entry[] = [];
   let folder;
   try { folder = await opendir(target, { bufferSize: 128 }); }
   catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return entries; throw error; }
   try {
     for await (const entry of folder) {
       entries.push({ name: entry.name, folder: entry.isDirectory(), file: entry.isFile() });
-      if (entries.length >= max) break;
+      if (entries.length > STORE_TREE_FILES_MAX) break;
     }
   } finally { await folder.close().catch(() => {}); }
-  return entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  return entries.sort(byName);
 }
+
+// A store sync bounds no note folder's entries, so every reader keeps the same ones whatever order the file system lists them in:
+// of an artifact's notes the first NOTE_FOLDERS_KEPT folders by name, and of a note's change files the first FILES_PER_NOTE_MAX by name, which are its oldest.
+// An artifact holds at most NOTES_PER_ARTIFACT_MAX notes and as many carried-over comments.
+const NOTE_FOLDERS_KEPT = 2 * NOTES_PER_ARTIFACT_MAX;
+const keptFolders = (entries: Entry[]) => entries.filter((entry) => entry.folder && NOTE_ID.test(entry.name)).slice(0, NOTE_FOLDERS_KEPT);
+const keptFiles = (entries: Entry[]) => entries.filter((entry) => entry.file && ARTIFACT_NOTE_FILE.test(entry.name)).slice(0, FILES_PER_NOTE_MAX);
 
 // The folder of an artifact's notes, or null when a link at artifact-notes/ or a folder below it would lead a read elsewhere.
 const resolvedFolder = (seen: any, scope: any, address: any) => resolveStatusFile(seen, notesFolder(scope, address)).catch(() => null);
@@ -156,13 +166,10 @@ async function noteFolders(seen: any, scope: any, address: any) {
   const target = await resolvedFolder(seen, scope, address);
   if (!target) return [];
   const folders = [];
-  // An artifact holds at most NOTES_PER_ARTIFACT_MAX notes and as many carried-over comments, so a listing reads no further than both.
-  for (const entry of await boundedEntries(target, 2 * NOTES_PER_ARTIFACT_MAX + 1)) {
-    if (!entry.folder || !NOTE_ID.test(entry.name)) continue;
+  for (const entry of keptFolders(await folderEntries(target))) {
     const folder = path.join(target, entry.name);
     const files = [];
-    for (const file of await boundedEntries(folder, FILES_PER_NOTE_MAX + 1)) {
-      if (!file.file || !ARTIFACT_NOTE_FILE.test(file.name)) continue;
+    for (const file of keptFiles(await folderEntries(folder))) {
       const bytes = await readNoteFile(path.join(folder, file.name));
       files.push({ name: file.name, target: path.join(folder, file.name), change: bytes ? storedChange(file.name, bytes) : null });
     }
@@ -174,45 +181,158 @@ async function noteFolders(seen: any, scope: any, address: any) {
 /**
  * What an artifact's note folder holds, for an update that moves or removes the artifact, or creates one at its location, while the caller holds the store's artifact lock:
  * every regular file below a note folder, as { relative, target, bytes }, with relative its path below the artifact's notes folder; a folder behind a link holds nothing Prism reads or removes.
+ * Every such file is listed, so a removal leaves none behind, and only the files that a read keeps carry their bytes, so a move carries what readers show and memory stays within a read's bound.
  */
 export async function noteFilesOf(seen: any, scope: any, address: any) {
   const target = await resolvedFolder(seen, scope, address);
   if (!target) return [];
   const found = [];
-  for (const entry of await boundedEntries(target, Number.MAX_SAFE_INTEGER)) {
+  let listed = 0;
+  const entries = await folderEntries(target);
+  const kept = new Set(keptFolders(entries).map((entry) => entry.name));
+  for (const entry of entries) {
     if (!entry.folder) continue;
-    for (const file of await boundedEntries(path.join(target, entry.name), Number.MAX_SAFE_INTEGER)) {
+    const files = await folderEntries(path.join(target, entry.name));
+    const keptHere = kept.has(entry.name) ? new Set(keptFiles(files).map((file) => file.name)) : new Set();
+    for (const file of files) {
       if (!file.file) continue;
+      if ((listed += 1) > STORE_TREE_FILES_MAX) return found;
       const at = path.join(target, entry.name, file.name);
-      found.push({ relative: `${entry.name}/${file.name}`, target: at, bytes: await readNoteFile(at) });
+      found.push({ relative: `${entry.name}/${file.name}`, target: at, bytes: keptHere.has(file.name) ? await readNoteFile(at) : null });
     }
   }
   return found;
 }
 
-/** The file that a note change takes in the notes folder of another location, with its bytes as they are. */
-export const movedNoteFile = (seen: any, scope: any, address: any, relative: string) => resolveStatusFile(seen, `${notesFolder(scope, address)}/${relative}`);
+/** The store path that a note change takes in the notes folder of another location. */
+export const movedNotePath = (scope: any, address: any, relative: string) => `${notesFolder(scope, address)}/${relative}`;
 
-// The text of an artifact's earlier versions, by location and version, from the record store's history; a version the history does not hold is looked for again after a minute.
-const history = new Map<string, { content: string | null; until: number }>();
-const HISTORY_REVISIONS_MAX = 500;
-async function versionContent(seen: any, location: string, version: string) {
-  const key = `${seen.store.base}\0${location}\0${version}`;
-  const known = history.get(key);
-  if (known && (known.content !== null || known.until > Date.now())) return known.content;
-  let content: string | null = null;
-  const file = `${ARTIFACTS}/${location}`;
-  const listed = await runGit(seen.store.base, ["log", "--format=%H", `-n${HISTORY_REVISIONS_MAX}`, "--", file]).catch(() => null);
-  for (const revision of listed?.ok ? listed.text.split("\n").filter(Boolean) : []) {
-    const shown = await runGit(seen.store.base, ["show", `${revision}:${file}`]).catch(() => null);
-    if (!shown?.ok) continue;
-    if (`sha256:${createHash("sha256").update(shown.stdout).digest("hex")}` !== version) continue;
-    try { content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(shown.stdout); } catch { content = null; }
-    break;
+/** The file that a note change takes in the notes folder of another location, with its bytes as they are. */
+export const movedNoteFile = (seen: any, scope: any, address: any, relative: string) => resolveStatusFile(seen, movedNotePath(scope, address, relative));
+
+// A small cache that forgets its least recently used entries past a count and a size in all.
+class Recent<T> {
+  private entries = new Map<string, { value: T; size: number }>();
+  private size = 0;
+  constructor(private count: number, private bytes: number) {}
+  get(key: string) {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.value;
   }
-  if (history.size > 1000) history.clear();
-  history.set(key, { content, until: Date.now() + 60000 });
-  return content;
+  set(key: string, value: T, size = 0) {
+    const held = this.entries.get(key);
+    if (held) { this.size -= held.size; this.entries.delete(key); }
+    this.entries.set(key, { value, size });
+    this.size += size;
+    for (const [oldest, entry] of this.entries) {
+      if (this.entries.size <= this.count && this.size <= this.bytes) break;
+      this.entries.delete(oldest);
+      this.size -= entry.size;
+    }
+  }
+}
+
+// A version is the hash of its bytes, so its text and its blocks never change: both are kept by version, the blocks also by whether the file is Markdown, which decides how it splits.
+const versionTexts = new Recent<string>(256, 64 * 1024 * 1024);
+const versionBlocks = new Recent<Block[]>(256, 64 * 1024 * 1024);
+const isMarkdown = (name: string) => name.toLowerCase().endsWith(".md");
+
+/** The blocks of one version of an artifact, split once and kept: every read of that version, and every carried-over comment on it, shares them, so a caller never changes them. */
+function blocksOf(name: string, version: string, content: string) {
+  const key = `${isMarkdown(name)}\0${version}`;
+  let blocks = versionBlocks.get(key);
+  if (!blocks) { blocks = documentBlocks(name, content); versionBlocks.set(key, blocks, Buffer.byteLength(content) * 2); }
+  return blocks;
+}
+
+// What the record store's history holds of an artifact as of the store's HEAD: each version by its blob, from its newest HISTORY_REVISIONS_MAX revisions.
+// A version the history does not hold stays a miss until the HEAD moves, so a read with many comments on lost versions asks Git for the HEAD and nothing else.
+const histories = new Recent<{ head: string; blobs: Map<string, { id: string; size: number }> }>(256, Infinity);
+const HISTORY_REVISIONS_MAX = 500;
+// The most bytes of blobs that one listing of an artifact's history hashes, and that one Git command hands over, so a listing runs a few Git commands whatever the history holds.
+const HISTORY_BYTES_MAX = 128 * 1024 * 1024;
+const BATCH_BYTES_MAX = 48 * 1024 * 1024;
+const VERSION_BYTES_MAX = 16 * 1024 * 1024;
+const versionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+// The blobs that git cat-file --batch printed, by id.
+function batchBlobs(stdout: Buffer) {
+  const blobs = new Map<string, Buffer>();
+  for (let at = 0; at < stdout.length;) {
+    const end = stdout.indexOf(10, at);
+    if (end === -1) break;
+    const header = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(stdout.subarray(at, end).toString("latin1"));
+    if (!header) { at = end + 1; continue; }
+    const size = Number(header[2]);
+    blobs.set(header[1], stdout.subarray(end + 1, end + 1 + size));
+    at = end + 1 + size + 1;
+  }
+  return blobs;
+}
+
+// The bytes of blobs by id, in as few Git commands as their sizes allow.
+async function readBlobs(base: string, blobs: { id: string; size: number }[]) {
+  const found = new Map<string, Buffer>();
+  for (let first = 0; first < blobs.length;) {
+    let last = first, bytes = 0;
+    while (last < blobs.length && (last === first || bytes + blobs[last].size <= BATCH_BYTES_MAX)) bytes += blobs[last++].size;
+    const listed = await runGit(base, ["cat-file", "--batch"], { input: blobs.slice(first, last).map((blob) => `${blob.id}\n`).join("") }).catch(() => null);
+    if (listed?.ok) for (const [id, value] of batchBlobs(listed.stdout)) found.set(id, value);
+    first = last;
+  }
+  return found;
+}
+
+const textOfBytes = (bytes: Buffer) => { try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; } };
+
+/**
+ * The text of each of an artifact's earlier versions that a read needs, by version, from the record store's history, null for one the history does not hold or that is no UTF-8 text:
+ * a version once found is kept, and a listing of the history is kept until the store's HEAD moves, so a read runs a bounded number of Git commands however many comments and revisions there are.
+ */
+async function versionTextsOf(seen: any, location: string, wanted: Set<string>) {
+  const texts = new Map<string, string | null>();
+  const missing = [];
+  for (const version of wanted) {
+    const known = versionTexts.get(version);
+    if (known !== undefined) texts.set(version, known); else missing.push(version);
+  }
+  if (!missing.length) return texts;
+  const base = seen.store.base;
+  const file = `${ARTIFACTS}/${location}`;
+  const resolved = await runGit(base, ["rev-parse", "--verify", "-q", "HEAD"]).catch(() => null);
+  const head = resolved?.ok ? resolved.text : "";
+  const key = `${base}\0${location}`;
+  let history = histories.get(key);
+  let fetched = new Map<string, Buffer>();
+  if (!history || history.head !== head) {
+    history = { head, blobs: new Map() };
+    const listed = head ? await runGit(base, ["log", "--format=%H", `-n${HISTORY_REVISIONS_MAX}`, "--", file]).catch(() => null) : null;
+    const revisions = listed?.ok ? listed.text.split("\n").filter(Boolean) : [];
+    const checked = revisions.length ? await runGit(base, ["cat-file", "--batch-check"], { input: revisions.map((revision) => `${revision}:${file}\n`).join("") }).catch(() => null) : null;
+    const blobs = new Map<string, number>();
+    for (const line of checked?.ok ? checked.text.split("\n") : []) {
+      const found = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(line);
+      if (found && Number(found[2]) <= VERSION_BYTES_MAX) blobs.set(found[1], Number(found[2]));
+    }
+    let bytes = 0;
+    const read = [...blobs].map(([id, size]) => ({ id, size })).filter((blob) => (bytes += blob.size) <= HISTORY_BYTES_MAX);
+    fetched = await readBlobs(base, read);
+    for (const [id, value] of fetched) history.blobs.set(versionOf(value), { id, size: value.length });
+    histories.set(key, history);
+  }
+  const needed = missing.map((version) => history!.blobs.get(version)).filter((blob) => blob !== undefined && !fetched.has(blob.id));
+  if (needed.length) for (const [id, value] of await readBlobs(base, needed as { id: string; size: number }[])) fetched.set(id, value);
+  for (const version of missing) {
+    const blob = history.blobs.get(version);
+    const value = blob === undefined ? undefined : fetched.get(blob.id);
+    const text = value === undefined || versionOf(value) !== version ? null : textOfBytes(value);
+    if (text !== null) versionTexts.set(version, text, Buffer.byteLength(text));
+    texts.set(version, text);
+  }
+  return texts;
 }
 
 // The 1-based number of lines of a version as get_artifact numbers them.
@@ -232,7 +352,7 @@ type Artifact = { name: string; content: string; version: string };
  * { blocks, notes: [{ note, author, files }] }, where note is the note as get_artifact returns it and files the number of change files in its folder.
  */
 async function readModel(seen: any, scope: any, address: any, artifact: Artifact) {
-  const blocks = documentBlocks(artifact.name, artifact.content);
+  const blocks = blocksOf(artifact.name, artifact.version, artifact.content);
   const location = artifactLocation(scope, address);
   const folders = new Map((await noteFolders(seen, scope, address)).map((folder) => [folder.id, folder]));
   const models = [];
@@ -246,10 +366,11 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
   }
   // A comment that people left before notes existed is an open note at the block holding its line on its version, which the record store's history gives by the version's hash.
   const comments = (await commentFolderOf(seen, scope, address)).entries.filter((entry: any) => entry.comment);
+  const earlier = await versionTextsOf(seen, location, new Set(comments.map(({ comment }: any) => comment.version).filter((version: string) => version !== artifact.version)));
   for (const { name, comment } of comments) {
     const id = name.slice(0, -".json".length);
-    const content = comment.version === artifact.version ? artifact.content : await versionContent(seen, location, comment.version);
-    const block = content === null ? null : commentBlock(documentBlocks(artifact.name, content), content, comment.line);
+    const content = comment.version === artifact.version ? artifact.content : earlier.get(comment.version) ?? null;
+    const block = content === null ? null : commentBlock(blocksOf(artifact.name, comment.version, content), content, comment.line);
     models.push(base(`${CARRIED_PREFIX}${id}`, {
       type: "comment", author: { type: "person", name: comment.author.name, host: comment.author.host }, at: comment.at, version: comment.version, block, words: null, text: comment.text,
       mentions: [], carriedOver: { comment: id, line: comment.line }, firstFile: null
@@ -291,16 +412,22 @@ function buildNote(model: any, blocks: Block[], version: string) {
   return { note, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
 }
 
+/** The most bytes of a block's text that a read returns; a larger block comes with text and shown null, so a read's blocks grow with its line page and never with the file. */
+export const BLOCK_TEXT_MAX = 64 * 1024;
+
 /**
  * One page of the notes on an artifact as get_artifact returns them, with the blocks of the version it returns:
- * { notes, totalNotes, nextNoteOffset, blocks }, with at most NOTE_PAGE notes from the 1-based offset, oldest first.
+ * { notes, totalNotes, nextNoteOffset, blocks }, with at most NOTE_PAGE notes from the 1-based offset, oldest first,
+ * and in index order each whole block that overlaps the read's lines from first to last, numbered as in the whole version, its text and shown null when its text holds more than BLOCK_TEXT_MAX bytes.
  */
-export async function listNotes(seen: any, scope: any, address: any, artifact: Artifact, offset = 1) {
+export async function listNotes(seen: any, scope: any, address: any, artifact: Artifact, offset = 1, lines: { first: number; last: number }) {
   const { blocks, notes } = await readModel(seen, scope, address, artifact);
   const start = Math.min(offset, notes.length + 1) - 1;
   const page = notes.slice(start, start + NOTE_PAGE);
   const next = start + page.length;
-  return { notes: page.map((entry) => entry.note), totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks };
+  const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last)
+    .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX ? { ...block, text: null, shown: null } : block);
+  return { notes: page.map((entry) => entry.note), totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
 }
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
