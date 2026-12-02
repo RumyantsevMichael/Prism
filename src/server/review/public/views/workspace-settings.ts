@@ -126,6 +126,8 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   const outcomes = new Map<string, any>();
   const savedNow = new Map<string, any>();
   const gitMessage = new Set<string>();
+  // A repository's values pushed to a new branch, which count as read until the default branch holds them or a later save replaces them there.
+  const onBranch = new Map<string, any>();
   let outcomeNote: string | null = null;
   let saving = false;
   let checks = 0;
@@ -145,6 +147,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     for (const repository of repositories()) {
       for (const setting of repository.settings ?? []) read.set(repositoryKey(repository.name, setting.key), setting.value ?? null);
       read.set(repositoryKey(repository.name, "convert"), false);
+    }
+    for (const [key, value] of onBranch) {
+      if (!read.has(key) || same(read.get(key), value)) onBranch.delete(key);
+      else read.set(key, value);
     }
   }
 
@@ -238,7 +244,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   // ---- Sections ----
 
   function head(id: string, title: string, lead: string) {
-    return `<div class="workspace-settings-head"><h3 id="${id}">${html(title)}</h3><p>${html(lead)}</p></div>`;
+    return `<div class="workspace-settings-head"><h3 id="${id}" tabindex="-1">${html(title)}</h3><p>${html(lead)}</p></div>`;
   }
 
   const disabledIf = (off: boolean) => (off ? " disabled" : "");
@@ -346,8 +352,37 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     return `<section class="settings-section workspace-settings-section" data-repository="${html(repository.name)}" aria-labelledby="${id}">${head(id, repository.name, lead)}<div class="workspace-settings-form">${parts.join("")}</div></section>`;
   }
 
+  // The control that holds the focus, named so that a redraw finds it again: its field key, its section link, or its action.
+  const ACTIONS = ["data-back", "data-copy", "data-convert", "data-git-message", "data-new-branch", "data-pull-request"];
+  function focusedControl() {
+    const active = document.activeElement;
+    if (!active || !body.contains(active)) return null;
+    const control: any = active.closest("[data-key], [data-open], prism-button");
+    if (!control) return "";
+    if (control.dataset.key) return `[data-key="${CSS.escape(control.dataset.key)}"]`;
+    if (control.dataset.open) return `[data-open="${CSS.escape(control.dataset.open)}"]`;
+    const action = ACTIONS.find((name) => control.hasAttribute(name));
+    return action ? `[${action}]` : "";
+  }
+
+  // A redraw replaces the section's controls, so the focus that was in it moves to the same control, or to the control that took its place, such
+  // as the pushed branch's Open pull request, or else to the section's heading.
+  const SUCCESSORS: Record<string, string> = { "[data-new-branch]": "[data-pull-request]" };
+  function restoreFocus(selector: string | null) {
+    if (selector === null) return;
+    const control: any = selector ? body.querySelector(selector) ?? (SUCCESSORS[selector] ? body.querySelector(SUCCESSORS[selector]) : null) : null;
+    if (control && !control.hasAttribute("disabled")) control.focus();
+    else body.querySelector<HTMLElement>(".workspace-settings-head h3")?.focus();
+  }
+
   // The chosen section, drawn from the window's state; its controls take their values once they are in the page.
   function renderSection() {
+    const focused = focusedControl();
+    drawSection();
+    restoreFocus(focused);
+  }
+
+  function drawSection() {
     if (!data) {
       body.innerHTML = problem ? `<prism-banner tone="danger" heading="Prism cannot read this workspace's settings">${html(problem)}</prism-banner>` : `<div class="workspace-settings-loading"><prism-spinner></prism-spinner><span>Reading the settings…</span></div>`;
       return;
@@ -457,6 +492,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     const fresh = await fetchSettings();
     if (fresh) data = fresh;
     const reported = (result.repositories ?? []) as any[];
+    // A part saved to the default branch replaces what a new branch held for it.
+    for (const outcome of reported) {
+      if (outcome.outcome === "saved") for (const key of keys) if (key.startsWith(`repository:${outcome.name}:`)) onBranch.delete(key);
+    }
     // A repository whose configuration changed meanwhile reads as it is saved now, so saving again sends its current revision.
     for (const outcome of reported) {
       if (outcome.outcome === "config_changed" && outcome.current && data) data.repositories = data.repositories.map((item: any) => (item.name === outcome.name ? outcome.current : item));
@@ -477,10 +516,14 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       for (const key of [...savedNow.keys()]) if (key.startsWith(`repository:${name}:`)) savedNow.delete(key);
       if (outcome.outcome === "saved") for (const key of own) values.set(key, read.get(key));
       else if (outcome.outcome === "pushed_branch") {
-        // The new branch holds the change, so its values count as read until the pull request is merged, and the window holds no change of it.
+        // The new branch holds the change, so its values count as read, in this and every later read, until the pull request is merged, and the
+        // window holds no change of it that a later Save would send to the default branch.
         for (const key of own) {
           if (key.endsWith(":convert")) values.set(key, false);
-          else read.set(key, sent.get(key));
+          else {
+            onBranch.set(key, sent.get(key));
+            read.set(key, sent.get(key));
+          }
         }
       } else if (outcome.outcome === "config_changed") {
         for (const setting of outcome.current?.settings ?? []) {
