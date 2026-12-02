@@ -671,8 +671,10 @@ async function failOrphanedRuns(root: any, runs: any) {
     } else if (run.status === "continuing" && !run.launch?.id && !resuming) {
       reason = CONTINUATION_GONE;
     }
+    // A continuing run whose session ended is finished as sessionEnded finishes it, so a continuing group that needs no new proposal applies.
     // A continuation that ended fails only its continuing groups, and the groups that ask stay asked.
-    const record = reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true }) : null;
+    const record = reason && run.status === "continuing" && reason.startsWith(LAUNCH_ENDED) ? await failOpenRun(root, run.id, reason, { finish: true })
+      : reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true }) : null;
     standing.push(record ?? run);
   }
   return standing;
