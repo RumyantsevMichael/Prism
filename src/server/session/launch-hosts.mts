@@ -9,6 +9,7 @@ import { acpConversation } from "./host-adapters/acp.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { lastMessageOf } from "./run-result.mjs";
 import { shownForm, type PermissionAsk, type PermissionDecision } from "./permission-requests.mjs";
+import { GIT_SETTING, STORE_GIT_VARIABLE } from "../machine-environment.mjs";
 
 // The hosts that a launched session runs, the commands Prism runs for them, and the readers of their output streams.
 // Nothing here takes a value from the review page except the initiative identifier or the format migration run's id, checked by the caller, the host, and the
@@ -501,10 +502,14 @@ export function resumeCommandOf(host: string, hostSessionId: unknown, env: NodeJ
   return template ? template.replaceAll("{session}", hostSessionId) : null;
 }
 
-/** The starter's environment without the host session variables, as a launched run and a read of run options see it. */
+/**
+ * The starter's environment without the host session variables, as a launched run and a read of run options see it, and without Git's
+ * settings given in the environment, which can carry a credential or an SSH key and which only the review app's own store syncs use.
+ */
 export function strippedEnvironment(env: NodeJS.ProcessEnv) {
   const result: NodeJS.ProcessEnv = { ...env };
   for (const name of [...STRIPPED_VARIABLES, MIGRATION_SCOPE_VARIABLE, MIGRATION_PROJECT_VARIABLE]) delete result[name];
+  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === STORE_GIT_VARIABLE) delete result[name];
   return result;
 }
 

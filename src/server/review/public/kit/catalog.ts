@@ -172,6 +172,9 @@ const SPECIMENS: Record<string, any> = {
     "icon-only": `<prism-button variant="ghost" label="Close"><prism-icon name="close"></prism-icon></prism-button><prism-button label="Search" tip="Search the workspace"><prism-icon name="search"></prism-icon></prism-button>`,
     chrome: `<prism-button variant="chrome" shape="round">2 working</prism-button><prism-button variant="chrome" aria-expanded="true">Open menu</prism-button>`,
     status: `<prism-button variant="status"><prism-icon name="store" size="xs"></prism-icon>Shared store</prism-button><prism-button variant="status" aria-expanded="true"><prism-icon name="contrast" size="sm"></prism-icon>Theme and density</prism-button>`,
+    "status-tone": `<prism-button variant="status" tone="accent"><prism-icon name="sync" size="sm"></prism-icon>Accent</prism-button><prism-button variant="status" tone="warning"><prism-icon name="warning" size="sm"></prism-icon>Warning</prism-button><prism-button variant="status" tone="neutral"><prism-icon name="store" size="sm"></prism-icon>Neutral</prism-button>`,
+    "status-caption": `<prism-button variant="status" shape="square" label="Settings" tone="accent" caption="Update Prism plugins" caption-short="Update plugins" tip="Claude Code has release 0.32.0."><prism-icon name="settings" size="sm"></prism-icon></prism-button>`,
+    "status-caption-badge": `<prism-button variant="status" shape="square" label="Settings" tone="accent" caption="2 suggested changes" caption-short="2 suggestions"><prism-icon name="settings" size="sm"></prism-icon><prism-badge slot="badge" solid size="sm">2</prism-badge></prism-button>`,
     search: `<prism-button variant="search" label="Search or jump to (Ctrl K)"><prism-icon name="search" size="sm"></prism-icon><span>Search or jump to…</span><prism-kbd>Ctrl K</prism-kbd></prism-button>`,
     round: `<prism-button size="sm" shape="round" pressed>All</prism-button><prism-button size="sm" shape="round" pressed="false">Slices</prism-button>`,
     square: `<prism-button variant="status" shape="square" label="Settings" tip="Settings (Ctrl ,)"><prism-icon name="settings" size="sm"></prism-icon></prism-button><prism-button variant="ghost" shape="square" label="Hide the sidebar"><prism-icon name="panel-left" size="sm"></prism-icon></prism-button>`,
@@ -290,6 +293,7 @@ const SPECIMENS: Record<string, any> = {
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
     disabled: menuFor(`<prism-menu-item value="off" disabled>Unavailable</prism-menu-item>`),
     hint: menuFor(`<prism-menu-item value="palette">Command palette<span slot="hint">Ctrl K</span></prism-menu-item>`),
+    advised: menuFor(`<prism-menu-item value="harnesses">Harnesses<span slot="hint" class="prism-advised" role="img" aria-label="Suggested change" tip="Suggested change"></span></prism-menu-item>`),
     detail: menuFor(`<prism-menu-item type="radio" value="main" checked>payments / main<span slot="detail">/home/dev/src/payments-platform-monorepo-with-an-unreasonably-long-name</span><span slot="hint">in use</span></prism-menu-item>`),
     tile: menuFor(themeTiles, { wide: true }),
     segment: menuFor(densitySegments, { wide: true }),
@@ -412,6 +416,7 @@ const SPECIMENS: Record<string, any> = {
   },
   "prism-tree-item": {
     leaf: `<prism-tree label="Leaf"><prism-tree-item label="Roadmap" value="roadmap"></prism-tree-item></prism-tree>`,
+    advised: `<prism-tree label="Advised"><prism-tree-item label="Harnesses" value="harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon><span slot="end" class="prism-advised" role="img" aria-label="Suggested change" tip="Suggested change"></span></prism-tree-item></prism-tree>`,
     collapsed: `<prism-tree label="Collapsed"><prism-tree-item label="Harden request retries" value="retries"><prism-tree-item label="Timeout retries" value="timeout"></prism-tree-item></prism-tree-item></prism-tree>`,
     expanded: `<prism-tree label="Expanded"><prism-tree-item label="Harden request retries" value="retries" expanded><prism-tree-item label="Timeout retries" value="timeout"></prism-tree-item></prism-tree-item></prism-tree>`,
     selected: `<prism-tree label="Selected"><prism-tree-item label="Attention" value="attention" selected><prism-badge slot="end">3</prism-badge></prism-tree-item></prism-tree>`,
@@ -533,6 +538,7 @@ const SPECIMENS: Record<string, any> = {
   "prism-toast": {
     hidden: `<prism-toast></prism-toast><p class="catalog-note">The page's one toast shows a message at the bottom of the window for five seconds.</p>`,
     shown: toastButton("Show a message", "Answer sent", "success"),
+    action: `<prism-button data-toast="Prism updated to release 0.33.0" data-tone="info" data-toast-action="Update plugins">Show a message with an action</prism-button>`,
     "long-text": toastButton("Show a long message", LONG, "info"),
     "unbroken-name": toastButton("Show an unbroken message", UNBROKEN, "warning")
   },
@@ -903,6 +909,6 @@ scope!.addEventListener("click", (event) => {
     if (card.hidden) card.showAt(button);
     else card.hidden = true;
   } else if (button.dataset.opens) (document.getElementById(button.dataset.opens) as any)?.show();
-  else (document.querySelector("prism-toast") as any)?.show(button.dataset.toast, { tone: button.dataset.tone });
+  else (document.querySelector("prism-toast") as any)?.show(button.dataset.toast, { tone: button.dataset.tone, action: button.dataset.toastAction ? { text: button.dataset.toastAction, run: () => {} } : undefined });
 });
 scope!.setAttribute("aria-busy", "false");

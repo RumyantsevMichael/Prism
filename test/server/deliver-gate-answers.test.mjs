@@ -35,7 +35,7 @@ async function project(context, initiative = "reports") {
 
 function runHook(payload, directory) {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [HOOK], { env: { ...process.env, PRISM_REVIEW_APP_DIR: path.dirname(directory) } }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    const child = execFile(process.execPath, [HOOK], { env: { ...process.env, PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: path.dirname(directory) } }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     child.stdin.end(JSON.stringify(payload));
   });
 }

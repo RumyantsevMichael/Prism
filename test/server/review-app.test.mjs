@@ -901,11 +901,11 @@ test("a newer session replaces an older review app and keeps its port and viewer
   assert.equal(JSON.parse((await request(new URL("api/index", url))).body).projectRoot, root);
 });
 
-test("a session of a newer plugin release replaces an app of an older release with the same protocol", async (context) => {
+test("a session replaces an app of an older protocol that a plugin started, whatever its release", async (context) => {
   const directory = await appDirectory(context);
   const root = await project(context, "release-upgrade");
-  const standIn = await standInApp(context, directory, { protocol: 1, pluginVersion: "0.1.0" });
-  const client = createReviewAppClient({ directory, pluginVersion: "0.2.0" });
+  const standIn = await standInApp(context, directory, { protocol: 1, pluginVersion: "9.0.0" });
+  const client = createReviewAppClient({ directory });
   defer(context, () => client.close());
   await client.register(root);
   await standIn.held;
@@ -915,16 +915,16 @@ test("a session of a newer plugin release replaces an app of an older release wi
   assert.equal(discovery.port, standIn.port, "open tabs reconnect on the same port");
 });
 
-test("a session of an older plugin release keeps a newer app", async (context) => {
+test("a session keeps an app of its protocol whatever the app's release", async (context) => {
   const directory = await appDirectory(context);
   const root = await project(context, "release-downgrade");
-  const app = await startReviewApp({ directory, pluginVersion: "9.0.0" });
+  const app = await startReviewApp({ directory, pluginVersion: "0.1.0" });
   defer(context, () => app.close());
   const before = await readDiscovery(directory);
-  const client = createReviewAppClient({ directory, pluginVersion: "0.1.0" });
+  const client = createReviewAppClient({ directory });
   defer(context, () => client.close());
   await client.register(root);
-  assert.equal((await readDiscovery(directory)).controlToken, before.controlToken, "the newer app keeps serving");
+  assert.equal((await readDiscovery(directory)).controlToken, before.controlToken, "the app of an older release keeps serving");
 });
 
 test("a tab learns the plugin release of the app that serves it", async (context) => {
@@ -1310,7 +1310,7 @@ async function slowApp(context, directory, { delayMs = null, lockAgeMs = 0, pid 
     if (delayMs === null) return;
     const [nonce] = String(incoming.headers["x-prism-control"] || "").split(".");
     const timer = setTimeout(() => {
-      const body = JSON.stringify({ protocol: 1, pluginVersion: "999.0.0" });
+      const body = JSON.stringify({ protocol: 2, pluginVersion: "999.0.0" });
       outgoing.writeHead(200, { "Content-Type": "application/json", "X-Prism-Proof": proof(controlToken, nonce, body) });
       outgoing.end(body);
     }, delayMs);
@@ -1323,7 +1323,7 @@ async function slowApp(context, directory, { delayMs = null, lockAgeMs = 0, pid 
     const old = new Date(Date.now() - lockAgeMs);
     await utimes(lock, old, old);
   }
-  await writeFile(path.join(directory, "review-app.json"), JSON.stringify({ protocol: 1, port: listener.address().port, controlToken, viewerToken: "b".repeat(32), pid }), { mode: 0o600 });
+  await writeFile(path.join(directory, "review-app.json"), JSON.stringify({ protocol: 2, port: listener.address().port, controlToken, viewerToken: "b".repeat(32), pid }), { mode: 0o600 });
   // The shared cleanup would wait on this listener and on this test process as the lock owner, so this goes first.
   defer(context, async () => {
     await rm(path.join(directory, "review-app.json"), { force: true });

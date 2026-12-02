@@ -19,6 +19,8 @@ export interface FileLockOptions {
   closeHandle?: boolean;
   heartbeatMs?: number;
   onRenew?: (held: boolean) => void;
+  // A caller that yields gives up at once to a live holder that wrote its token and keeps the lock fresh, instead of waiting until the timeout for it to let go.
+  yieldToHolder?: boolean;
 }
 
 function defaultError(code: string, message: string) {
@@ -97,6 +99,7 @@ async function acquireFileLock(artifactPath: string, makeError: MakeError, optio
             continue;
           }
         }
+        if (options.yieldToHolder && typeof owner.token === "string" && live && !old) break;
       } catch (lockError) {
         if (lockError.code !== "ENOENT") {
           throw lockError;

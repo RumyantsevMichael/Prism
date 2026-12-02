@@ -9,6 +9,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -209,11 +210,11 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } };
 }
 
-async function main() {
+async function main(input: NodeJS.ReadableStream) {
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await deliverGateAnswers();
+    const output = await deliverGateAnswers({ input });
     if (output) {
       process.stdout.write(`${JSON.stringify(output)}\n`);
     }
@@ -223,5 +224,5 @@ async function main() {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("deliver-gate-answers", main);
 }

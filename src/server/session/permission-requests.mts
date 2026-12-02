@@ -42,8 +42,12 @@ const OUTCOME_FOLDER = "permission-outcomes";
 const outcomesFolder = (folder: string) => path.join(folder, OUTCOME_FOLDER);
 const outcomeFile = (folder: string, id: string, nonce: string) => path.join(outcomesFolder(folder), `${id}.${nonce}.json`);
 
-// The characters that the shown form escapes: the backslash, and every character of the categories Cc, Cf, Zl, and Zp.
-const ESCAPED = /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+// The characters that the shown form treats as hidden: every character of the categories Cc, Cf, Zl, and Zp.
+const HIDDEN_CLASS = "\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}";
+/** Whether a text holds a character that would not show as typed, which its shown form escapes. */
+export const HIDDEN_CHARACTER = new RegExp(`[${HIDDEN_CLASS}]`, "u");
+// The characters that the shown form escapes: the backslash, and every hidden character.
+const ESCAPED = new RegExp(`[\\\\${HIDDEN_CLASS}]`, "gu");
 const NAMED_ESCAPES: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 
 /** The shown form of host text: one line in which every character the host sent shows, the shown form of `ls\nrm` being `ls\\nrm`. */
