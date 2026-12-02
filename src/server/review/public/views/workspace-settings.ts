@@ -126,8 +126,9 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   const outcomes = new Map<string, any>();
   const savedNow = new Map<string, any>();
   const gitMessage = new Set<string>();
-  // A repository's values pushed to a new branch, which count as read until the default branch holds them or a later save replaces them there.
-  const onBranch = new Map<string, any>();
+  // A repository's values pushed to a new branch, each with the default branch's value at the push. A pushed value counts as read while the
+  // default branch still holds that earlier value, and stops when the default branch holds the pushed value or any other value.
+  const onBranch = new Map<string, { value: any; base: any }>();
   let outcomeNote: string | null = null;
   let saving = false;
   let checks = 0;
@@ -148,9 +149,13 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       for (const setting of repository.settings ?? []) read.set(repositoryKey(repository.name, setting.key), setting.value ?? null);
       read.set(repositoryKey(repository.name, "convert"), false);
     }
-    for (const [key, value] of onBranch) {
-      if (!read.has(key) || same(read.get(key), value)) onBranch.delete(key);
-      else read.set(key, value);
+    for (const [key, pushed] of onBranch) {
+      if (read.has(key) && same(read.get(key), pushed.base)) read.set(key, pushed.value);
+      else {
+        // Merged, or changed on the default branch by someone else: the read shows the default branch, and a third value shows beside the field.
+        if (read.has(key) && !same(read.get(key), pushed.value)) savedNow.set(key, read.get(key));
+        onBranch.delete(key);
+      }
     }
   }
 
@@ -371,8 +376,43 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   function restoreFocus(selector: string | null) {
     if (selector === null) return;
     const control: any = selector ? body.querySelector(selector) ?? (SUCCESSORS[selector] ? body.querySelector(SUCCESSORS[selector]) : null) : null;
-    if (control && !control.hasAttribute("disabled")) control.focus();
-    else body.querySelector<HTMLElement>(".workspace-settings-head h3")?.focus();
+    if (!(control && !control.hasAttribute("disabled") && focusInside(control))) body.querySelector<HTMLElement>(".workspace-settings-head h3")?.focus();
+  }
+
+  // Focuses a control, or the native control inside it, such as a prism-field's input; says whether the focus landed.
+  function focusInside(control: any) {
+    control.focus?.();
+    const active = document.activeElement;
+    if (active && (active === control || control.contains(active))) return true;
+    const inner: any = control.querySelector?.("input, textarea, select, [tabindex]");
+    inner?.focus();
+    return Boolean(inner) && document.activeElement === inner;
+  }
+
+  // Where the focus is in the window, so that a save's redraw of the navigation, the section, and the footer can put it back.
+  function captureFocus() {
+    const active: any = document.activeElement;
+    if (!active || active === document.body) return null;
+    if (body.contains(active)) {
+      const caret = typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+      return { zone: "body", selector: focusedControl(), caret };
+    }
+    if (nav.contains(active)) return { zone: "nav", value: active.closest("prism-tree-item")?.getAttribute("value") ?? null };
+    if (active === save || active === dismiss) return { zone: "footer", save: active === save };
+    return null;
+  }
+
+  function returnFocus(place: any) {
+    if (!place) return;
+    if (place.zone === "body") {
+      restoreFocus(place.selector);
+      const active: any = document.activeElement;
+      if (place.caret && typeof active?.setSelectionRange === "function") active.setSelectionRange(place.caret[0], place.caret[1]);
+    } else if (place.zone === "nav") {
+      const item: any = place.value ? nav.querySelector(`prism-tree-item[value="${CSS.escape(place.value)}"]`) : null;
+      if (item) item.closest("prism-tree")?.move?.(item);
+      if (!item || document.activeElement !== item) (save.hasAttribute("disabled") ? dismiss : save).focus();
+    } else (place.save && !save.hasAttribute("disabled") ? save : dismiss).focus();
   }
 
   // The chosen section, drawn from the window's state; its controls take their values once they are in the page.
@@ -469,6 +509,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
 
   async function saveChanges(keys: string[], push: Record<string, string> = {}) {
     if (!keys.length || saving) return;
+    // Save turns disabled while it runs, which drops the focus it holds, so the focus goes back where it was once the save ends.
+    const started = captureFocus();
+    // The values as sent, since the person can go on typing while the save runs.
+    const sent = new Map(keys.map((key) => [key, values.get(key)]));
     saving = true;
     syncFooter();
     const answer = await apply("settings.save", changesOf(keys, push));
@@ -479,15 +523,15 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
         outcomeNote = "Nothing was saved: a value breaks a rule.";
       } else outcomeNote = `Nothing was saved: ${answer.json?.message ?? "the review app refused the change."}`;
       syncFooter();
+      if (!captureFocus()) returnFocus(started);
       return;
     }
-    await settle(keys, answer.json.save);
+    await settle(keys, answer.json.save, started, sent);
   }
 
   // After a save the window reads the workspace again: a saved part takes the saved values as its read values, a part saved on a new branch keeps
   // the person's values as read, and a part that was not saved keeps the person's values as changes, with what is saved now beside a changed field.
-  async function settle(keys: string[], result: any) {
-    const sent = new Map(keys.map((key) => [key, values.get(key)]));
+  async function settle(keys: string[], result: any, started: any, sent: Map<string, any>) {
     const before = new Map(read);
     const fresh = await fetchSettings();
     if (fresh) data = fresh;
@@ -521,7 +565,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
         for (const key of own) {
           if (key.endsWith(":convert")) values.set(key, false);
           else {
-            onBranch.set(key, sent.get(key));
+            onBranch.set(key, { value: sent.get(key), base: onBranch.has(key) ? onBranch.get(key)!.base : read.get(key) });
             read.set(key, sent.get(key));
           }
         }
@@ -538,9 +582,12 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     const saved = parts.filter((part) => part.saved).map((part) => part.name);
     const unsaved = parts.filter((part) => !part.saved).map((part) => part.name);
     outcomeNote = !unsaved.length ? "All changes saved" : [saved.length ? `${saved.join(", ")} saved` : "", `${unsaved.join(", ")} not saved yet`].filter(Boolean).join(" · ");
+    // The focus stays where the person has it now, or where it was when the save began.
+    const place = captureFocus() ?? started;
     renderNav();
-    renderSection();
+    drawSection();
     syncFooter();
+    returnFocus(place);
   }
 
   body.addEventListener("click", (event: any) => {
