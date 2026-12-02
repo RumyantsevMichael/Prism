@@ -532,7 +532,9 @@ Reading these questions, a shipped initiative's included, writes nothing.
 Each record names who recorded it and says how strongly it is proven: every record that Prism writes today rests on the word of the review app or agent that recorded it, on the machine it names, and no sign-in proves it yet.
 The agent reads each question's record with the coordination state, and its wait for your answer reports who resolved the question in a `Resolved by:` line.
 An agent cannot claim that you answered in the review app or that a sign-in proved an answer: Prism refuses such a change and records nothing.
-When two machines that share the record store each recorded how one question ended, the store sync keeps the earlier record.
+Each record belongs to one asking of its question, the question with the time it was asked, so a question reads only its own asking's record, and an answer or closing from an earlier asking under the same question id never stands for it.
+When two machines that share the record store each recorded how the same asking ended, the store sync keeps the same record on both, your answer in the review app over an answer the agent quoted, that over autonomy's decision, and that over an agent's closing, whichever machine's clock read earlier.
+An agent cannot close a question whose own asking already holds your answer from another machine, which the sync may bring before the question shows it.
 Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
 
 ## Autonomy
