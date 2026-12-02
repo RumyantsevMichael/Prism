@@ -129,6 +129,8 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   // A repository's values pushed to a new branch, each with the default branch's value at the push. A pushed value counts as read while the
   // default branch still holds that earlier value, and stops when the default branch holds the pushed value or any other value.
   const onBranch = new Map<string, { value: any; base: any }>();
+  // The pushed keys that the latest read found changed on the default branch to a third value, whose pushed value now counts as a change.
+  const released = new Set<string>();
   let outcomeNote: string | null = null;
   let saving = false;
   let checks = 0;
@@ -143,6 +145,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   // The read values of every field, from the latest read.
   function readValues() {
     read.clear();
+    released.clear();
     read.set("workspaceName", data.workspace?.name ?? null);
     for (const setting of data.project?.settings ?? []) read.set(projectKey(setting.key), setting.value ?? null);
     for (const repository of repositories()) {
@@ -153,7 +156,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       if (read.has(key) && same(read.get(key), pushed.base)) read.set(key, pushed.value);
       else {
         // Merged, or changed on the default branch by someone else: the read shows the default branch, and a third value shows beside the field.
-        if (read.has(key) && !same(read.get(key), pushed.value)) savedNow.set(key, read.get(key));
+        if (read.has(key) && !same(read.get(key), pushed.value)) {
+          savedNow.set(key, read.get(key));
+          released.add(key);
+        }
         onBranch.delete(key);
       }
     }
@@ -575,6 +581,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
           if (!same(setting.value, before.get(key))) savedNow.set(key, setting.value);
         }
       }
+    }
+    // A field the person never changed takes what the workspace holds now, so it counts as no change and a later Save does not send it back.
+    for (const key of read.keys()) {
+      if (!keys.includes(key) && !released.has(key) && values.has(key) && before.has(key) && same(values.get(key), before.get(key))) values.set(key, read.get(key));
     }
     // The other fields keep the person's values; a field that the read no longer lists drops out.
     for (const key of [...values.keys()]) if (!read.has(key)) values.delete(key);

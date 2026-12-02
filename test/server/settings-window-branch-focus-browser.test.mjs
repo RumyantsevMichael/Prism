@@ -165,3 +165,24 @@ test("a field and a navigation item focused while a push runs keep the focus aft
   assert.equal(await focusInWindow(window), true);
   assert.equal(await window().getByRole("tree", { name: "Sections" }).getByRole("treeitem", { name: "Project" }).evaluate((item) => item === document.activeElement), true, "the navigation item keeps the focus");
 });
+
+test("a setting the person never changed takes a teammate's newer value after a save of another part, and no later Save sends it back", { skip, timeout: 240000 }, async (context) => {
+  const { openSection, window, note, remotes, where, repository } = await settingsPage(context);
+  await openSection("api");
+  await teammatePush(where, remotes.api, { ".prism/workflow.yaml": API_CONFIG.replace("Run the exporter against the fixtures.", "Teammate check.") });
+  const project = await openSection("Project");
+  await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports");
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 });
+  assert.equal(await window().getByRole("button", { name: "Save", exact: true }).isDisabled(), true, "the untouched setting counts as no change");
+  const api = await openSection("api");
+  assert.match(await api.getByRole("textbox", { name: "How to check a change" }).inputValue(), /Teammate check\./, "the field shows the teammate's value");
+
+  const again = await openSection("Project");
+  await again.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports 2");
+  await settled(() => note(), (value) => value.startsWith("1 unsaved change"));
+  await window().getByRole("button", { name: "Save", exact: true }).click();
+  await settled(() => note(), (value) => value === "All changes saved", { timeout: 60000 });
+  const stored = (await repository("api")).settings.find((setting) => setting.key === "verification")?.value;
+  assert.match(String(stored), /Teammate check\./, "a later Save leaves the teammate's value in place");
+});
