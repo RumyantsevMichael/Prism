@@ -98,3 +98,16 @@ test("a slice plan takes an added part only with its design, and the scope's pro
   assert.equal(accepted.record.proposals, undefined, "the pending proposal of audit is replaced");
   assert.deepEqual(accepted.record.history.at(-1).replacedProposals, ["audit"]);
 });
+
+test("a coverage refusal names the requirements on each side and says how to add newly approved ones", async (context) => {
+  const root = await project(context);
+  await writeOverview(root, `${PLANS}/audit`, ["audit-read", "audit-export"]);
+  const unlisted = await update(root, [{ op: "propose_design", slug: "audit", operations: auditRevision.slice(1) }]).then(() => assert.fail("the proposal was recorded"), (error) => error);
+  assert.equal(unlisted.code, "invalid_initiative");
+  assert.match(unlisted.message, /Incomplete child coverage of audit: its parts cite req\.md#R3, which audit does not list\. To add newly approved requirements, put set_requirements \{ slug: "audit", requirements \} in this propose_design/);
+  assert.deepEqual(unlisted.coverage, { slug: "audit", unlisted: ["req.md#R3"], untaken: [] });
+  const untaken = await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "set_requirements", slug: INITIATIVE, requirements: ["req.md#R1", "req.md#R2", "req.md#R3"] }] }]).then(() => assert.fail("the proposal was recorded"), (error) => error);
+  assert.match(untaken.message, /Incomplete child coverage of reports: reports lists req\.md#R3, which no part takes\. Give each requirement reports lists to one of its parts, or leave it out with set_requirements\./);
+  assert.deepEqual(untaken.coverage, { slug: INITIATIVE, unlisted: [], untaken: ["req.md#R3"] });
+  await update(root, [{ op: "propose_design", slug: "audit", operations: auditRevision }]);
+});
