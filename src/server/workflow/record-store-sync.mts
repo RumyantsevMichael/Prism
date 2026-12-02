@@ -605,12 +605,21 @@ async function savedFiles(directory: string, kept = isRecordFile) {
 
 /** Every local record version a sync saved in a store, newest first: { path, savedAs, at }, with savedAs relative to the store like a sync status names it. */
 export async function listSavedConflicts(base: string) {
+  return (await listSavedCopies(base)).filter((copy) => copy.record).map(({ path, savedAs, at }) => ({ path, savedAs, at }));
+}
+
+/**
+ * Every copy a sync saved in a store and that still waits there, newest first: { path, savedAs, at, record }, a record's as listSavedConflicts names it, with record true, and an artifact's, status record's, comment's, or store root file's alike.
+ * A copy waits until a person removes it, whatever a sync or a tool result said about it since, so the status bar warns from this list rather than from the latest sync.
+ */
+export async function listSavedCopies(base: string) {
   let stamps = [];
   try { stamps = (await readdir(syncPath(base, "conflicts"))).filter((stamp) => STAMP.test(stamp)).sort().reverse(); } catch { return []; }
+  const { shareable } = await storeLayout();
   const found = [];
   for (const stamp of stamps) {
     const at = new Date(stampTime(stamp)).toISOString();
-    for (const file of await savedFiles(syncPath(base, "conflicts", stamp))) found.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}/${file}`, at });
+    for (const file of await savedFiles(syncPath(base, "conflicts", stamp), (file) => isSavedFile(file) || shareable(file))) found.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}/${file}`, at, record: isRecordFile(file) });
   }
   return found;
 }
