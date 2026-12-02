@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { recordResolution, undoResolution } from "../../dist/server/workflow/gate-resolutions.mjs";
-import { INITIATIVE, answer, askingOf, approvalResolutionPath, ask, askedAtOf, change, coordination, refusal, resolutionPath, resolutionProject, withdraw } from "./fixtures/gate-resolutions.mjs";
+import { DECISION_ASK, INITIATIVE, answer, askingOf, earlierResolutionPath, approvalResolutionPath, ask, askedAtOf, change, coordination, refusal, resolutionPath, resolutionProject, withdraw } from "./fixtures/gate-resolutions.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §5, §25.
 // A file at a gate asking's path that this release cannot read, a newer Prism's record that a store sync brought or a damaged one, may hold the person's resolution,
@@ -31,6 +31,37 @@ async function place(file, contents) {
 }
 
 for (const [label, contents] of UNREADABLE) {
+  test(`a new gate cannot take an id that only ${label} file of an earlier asking names, pending or decided`, { skip: posixOnly }, async (t) => {
+    const { server, root } = await resolutionProject(t, { page: false });
+    await ask(server);
+    const { op: _, ...asked } = DECISION_ASK;
+    const earlierAsking = "2026-11-01T08:00:00.000Z";
+    const places = [
+      ["the asking of a newer Prism's record", (id) => resolutionPath(root, id, { askedAt: earlierAsking }), earlierAsking],
+      ["another asking", (id) => resolutionPath(root, id, { askedAt: earlierAsking }), null],
+      ["the path an earlier build wrote", (id) => earlierResolutionPath(root, id), null]
+    ];
+    let n = 0;
+    for (const [where, fileOf, askedAt] of places) {
+      for (const decided of [false, true]) {
+        const id = `gate-00c0ff${(n++).toString(16).padStart(2, "0")}`;
+        const file = fileOf(id);
+        const bytes = contents(id, earlierAsking);
+        await place(file, bytes);
+        const read = await coordination(server);
+        const gate = { ...asked, id, askedAt: askedAt ?? new Date().toISOString(), ...(decided ? { choice: "keep" } : {}) };
+        const changes = decided
+          ? { pending: [...read.state.pending, gate], gateOperations: [{ op: "resolve", id, reason: "Decided." }] }
+          : { pending: [...read.state.pending, gate] };
+        const refused = refusal(await change(server, changes));
+        assert.equal(refused.code, "invalid_changes", `${where}, ${decided ? "decided" : "pending"}: ${JSON.stringify(refused)}`);
+        assert.equal(refused.gate, id);
+        assert.equal(readFileSync(file, "utf8"), bytes, "the file stays byte for byte");
+        assert.equal((await coordination(server)).revision, read.revision, "the state was not written");
+      }
+    }
+  });
+
   test(`an agent's closing of a gate whose asking holds ${label} is refused and leaves the file as it is`, { skip: posixOnly }, async (t) => {
     const { server, root } = await resolutionProject(t, { page: false });
     const id = await ask(server);
@@ -42,7 +73,18 @@ for (const [label, contents] of UNREADABLE) {
     const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
     assert.equal(refused.code, "invalid_changes", JSON.stringify(refused));
     assert.equal(refused.gate, id);
-    assert.match(refused.message, /cannot read/);
+    // The refusal names what ends the gate, the person's answer or withdrawal in a review app, and offers updating Prism only for a newer release's record;
+    // asking again would leave this gate pending, so it is not offered.
+    assert.match(refused.message, /answering or withdrawing the question in a review app/);
+    assert.match(refused.message, /wait_for_user_gate/);
+    assert.doesNotMatch(refused.message, /ask the question again|gateOperations ask/);
+    if (label === "a newer schemaVersion") {
+      assert.match(refused.message, /newer release of Prism/);
+      assert.match(refused.message, /updating Prism/);
+    } else {
+      assert.match(refused.message, /damaged resolution record/);
+      assert.doesNotMatch(refused.message, /updat/i);
+    }
     assert.equal(readFileSync(file, "utf8"), bytes, "the record stays byte for byte");
     const after = await coordination(server);
     assert.equal(after.revision, before.revision, "the state was not written");

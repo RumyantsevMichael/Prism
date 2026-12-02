@@ -14,7 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
-import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, hasUnreadableResolutionRecord, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -1304,9 +1304,15 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     if (!isRecord(gate) || gate.answer) continue;
     const key = askingKey(initiative, gate);
     // A file at this asking's path that this release cannot read, such as a newer Prism's record that a store sync brought, may hold the person's resolution,
-    // so an agent's closing never writes over it and is refused before any record changes.
-    if (await hasUnreadableResolutionRecord(projectRoot, key)) {
-      throw error("invalid_changes", `The gate ${gate.id} has a resolution record of this asking that this release of Prism cannot read, which a newer Prism or a store sync may have written, so an agent cannot close it without an answer here; update Prism, or ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
+    // so an agent's closing never writes over it and is refused before any record changes. Only the person's answer or withdrawal in a review app ends the gate then,
+    // and updating Prism helps only where a newer release wrote the record; asking again leaves this gate pending, so the message does not offer it.
+    const unreadable = await unreadableResolutionRecord(projectRoot, key);
+    if (unreadable) {
+      const which = unreadable === "newer"
+        ? "a resolution record of this asking from a newer release of Prism, which a store sync may have brought and which may hold the person's answer"
+        : "a damaged resolution record of this asking, which no release of Prism can read and which may have held the person's answer";
+      const remedy = unreadable === "newer" ? "; updating Prism to the release that wrote the record lets this one read it" : "";
+      throw error("invalid_changes", `The gate ${gate.id} has ${which}, so an agent cannot close it. The person ends it by answering or withdrawing the question in a review app, which wait_for_user_gate waits for${remedy}.`, { gate: gate.id });
     }
     const record = await readResolutionRecord(projectRoot, key);
     // A closing is recorded for the gate's own asking, so it is refused only where that asking already holds another resolver's resolution,

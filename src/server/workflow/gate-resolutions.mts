@@ -158,14 +158,24 @@ async function storedResolutionRecord(projectRoot: string, key: ResolutionKey): 
   return { bytes, value };
 }
 
-/** Whether an asking's path holds a file that this release cannot read, unparsable or of another schemaVersion, which no write may replace or remove. */
-export async function hasUnreadableResolutionRecord(projectRoot: string, key: ResolutionKey) {
-  try {
-    await storedResolutionRecord(projectRoot, key);
-    return false;
-  } catch (caught) {
-    return caught instanceof UnreadableResolutionRecord;
-  }
+// How this release reads a resolution record file's bytes: readable, newer for a record of a later schemaVersion, or damaged for any other file it cannot read.
+function recordReading(bytes: Buffer): "readable" | "newer" | "damaged" {
+  let value: any;
+  try { value = parseStoreJson(bytes); } catch { return "damaged"; }
+  if (isRecord(value) && value.schemaVersion === SCHEMA_VERSION) return "readable";
+  return isRecord(value) && Number.isInteger(value.schemaVersion) && value.schemaVersion > SCHEMA_VERSION ? "newer" : "damaged";
+}
+
+/**
+ * Why an asking's path holds a file that this release cannot read, which no write may replace or remove:
+ * newer for a later schemaVersion's record, which a newer release reads, damaged for any other, which no release reads, or null when the file is missing or readable.
+ */
+export async function unreadableResolutionRecord(projectRoot: string, key: ResolutionKey): Promise<"newer" | "damaged" | null> {
+  let bytes: Buffer | null;
+  try { ({ bytes } = await readRecord(projectRoot, recordKey(key))); } catch { return null; }
+  if (bytes === null) return null;
+  const reading = recordReading(bytes);
+  return reading === "readable" ? null : reading;
 }
 
 /** One asking's recorded resolution, exactly as written and without its schema version, or null when it has none. */
@@ -219,18 +229,22 @@ export async function undoResolution(projectRoot: string, key: ResolutionKey, wr
   });
 }
 
-/** Whether a gate id has a recorded resolution of any asking, or one an earlier build wrote without its asking, so it names a question that already ended and no new gate may take it. */
+/**
+ * Whether a gate id has a recorded resolution of any asking, or one an earlier build wrote without its asking, so it names a question that already ended and no new gate may take it.
+ * A file there that this release cannot read, a newer release's record or a damaged one, may hold the person's resolution, so it names the id too.
+ */
 export async function hasRecordedResolution(projectRoot: string, key: ResolutionKey) {
-  if (hasResolution(await readResolutionRecord(projectRoot, earlierKey(key)))) return true;
+  const names = async (recordKeyOf: any) => {
+    let bytes: Buffer | null;
+    try { ({ bytes } = await readRecord(projectRoot, recordKeyOf)); } catch { return true; }
+    if (bytes === null) return false;
+    if (recordReading(bytes) !== "readable") return true;
+    return hasResolution(parseStoreJson(bytes));
+  };
+  if (await names(recordKey(earlierKey(key)))) return true;
   const { askedAt: _, ...gate } = key;
   for (const asking of await listResolutionAskings(projectRoot, gate)) {
-    try {
-      const { bytes } = await readRecord(projectRoot, { ...recordKey(earlierKey(key)), asking });
-      const value = bytes === null ? null : parseStoreJson(bytes);
-      if (isRecord(value) && value.schemaVersion === SCHEMA_VERSION && hasResolution(value)) return true;
-    } catch {
-      // An unreadable record names no resolution.
-    }
+    if (await names({ ...recordKey(earlierKey(key)), asking })) return true;
   }
   return false;
 }
