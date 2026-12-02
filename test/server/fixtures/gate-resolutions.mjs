@@ -1,6 +1,7 @@
 // A project whose gates a real Prism server asks and resolves, with this machine's review page beside it, for the gate resolution tests.
 // It builds on the gate asker fixture, so every host on PATH is a stub, no real Claude Code or Codex runs, and the review app folder is the test's own.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,10 +9,23 @@ import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, actionOf, answer, a
 
 export { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, actionOf, answer, apply, askGate, askerFixture, askerServer, card, get, listing, result };
 
-/** Where the resolution of an initiative's gate lives in a project without a record store. */
-export const resolutionPath = (root, id, initiative = INITIATIVE) => path.join(root, ".prism", "initiatives", initiative, "resolutions", `${id}.json`);
-/** Where the resolution of an approval gate lives in a project without a record store. */
-export const approvalResolutionPath = (root, id) => path.join(root, ".prism", "approval-resolutions", `${id}.json`);
+/** The name of one asking of a gate: asking- and the first 16 hexadecimal digits of the SHA-256 of its askedAt text. */
+export const askingOf = (askedAt) => `asking-${createHash("sha256").update(askedAt, "utf8").digest("hex").slice(0, 16)}`;
+
+/** The askedAt of an initiative's gate, pending or closed, as its coordination state holds it in a project without a record store. */
+export function askedAtOf(root, id, initiative = INITIATIVE) {
+  const state = readJson(path.join(root, ".prism", "initiatives", initiative, "state.json"));
+  const gate = [...(state?.pending ?? []), ...(state?.closed ?? [])].find((item) => item?.id === id);
+  assert.ok(typeof gate?.askedAt === "string", `the coordination state holds the gate ${id} with its askedAt`);
+  return gate.askedAt;
+}
+
+/** Where the resolution of one asking of an initiative's gate lives in a project without a record store, the gate's current asking by default. */
+export const resolutionPath = (root, id, { askedAt = undefined, initiative = INITIATIVE } = {}) => path.join(root, ".prism", "initiatives", initiative, "resolutions", id, `${askingOf(askedAt ?? askedAtOf(root, id, initiative))}.json`);
+/** Where a resolution record without an asking, as an earlier build of this capability wrote it, lies under the gate's id. */
+export const earlierResolutionPath = (root, id, initiative = INITIATIVE) => path.join(root, ".prism", "initiatives", initiative, "resolutions", `${id}.json`);
+/** Where the resolution of one asking of an approval gate lives in a project without a record store. */
+export const approvalResolutionPath = (root, id, askedAt) => path.join(root, ".prism", "approval-resolutions", id, `${askingOf(askedAt)}.json`);
 /** Where an initiative's autonomy entries live in a project without a record store. */
 export const autonomyPath = (root, initiative = INITIATIVE) => path.join(root, ".prism", "initiatives", initiative, "settings", "autonomy.json");
 

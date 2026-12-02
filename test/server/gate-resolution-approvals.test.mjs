@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import test from "node:test";
 import { browserRequest, checkout, eventually, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { CLAUDE_CLIENT, CLAUDE_SESSION } from "./fixtures/gate-askers.mjs";
 import { answeredApproval, FILE } from "./fixtures/approval-askers.mjs";
+import { askingOf } from "./fixtures/gate-resolutions.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §1, §10, §19, §20, §22, §23.
 // Contract: docs/plans/shared-gate-resolution/slice.md clauses 23 and 24.
@@ -18,8 +19,16 @@ const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 const ASKER = { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } };
 const MACHINE = os.hostname().split(".")[0] || "an unnamed host";
-const stored = (place, gate) => path.join(place.store, "approval-resolutions", `${gate}.json`);
-const readStored = (place, gate) => existsSync(stored(place, gate)) ? JSON.parse(readFileSync(stored(place, gate), "utf8")) : null;
+// Each asking of an approval gate keeps its resolution in a file of its own, named by the asking, in the gate's folder.
+const stored = (place, gate) => path.join(place.store, "approval-resolutions", gate);
+function readStored(place, gate) {
+  if (!existsSync(stored(place, gate))) return null;
+  const names = readdirSync(stored(place, gate));
+  assert.equal(names.length, 1, "one asking of the gate has a resolution");
+  const record = JSON.parse(readFileSync(path.join(stored(place, gate), names[0]), "utf8"));
+  assert.equal(names[0], `${askingOf(record.askedAt)}.json`, "the record lies at the path of the asking it names");
+  return record;
+}
 
 test("clauses 23, 24: an answer in the review app records a review app resolution, which get_artifact reports with the answer", { skip: posixOnly }, async (t) => {
   const { gate, place, prism } = await answeredApproval(t, ASKER);
@@ -70,7 +79,7 @@ test("clause 23: withdrawing an approval in the review app records a closed revi
 test("clauses 20, 23: an approval answered before resolutions existed reads in the shared form from its status record", { skip: posixOnly }, async (t) => {
   const { gate, place, prism } = await answeredApproval(t, ASKER);
   // A gate answered by an earlier release has its answer in the status record and no resolution beside it.
-  await rm(stored(place, gate), { force: true });
+  await rm(stored(place, gate), { recursive: true, force: true });
   const read = ok(await prism.call("get_artifact", { path: FILE }));
   const resolution = read.latestAnswer.resolution;
   assert.deepEqual([resolution.resolver, resolution.outcome, resolution.choice, resolution.strength, resolution.recorded], ["review-app", "answered", "request-changes", "recorder-word", false]);

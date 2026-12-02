@@ -66,8 +66,14 @@ async function project(context) {
 }
 
 const verify = (root, slice = "download", extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
-const resolutionFile = (root, gate) => path.join(root, ".prism/initiatives", INITIATIVE, "resolutions", `${gate}.json`);
 const readJson = (file) => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+// The record of the gate's asking: its id's folder, and the file named by the SHA-256 of the askedAt that its coordination state holds.
+function resolutionFile(root, gate) {
+  const state = readJson(path.join(root, ".prism/initiatives", INITIATIVE, "state.json"));
+  const askedAt = [...(state?.pending ?? []), ...(state?.closed ?? [])].find((item) => item?.id === gate)?.askedAt;
+  assert.equal(typeof askedAt, "string", `the coordination state holds the gate ${gate}`);
+  return path.join(root, ".prism/initiatives", INITIATIVE, "resolutions", gate, `asking-${createHash("sha256").update(askedAt, "utf8").digest("hex").slice(0, 16)}.json`);
+}
 const key = (cwd, command) => createHash("sha256").update(`${cwd}\n${command}`).digest("hex");
 async function latestRun(root, slice = "download") {
   const folder = path.join(root, ".prism/initiatives", INITIATIVE, "slices", slice, "runs");
@@ -83,7 +89,7 @@ test("clause 25: the ask records its sandbox-exit kind beside the gate and this 
   const gate = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.find((item) => item.id === asked.gateId);
   assert.deepEqual(gate.options.map((option) => option.id), ["allow", "decline"]);
   const record = readJson(resolutionFile(root, asked.gateId));
-  assert.deepEqual([record.schemaVersion, record.gate, record.kind, record.allows], [1, asked.gateId, "sandbox-exit", [{ command: COMMAND, folder: "" }]]);
+  assert.deepEqual([record.schemaVersion, record.gate, record.askedAt, record.kind, record.allows], [1, asked.gateId, gate.askedAt, "sandbox-exit", [{ command: COMMAND, folder: "" }]]);
   assert.equal(record.resolver, undefined, "the ask has no resolution yet");
   const asks = path.join(app, "sandbox-asks.json");
   const kept = JSON.stringify(JSON.parse(readFileSync(asks, "utf8")));

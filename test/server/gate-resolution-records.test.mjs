@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { earlierShippedProject } from "./fixtures/shipped-work.mjs";
-import { DECISION_ASK, INITIATIVE, MACHINE, answer, card, arrive, ask, change, coordination, readJson, refusal, resolutionPath, resolutionProject, result, withdraw } from "./fixtures/gate-resolutions.mjs";
+import { DECISION_ASK, INITIATIVE, MACHINE, answer, askedAtOf, askingOf, card, arrive, ask, change, coordination, earlierResolutionPath, readJson, refusal, resolutionPath, resolutionProject, result, withdraw } from "./fixtures/gate-resolutions.mjs";
 import { authorOf } from "./fixtures/review-actions.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §1-§9, §19, §20, §22, §23, §25, §26.
 // Contract: docs/plans/shared-gate-resolution/slice.md clauses 1 to 12, 16, 18 to 20, and 31.
 // Every coordination gate ends in one resolution beside the gate, with its resolver, evidence, strength, and recording machine;
+// each resolution belongs to one asking of its gate, its id with the askedAt its ask set, and a gate reads only its own asking's record;
 // gates that ended before this capability, and a shipped initiative's gates, read in the same form without any write.
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
@@ -24,15 +25,17 @@ test("clauses 1, 2, 3, 5, 12, 31: an answer on the review page records one revie
   const answered = await answer(review, id, "keep");
   assert.equal(answered.status, 200, answered.text);
   const record = readJson(resolutionPath(root, id));
-  assert.ok(record, "the resolution sits in a record of its own beside the gate");
+  assert.ok(record, "the resolution sits in a record of its own asking beside the gate");
+  assert.equal(existsSync(earlierResolutionPath(root, id)), false, "no record lies under the gate's id without its asking");
   const read = await coordination(server);
+  const askedAt = read.state.pending.find((gate) => gate.id === id).askedAt;
   const entry = read.state.history.find((item) => item.action === "gate.answer");
   assert.ok(entry, "the answer's history entry stays");
   assert.deepEqual(Object.keys(read.state.pending.find((gate) => gate.id === id)).sort(), ["answer", "artifacts", "askedAt", "context", "id", "kind", "options", "question", "recommended"], "the gate holds no field earlier releases do not know");
   const author = authorOf(root);
   assert.equal(record.schemaVersion, 1);
   assert.deepEqual({ ...record, at: undefined, recordedBy: { ...record.recordedBy, checkout: undefined } }, {
-    schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "keep", note: null,
+    schemaVersion: 1, gate: id, askedAt, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "keep", note: null,
     resolver: "review-app", evidence: { entry: entry.id, by: entry.by }, strength: "recorder-word", identity: null,
     recordedBy: { machine: MACHINE, harness: null, checkout: undefined }, at: undefined
   });
@@ -40,6 +43,7 @@ test("clauses 1, 2, 3, 5, 12, 31: an answer on the review page records one revie
   assert.ok(Number.isFinite(Date.parse(record.at)));
   const reported = read.resolutions[id];
   assert.equal(reported.recorded, true);
+  assert.equal(reported.askedAt, askedAt, "the resolution names the asking it ends");
   assert.equal(reported.resolver, "review-app");
   assert.deepEqual(reported.words, {
     resolver: `${author.name} answered in the review app on ${MACHINE}.`,
@@ -165,6 +169,7 @@ test("clauses 4, 11, 20, 31: gates that ended before resolutions existed read in
   await earlierState(root);
   const { resolutions } = await coordination(server);
   assert.deepEqual(shape(resolutions["gate-0000000a"]), { resolver: "review-app", outcome: "answered", choice: "keep", evidence: { entry: "a".repeat(32), by: BY }, strength: "recorder-word", machine: "far", at: LATER, recorded: false });
+  assert.equal(resolutions["gate-0000000a"].askedAt, AT, "a derived resolution names its gate's asking too");
   assert.deepEqual(shape(resolutions["gate-0000000b"]), { resolver: "review-app", outcome: "closed", choice: null, evidence: { entry: "b".repeat(32), by: BY }, strength: "recorder-word", machine: "far", at: LATER, recorded: false });
   assert.deepEqual(shape(resolutions["gate-0000000c"]), { resolver: "policy", outcome: "answered", choice: "drop", evidence: { policy: "autonomy", value: "full", setting: null }, strength: "recorder-word", machine: null, at: AT, recorded: false });
   assert.deepEqual(shape(resolutions["gate-0000000d"]), { resolver: "quoted-answer", outcome: "answered", choice: "drop", evidence: { quote: "The user said to drop it in chat." }, strength: "recorder-word", machine: null, at: LATER, recorded: false });
@@ -177,32 +182,139 @@ test("clauses 4, 11, 20, 31: gates that ended before resolutions existed read in
   assert.equal(existsSync(path.join(root, ".prism/initiatives", INITIATIVE, "resolutions")), false, "a read writes no resolution");
 });
 
-test("clauses 4, 25, 31: a resolution that another machine recorded, a proven one included, reads exactly as that machine wrote it", { skip: posixOnly }, async (t) => {
+// The resolution record of one asking, as a machine writes it.
+const recordOf = (id, askedAt, fields = {}) => ({
+  schemaVersion: 1, gate: id, askedAt, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "closed", choice: null, note: null, resolver: "agent", evidence: { reason: null },
+  strength: "recorder-word", identity: null, recordedBy: { machine: "far", harness: null, checkout: "reports/main" }, at: "2026-11-02T09:00:00.000Z", ...fields
+});
+const bytesOf = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+test("clauses 3, 4, 25, 31: a sync that meets another machine's resolution of the same asking keeps the person's, which reads exactly as that machine wrote it", { skip: posixOnly }, async (t) => {
+  const { recordMergeFor } = await import("../../dist/server/workflow/record-merge.mjs");
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
-  const proven = { schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "keep", note: "Fine by me.", resolver: "review-app", evidence: { entry: "c".repeat(32), by: { name: "Ada Lovelace", email: null, checkout: "reports/main on far" } }, strength: "signed-in", identity: { id: "user-17", name: "Ada Lovelace", signIn: "hosted Prism" }, recordedBy: { machine: "far", harness: null, checkout: "reports/main" }, at: LATER };
-  // This machine closed the gate too, and the sync kept the other machine's earlier resolution, as clause 3 states.
+  const askedAt = askedAtOf(root, id);
+  // This machine's agent closed the gate while the person answered the same asking on another machine, signed in there.
   result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "The question no longer applies." }] }));
-  await arrive(resolutionPath(root, id), proven);
+  const file = resolutionPath(root, id, { askedAt });
+  const local = readFileSync(file, "utf8");
+  const proven = recordOf(id, askedAt, { outcome: "answered", choice: "keep", note: "Fine by me.", resolver: "review-app", evidence: { entry: "c".repeat(32), by: { name: "Ada Lovelace", email: null, checkout: "reports/main on far" } }, strength: "signed-in", identity: { id: "user-17", name: "Ada Lovelace", signIn: "hosted Prism" }, at: "2099-01-01T00:00:00.000Z" });
+  const merge = await recordMergeFor(`initiatives/${INITIATIVE}/resolutions/${id}/${askingOf(askedAt)}.json`);
+  assert.equal(typeof merge, "function", "an asking's resolution record has a structural merge");
+  const merged = await merge({ path: `initiatives/${INITIATIVE}/resolutions/${id}/${askingOf(askedAt)}.json`, base: null, local, upstream: bytesOf(proven) });
+  assert.deepEqual(JSON.parse(merged.contents), proven, "the person's resolution stands over the agent's, though it was recorded later");
+  await arrive(file, proven);
   const read = (await coordination(server)).resolutions[id];
   const { schemaVersion, ...written } = proven;
   assert.deepEqual({ ...read, words: undefined, recorded: undefined }, { ...written, words: undefined, recorded: undefined }, "a resolution in a tool result has no schemaVersion");
   assert.equal(read.recorded, true);
   assert.deepEqual(read.words, { resolver: "Ada Lovelace answered in the review app on far.", evidence: "The review app's history keeps this answer.", strength: "Proven by the sign-in of Ada Lovelace through hosted Prism." });
   result(await change(server, { gateOperations: [DECISION_ASK] }));
-  assert.deepEqual(readJson(resolutionPath(root, id)), proven, "a later write changed nothing of the arrived resolution");
+  assert.deepEqual(readJson(file), proven, "a later write changed nothing of the arrived resolution");
 });
 
-test("clause 3: a store sync that meets two resolutions of one gate keeps the earlier one", async () => {
+test("clause 3: a store sync that meets two versions of one asking's resolution keeps the same one on every machine, whatever their times", async () => {
   const { recordMergeFor } = await import("../../dist/server/workflow/record-merge.mjs");
-  const file = `initiatives/${INITIATIVE}/resolutions/gate-00000011.json`;
+  const id = "gate-00000011";
+  const askedAt = "2026-11-02T08:00:00.000Z";
+  const file = `initiatives/${INITIATIVE}/resolutions/${id}/${askingOf(askedAt)}.json`;
   const merge = await recordMergeFor(file);
-  assert.equal(typeof merge, "function", "resolution records have a structural merge");
-  const base = (at, resolver) => `${JSON.stringify({ schemaVersion: 1, gate: "gate-00000011", target: `gate:${INITIATIVE}/gate-00000011`, kind: "decision", outcome: "closed", choice: null, note: null, resolver, evidence: { reason: null }, strength: "recorder-word", identity: null, recordedBy: { machine: "near", harness: null, checkout: null }, at }, null, 2)}\n`;
-  const earlier = base("2026-11-02T09:00:00.000Z", "agent");
-  const later = base("2026-11-02T10:00:00.000Z", "agent");
-  assert.equal(JSON.parse((await merge({ path: file, base: null, local: later, upstream: earlier })).contents).at, "2026-11-02T09:00:00.000Z");
-  assert.equal(JSON.parse((await merge({ path: file, base: null, local: earlier, upstream: later })).contents).at, "2026-11-02T09:00:00.000Z");
+  assert.equal(typeof merge, "function", "an asking's resolution record has a structural merge");
+  const both = async (one, other) => {
+    const left = JSON.parse((await merge({ path: file, base: null, local: bytesOf(one), upstream: bytesOf(other) })).contents);
+    const right = JSON.parse((await merge({ path: file, base: null, local: bytesOf(other), upstream: bytesOf(one) })).contents);
+    assert.deepEqual(left, right, "both machines keep the same version");
+    return left;
+  };
+  const agent = recordOf(id, askedAt, { evidence: { reason: "No longer applies." }, at: "2026-11-02T09:00:00.000Z" });
+  const person = recordOf(id, askedAt, { outcome: "answered", choice: "drop", resolver: "review-app", evidence: { entry: "d".repeat(32), by: null }, at: "2026-11-02T10:00:00.000Z" });
+  const quoted = recordOf(id, askedAt, { outcome: "answered", choice: "drop", resolver: "quoted-answer", evidence: { quote: "Drop it." }, at: "2026-11-02T08:30:00.000Z" });
+  const asked = { schemaVersion: 1, gate: id, askedAt, target: `gate:${INITIATIVE}/${id}`, kind: "sandbox-exit", allows: [{ command: "npm test", folder: "" }] };
+  assert.equal((await both(agent, person)).resolver, "review-app", "the review app's resolution stands over an agent's recorded earlier");
+  assert.equal((await both(quoted, person)).resolver, "review-app");
+  assert.equal((await both(agent, quoted)).resolver, "quoted-answer");
+  assert.equal((await both(asked, agent)).resolver, "agent", "a resolution stands over a record that only asks");
+  const later = recordOf(id, askedAt, { evidence: { reason: "Superseded." }, at: "2026-11-02T11:00:00.000Z" });
+  await both(agent, later);
+  assert.equal(typeof await recordMergeFor(`initiatives/${INITIATIVE}/resolutions/${id}.json`), "function", "a record without an asking keeps its merge too");
+});
+
+test("clauses 3, 4, 16: an agent's closing reads as its own, never as another asking's record or one without an asking, which stay as they were", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const id = await ask(server);
+  const askedAt = askedAtOf(root, id);
+  // An earlier asking under the same id, from another machine, answered by the person before this gate was asked, and a record of the same answer without an asking.
+  const earlierAsking = recordOf(id, "2026-01-01T00:00:00.000Z", { outcome: "answered", choice: "drop", resolver: "review-app", evidence: { entry: "e".repeat(32), by: { name: "Ada", email: null, checkout: "reports/main on other" } }, recordedBy: { machine: "other", harness: null, checkout: "reports/main" }, at: "2026-01-01T00:05:00.000Z" });
+  const { askedAt: _, ...withoutAsking } = earlierAsking;
+  await arrive(resolutionPath(root, id, { askedAt: earlierAsking.askedAt }), earlierAsking);
+  await arrive(earlierResolutionPath(root, id), withoutAsking);
+  const closed = result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
+  // A third asking's record that a sync brings after the closing changes nothing either.
+  const laterAsking = recordOf(id, "2099-01-01T00:00:00.000Z", { outcome: "answered", choice: "keep", resolver: "review-app", evidence: { entry: "f".repeat(32), by: null } });
+  await arrive(resolutionPath(root, id, { askedAt: laterAsking.askedAt }), laterAsking);
+  const own = readJson(resolutionPath(root, id, { askedAt }));
+  assert.deepEqual([own.resolver, own.outcome, own.askedAt, own.evidence], ["agent", "closed", askedAt, { reason: "No longer applies." }]);
+  for (const read of [closed.resolutions[id], (await coordination(server)).resolutions[id]]) {
+    assert.deepEqual([read.resolver, read.outcome, read.choice, read.askedAt, read.recorded, read.recordedBy.machine], ["agent", "closed", null, askedAt, true, MACHINE]);
+    assert.equal(read.words.resolver, `An agent on ${MACHINE} closed this without an answer.`);
+  }
+  assert.deepEqual(readJson(resolutionPath(root, id, { askedAt: earlierAsking.askedAt })), earlierAsking, "another asking's record stays exactly as it arrived");
+  assert.deepEqual(readJson(earlierResolutionPath(root, id)), withoutAsking, "a record without an asking stays exactly as it arrived");
+  assert.deepEqual(readJson(resolutionPath(root, id, { askedAt: laterAsking.askedAt })), laterAsking);
+});
+
+test("clauses 4, 16: an agent's closing reads as its own when the gate was asked on a machine whose clock runs ahead", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const plain = await ask(server);
+  const chat = await ask(server, { ...DECISION_ASK, question: "Run the export check?" });
+  // A sync from a machine whose clock runs ten minutes ahead leaves its gates asked after this machine's now.
+  const file = path.join(root, ".prism/initiatives", INITIATIVE, "state.json");
+  const state = readJson(file);
+  const ahead = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  for (const gate of state.pending) gate.askedAt = ahead;
+  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`);
+  const reasons = { [plain]: "No longer applies.", [chat]: "The user allowed this command in chat, as recorded by the agent: \"yes\"" };
+  const closed = result(await change(server, { gateOperations: Object.entries(reasons).map(([id, reason]) => ({ op: "resolve", id, reason })) }));
+  const read = (await coordination(server)).resolutions;
+  for (const [id, reason] of Object.entries(reasons)) {
+    const record = readJson(resolutionPath(root, id, { askedAt: ahead }));
+    assert.deepEqual([record.resolver, record.askedAt, record.evidence], ["agent", ahead, { reason }]);
+    for (const reported of [closed.resolutions[id], read[id]]) {
+      assert.deepEqual([reported.resolver, reported.outcome, reported.recorded, reported.askedAt], ["agent", "closed", true, ahead], id);
+      assert.equal(reported.words.resolver, `An agent on ${MACHINE} closed this without an answer.`);
+    }
+  }
+});
+
+test("clause 16: an agent cannot close a gate whose own asking already holds the person's resolution, and nothing changes", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const id = await ask(server);
+  const askedAt = askedAtOf(root, id);
+  // The person's answer of this asking reached this machine through a sync before the gate's answer did.
+  const person = recordOf(id, askedAt, { outcome: "answered", choice: "keep", resolver: "review-app", evidence: { entry: "9".repeat(32), by: null } });
+  await arrive(resolutionPath(root, id, { askedAt }), person);
+  const before = await coordination(server);
+  const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
+  assert.equal(refused.code, "invalid_changes");
+  assert.equal(refused.gate, id);
+  assert.equal((await coordination(server)).revision, before.revision);
+  assert.deepEqual(readJson(resolutionPath(root, id, { askedAt })), person);
+});
+
+test("clause 4: a record without an asking reads only where it states its gate's own ending", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  await earlierState(root);
+  const legacy = (id, fields) => { const { askedAt: _, ...value } = recordOf(id, AT, fields); return value; };
+  // The person's answer with the gate's own history entry, an agent's closing at the gate's closedAt, and a review app answer that a gate closed by an agent never had.
+  const answered = legacy("gate-0000000a", { outcome: "answered", choice: "keep", resolver: "review-app", evidence: { entry: "a".repeat(32), by: BY }, at: LATER });
+  const closing = legacy("gate-0000000f", { at: LATER });
+  const foreign = legacy("gate-0000000d", { outcome: "answered", choice: "keep", resolver: "review-app", evidence: { entry: "e".repeat(32), by: BY }, at: AT });
+  for (const value of [answered, closing, foreign]) await arrive(earlierResolutionPath(root, value.gate), value);
+  const { resolutions } = await coordination(server);
+  assert.deepEqual([resolutions["gate-0000000a"].recorded, resolutions["gate-0000000a"].recordedBy, resolutions["gate-0000000a"].askedAt], [true, answered.recordedBy, null], "a record that names the gate's own answer and entry reads as written");
+  assert.deepEqual([resolutions["gate-0000000f"].resolver, resolutions["gate-0000000f"].recorded, resolutions["gate-0000000f"].recordedBy.machine], ["agent", true, "far"], "an agent's record at the gate's closing reads as written");
+  assert.deepEqual(shape(resolutions["gate-0000000d"]), { resolver: "quoted-answer", outcome: "answered", choice: "drop", evidence: { quote: "The user said to drop it in chat." }, strength: "recorder-word", machine: null, at: LATER, recorded: false }, "a record that states another ending is set aside");
+  assert.deepEqual(readJson(earlierResolutionPath(root, "gate-0000000d")), foreign, "a record set aside stays as it was");
 });
 
 test("clause 19: wait_for_user_gate returns each answer with its resolution and names its resolver and strength", { skip: posixOnly }, async (t) => {
