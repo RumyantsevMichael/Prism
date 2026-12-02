@@ -19,6 +19,8 @@ test.after(() => rm(privateData, { recursive: true, force: true }));
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
+// An unknown point's recommendation is the value itself, one its field accepts, as the migrate-artifact skill gives it: a pattern for the Pattern field.
+const PATTERN = "Event-driven";
 const ASKED_AGAIN = "The run asked again after the person answered.";
 const PURPOSE = "Administrators change settings that nobody can trace.";
 const BILLING = "docs/requirements/billing.md";
@@ -53,21 +55,22 @@ async function served(context, files = { ...CONFORMING, [AUDIT]: AUDIT_SOURCE, [
   return { root, call, hosts, base, headers, actions, act };
 }
 
-// Propose a file of the run with every point asked under the recommendation, as the run's session does.
-async function proposeAsked(call, proposal, recommendation = RECOMMENDATION) {
+// Propose a file of the run with every point asked under the recommendation, as the run's session does,
+// recommending a pattern for the Pattern field unless pattern names another recommendation for it.
+async function proposeAsked(call, proposal, recommendation = RECOMMENDATION, { pattern = PATTERN } = {}) {
   const bare = await call("propose_migration", proposal);
   assert.equal(bare.value?.code, "migration_unsettled", bare.text);
-  const asked = bare.value.points.map((point) => ({ point, recommendation: point.kind === "leftover" ? "Problem" : recommendation }));
+  const asked = bare.value.points.map((point) => ({ point, recommendation: point.kind === "leftover" ? "Problem" : point.kind === "unknown" && point.field === "Pattern" ? pattern : recommendation }));
   const proposed = await call("propose_migration", { ...proposal, asked });
   assert.equal(proposed.refused, false, proposed.text);
   return proposed.value.migration;
 }
 
 /** A run that asks about both the audit file and the billing file, each a group of its own. */
-async function bothAsking(call, { audit = (run) => auditProposal(run) } = {}) {
+async function bothAsking(call, { audit = (run) => auditProposal(run), auditPattern = PATTERN } = {}) {
   const run = await runFor(call, AUDIT);
   assert.equal(await runFor(call, BILLING), run, "both requirement files are one set, so one run holds them");
-  const auditMigration = await proposeAsked(call, audit(run));
+  const auditMigration = await proposeAsked(call, audit(run), RECOMMENDATION, { pattern: auditPattern });
   const billingMigration = await proposeAsked(call, billingProposal(run));
   assert.equal((await call("finish_migration_run", { run })).refused, false);
   const record = await readRun(call, run);
@@ -184,7 +187,8 @@ test("clauses 11, 12, 14: accepting Prism's recommendations for a file answers e
   assert.equal(record.answers[audit[0].id].value, "Retained for a year.", "an answered point keeps its answer");
   assert.equal(record.answers[audit[0].id].accepted, false);
   const rest = audit.slice(1).map((point) => record.answers[point.id]);
-  assert.ok(rest.every((answer) => answer.value === RECOMMENDATION && answer.accepted === true), JSON.stringify(rest));
+  assert.ok(audit.slice(1).every((point, index) => rest[index].value === point.asked.recommendation && rest[index].accepted === true), JSON.stringify(rest));
+  assert.ok(audit.some((point) => point.field === "Pattern" && record.answers[point.id].value === PATTERN), "the Pattern field takes the pattern Prism recommends");
   assert.equal(new Set(rest.map((answer) => answer.at)).size, 1, "one step records them at one time");
   assert.ok(rest.every((answer) => answer.by.name === authorOf(root).name));
   assert.ok(billing.every((point) => !record.answers[point.id]), "the other file's points stay open");
@@ -279,7 +283,7 @@ test("clause 18: a file whose continuation finds a point the person was not aske
   assert.equal((await act(run, "migration-run.accept", { migration: auditId })).status, 200);
   const bare = await call("propose_migration", auditProposal(run, { content: auditContent({ problem: "unknown" }), leftovers: [{ statement: PURPOSE, home: "Problem" }] }));
   assert.equal(bare.value?.code, "migration_unsettled", bare.text);
-  const asked = bare.value.points.map((point) => ({ point, recommendation: RECOMMENDATION }));
+  const asked = bare.value.points.map((point) => ({ point, recommendation: point.kind === "unknown" && point.field === "Pattern" ? PATTERN : RECOMMENDATION }));
   assert.equal((await call("propose_migration", auditProposal(run, { content: auditContent({ problem: "unknown" }), leftovers: [{ statement: PURPOSE, home: "Problem" }], asked }))).refused, false);
   assert.equal((await call("finish_migration_run", { run })).refused, false);
   const record = await readRun(call, run);
@@ -287,6 +291,20 @@ test("clause 18: a file whose continuation finds a point the person was not aske
   assert.equal(migrationOf(record, AUDIT).outcome.reason, ASKED_AGAIN);
   assert.equal(migrationOf(record, BILLING).outcome, null);
   assert.equal(record.status, "asking");
+  assert.equal(await readFile(path.join(root, AUDIT), "utf8"), AUDIT_SOURCE);
+});
+
+test("clause 16: a file whose answered value its field does not accept fails alone with the format's reason when it continues, and the other file keeps asking", { skip: posixOnly }, async (context) => {
+  const { root, call, act } = await served(context);
+  const { run } = await bothAsking(call, { auditPattern: RECOMMENDATION });
+  const auditId = migrationOf(await readRun(call, run), AUDIT).id;
+  assert.equal((await act(run, "migration-run.accept", { migration: auditId })).status, 200, "the accept step records the recommendation as it stands");
+  assert.equal((await call("finish_migration_run", { run })).refused, false);
+  const record = await readRun(call, run);
+  assert.equal(migrationOf(record, AUDIT).outcome?.status, "failed");
+  assert.match(migrationOf(record, AUDIT).outcome.reason, /requirements\.pattern/);
+  assert.equal(migrationOf(record, BILLING).outcome, null, "the other file is not failed");
+  assert.equal(record.status, "asking", "the run asks again about the file that still asks");
   assert.equal(await readFile(path.join(root, AUDIT), "utf8"), AUDIT_SOURCE);
 });
 
