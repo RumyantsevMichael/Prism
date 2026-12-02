@@ -76,7 +76,6 @@ const codes = (items: any) => items.map((item: any) => `<code data-code-subject>
 function comparison(record: any, ctx: any) {
   const failures = (record.observations ?? []).filter((item: any) => item.severity === "failure").length;
   return `${keyValues([
-      ["Change map", record.deltaPath ? recordChip(record.deltaPath, ctx) : null],
       ["Delta revision", record.deltaRevision ? chip(`<code>${escapeHtml(shortId(record.deltaRevision))}</code>`, { tip: record.deltaRevision }) : null],
       ["Baseline", evidenceChip(record.baselineId, "Baseline snapshot")],
       ["Result", evidenceChip(record.resultSnapshotId, "Result snapshot")],

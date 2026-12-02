@@ -584,6 +584,63 @@ body {
   margin: 0;
 }
 
+/* Harnesses: the section's lead, then its rows, whose action column is wide enough for a whole Align to release button, and Set up every harness below them at their end edge. */
+.harnesses-lead {
+  margin: 0 0 var(--prism-space-4);
+}
+
+.harnesses-list {
+  grid-template-columns: auto minmax(0, 1fr) fit-content(30%) fit-content(15%) fit-content(35%);
+  margin-bottom: var(--prism-space-4);
+}
+
+.harness-note {
+  color: var(--prism-color-ink-muted);
+}
+
+.harness-error {
+  color: var(--prism-color-danger);
+}
+
+/* An aligned result reads as a status: a success glyph before the row's message. */
+.harness-result {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--prism-space-2);
+  color: var(--prism-color-ink);
+}
+
+.harness-result-glyph {
+  display: inline-flex;
+  flex: none;
+  margin-top: var(--prism-space-1);
+}
+
+.harnesses-all {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--prism-space-4);
+}
+
+/* Settings advice: a line at the top of an advised section, with the advised marker, the advice, and Not now. */
+.settings-advice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2) var(--prism-space-3);
+  margin: 0 0 var(--prism-space-4);
+  padding: var(--prism-space-2) var(--prism-space-2) var(--prism-space-2) var(--prism-space-4);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-accent-soft);
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+}
+
+.settings-advice-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
 /* Personal: the section's notes above its rows, and each row's source under its hint. */
 .settings-notes {
   display: grid;
@@ -609,6 +666,10 @@ body {
 
 /* On a phone Settings fills the window and shows either the list of sections or one section, which All settings leaves. */
 @media (max-width: 720px) {
+  .harnesses-list {
+    grid-template-columns: auto minmax(0, 1fr) fit-content(40%);
+  }
+
   .settings {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -656,6 +717,29 @@ body {
   color: var(--prism-color-ink-muted);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+/* About Prism's sessions on another release: a heading over a list of rows, each with its project folder above how to align it. */
+.about-releases {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  margin-bottom: var(--prism-space-4);
+}
+
+.about-releases[hidden] {
+  display: none;
+}
+
+.about-releases-heading {
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.about-release-folder {
+  color: var(--prism-color-ink-muted);
+  font-family: var(--prism-font-code);
 }
 
 .indexing {
@@ -1137,6 +1221,13 @@ body {
   .brand-col,
   .statusbar-settings {
     width: var(--prism-rail-width);
+  }
+
+  /* With advice the Settings button keeps its gear on the rail's axis, and its caption runs on past the rail's column. */
+  .statusbar-settings[data-advised] {
+    width: auto;
+    justify-items: start;
+    padding-inline-start: calc(var(--prism-rail-width) / 2 - var(--prism-space-3) - var(--prism-icon-size-sm) / 2);
   }
 
   .brand {

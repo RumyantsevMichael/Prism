@@ -533,7 +533,7 @@ An initiative with no slice document in the checkout records nothing until a rea
 A copy of a document without the mark, as on a branch from before the ship commit, is not a change.
 
 A shipped initiative's records stay, and every request to change its state is refused with `initiative_shipped` before every check except argument validation and the check of what the request cites, naming the initiative and its ship time in `shippedAt`.
-The refusal covers every `update_initiative` operation, `remove_records` included, as well as `update_coordination_state`, `checkpoint_pause`, `update_review`, `verify_slice` with `contractDefects` or `dependents` too, `update_design_view`, and `update_change_map`, and it changes no record and no project file.
+The refusal covers every `update_initiative` operation, `remove_records` included, as well as `update_coordination_state`, `checkpoint_pause`, `update_review`, `verify_slice` with `contractDefects` or `dependents` too, and `update_design_view`, and it changes no record and no project file.
 Start new work on a shipped initiative as a new initiative that references it.
 `remove_records` still removes the records of a superseded initiative.
 

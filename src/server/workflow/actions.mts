@@ -7,8 +7,9 @@ import { listComponents } from "./components.mjs";
 import { appendIndexHistory } from "./index-history.mjs";
 import { readInitiativeWithClaims } from "./initiative.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { isStoreWithoutCheckout, recordStoreOf } from "./record-store.mjs";
+import { isStoreWithoutCheckout, recordStoreOf, storeFormatOf } from "./record-store.mjs";
 import { runGit } from "./record-store-sync.mjs";
+import { storeFormatMessage } from "./store-format.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1314,12 +1315,24 @@ export const prismIndexer = Object.freeze({
 
 // ---- Listing ----
 
-/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names. */
+// The targets whose actions change only this computer's index, settings, or agents, so a store that refuses writes leaves them available.
+const LOCAL_TARGET_KINDS = new Set(["index", "machine", "agent"]);
+
+/** The refusal message while the project's record store holds a newer format than this process understands and the target's actions would change it, or null. */
+async function storeFormatRefusal(projectRoot: string, parsed: any) {
+  if (LOCAL_TARGET_KINDS.has(parsed.kind)) return null;
+  const check = await storeFormatOf(projectRoot).catch(() => null);
+  return check?.refused ? storeFormatMessage(check) : null;
+}
+
+/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names, and while the store refuses writes, each store action is unavailable with the refusal as its reason. */
 export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any }) {
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
-  return { target, actions: definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context)) };
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  const actions = definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context));
+  return { target, actions: refusal === null ? actions : actions.map((item: any) => ({ ...item, available: false, reason: refusal })) };
 }
 
 // ---- Input ----
@@ -1457,6 +1470,9 @@ async function check(definition: any, context: any, { revision, input, confirmed
 export async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
+  // A store that refuses writes refuses a store action before its revision or input is checked, so the page learns why at once and nothing changes.
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  if (refusal !== null) throw fail("store_format_newer", refusal);
   const definition: any = definitionsFor(parsed.kind).find((item) => item.id === action);
   const readOptions = runOptionsReader(projectRoot, env);
   const read = await readTarget(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions);

@@ -3,13 +3,14 @@
 // No model or API key is needed: Codex calls the tool through its app server, and Claude Code talks to a scripted local Messages API.
 // The project names a remote record store, so the call proves the server starts the way the host starts it and can clone that store.
 // A third check, codex-turn, runs one real Codex model turn against a scripted local Responses API, so the hooks run too.
+// Each check also proves that the session's hooks and calls reached the one personal server in the host's Prism folder rather than running apart.
 // Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn]...  (all by default; CLAUDE_BIN and CODEX_BIN override the executables)
 // --marketplace installs prism@prism from that marketplace instead of this checkout, which is how a release checks its package.
 // A CLAUDE_BIN or CODEX_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -78,6 +79,94 @@ function checkClone(name, appFolder, id) {
   if (!existsSync(path.join(clone, ".git"))) throw new Error(`${name}: the remote store was not cloned to ${clone}`);
 }
 
+// A hook or call served apart from the personal server says so in the session's start context or its first tool result, which reach the model or the caller.
+const APART_NOTICE = "Prism runs this session apart from your personal Prism server";
+const personalServerControl = async () => (await import(pathToFileURL(path.join(checkout, "dist/server/review/review-app-client.mjs")).href)).controlRequest;
+const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review-app.json"), "utf8").then(JSON.parse, () => null);
+
+async function checkOneServer(name, appFolder, texts) {
+  const apart = texts.find((text) => text.includes(APART_NOTICE));
+  if (apart !== undefined) throw new Error(`${name}: the session ran apart from the personal server: ${apart.slice(apart.indexOf(APART_NOTICE), apart.indexOf(APART_NOTICE) + 400)}\n--- personal server log\n${await serverLog(appFolder)}`);
+  const discovery = await readServerDiscovery(appFolder);
+  if (!(discovery?.protocol >= 2)) throw new Error(`${name}: no personal server of protocol 2 published its discovery file in ${appFolder}`);
+  const controlRequest = await personalServerControl();
+  const health = await controlRequest(discovery, "GET", "/control/health").catch((error) => { throw new Error(`${name}: the personal server in ${appFolder} did not answer: ${error.message}`); });
+  if (health.startedBy !== "plugin") throw new Error(`${name}: the personal server says it was started by ${health.startedBy}, not by the plugin's relays`);
+}
+
+// The personal server that a check's relays started outlives the host, so the check stops it before it removes the host's folder.
+async function stopServer(appFolder) {
+  const discovery = await readServerDiscovery(appFolder);
+  if (!discovery) return;
+  const controlRequest = await personalServerControl();
+  await controlRequest(discovery, "POST", "/control/shutdown", { handoff: false }).catch(() => {});
+}
+
+// A host command that runs past the limit, or exits while a process it started still holds its output open, fails its check with its own
+// output, the processes still running, and the personal server's log, rather than holding the smoke test until the job's own limit.
+const CLOSE_GRACE_MS = 15000;
+const OUTPUT_LIMIT = 16000;
+const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// An npm launcher starts the host's native program as its own child, so a kill ends the whole tree, which on Windows only taskkill reaches.
+function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (process.platform === "win32") {
+    try { execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); return; } catch {}
+  }
+  child.kill("SIGKILL");
+}
+
+// The node and host processes running now, with their parents and command lines, which name what a hung host still waits for.
+function processReport() {
+  try {
+    if (process.platform === "win32") {
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+    }
+    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|codex|claude/.test(line)).join("\n");
+  } catch (error) {
+    return `(no process list: ${error.message})`;
+  }
+}
+
+async function serverLog(appFolder) {
+  const folder = path.join(appFolder, "logs");
+  try {
+    const names = await readdir(folder);
+    const texts = await Promise.all(names.map(async (name) => `--- ${name}\n${(await readFile(path.join(folder, name), "utf8")).slice(-OUTPUT_LIMIT)}`));
+    return texts.join("\n");
+  } catch (error) {
+    return `(no server log in ${folder}: ${error.code ?? error.message})`;
+  }
+}
+
+async function runHost(name, command, args, options, appFolder) {
+  const child = start(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  const take = (chunk) => { output = (output + chunk).slice(-OUTPUT_LIMIT); };
+  child.stdout.on("data", take);
+  child.stderr.on("data", take);
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  let timedOut = false;
+  let processes = null;
+  const timer = setTimeout(() => { timedOut = true; processes = processReport(); killTree(child); }, TIMEOUT_MS);
+  const [code, signal] = await new Promise((resolve) => {
+    child.once("error", (error) => { take(`\n${error.message}`); resolve([null, null]); });
+    child.once("exit", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+  });
+  clearTimeout(timer);
+  const held = await Promise.race([closed.then(() => false), delay(CLOSE_GRACE_MS).then(() => true)]);
+  if (held) {
+    processes ??= processReport();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }
+  if (!timedOut && !held && code === 0) return output;
+  const why = timedOut ? `did not finish within ${TIMEOUT_MS / 1000} seconds` : held ? `exited with ${code ?? signal}, but a process it started still held its output open ${CLOSE_GRACE_MS / 1000} seconds later` : `exited with ${code ?? signal}`;
+  throw new Error(`${name} ${why}\n--- output\n${output}\n--- processes\n${processes ?? "(not listed)"}\n--- personal server log\n${await serverLog(appFolder)}`);
+}
+
 // Claude Code: install the checkout, then run one print-mode turn against a scripted model that calls the tool once.
 async function claude({ project, id }) {
   const bin = process.env.CLAUDE_BIN || "claude";
@@ -90,9 +179,11 @@ async function claude({ project, id }) {
   let result = null;
   let offered = false;
   let announced = false;
+  const bodies = [];
   const model = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    bodies.push(body);
     let json = {};
     try { json = JSON.parse(body); } catch {}
     // The SessionStart hook adds the session key to the context, so seeing it here proves the plugin's hooks ran.
@@ -133,19 +224,20 @@ async function claude({ project, id }) {
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   try {
     const base = `http://127.0.0.1:${model.address().port}`;
-    await new Promise((resolve, reject) => {
-      const child = start(bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
-        cwd: project, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
-      });
-      let output = "";
-      child.stdout.on("data", (chunk) => { output += chunk; });
-      child.stderr.on("data", (chunk) => { output += chunk; });
-      const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT_MS);
-      child.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`claude exited with ${code}: ${output.slice(-2000)}`)); });
-    });
+    await runHost("claude", bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
+      cwd: project,
+      env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
+    }, appFolder);
+  } catch (error) {
+    await stopServer(appFolder);
+    throw error;
   } finally {
     model.close();
+  }
+  try {
+    await checkOneServer("claude", appFolder, bodies);
+  } finally {
+    await stopServer(appFolder);
   }
   if (!announced) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
   if (!offered) throw new Error(`claude: the model was never offered ${tool}, so the plugin's MCP server did not load`);
@@ -193,11 +285,11 @@ async function appServer(bin, cwd, env) {
   try {
     await request("initialize", { clientInfo: { name: "prism-host-smoke", version: "1" } });
   } catch (error) {
-    child.kill();
+    killTree(child);
     throw error;
   }
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
-  return { request, close: () => child.kill() };
+  return { request, close: () => killTree(child) };
 }
 
 // Codex: install the checkout into a private home.
@@ -229,8 +321,10 @@ async function codex({ project, id }) {
     if (called.isError) throw new Error(`codex: ${TOOL} failed: ${text.slice(0, 1000)}`);
     parseResult("codex", text);
     checkClone("codex", host.appFolder, id);
+    await checkOneServer("codex", host.appFolder, (called.content || []).map((part) => part.text ?? ""));
   } finally {
     server.close();
+    await stopServer(host.appFolder);
   }
 }
 
@@ -261,10 +355,12 @@ async function codexTurn() {
   }).join("");
 
   const results = [];
+  const bodies = [];
   let announced = false;
   const model = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    bodies.push(body);
     if (request.method !== "POST" || !request.url.endsWith("/responses")) {
       response.writeHead(404);
       response.end();
@@ -301,16 +397,17 @@ async function codexTurn() {
     const existing = existsSync(config) ? await readFile(config, "utf8") : "";
     await writeFile(config, `model = "gpt-6-luna"\nopenai_base_url = ${JSON.stringify(base)}\n${existing}${trust}`);
     run(bin, ["login", "--with-api-key"], { env: turnEnv, input: "sk-prism-smoke", stdio: ["pipe", "pipe", "pipe"] });
-    await new Promise((resolve, reject) => {
-      const child = start(bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv, stdio: ["ignore", "pipe", "pipe"] });
-      let log = "";
-      child.stdout.on("data", (chunk) => { log = (log + chunk).slice(-4000); });
-      child.stderr.on("data", (chunk) => { log = (log + chunk).slice(-4000); });
-      const timer = setTimeout(() => child.kill("SIGKILL"), TIMEOUT_MS);
-      child.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`codex exec exited with ${code}: ${log}`)); });
-    });
+    await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
+  } catch (error) {
+    await stopServer(host.appFolder);
+    throw error;
   } finally {
     model.close();
+  }
+  try {
+    await checkOneServer("codex-turn", host.appFolder, [...bodies, ...results]);
+  } finally {
+    await stopServer(host.appFolder);
   }
   if (!announced) throw new Error("no Prism hook announced the session key, so the hooks did not run");
   const reported = results.map((text) => text.match(/\{"capacity".*\}/s)?.[0]).find(Boolean);

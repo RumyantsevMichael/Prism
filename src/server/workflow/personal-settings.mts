@@ -78,6 +78,42 @@ async function readDocument(file: string): Promise<{ document: Record<string, an
   return { document: { ...parsed, settings: isObject(parsed.settings) ? parsed.settings : {} }, problem: null };
 }
 
+// The server's own settings sit under `server` in the same file, beside `settings`: the person writes them by hand, Prism only reads them,
+// and a change of the other settings keeps them, because it rewrites every top-level key it read. None of them is ever a credential.
+// The `server` object holds drainSeconds and move.
+export const DEFAULT_DRAIN_SECONDS = 120;
+const DRAIN_RANGE = Object.freeze({ min: 5, max: 3600 });
+
+/** The server's own settings: drainSeconds, how long a stopping server gives each call and hook in progress, a whole number from 5 to 3600 seconds, else 120. */
+export interface ServerSettings {
+  drainSeconds: number;
+}
+
+const drainSecondsOf = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= DRAIN_RANGE.min && value <= DRAIN_RANGE.max ? value : DEFAULT_DRAIN_SECONDS;
+
+// The `server` object of the settings file, or null when the file, its document, or the object is missing or cannot be read.
+async function serverObject({ directory = null, env = process.env }: { directory?: string | null; env?: NodeJS.ProcessEnv }) {
+  const file = directory === null ? personalSettingsFile(env) : path.join(directory, SETTINGS_FILE);
+  const read = await readDocument(file).catch(() => null);
+  return read && !read.problem && isObject(read.document?.server) ? read.document.server : null;
+}
+
+/** The server's own settings from personal-settings.json in the state folder; a missing or unreadable file, object, or key gives each one's default. */
+export async function readServerSettings(options: { directory?: string | null; env?: NodeJS.ProcessEnv } = {}): Promise<ServerSettings> {
+  const server = await serverObject(options);
+  return { drainSeconds: drainSecondsOf(server?.drainSeconds) };
+}
+
+/** The values of server.move: end-waits lets a move to a newer installed release end the gate waits in progress, and when-idle waits until none runs. */
+export const SERVER_MOVES = Object.freeze(["end-waits", "when-idle"]);
+export type ServerMove = "end-waits" | "when-idle";
+
+/** server.move from personal-settings.json in the state folder; a missing or unreadable file, object, or key, and any other value, give end-waits. */
+export async function readServerMove(options: { directory?: string | null; env?: NodeJS.ProcessEnv } = {}): Promise<ServerMove> {
+  const server = await serverObject(options);
+  return SERVER_MOVES.includes(server?.move) ? server!.move : "end-waits";
+}
+
 // The personal entry of a setting when it holds one of the setting's values, else null.
 function personalEntry(document: Record<string, any> | null, setting: PersonalSetting) {
   const entry = document?.settings?.[setting.name];

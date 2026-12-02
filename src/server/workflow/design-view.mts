@@ -209,29 +209,22 @@ async function storedView(root: string, initiative: string, slice: string) {
 }
 
 const lastSegment = (name: string) => name.split(/::|\.|#|\//).filter(Boolean).at(-1) ?? name;
-const ACTUAL: Record<string, string> = { ADD: "added", MODIFY: "changed", DELETE: "removed" };
 
-/** Line up a design's planned changes with the change map derived from its verified result. */
-export function comparePlannedChanges(changes: any, concepts: any) {
-  const actual = new Map();
-  for (const entry of concepts) {
-    const file = (entry.after?.[0] ?? entry.before?.[0])?.path;
-    if (!file) continue;
-    if (!actual.has(file)) actual.set(file, []);
-    actual.get(file).push({ action: entry.action, unit: entry.kind === "file" ? null : entry.label });
-  }
+/**
+ * Line up a design's planned changes with the files its latest passing run recorded as differing from the slice's start content,
+ * where a file without a blob was removed. The run records file contents by blob only, so each file reads as changed or removed, never unit by unit;
+ * a frozen test the run records only because it is one, and no planned change names, is not an unplanned change.
+ */
+export function comparePlannedFiles(changes: any, files: { path: string; blob: string | null }[], frozen: string[] = []) {
+  const actual = new Map(files.map((file) => [file.path, [{ action: file.blob === null ? "DELETE" : "MODIFY", unit: null }]]));
   const matched = new Set();
-  const rows = changes.map((change: any) => {
-    const files = [...actual.keys()].filter((file) => change.path.endsWith("/") ? file.startsWith(change.path) : file === change.path);
-    files.forEach((file) => matched.add(file));
-    const done = files.flatMap((file) => actual.get(file));
-    if (!done.length) return { path: change.path, planned: change, actual: [], reading: "untouched" };
-    const doneUnits = done.filter((item) => item.unit).map((item) => item.unit);
-    const missing = change.units.filter((unit: any) => !doneUnits.some((name) => lastSegment(name) === lastSegment(unit)));
-    const extra = doneUnits.filter((name) => !change.units.some((unit: any) => lastSegment(unit) === lastSegment(name)));
-    return { path: change.path, planned: change, actual: done, reading: missing.length ? "partly" : "as-planned", missing, extra: change.units.length ? extra : [] };
+  const rows: any[] = changes.map((change: any) => {
+    const found = [...actual.keys()].filter((file) => change.path.endsWith("/") ? file.startsWith(change.path) : file === change.path);
+    found.forEach((file) => matched.add(file));
+    const done = found.flatMap((file) => actual.get(file)!);
+    return done.length ? { path: change.path, planned: change, actual: done, reading: "as-planned" } : { path: change.path, planned: change, actual: [], reading: "untouched" };
   });
-  for (const [file, done] of actual) if (!matched.has(file)) rows.push({ path: file, planned: null, actual: done, reading: "unplanned" });
+  for (const [file, done] of actual) if (!matched.has(file) && !frozen.includes(file)) rows.push({ path: file, planned: null, actual: done, reading: "unplanned" });
   return rows;
 }
 
@@ -249,8 +242,6 @@ function unitPlaces(index: any, change: any) {
   }
   return places;
 }
-
-export const describeActual = (item: any) => item.unit ? `${ACTUAL[item.action] ?? item.action} \`${item.unit}\`` : `${ACTUAL[item.action] ?? item.action} the file`;
 
 // Before acceptance a cited test is compared with the work tree, where the design is still being written.
 async function workTreeMismatch(root: string, initiative: string, test: any) {
@@ -272,9 +263,9 @@ async function frozenMismatch(root: string, initiative: string, owners: string[]
 
 /**
  * What the review browser shows for a designed slice: the contract's clauses with their examples and gaps,
- * the planned changes, and, once the verified result has a derived change map, planned versus actual.
+ * the planned changes, and, once a passing run of the accepted design recorded the files it tested, planned versus actual.
  */
-export async function loadDesignView(projectRoot: string, initiative: string, slice: string, { changeMap = null, units = null }: { changeMap?: any; units?: any } = {}) {
+export async function loadDesignView(projectRoot: string, initiative: string, slice: string, { verified = null, units = null }: { verified?: { files: { path: string; blob: string | null }[]; frozen: string[] } | null; units?: any } = {}) {
   const root = await realpath(projectRoot);
   const design: any = await designSource(root, initiative, slice).catch(() => ({ source: null }));
   if (design.source === null) return null;
@@ -306,7 +297,6 @@ export async function loadDesignView(projectRoot: string, initiative: string, sl
   const served = new Set(planned.changes.flatMap((change) => change.clauses));
   const byClause = inherited ? allClauses.filter((clause) => served.has(clause.number)) : allClauses;
   const changeProblems = [...planned.problems];
-  const verified = Boolean(changeMap);
   if (!verified) {
     for (const change of planned.changes) {
       if (change.action === "add" || change.path.endsWith("/")) continue;
@@ -335,6 +325,6 @@ export async function loadDesignView(projectRoot: string, initiative: string, sl
     stale,
     changes: planned.changes,
     changeProblems,
-    comparison: verified ? comparePlannedChanges(planned.changes, changeMap.concepts ?? []) : null
+    comparison: verified ? comparePlannedFiles(planned.changes, verified.files, verified.frozen) : null
   };
 }

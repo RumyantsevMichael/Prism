@@ -7,7 +7,7 @@ import { escapes, launch, openPage, reviewUrl, serveProject, settle, skip, useAp
 
 // Settings keeps one size whichever section it shows, groups its sections by whose settings they are, and on a phone shows the list of sections or one section.
 
-const SECTIONS = ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "About Prism"];
+const SECTIONS = ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"];
 const GROUPS = ["You", "This workspace", "This computer", "Prism"];
 
 async function settings(context, width) {

@@ -61,7 +61,7 @@ src/                 # editable server, native helper, and hook sources
   server/            # the mcp, cli, review-app, and plugin-root modules, and one directory per domain
     workflow/        # coordination state, artifact storage, decision history
     review/          # review server, review ledger, browser assets in public/
-    conservation/    # change map and conservation analysis
+    conservation/    # evidence store, review tools, and evidence schemas
     repository-intelligence/  # providers, native semantic runtime, unit types
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
@@ -149,6 +149,7 @@ Codex calls the tool through its app server, and Claude Code runs one print-mode
 The `codex-turn` check runs one `codex exec` turn of a code-mode model against a scripted local Responses API, after trusting Prism's hooks with the hashes that the app server's `hooks/list` reports.
 It proves that the hooks run, that the first Prism call in a session resolves capacity, and that a Prism call naming an initiative is linked to that initiative's run cost.
 It runs on the latest Codex, which CI installs beside the oldest supported one and passes as `CODEX_BIN`, so a Codex release that breaks Prism fails CI.
+A host that runs past three minutes, or that exits while a process it started still holds the host's output open, fails its check with the host's output, the processes still running, and the personal server's log.
 Codex names Prism's tools `mcp__prism_review__<tool>`, with an underscore, in hook inputs and in a code-mode script.
 Codex gives a plugin's MCP server only a few basic environment variables and no plugin data directory, so forward any other variable the server reads through `env_vars` in `.codex-mcp.json`.
 
@@ -243,7 +244,7 @@ Run a local human review from the repository root:
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
 That command starts the review app with a `PATH` from `scripts/hostless-path.mjs`, which holds no real Claude Code or Codex, because Prism launches a headless session by itself for each format migration run, and the demo holds a nonconforming file.
 The review demo scripts and the test command use the same `PATH`.
-The seed builds a temporary project whose roadmap, initiative records, change map, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
+The seed builds a temporary project whose roadmap, initiative records, verification run, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
 The project is a Git repository, so the browser also lists its source files.
 The browser opens on Attention, which lists the recorded user gates, and the rail's Work place groups the initiatives being worked on by state, lists a few unfinished slices of each, and expands an initiative whose page or slice is open or that has a slice in progress or claimed.
 Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes answered gates to the agent with the next user message until the agent resolves them.
@@ -282,6 +283,7 @@ node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 ```
 
 It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
+Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
 Differences that come from the demo's data, or from mockup content that is deliberately out of scope, are expected; name them in the pull request.

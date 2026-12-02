@@ -19,8 +19,6 @@ export const PREFERENCES: Readonly<Record<string, any>> = Object.freeze({
   "roadmap.showArchived": Object.freeze({ kind: "boolean", default: false }),
   "roadmap.collapsedLanes": Object.freeze({ kind: "set", default: Object.freeze([]) }),
   "initiative.view": Object.freeze({ kind: "enum", values: Object.freeze(["board", "list", "graph"]), default: "board" }),
-  "changeMap.view": Object.freeze({ kind: "enum", values: Object.freeze(["list", "graph"]), default: "list" }),
-  "changeMap.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["action", "file"]), default: "action" }),
   // A library grouped by scope in a workspace whose records lie in one scope groups as its first other choice does.
   "library.requirements.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["scope", "status", "area", "initiative", "none"]), default: "scope" }),
   "library.decisions.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["scope", "area", "status", "initiative", "none"]), default: "scope" }),

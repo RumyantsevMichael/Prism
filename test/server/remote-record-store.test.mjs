@@ -452,7 +452,7 @@ test("the gate hooks read a synced store without fetching it", async (context) =
   git(other, "commit", "-q", "-m", "other machine");
   git(other, "push", "-q", "origin", "HEAD:main");
   const hook = (name, payload) => new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [fileURLToPath(new URL(`../../dist/hooks/${name}.mjs`, import.meta.url))], (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    const child = execFile(process.execPath, [fileURLToPath(new URL(`../../dist/hooks/${name}.mjs`, import.meta.url))], { env: { ...process.env, PRISM_REVIEW_APP: "off" } }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     child.stdin.end(JSON.stringify(payload));
   });
   assert.match(await hook("deliver-gate-answers", { hook_event_name: "UserPromptSubmit", session_id: "asking-session", cwd: root, prompt: "go" }), new RegExp(`Gate ${gate} .*Note: Looks right\\.`));

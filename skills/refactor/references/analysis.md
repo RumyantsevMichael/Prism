@@ -82,7 +82,7 @@ Text deduplication alone does not establish that preservation.
 ## Complexity evidence
 
 1. Select dimensions relevant to the candidate and available deterministic tooling.
-2. Reuse Prism comparison measurements where applicable, with project analyzers for additional supported dimensions.
+2. Reuse the measurements of the structural reports above where applicable, with project analyzers for additional supported dimensions.
 3. Bind before and after values to the same scope, method, and tool version where available.
 4. Separate observed measurements, estimates, qualitative judgments, and unknown values.
 5. Explain increases as well as decreases against the desired model and preserved behavior.
