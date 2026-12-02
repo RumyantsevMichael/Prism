@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/workspace-identity.mjs";
 import { currentGateAsker } from "./gate-askers.mjs";
 import { canonicalJson, MergeConflict, parseVersions } from "./record-merge.mjs";
-import { readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { listResolutionAskings, readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // How a gate ended: one resolution in a record of its own beside the gate, never a field of the gate, a closed gate, or a history entry,
-// because earlier releases refuse a gate record that holds a field they do not know. Prism writes it once and never changes it,
-// and a gate that ended before resolutions existed reads in the same form, derived from what its gate and history kept.
+// because earlier releases refuse a gate record that holds a field they do not know. Each resolution ends one asking of its gate, the gate's id with the
+// askedAt its ask set, and lies in a file named by both, so a gate reads only its own asking's record and no reader compares two machines' clocks.
+// Prism writes it once and never changes it, and a gate that ended before resolutions existed reads in the same form, derived from what its gate and history kept.
 
 const SCHEMA_VERSION = 1;
 export const RESOLVERS = Object.freeze(["review-app", "quoted-answer", "policy", "agent"]);
@@ -33,15 +35,24 @@ const AUTONOMY_ENTRIES_KEPT = 50;
 const HISTORY_KEPT = 200;
 const SETTING_ID = /^setting-[0-9a-f]{16}$/;
 
-/** An initiative's gate, or an approval gate, which names no initiative. */
-export type ResolutionKey = { initiative: string; gate: string } | { initiative?: undefined; gate: string };
+/** One asking of an initiative's gate, or of an approval gate, which names no initiative; without askedAt, the earlier record under the gate's id alone. */
+export type ResolutionKey = { initiative: string; gate: string; askedAt?: string | null } | { initiative?: undefined; gate: string; askedAt?: string | null };
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: any) => (typeof value === "string" && value ? value : null);
 
 /** The target a resolution names: gate:<initiative>/<id> for an initiative's gate, approval:<id> for an approval gate. */
 export const resolutionTarget = (key: ResolutionKey) => (key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
-const recordKey = (key: ResolutionKey) => (key.initiative === undefined ? { kind: "resolution", gate: key.gate } : { kind: "resolution", initiative: key.initiative, gate: key.gate });
+/** The name of one asking of a gate: asking- and the first 16 hexadecimal digits of the SHA-256 of its askedAt text in UTF-8. */
+export const askingName = (askedAt: string) => `asking-${createHash("sha256").update(askedAt, "utf8").digest("hex").slice(0, 16)}`;
+const askingOf = (key: ResolutionKey) => (typeof key.askedAt === "string" ? { asking: askingName(key.askedAt) } : {});
+const recordKey = (key: ResolutionKey) => (key.initiative === undefined
+  ? { kind: "resolution", gate: key.gate, ...askingOf(key) }
+  : { kind: "resolution", initiative: key.initiative, gate: key.gate, ...askingOf(key) });
+/** The key of an initiative's gate's own asking, its id with the askedAt its ask set. */
+export const askingKey = (initiative: string, gate: any): { initiative: string; gate: string; askedAt: string | null } => ({ initiative, gate: gate.id, askedAt: typeof gate?.askedAt === "string" ? gate.askedAt : null });
+/** The key of the record that an earlier build wrote under a gate's id alone, without its asking. */
+const earlierKey = (key: ResolutionKey): ResolutionKey => ({ ...key, askedAt: null });
 
 // An author's checkout reads "<repository>/<branch> on <host>": the label before the last " on ", the host after it.
 const checkoutParts = (checkout: any) => {
@@ -90,6 +101,7 @@ export function kindAccepts(kind: string) {
 function resolutionOf(key: ResolutionKey, { kind, outcome, choice = null, note = null, resolver, evidence, recordedBy, at }: any) {
   return {
     gate: key.gate,
+    askedAt: key.askedAt ?? null,
     target: resolutionTarget(key),
     kind,
     outcome,
@@ -119,7 +131,7 @@ export function reviewAppRecorder(entry: any) {
 export const hasResolutionRecord = (record: any) => isRecord(record) && typeof record.resolver === "string" && RESOLVERS.includes(record.resolver);
 const hasResolution = hasResolutionRecord;
 
-/** A gate's resolution record as written, or null when it is missing, unreadable, or of another schema. */
+/** The resolution record of one asking as written, or of the earlier record under the gate's id where the key names no asking, or null when it is missing, unreadable, or of another schema. */
 export async function readResolutionRecord(projectRoot: string, key: ResolutionKey) {
   try {
     const { bytes } = await readRecord(projectRoot, recordKey(key));
@@ -131,7 +143,7 @@ export async function readResolutionRecord(projectRoot: string, key: ResolutionK
   }
 }
 
-/** A gate's recorded resolution, exactly as written and without its schema version, or null when it has none. */
+/** One asking's recorded resolution, exactly as written and without its schema version, or null when it has none. */
 export async function readResolution(projectRoot: string, key: ResolutionKey) {
   const record = await readResolutionRecord(projectRoot, key);
   if (!hasResolution(record)) return null;
@@ -140,13 +152,15 @@ export async function readResolution(projectRoot: string, key: ResolutionKey) {
 }
 
 /**
- * Records a gate's resolution once: a gate that already has one keeps it unchanged, and a record that holds no resolution yet keeps its own fields beside it.
+ * Records the resolution of one asking once: an asking that already has one keeps it unchanged, and a record that holds no resolution yet keeps its own fields beside it.
+ * A key without askedAt is refused, since Prism writes no record without its asking.
  * Returns the resolution it wrote, or null when the gate already had one, with previous, the record as it stood before, which undoResolution restores.
  * A review app action, whose resolution reads derived from its answer or history entry, passes strict false, so a failure to write returns null and never fails the action;
  * an agent's closing passes strict true, so a failure throws and fails the update before its state is written.
  */
 export async function recordResolution(projectRoot: string, key: ResolutionKey, fields: any, { strict = false }: { strict?: boolean } = {}) {
   try {
+    if (typeof key.askedAt !== "string") throw new Error(`The gate ${key.gate} has no askedAt, so its resolution has no asking to be recorded for.`);
     return await withRecordLock(projectRoot, recordKey(key), async () => {
       const previous = await readResolutionRecord(projectRoot, key);
       if (hasResolution(previous)) return null;
@@ -171,9 +185,20 @@ export async function undoResolution(projectRoot: string, key: ResolutionKey, wr
   });
 }
 
-/** Whether a gate id has a recorded resolution, so it names a question that already ended and no new gate may take it. */
+/** Whether a gate id has a recorded resolution of any asking, or one an earlier build wrote without its asking, so it names a question that already ended and no new gate may take it. */
 export async function hasRecordedResolution(projectRoot: string, key: ResolutionKey) {
-  return hasResolution(await readResolutionRecord(projectRoot, key));
+  if (hasResolution(await readResolutionRecord(projectRoot, earlierKey(key)))) return true;
+  const { askedAt: _, ...gate } = key;
+  for (const asking of await listResolutionAskings(projectRoot, gate)) {
+    try {
+      const { bytes } = await readRecord(projectRoot, { ...recordKey(earlierKey(key)), asking });
+      const value = bytes === null ? null : parseStoreJson(bytes);
+      if (isRecord(value) && value.schemaVersion === SCHEMA_VERSION && hasResolution(value)) return true;
+    } catch {
+      // An unreadable record names no resolution.
+    }
+  }
+  return false;
 }
 
 /** The resolution of a review app answer or withdrawal, with the action's history entry and author. */
@@ -216,7 +241,7 @@ function historyReaches(history: any[], at: string) {
 export function derivedResolution(key: ResolutionKey, gate: any, { kind, history = [] }: { kind: string; history?: any[] }) {
   if (!isRecord(gate)) return null;
   const closed = typeof gate.closedAt === "string";
-  const base = { gate: key.gate, target: resolutionTarget(key), kind, note: null, strength: LOWEST_STRENGTH, identity: null };
+  const base = { gate: key.gate, askedAt: text(gate.askedAt), target: resolutionTarget(key), kind, note: null, strength: LOWEST_STRENGTH, identity: null };
   const by = (machine: string | null) => ({ machine, harness: null, checkout: null });
   if (isRecord(gate.answer)) {
     const author = isRecord(gate.answer.by) ? gate.answer.by : null;
@@ -287,39 +312,59 @@ export function withWords(resolution: any, recorded: boolean, options: { autonom
   return { ...resolution, recorded, words: resolutionWords(resolution, options) };
 }
 
-const instant = (value: any) => (typeof value === "string" ? Date.parse(value) : Number.NaN);
-/** Whether a record was written before its gate was asked, so it can only be an earlier asking's under the same id. */
-export const predatesAsking = (record: any, gate: any) => instant(record?.at) < instant(gate?.askedAt);
+// The newest gate.withdraw history entry of a gate, or null.
+const withdrawalEntry = (key: ResolutionKey, history: any[]) => [...(Array.isArray(history) ? history : [])].reverse()
+  .find((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === resolutionTarget(key)) ?? null;
 
 /**
- * Whether a recorded resolution belongs to the asking of the gate it is read for, rather than to an earlier asking under the same id that a store sync
- * or a failed update left behind. Where the gate itself holds the person's review app action, an answer or a withdrawal with its history entry,
- * only that action's resolution is this asking's; an agent's closing kept from before the gate was asked is an earlier asking's;
- * and any other record stands, since a resolution that another machine wrote reads exactly as it was written.
- * A record set aside stays as it was, since records are history, and the gate reads as its own fields say, which never names a stronger resolver than the record.
+ * Whether the gate's answer contradicts its own asking's record: where the gate holds the person's answer, only a review-app answered resolution
+ * with the answer's choice and, where both name one, its history entry is that answer's. A record set aside stays as it was, since records are history.
  */
-export function belongsToAsking(record: any, gate: any, { key, history = [] }: { key?: ResolutionKey; history?: any[] } = {}) {
-  if (!hasResolution(record)) return false;
-  if (!isRecord(gate)) return true;
+function contradictedByAnswer(record: any, gate: any) {
+  if (!isRecord(gate) || !isRecord(gate.answer)) return false;
   const entry = isRecord(record.evidence) ? text(record.evidence.entry) : null;
-  const sameEntry = (id: any) => !text(id) || !entry || text(id) === entry;
-  if (isRecord(gate.answer)) {
-    return record.resolver === "review-app" && record.outcome === "answered" && (record.choice ?? null) === (gate.answer.choice ?? null) && sameEntry(gate.answer.entry);
-  }
-  const target = key ? resolutionTarget(key) : null;
-  const withdrawal = target && gate.reason === WITHDRAWN_REASON && typeof gate.closedAt === "string"
-    ? (Array.isArray(history) ? history : []).findLast((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === target && !(instant(item.at) < instant(gate.askedAt)))
-    : null;
-  if (withdrawal) return record.resolver === "review-app" && record.outcome === "closed" && sameEntry(withdrawal.id);
-  return !(record.resolver === "agent" && predatesAsking(record, gate));
+  const answered = text(gate.answer.entry);
+  return !(record.resolver === "review-app" && record.outcome === "answered" && (record.choice ?? null) === (gate.answer.choice ?? null) && (!entry || !answered || entry === answered));
 }
 
-/** A gate's resolution as a tool result gives it: its record where Prism kept one for this asking, else as clause by clause its gate reads, or null for an open gate. */
+/**
+ * Whether a record that an earlier build wrote under the gate's id alone states this gate's own ending, so it reads for the gate:
+ * a review-app record that names the history entry of the gate's answer with its choice, or of its withdrawal,
+ * or an agent's or a policy's record whose at is the gate's closedAt and whose reason or choice is the gate's. Any other such record is set aside.
+ */
+export function statesOwnEnding(record: any, gate: any, { key, history = [] }: { key: ResolutionKey; history?: any[] }) {
+  if (!hasResolution(record) || !isRecord(gate)) return false;
+  const evidence = isRecord(record.evidence) ? record.evidence : {};
+  if (record.resolver === "review-app") {
+    const entry = text(evidence.entry);
+    if (!entry) return false;
+    if (isRecord(gate.answer)) return record.outcome === "answered" && (record.choice ?? null) === (gate.answer.choice ?? null) && entry === text(gate.answer.entry);
+    if (gate.reason !== WITHDRAWN_REASON || typeof gate.closedAt !== "string") return false;
+    return record.outcome === "closed" && entry === text(withdrawalEntry(key, history)?.id);
+  }
+  if (isRecord(gate.answer) || typeof gate.closedAt !== "string" || record.at !== gate.closedAt) return false;
+  if (record.resolver === "agent") return (evidence.reason ?? null) === (typeof gate.reason === "string" ? gate.reason : null);
+  if (record.resolver === "policy") return typeof gate.choice === "string" && record.choice === gate.choice;
+  return false;
+}
+
+/**
+ * The record that reads for a gate: its own asking's, unless the gate's answer contradicts it, or else the record an earlier build wrote without its asking
+ * where it states the gate's own ending, or null. A record of another asking never reads for the gate, whatever its times.
+ */
+export async function ownResolutionRecord(projectRoot: string, key: ResolutionKey, gate: any, { history = [], record = undefined }: { history?: any[]; record?: any } = {}) {
+  const own = record === undefined ? await readResolutionRecord(projectRoot, key) : record;
+  if (hasResolution(own) && !contradictedByAnswer(own, gate)) return own;
+  const earlier = await readResolutionRecord(projectRoot, earlierKey(key));
+  return statesOwnEnding(earlier, gate, { key, history }) ? earlier : null;
+}
+
+/** A gate's resolution as a tool result gives it: the record that reads for its asking, else as clause by clause its gate reads, or null for an open gate. */
 export async function gateResolution(projectRoot: string, key: ResolutionKey, gate: any, { kind, history = [], autonomyEntries = [], record = undefined }: { kind: string; history?: any[]; autonomyEntries?: any[]; record?: any }) {
-  const written = record === undefined ? await readResolutionRecord(projectRoot, key) : record;
-  if (belongsToAsking(written, gate, { key, history })) {
+  const written = await ownResolutionRecord(projectRoot, key, gate, { history, record });
+  if (written) {
     const { schemaVersion: _, ...resolution } = written;
-    return withWords(resolution, true, { autonomyEntries });
+    return withWords({ ...resolution, askedAt: resolution.askedAt ?? null }, true, { autonomyEntries });
   }
   const derived = derivedResolution(key, gate, { kind, history });
   if (!derived) return null;
@@ -371,19 +416,21 @@ export async function coordinationResolutions(projectRoot: string, initiative: s
   const gateKinds: Record<string, any> = {};
   for (const gate of pending) {
     if (typeof gate.id !== "string") continue;
-    const record = await readResolutionRecord(projectRoot, { initiative, gate: gate.id });
+    const key = askingKey(initiative, gate);
+    const record = await readResolutionRecord(projectRoot, key);
     const kind = gateKindOf(gate, { workItems, record });
     gateKinds[gate.id] = kindAccepts(kind);
-    // An unanswered pending gate has not ended, so it reports no resolution, even where a record is kept under its id.
+    // An unanswered pending gate has not ended, so it reports no resolution, even where a record is kept for its asking.
     if (gate.answer) {
-      const resolution = await gateResolution(projectRoot, { initiative, gate: gate.id }, gate, { kind, history, autonomyEntries, record });
+      const resolution = await gateResolution(projectRoot, key, gate, { kind, history, autonomyEntries, record });
       if (resolution) resolutions[gate.id] = resolution;
     }
   }
   for (const gate of closed) {
     if (typeof gate.id !== "string") continue;
-    const record = await readResolutionRecord(projectRoot, { initiative, gate: gate.id });
-    const resolution = await gateResolution(projectRoot, { initiative, gate: gate.id }, gate, { kind: gateKindOf(gate, { workItems, record }), history, autonomyEntries, record });
+    const key = askingKey(initiative, gate);
+    const record = await readResolutionRecord(projectRoot, key);
+    const resolution = await gateResolution(projectRoot, key, gate, { kind: gateKindOf(gate, { workItems, record }), history, autonomyEntries, record });
     if (resolution) resolutions[gate.id] = resolution;
   }
   return { resolutions, gateKinds, settingResolutions: { autonomy: autonomySetting(state, autonomyEntries) } };
@@ -396,8 +443,9 @@ export async function resolutionsOf(projectRoot: string, initiative: string, gat
   const resolutions: Record<string, any> = {};
   for (const gate of gates) {
     if (!isRecord(gate) || typeof gate.id !== "string") continue;
-    const record = await readResolutionRecord(projectRoot, { initiative, gate: gate.id });
-    const resolution = await gateResolution(projectRoot, { initiative, gate: gate.id }, gate, { kind: gateKindOf(gate, { workItems, record }), history, autonomyEntries, record });
+    const key = askingKey(initiative, gate);
+    const record = await readResolutionRecord(projectRoot, key);
+    const resolution = await gateResolution(projectRoot, key, gate, { kind: gateKindOf(gate, { workItems, record }), history, autonomyEntries, record });
     if (resolution) resolutions[gate.id] = resolution;
   }
   return resolutions;
@@ -411,24 +459,34 @@ export function refusedResolutionField(value: any) {
   return isRecord(value) ? REFUSED_FIELDS.find((field) => Object.hasOwn(value, field)) ?? null : null;
 }
 
-// The order that keeps one of two resolutions of a gate: one that resolves before one that only asks, then the earlier at, then the smaller bytes,
+// The order that keeps one of two versions of one asking's resolution record without comparing any times: one that resolves before one that only asks,
+// then the resolver that comes first in review-app, quoted-answer, policy, agent, then the one whose JSON with sorted keys sorts first,
 // so every machine that meets the same two keeps the same one.
-function earlier(left: any, right: any) {
+function kept(left: any, right: any) {
   if (hasResolution(left) !== hasResolution(right)) return hasResolution(left) ? left : right;
-  const [l, r] = [String(left?.at ?? ""), String(right?.at ?? "")];
-  if (l !== r) return l < r ? left : right;
+  if (hasResolution(left)) {
+    const [l, r] = [RESOLVERS.indexOf(left.resolver), RESOLVERS.indexOf(right.resolver)];
+    if (l !== r) return l < r ? left : right;
+  }
   return canonicalJson(left) <= canonicalJson(right) ? left : right;
 }
 
-/** The structural merge of a resolution record that two machines wrote: the one with the earlier at stands. */
+/** The structural merge of a resolution record that two machines wrote: the one that kept() keeps stands. */
 export function mergeResolutionRecord(versions: any) {
   try {
     const { local, upstream } = parseVersions(versions, () => null);
     if (!isRecord(local) || !isRecord(upstream)) throw new MergeConflict("A version of the resolution record is not a JSON object.");
-    return { contents: `${JSON.stringify(earlier(local, upstream), null, 2)}\n` };
+    return { contents: `${JSON.stringify(kept(local, upstream), null, 2)}\n` };
   } catch (caught) {
     return { conflict: caught instanceof MergeConflict ? caught.message : `The resolution record versions could not be merged: ${caught.message}` };
   }
+}
+
+// Of two versions of one autonomy entry, the one with the earlier at, then the smaller bytes, so every machine keeps the same one.
+function earlierEntry(left: any, right: any) {
+  const [l, r] = [String(left?.at ?? ""), String(right?.at ?? "")];
+  if (l !== r) return l < r ? left : right;
+  return canonicalJson(left) <= canonicalJson(right) ? left : right;
 }
 
 const entryOrder = (left: any, right: any) => {
@@ -447,7 +505,7 @@ export function mergeAutonomyRecord(versions: any) {
     for (const side of sides) for (const entry of side.entries) {
       if (!isRecord(entry) || typeof entry.id !== "string") throw new MergeConflict("An autonomy entry has no id.");
       const held = entries.get(entry.id);
-      entries.set(entry.id, held ? earlier(held, entry) : entry);
+      entries.set(entry.id, held ? earlierEntry(held, entry) : entry);
     }
     const merged = { schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: [...entries.values()].sort(entryOrder).slice(-AUTONOMY_ENTRIES_KEPT) };
     return { contents: `${JSON.stringify(merged, null, 2)}\n` };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { DECISION_ASK, INITIATIVE, answer, arrive, ask, change, coordination, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
+import { DECISION_ASK, INITIATIVE, answer, arrive, ask, askedAtOf, change, coordination, earlierResolutionPath, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §5, §9, §26.
 // An agent's tool calls must not produce a review app resolution for a question the person never answered:
@@ -47,11 +47,11 @@ test("one update that re-adds an answered gate's id and resolves it at once is r
   assert.deepEqual(readJson(resolutionPath(root, id)), recorded, "the earlier resolution stays as it was");
 });
 
-test("an agent cannot close a pending gate whose id already has a resolution record, and the unanswered gate reports none", { skip: posixOnly }, async (t) => {
+test("an agent cannot close a pending gate whose own asking already has a resolution record, and the unanswered gate reports none", { skip: posixOnly }, async (t) => {
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
-  // A record kept under the pending gate's id, as an earlier asking or a store sync could leave it.
-  const earlier = { schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "drop", note: null, resolver: "review-app",
+  // A record of the pending gate's own asking, as a store sync could bring it before the gate's answer.
+  const earlier = { schemaVersion: 1, gate: id, askedAt: askedAtOf(root, id), target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "drop", note: null, resolver: "review-app",
     evidence: { entry: "a".repeat(32), by: null }, strength: "recorder-word", identity: null, recordedBy: { machine: null, harness: null, checkout: null }, at: new Date().toISOString() };
   await arrive(resolutionPath(root, id), earlier);
   const before = await coordination(server);
@@ -68,6 +68,7 @@ test("an agent cannot close a pending gate whose id already has a resolution rec
 test("a gate id that only a resolution record names, after the closed list let go of it, is refused too", { skip: posixOnly }, async (t) => {
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
+  const askedAt = askedAtOf(root, id);
   result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
   // Twenty later closings push the gate out of the closed list, while its resolution record stays.
   for (let index = 0; index < 20; index += 1) {
@@ -76,10 +77,25 @@ test("a gate id that only a resolution record names, after the closed list let g
   }
   const read = await coordination(server);
   assert.ok(!read.state.closed.some((gate) => gate.id === id), "the closed list no longer holds the gate");
-  assert.ok(existsSync(resolutionPath(root, id)));
+  assert.ok(existsSync(resolutionPath(root, id, { askedAt })));
   const { op: _, ...asked } = DECISION_ASK;
   const refused = refusal(await change(server, { pending: [...read.state.pending, { ...asked, id, askedAt: new Date().toISOString() }] }));
   assert.equal(refused.code, "invalid_changes", refused.message);
+});
+
+test("a gate id that only a record without an asking names, as an earlier build wrote it, is refused too", { skip: posixOnly }, async (t) => {
+  const { server, root } = await resolutionProject(t, { page: false });
+  const id = "gate-00c0ffee";
+  const earlier = { schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "closed", choice: null, note: null, resolver: "agent",
+    evidence: { reason: null }, strength: "recorder-word", identity: null, recordedBy: { machine: null, harness: null, checkout: null }, at: "2026-01-01T00:00:00.000Z" };
+  await arrive(earlierResolutionPath(root, id), earlier);
+  await ask(server);
+  const read = await coordination(server);
+  const { op: _, ...asked } = DECISION_ASK;
+  const refused = refusal(await change(server, { pending: [...read.state.pending, { ...asked, id, askedAt: new Date().toISOString() }] }));
+  assert.equal(refused.code, "invalid_changes", refused.message);
+  assert.equal(refused.gate, id);
+  assert.deepEqual(readJson(earlierResolutionPath(root, id)), earlier, "the record stays as it was");
 });
 
 test("an agent's resolve with the withdrawal reason reads as the agent's closing, also without its record", { skip: posixOnly }, async (t) => {
@@ -99,8 +115,8 @@ test("an agent's closing whose resolution cannot be recorded fails the update an
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
   const before = await coordination(server);
-  // A file where the resolutions folder belongs makes every resolution write fail.
-  const folder = path.dirname(resolutionPath(root, id, INITIATIVE));
+  // A file where the gate's resolutions folder belongs makes every resolution write for it fail.
+  const folder = path.dirname(resolutionPath(root, id));
   mkdirSync(path.dirname(folder), { recursive: true });
   writeFileSync(folder, "");
   const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN_REASON }] }));

@@ -13,8 +13,8 @@ const MERGES = [
   { matches: (relative: string) => /^initiatives\/[A-Za-z0-9_-]+\/work-item\.json$/.test(relative), load: async () => (await import("./work-items.mjs")).mergeShapingRecord },
   // A status record merges by what its versions say, so a ship's acceptance on one machine and an approval asked on another leave the ADR's file and recorded status agreeing.
   { matches: (relative: string) => /^artifact-status\/.+\/status\.json$/.test(relative), load: async () => (await import("./artifact-status.mjs")).mergeStatusRecord },
-  // A gate's resolution is written once, so two machines that each recorded one keep the one with the earlier time.
-  { matches: (relative: string) => /^(?:initiatives\/[A-Za-z0-9_-]+\/resolutions|approval-resolutions)\/(?:gate|approval)-[0-9a-f]{8,32}\.json$/.test(relative), load: async () => (await import("./gate-resolutions.mjs")).mergeResolutionRecord },
+  // A resolution is written once per asking, so of two versions of one asking's record, or of an earlier record without an asking, every machine keeps the same one by its resolver, never by its time.
+  { matches: (relative: string) => /^(?:initiatives\/[A-Za-z0-9_-]+\/resolutions|approval-resolutions)\/(?:gate|approval)-[0-9a-f]{8,32}(?:\/asking-[0-9a-f]{16})?\.json$/.test(relative), load: async () => (await import("./gate-resolutions.mjs")).mergeResolutionRecord },
   // An initiative's autonomy record keeps every entry that either machine appended, by entry id.
   { matches: (relative: string) => /^initiatives\/[A-Za-z0-9_-]+\/settings\/autonomy\.json$/.test(relative), load: async () => (await import("./gate-resolutions.mjs")).mergeAutonomyRecord }
 ];

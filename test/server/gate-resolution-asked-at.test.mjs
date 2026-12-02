@@ -3,8 +3,8 @@ import test from "node:test";
 import { DECISION_ASK, INITIATIVE, arrive, ask, change, coordination, readJson, refusal, resolutionPath, resolutionProject, result, withdraw } from "./fixtures/gate-resolutions.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §5, §18, §19, §25.
-// When a gate was asked and its kind decide which resolution kept under its id belongs to this asking and which resolvers may end it,
-// so an agent's pending replacement cannot change them, and neither an agent's closing nor the person's withdrawal reads as another resolution.
+// When a gate was asked names the asking whose record alone holds its resolution, and its kind decides which resolvers may end it,
+// so an agent's pending replacement cannot change them, and neither an agent's closing nor the person's withdrawal reads as another asking's resolution.
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const FUTURE = "2099-01-01T00:00:00.000Z";
@@ -60,17 +60,18 @@ test("an agent's closing with the withdrawal reason reads as an agent's, however
 test("the person's withdrawal of a gate whose id holds an earlier asking's review app answer reads as the withdrawal", { skip: posixOnly }, async (t) => {
   const { server, review, root } = await resolutionProject(t);
   const id = await ask(server);
-  const earlier = { schemaVersion: 1, gate: id, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "drop", note: null, resolver: "review-app",
-    evidence: { entry: "a".repeat(32), by: null }, strength: "recorder-word", identity: null, recordedBy: { machine: "other", harness: null, checkout: null }, at: "2026-01-01T00:00:00.000Z" };
-  await arrive(resolutionPath(root, id), earlier);
+  const earlierAsking = "2026-01-01T00:00:00.000Z";
+  const earlier = { schemaVersion: 1, gate: id, askedAt: earlierAsking, target: `gate:${INITIATIVE}/${id}`, kind: "decision", outcome: "answered", choice: "drop", note: null, resolver: "review-app",
+    evidence: { entry: "a".repeat(32), by: null }, strength: "recorder-word", identity: null, recordedBy: { machine: "other", harness: null, checkout: null }, at: "2026-01-01T00:05:00.000Z" };
+  await arrive(resolutionPath(root, id, { askedAt: earlierAsking }), earlier);
   assert.equal(refusal(await replaced(server, id, { askedAt: FUTURE })).code, "invalid_changes");
   assert.equal((await withdraw(review, id)).status, 200);
   const read = (await coordination(server)).resolutions[id];
   assert.equal(read.resolver, "review-app", JSON.stringify(read));
   assert.equal(read.outcome, "closed", "the person's withdrawal reads as a withdrawal");
   assert.equal(read.choice, null);
-  assert.equal(read.recorded, false, "the earlier answer is not this withdrawal's");
-  assert.deepEqual(readJson(resolutionPath(root, id)), earlier, "the earlier record stays as it was");
+  assert.equal(read.recorded, true, "the withdrawal recorded its own asking's resolution");
+  assert.deepEqual(readJson(resolutionPath(root, id, { askedAt: earlierAsking })), earlier, "the earlier asking's record stays as it was");
 });
 
 test("an ask in the same update still opens a gate of its own kind and time", { skip: posixOnly }, async (t) => {

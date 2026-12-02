@@ -31,6 +31,9 @@ const ASKER_GATE = /^(?:gate|approval)-[0-9a-f]{8,32}$/;
 // How each gate ended is a record of its own beside the gate too, and who set an initiative's setting is a record in its settings folder.
 const RESOLUTIONS = "resolutions";
 const APPROVAL_RESOLUTIONS = "approval-resolutions";
+// Each asking of a gate keeps its resolution in a file of its own in the gate's folder, named asking- and 16 hexadecimal digits of the asking's time;
+// a file named by the gate's id alone is a resolution that an earlier build wrote without its asking.
+const ASKING_NAME = /^asking-[0-9a-f]{16}$/;
 const SETTINGS = "settings";
 const SETTING_NAMES = new Set(["autonomy"]);
 // Format migrations are workspace records of their own, apart from the migrations/ and artifact-migrations/ folders that hold the move of records and artifacts into a store.
@@ -99,6 +102,14 @@ function requireGate(value: any) {
   return value;
 }
 
+function requireAsking(value: any) {
+  if (typeof value !== "string" || !ASKING_NAME.test(value)) throw fail("invalid_path", "The asking must be asking- and 16 hexadecimal digits.");
+  return value;
+}
+
+// A resolution key names one asking of its gate with asking, or with none the earlier record under the gate's id alone.
+const resolutionFile = (key: any) => (key.asking === undefined ? `${requireGate(key.gate)}.json` : `${requireGate(key.gate)}/${requireAsking(key.asking)}.json`);
+
 function requireSetting(value: any) {
   if (typeof value !== "string" || !SETTING_NAMES.has(value)) throw fail("invalid_path", "The setting must be one whose changes Prism records, such as autonomy.");
   return value;
@@ -110,8 +121,8 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "resolution" | "setting" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate?, setting? },
- * where an asker or resolution key names an initiative's gate with initiative, or an approval gate without one, a setting key names an initiative and its setting,
+ * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "resolution" | "setting" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate?, asking?, setting? },
+ * where an asker or resolution key names an initiative's gate with initiative, or an approval gate without one, a resolution key names one asking of its gate with asking, or the earlier record without one, a setting key names an initiative and its setting,
  * and a work-item key names the roadmap entry whose shaping record it is with initiative, so the record sits beside that entry's initiative records.
  */
 export function recordPath(key: any) {
@@ -125,13 +136,13 @@ export function recordPath(key: any) {
     return `${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/${key.id}.json`;
   }
   if (key?.kind === "asker" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/${requireGate(key.gate)}.json`;
-  if (key?.kind === "resolution" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/${requireGate(key.gate)}.json`;
+  if (key?.kind === "resolution" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/${resolutionFile(key)}`;
   const initiative = requireSlug(key?.initiative, "initiative");
   if (key.kind === "initiative" || key.kind === "state" || key.kind === "work-item") return `${INITIATIVES}/${initiative}/${RECORD_FILES[key.kind]}`;
   // Each slice's claim is a record of its own, so a claim's changes never touch the initiative record.
   if (key.kind === "claim") return `${INITIATIVES}/${initiative}/${CLAIMS}/${requireSlug(key.slice, "slice")}.json`;
   if (key.kind === "asker") return `${INITIATIVES}/${initiative}/${ASKERS}/${requireGate(key.gate)}.json`;
-  if (key.kind === "resolution") return `${INITIATIVES}/${initiative}/${RESOLUTIONS}/${requireGate(key.gate)}.json`;
+  if (key.kind === "resolution") return `${INITIATIVES}/${initiative}/${RESOLUTIONS}/${resolutionFile(key)}`;
   if (key.kind === "setting") return `${INITIATIVES}/${initiative}/${SETTINGS}/${requireSetting(key.setting)}.json`;
   if (!SLICE_KINDS.has(key.kind)) throw fail("invalid_path", `Unknown record kind ${key.kind}.`);
   const folder = `${INITIATIVES}/${initiative}/slices/${requireSlug(key.slice, "slice")}`;
@@ -144,6 +155,7 @@ export function parseRecordPath(relative: string) {
   const parts = typeof relative === "string" ? relative.split("/") : [];
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "resolution", gate: parts[2].slice(0, -5) };
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && ASKER_GATE.test(parts[2]) && parts[3].endsWith(".json") && ASKING_NAME.test(parts[3].slice(0, -5))) return { kind: "resolution", gate: parts[2], asking: parts[3].slice(0, -5) };
   if (parts[0] !== RECORD_DIRECTORY || parts[1] !== "initiatives" || !SLUG_PATTERN.test(parts[2] ?? "")) return null;
   if (parts.length === 4 && parts[3] === RECORD_FILES.initiative) return { kind: "initiative", initiative: parts[2] };
   if (parts.length === 4 && parts[3] === RECORD_FILES.state) return { kind: "state", initiative: parts[2] };
@@ -151,6 +163,7 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 5 && parts[3] === CLAIMS && parts[4].endsWith(".json") && SLUG_PATTERN.test(parts[4].slice(0, -5))) return { kind: "claim", initiative: parts[2], slice: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === ASKERS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "asker", initiative: parts[2], gate: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === RESOLUTIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4].slice(0, -5) };
+  if (parts.length === 6 && parts[3] === RESOLUTIONS && ASKER_GATE.test(parts[4]) && parts[5].endsWith(".json") && ASKING_NAME.test(parts[5].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4], asking: parts[5].slice(0, -5) };
   if (parts.length === 5 && parts[3] === SETTINGS && parts[4].endsWith(".json") && SETTING_NAMES.has(parts[4].slice(0, -5))) return { kind: "setting", initiative: parts[2], setting: parts[4].slice(0, -5) };
   if (parts[3] !== "slices" || !SLUG_PATTERN.test(parts[4] ?? "")) return null;
   const base = { initiative: parts[2], slice: parts[4] };
@@ -248,16 +261,19 @@ export function storeFileBound(relative: string) {
 
 /**
  * Whether a store-relative path is a folder that holds files Prism writes in a record store:
- * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
+ * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, an approval gate's resolutions folder,
+ * or an initiative's folder, its claims, askers, resolutions, one gate's resolutions, settings, slices, one slice, or that slice's runs.
  */
 export function isStoreFolder(relative: string) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
   if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_RESOLUTIONS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
+  if (names[0] === APPROVAL_RESOLUTIONS) return names.length === 2 && ASKER_GATE.test(names[1]);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
   if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === RESOLUTIONS || names[2] === SETTINGS || names[2] === "slices";
+  if (names[2] === RESOLUTIONS) return names.length === 4 && ASKER_GATE.test(names[3]);
   return names[2] === "slices" && SLUG_PATTERN.test(names[3]) && (names.length === 4 || (names.length === 5 && names[4] === "runs"));
 }
 
@@ -1180,6 +1196,13 @@ export async function listClaimRecords(projectRootPath: string, initiative: stri
     if (bytes !== null) claims.push({ slice: name.slice(0, -5), bytes });
   }
   return claims;
+}
+
+/** The askings of a gate that hold a resolution record in the gate's folder, by name, for a resolution key that names the gate, in name order. */
+export async function listResolutionAskings(projectRootPath: string, key: any) {
+  const { located } = await locate(projectRootPath, { ...key, kind: "resolution", asking: "asking-0000000000000000" });
+  try { return (await readdir(path.dirname(located.target))).filter((name) => name.endsWith(".json") && ASKING_NAME.test(name.slice(0, -5))).map((name) => name.slice(0, -5)).sort(); }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return []; throw error; }
 }
 
 /** Add one immutable entry under a list key such as runs; an existing entry is never replaced. */

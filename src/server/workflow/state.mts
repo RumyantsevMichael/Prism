@@ -14,7 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
-import { agentRecorder, gateKindOf, hasRecordedResolution, hasResolutionRecord, predatesAsking, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -756,7 +756,7 @@ function assertAnsweredGatesUnchanged(before: any, after: any, opened: any) {
     if (earlier?.answer !== undefined && canonicalJson(earlier) !== canonicalJson(gate)) {
       throw error("invalid_changes", `The user gate ${gate.id} has an answer, so it stays as the person was shown it: drop it from pending to close it, or ask a new question with a gateOperations ask.`);
     }
-    // When a gate was asked and its kind decide which resolution under its id is this asking's and which resolvers may end it, so only the ask that opened it sets them.
+    // When a gate was asked names its asking, whose record alone holds its resolution, and its kind decides which resolvers may end it, so only the ask that opened it sets them.
     const moved = earlier ? IDENTITY_KEYS.find((key) => canonicalJson(earlier[key] ?? null) !== canonicalJson(gate[key] ?? null)) : undefined;
     if (moved) {
       throw error("invalid_changes", `The user gate ${gate.id} keeps the ${moved} that its ask recorded, since Prism reads how it ended by it; ask a new question with a gateOperations ask, which gives it a new id and time.`, { gate: gate.id, field: moved });
@@ -1273,7 +1273,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
 
 /**
  * Refuses a change that would give a new gate, pending or decided, the id of a question that already ended: one in the closed list, one the history names,
- * or one with a resolution record, which outlives both. Resolutions are kept by gate id, so the new question would read as the earlier one's answer or closing.
+ * or one with a resolution record of any asking, or one an earlier build wrote without its asking, which outlives both, so the new question never stands beside the earlier one's answer or closing.
  * Every id that the pending replacement introduces counts, also one that a gate operation of the same update resolves again at once.
  */
 async function refuseReusedGateIds(projectRoot: string, initiative: string, before: any, replacement: any, gateResult: any) {
@@ -1302,17 +1302,13 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
   const writes: { key: ResolutionKeyOf; fields: any }[] = [];
   for (const gate of ended) {
     if (!isRecord(gate) || gate.answer) continue;
-    const key = { initiative, gate: gate.id };
+    const key = askingKey(initiative, gate);
     const record = await readResolutionRecord(projectRoot, key);
-    // A closing reads as the resolution kept under its id, so it is refused where that resolution names a stronger resolver than an agent:
-    // one of this asking may be the person's answer still on its way through a store sync, and one of an earlier asking would read as the person's answer.
-    // An agent's closing kept under the id, of this asking or an earlier one, leaves the gate reading as an agent's closing either way.
+    // A closing is recorded for the gate's own asking, so it is refused only where that asking already holds another resolver's resolution,
+    // such as the person's answer that a store sync brought before the gate's answer; a record of another asking, or one without an asking, never refuses it.
+    // An agent's closing already kept for this asking stays, and the gate reads as that closing.
     if (hasResolutionRecord(record) && record.resolver !== "agent") {
-      const earlier = predatesAsking(record, gate);
-      throw error("invalid_changes", earlier
-        ? `The gate ${gate.id} holds a ${record.resolver} resolution recorded at ${record.at}, before this gate was asked, from an earlier question under its id; an agent's closing would read as it, so Prism refuses it and keeps that record. The person can answer or withdraw the gate in a review app, which reads as their own action, or ask the question again with a gateOperations ask, which gives it a new id.`
-        : `The gate ${gate.id} already has a ${record.resolver} resolution of this asking, which a store sync may have brought before the gate's answer, so an agent cannot close it without an answer; read the gate's resolution with get_coordination_state, or ask the question again with a gateOperations ask, which gives it a new id.`,
-        { gate: gate.id });
+      throw error("invalid_changes", `The gate ${gate.id} already has a ${record.resolver} resolution of this asking, which a store sync may have brought before the gate's answer, so an agent cannot close it without an answer; read the gate's resolution with get_coordination_state, or ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
     }
     const kind = gateKindOf(gate, { workItems, record });
     const resolver = decided.has(gate.id) ? "policy" : "agent";
@@ -1344,7 +1340,7 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
   };
 }
 
-type ResolutionKeyOf = { initiative: string; gate: string };
+type ResolutionKeyOf = { initiative: string; gate: string; askedAt?: string | null };
 
 /** Refuses a resolver that a gate's kind does not accept, naming the gate, its kind, the resolver, and what the kind accepts. */
 function assertAccepted(gate: string, kind: string, resolver: string) {
@@ -1488,7 +1484,7 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
 // The review app resolution of a gate the person answered or withdrew, recorded once beside the gate.
 async function recordReviewAppResolution(projectRoot: string, initiative: string, gate: any, { answer, entry }: { answer: { choice: any; note: any } | null; entry: any }) {
   if (!isRecord(gate)) return;
-  const key = { initiative, gate: gate.id };
+  const key = askingKey(initiative, gate);
   const kind = gateKindOf(gate, { workItems: await workItemGates(projectRoot, initiative), record: await readResolutionRecord(projectRoot, key) });
   await recordResolution(projectRoot, key, reviewAppResolution({ kind, answer, entry }));
 }
