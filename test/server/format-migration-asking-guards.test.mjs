@@ -100,3 +100,25 @@ test("a continuing run whose session the check finds ended applies the continuin
   assert.equal(record.status, "asking");
   assert.equal(await readFile(path.join(root, BILLING), "utf8"), BILLING_SOURCE);
 });
+
+test("an orphan check that read a continuing run before an answer continued it again leaves the new continuation alone", { skip: posixOnly }, async (context) => {
+  const { root, call, hosts, act } = await served(context);
+  const run = await bothAsking(call);
+  assert.equal((await act(run, "migration-run.accept", { migration: migrationOf(await readRun(call, run), AUDIT).id })).status, 200);
+  const continuing = await readRun(call, run);
+  assert.equal(continuing.status, "continuing");
+  // The session ends without reporting it, and the check reads the run once the continuation's lease passed.
+  const launch = await launchRecord(hosts, continuing.launch.id);
+  for (const pid of [launch.runs.at(-1).supervisorPid, launch.runs.at(-1).hostPid]) try { process.kill(pid, "SIGKILL"); } catch {}
+  const { launchEndReason } = await import("../../dist/server/session/launched-sessions.mjs");
+  await settled(() => launchEndReason({ id: continuing.launch.id }), (value) => value !== null);
+  const { readRun: storedRun, writeRun, failOrphanedRuns } = await import("../../dist/server/workflow/migration-runs.mjs");
+  const read = { ...(await storedRun(root, run)), continuingAt: new Date(Date.now() - 10 * 60000).toISOString() };
+  // Before the check takes the run's lock, an answer continues the run again in the same launch.
+  const fresh = { ...(await storedRun(root, run)), continuingAt: new Date().toISOString() };
+  await writeRun(root, fresh);
+  await failOrphanedRuns(root, [read]);
+  assert.deepEqual(await storedRun(root, run), fresh, "the ended session's check fails nothing");
+  await failOrphanedRuns(root, [{ ...read, launch: null }]);
+  assert.deepEqual(await storedRun(root, run), fresh, "a check that found no continuation fails nothing");
+});

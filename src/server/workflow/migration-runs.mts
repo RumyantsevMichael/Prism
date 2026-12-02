@@ -250,11 +250,13 @@ async function recordLaunch(root: any, id: any, { launch, status = null, reason 
 // Fail what an open run has not applied, unless a later session of the run took over from the one that names launch; what applied stays applied.
 // With finish, each set artifact without a proposal fails with the reason, and the run is then finished as finish_migration_run finishes it.
 // A run that asked keeps each group that holds an open point asked, and only the groups without one fail.
-async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false }: any = {}) {
+// With seen, the continuingAt of the run as the caller read it, a run that continued again since that read is left as it is.
+async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false, seen = undefined }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
     if (launch !== null && record.launch?.id && record.launch.id !== launch) return record;
+    if (seen !== undefined && (record.continuingAt ?? null) !== seen) return record;
     // A session that ended before the run continued is not the session the continuation runs, so its late report fails nothing.
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
     const now = new Date().toISOString();
@@ -608,10 +610,12 @@ const CONTINUATION_GONE = `${CONTINUATION_FAILED}the process that recorded the a
 
 // End a live run with a reason, failing what it has not applied and keeping what applied, unless it ended meanwhile; returns the ended record, or null.
 // With keepAsked, the groups that hold an open point stay asked and the run asks again.
-async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES, { keepAsked = false }: any = {}) {
+// With seen, the continuingAt of the run as the caller read it, a run that continued again since that read is left as it is.
+async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES, { keepAsked = false, seen = undefined }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !statuses.has(record.status)) return null;
+    if (seen !== undefined && (record.continuingAt ?? null) !== seen) return null;
     const now = new Date().toISOString();
     const next = keepAsked ? failKeepingAsked(record, failureReason(reason), now) : concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
@@ -655,7 +659,8 @@ async function supersedeRuns(root: any, runs: any, checked: any) {
 
 // Each open run whose owner is gone fails, so its set can run again: a session of this machine whose supervision was lost or that ended
 // without reporting it, and a run that stayed starting without a launch past its lease. Returns the runs as they now stand.
-async function failOrphanedRuns(root: any, runs: any) {
+// It decides from runs as read before each run's lock, so an answer that continued a run again since that read leaves the run to its new continuation.
+export async function failOrphanedRuns(root: any, runs: any) {
   const { launchEndReason } = await import("../session/launched-sessions.mjs");
   const now = Date.now();
   const standing = [];
@@ -673,8 +678,9 @@ async function failOrphanedRuns(root: any, runs: any) {
     }
     // A continuing run whose session ended is finished as sessionEnded finishes it, so a continuing group that needs no new proposal applies.
     // A continuation that ended fails only its continuing groups, and the groups that ask stay asked.
-    const record = reason && run.status === "continuing" && reason.startsWith(LAUNCH_ENDED) ? await failOpenRun(root, run.id, reason, { finish: true })
-      : reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true }) : null;
+    const seen = run.continuingAt ?? null;
+    const record = reason && run.status === "continuing" && reason.startsWith(LAUNCH_ENDED) ? await failOpenRun(root, run.id, reason, { finish: true, seen })
+      : reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true, seen }) : null;
     standing.push(record ?? run);
   }
   return standing;
