@@ -143,6 +143,31 @@ export async function readResolutionRecord(projectRoot: string, key: ResolutionK
   }
 }
 
+/** Why a write leaves a resolution record alone: the file at its asking's path is one this release cannot read, unparsable or of another schemaVersion, such as a newer Prism wrote. */
+export class UnreadableResolutionRecord extends Error {}
+
+// The bytes at an asking's path and the record they hold, or a refusal where a file is there that this release cannot read, so no write replaces or removes it.
+async function storedResolutionRecord(projectRoot: string, key: ResolutionKey): Promise<{ bytes: Buffer | null; value: any }> {
+  const { bytes } = await readRecord(projectRoot, recordKey(key));
+  if (bytes === null) return { bytes: null, value: null };
+  let value: any;
+  try { value = parseStoreJson(bytes); } catch { value = undefined; }
+  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) {
+    throw new UnreadableResolutionRecord(`The resolution record of the gate ${key.gate}'s asking is not one this release of Prism can read, so Prism keeps it as it is and writes nothing over it.`);
+  }
+  return { bytes, value };
+}
+
+/** Whether an asking's path holds a file that this release cannot read, unparsable or of another schemaVersion, which no write may replace or remove. */
+export async function hasUnreadableResolutionRecord(projectRoot: string, key: ResolutionKey) {
+  try {
+    await storedResolutionRecord(projectRoot, key);
+    return false;
+  } catch (caught) {
+    return caught instanceof UnreadableResolutionRecord;
+  }
+}
+
 /** One asking's recorded resolution, exactly as written and without its schema version, or null when it has none. */
 export async function readResolution(projectRoot: string, key: ResolutionKey) {
   const record = await readResolutionRecord(projectRoot, key);
@@ -153,7 +178,7 @@ export async function readResolution(projectRoot: string, key: ResolutionKey) {
 
 /**
  * Records the resolution of one asking once: an asking that already has one keeps it unchanged, and a record that holds no resolution yet keeps its own fields beside it.
- * A key without askedAt is refused, since Prism writes no record without its asking.
+ * A key without askedAt is refused, since Prism writes no record without its asking, and so is an asking whose file this release cannot read, which stays as it is.
  * Returns the resolution it wrote, or null when the gate already had one, with previous, the record as it stood before, which undoResolution restores.
  * A review app action, whose resolution reads derived from its answer or history entry, passes strict false, so a failure to write returns null and never fails the action;
  * an agent's closing passes strict true, so a failure throws and fails the update before its state is written.
@@ -162,12 +187,14 @@ export async function recordResolution(projectRoot: string, key: ResolutionKey, 
   try {
     if (typeof key.askedAt !== "string") throw new Error(`The gate ${key.gate} has no askedAt, so its resolution has no asking to be recorded for.`);
     return await withRecordLock(projectRoot, recordKey(key), async () => {
-      const previous = await readResolutionRecord(projectRoot, key);
+      const { value: previous } = await storedResolutionRecord(projectRoot, key);
       if (hasResolution(previous)) return null;
       const resolution = resolutionOf(key, fields);
       const { schemaVersion: _, ...kept } = previous ?? {};
-      await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...kept, ...resolution }, null, 2)}\n`);
+      const contents = `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...kept, ...resolution }, null, 2)}\n`;
+      await writeRecord(projectRoot, recordKey(key), contents);
       Object.defineProperty(resolution, "previous", { value: previous, enumerable: false });
+      Object.defineProperty(resolution, "written", { value: contents, enumerable: false });
       return resolution;
     });
   } catch (caught) {
@@ -176,10 +203,17 @@ export async function recordResolution(projectRoot: string, key: ResolutionKey, 
   }
 }
 
-/** Takes back a resolution that recordResolution wrote for an update that then failed: the record as it stood before, or none. */
+/**
+ * Takes back a resolution that recordResolution wrote for an update that then failed: the record as it stood before, or none,
+ * only while the file still holds the bytes that write left, so a record that arrived or changed since stays as it is.
+ */
 export async function undoResolution(projectRoot: string, key: ResolutionKey, written: any) {
   const previous = written?.previous ?? null;
+  const contents = written?.written;
+  if (typeof contents !== "string") return;
   await withRecordLock(projectRoot, recordKey(key), async () => {
+    const { bytes } = await readRecord(projectRoot, recordKey(key));
+    if (bytes === null || !bytes.equals(Buffer.from(contents, "utf8"))) return;
     if (previous) await writeRecord(projectRoot, recordKey(key), `${JSON.stringify(previous, null, 2)}\n`);
     else await removeRecord(projectRoot, recordKey(key));
   });
