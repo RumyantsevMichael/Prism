@@ -524,7 +524,9 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
 
     /** Fetch every repository of a workspace whose code content is on, answering whether any fetch changed a clone's branch tips or default branch. */
     async fetchAll(workspace: any) {
+      const startedAt = Date.now();
       const changed = await Promise.all(entries.filter((entry) => entry.workspace === workspace).map((entry) => refresh(entry)));
+      console.error(`[diag] code fetch of ${workspace} took ${Date.now() - startedAt} ms, changed ${JSON.stringify(changed)}`);
       return changed.some(Boolean);
     },
 
