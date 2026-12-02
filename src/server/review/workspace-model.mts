@@ -26,7 +26,7 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
-import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
+import { RUN_ID, allRuns, followedRun, followingRun, questionPoints, readRun, shownRun, takesAnswers } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
 import { relativeLinkTargets } from "./artifact-links.mjs";
 import { shippedActionReason, shippedDecision, shippedHistory, shippedHistoryLabel } from "../workflow/shipped-history.mjs";
@@ -1082,7 +1082,8 @@ async function withAskers(projectRoot: string, items: any[]) {
 }
 
 /**
- * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed
+ * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks or continues and holds an open point,
+ * counting only its open points, and each failed
  * or partly applied run that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
  */
 async function runItems(projectRoot: string) {
@@ -1091,8 +1092,8 @@ async function runItems(projectRoot: string) {
   const watch: any[] = [];
   for (const run of [...runs].reverse()) {
     const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null, files: run.set.artifacts.length };
-    if (run.status === "asking") {
-      const points = (run.question?.points ?? []).filter((point: any) => isRecord(point));
+    const points = takesAnswers(run) ? openPoints(run) : [];
+    if (points.length) {
       const byFile = new Map();
       for (const point of points) {
         const key = JSON.stringify([point.artifact?.path, point.artifact?.scope?.label ?? null]);
@@ -1114,6 +1115,9 @@ async function runItems(projectRoot: string) {
   return { needsYou, watch };
 }
 
+// The points of a run's question that still wait for an answer, in the order it asked them.
+const openPoints = (run: any) => questionPoints(run).filter((entry: any) => entry.open).map((entry: any) => entry.point);
+
 // The format labels as Attention names each format.
 const FORMAT_LABELS: Readonly<Record<string, string>> = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1128,13 +1132,14 @@ export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_
 
 async function migrationRunContext(projectRoot: string, ref: string, id: string) {
   const record = await readRun(projectRoot, id).catch(() => null);
-  const page = record ? RUN_ATTENTION_PAGES[record.status] : null;
+  // A run that holds an open point is a question while it asks or continues, so its trail leads through the questions page.
+  const page = record ? takesAnswers(record) && openPoints(record).length ? "questions" : RUN_ATTENTION_PAGES[record.status] : null;
   const trail = [placeCrumb("attention", "attention"), ...(page ? [{ ref: `attention:${page}`, label: PLACE_PAGE_LABELS.attention[page] }] : []), { ref, label: record ? migrationRunTitle(record) : "Format migration" }];
   return { trail, scope: { kind: "global" }, place: "attention" };
 }
 
 // A point as the run's page shows it: its kind and detail, its place in the question counted across the run, Prism's recommendation, the option it recommends, and how it was settled or answered.
-function runPoint(point: any, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines }: any) {
+function runPoint(point: any, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines, open, history }: any) {
   const { id, kind, settled, asked, ...detail } = point;
   const recommendation = asked?.recommendation ?? null;
   const extra: any = {};
@@ -1152,7 +1157,8 @@ function runPoint(point: any, { number, answers, conflicts, sourceEntries, conte
     id, kind, ...detail, ...extra, number: number ?? null,
     settled: settled ? { reason: settled.reason } : null,
     asked: asked ? { recommendation, recommended: recommendedChoice(kind, recommendation) } : null,
-    answer: answers?.[id] ?? null
+    answer: answers?.[id] ?? null,
+    ...(asked ? { open: open.has(id), history: history.filter((entry: any) => entry.point === id) } : {})
   };
 }
 
@@ -1170,6 +1176,9 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
   const asked = record.migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked));
   const numbers = new Map(asked.map((point: any, index: number) => [point.id, index + 1]));
   const groups = new Map<string, any>(shown.migrations.map((migration: any) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
+  // The open points and the replaced answers, oldest first, while the run takes answers; a run that ended keeps its answers' history but holds no open point.
+  const open = new Set<string>(takesAnswers(record) ? openPoints(record).map((point: any) => point.id) : []);
+  const history = Array.isArray(record.answerHistory) ? record.answerHistory.filter((entry: any) => isRecord(entry)) : [];
   const migrations = record.migrations.map((migration: any) => {
     const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
     const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
@@ -1180,10 +1189,10 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
     for (const statement of map?.statements ?? []) if (statement.landed?.kind === "leftover" && statement.landed.point && !sourceLines.has(statement.landed.point)) sourceLines.set(statement.landed.point, statement.line);
     return {
       id: migration.id, type: migration.type, source: migration.source, target: migration.target, separateSource: migration.separateSource, summary: migration.summary,
-      status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null,
+      status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null, continuingAt: migration.continuingAt ?? null,
       group: groups.get(migration.id)?.group ?? migration.id, outcome: groups.get(migration.id)?.outcome ?? null,
       map,
-      points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines }))
+      points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines, open, history }))
     };
   });
   const ended = record.status === "failed" || record.status === "partly-applied";
@@ -1195,7 +1204,7 @@ async function loadMigrationRunView(projectRoot: string, id: string) {
     failure: record.failure ?? null, launch: record.launch ?? null, rerunOf: record.rerunOf ?? null, by: record.by ?? null,
     followedBy: ended ? followingRun(runs, record)?.id ?? null : null,
     artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }: any) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
-    askedAt: record.question?.askedAt ?? null, points: asked.length, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
+    askedAt: record.question?.askedAt ?? null, points: asked.length, open: open.size, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
     migrations
   };
 }
