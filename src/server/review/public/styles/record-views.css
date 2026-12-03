@@ -329,17 +329,7 @@
 
 .note-sent-to li {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--prism-space-2);
   min-width: 0;
-}
-
-.note-sent-to-reason {
-  min-width: 0;
-  color: var(--prism-color-ink-muted);
-  font-size: var(--prism-font-size-xs);
-  overflow-wrap: anywhere;
 }
 
 /* A question's gate inside its note: what the choice changes, the agent's recommendation, and the answer controls or the answer it got. */

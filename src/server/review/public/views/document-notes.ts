@@ -4,8 +4,20 @@
 // Every change goes through the review app's note actions, and the page reads the notes again after each one.
 import { escapeHtml, plural } from "./util.js";
 import { createActionList } from "./actions.js";
+import { agoText } from "../kit/claim-time.js";
 
 const NARROW = "(max-width: 720px)";
+
+// How and when a delivery arrived, or why it waits or did not arrive, as the Sent to list reads it under each mention.
+export function deliveryReason(mention: any, delivery: any, now = Date.now()) {
+  const when = delivery?.at ? `, ${agoText(delivery.at, now)}` : "";
+  if (delivery?.state === "reached") return `Read by a session working on it${when}`;
+  if (delivery?.state === "delivered") return `Delivered ${delivery.reason ?? "to the session"}${when}`;
+  if (delivery?.state === "pending") return delivery.reason ?? "Delivered when the session next calls Prism";
+  if (delivery?.state === "not-reached") return `${delivery.reason ?? "Prism could not reach the session."} The note stays open.`;
+  if (delivery?.state === "kept" || mention.kind === "item") return "No session works on it now; the agents that start on it read the note";
+  return "Delivered when the session next calls Prism";
+}
 // A thread on a phone shows this many newest replies and folds the rest behind a button.
 const PHONE_REPLIES = 3;
 // The tags whose boundary a reader sees as a break between words, as the block module reads rendered HTML.
@@ -805,8 +817,10 @@ class Controller {
     const items = make("ul");
     for (const mention of mentions) {
       const delivery = this.deliveryOf(mention, note.deliveries ?? []);
-      const why = delivery?.state === "reached" ? "Reached its running session." : delivery?.state === "kept" ? "Kept for agents that start on it." : delivery?.state === "delivered" ? `Delivered${delivery.reason ? ` ${delivery.reason}` : ""}.` : delivery?.state === "pending" ? (delivery.reason ?? "Waits for the session.") : delivery?.state === "not-reached" ? (delivery.reason ?? "Did not reach the session.") : mention.kind === "item" ? "Kept for agents that start on it." : "Waits for the session.";
-      items.append(make("li", {}, this.mentionChip(mention, note.deliveries ?? [], false), make("span", { class: "note-sent-to-reason" }, why)));
+      // The chip says how far the mention got with its glyph, and its reason says how and when it arrived, or why it waits or did not arrive.
+      const chip = this.mentionChip(mention, note.deliveries ?? [], false);
+      chip.setAttribute("reason", deliveryReason(mention, delivery));
+      items.append(make("li", {}, chip));
     }
     list.append(items);
     return list;

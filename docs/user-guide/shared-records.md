@@ -67,6 +67,10 @@ The mentions of one note, reply, or edit, written one after another as their `@i
 A file takes at most 1000 notes and a note at most 1000 changes, past which a change is refused with `note_limit`, and nothing removes a note, a reply, or an earlier text.
 A file's notes move with it to another scope and are removed with it.
 
+A person's reply to an agent's note, and a person's note or reply that mentions an agent session, is delivered to that session once, whichever comes first: its running `wait_for_user_gate`, which returns with status `noted` and the notes, its next result of any Prism tool, which carries them under `deliveredNotes`, or the person's next prompt in a Claude Code session.
+A note or reply that mentions a work item is shown the same way, once, to each running session whose claim is on that initiative, and to sessions that claim it later while the note stays open.
+Each note and reply lists its `deliveries`, a session's as `{ session, state, reason, at }` with state `pending`, `delivered`, or `not-reached`, and a work item's as `{ item, state, at }` with state `kept` or `reached`; each change of a delivery is a file in the note's folder, so every machine that shares the store shows it.
+
 An agent asks you a question about a block with `ask`, which takes the block's line, optional words within it, the question, its context, optional options, and a recommendation, as a decision gate takes them.
 The question is a note of type `question` whose gate is kept with the file's notes, so it moves and is removed with them, and the call returns the gate's id beside the note's.
 You answer it inside the note on the document page or on Attention, where it lists among the questions with the text of its block and the session that asked it.
