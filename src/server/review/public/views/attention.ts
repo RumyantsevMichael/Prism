@@ -304,7 +304,8 @@ const answerTarget = (item: any) => item.kind === "approval" ? `approval:${item.
 // The panel beside the question opens with who asked, then the answer, then Withdraw, which a question rarely needs.
 function answerSlot(item: any) {
   const owner = item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
-  return `<div class="gate-answer">${gateAsker(item)}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading…</p></div>${gateWithdraw(item)}</div>`;
+  const notes = item.kind === "approval" && item.artifact?.path ? `<div class="approval-open-notes" data-approval-notes="${escapeHtml(item.artifact.path)}" hidden></div>` : "";
+  return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading…</p></div>${gateWithdraw(item)}</div>`;
 }
 
 const ARCHIVE_SESSION = (launch: any) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
@@ -528,6 +529,44 @@ export function answerError(error: any) {
   if (error.code === "approval_ambiguous") return { message: "Another pending approval holds this question's id, so nothing was recorded. The agent asks again for the file it means.", rerender: true };
   if (error.code === "author_unknown") return { message: "Git names no user for this checkout, so the approval cannot record who gave it. Set one with git config user.name, then answer again.", rerender: false };
   return { message: error.message, rerender: false };
+}
+
+// An approval gate on a file with open notes says how many are open beside its answer controls; they do not block approving.
+// The count is read from the file's notes, 20 at a time, and kept a few seconds, since Attention draws again as live data changes.
+const OPEN_NOTES_MS = 5000;
+const openNoteCounts = new Map<string, { at: number; count: Promise<number | null> }>();
+
+async function countOpenNotes(path: string) {
+  let count = 0;
+  let offset: number | null = 1;
+  for (let reads = 0; offset !== null && reads < 50; reads += 1) {
+    const response: Response = await fetch(`./api/artifact?path=${encodeURIComponent(path)}&noteOffset=${offset}`, { cache: "no-store" });
+    if (!response.ok) return null;
+    const artifact: any = (await response.json())?.artifact;
+    if (!artifact) return null;
+    count += (artifact.notes ?? []).filter((note: any) => note.state === "open").length;
+    offset = artifact.nextNoteOffset ?? null;
+  }
+  return count;
+}
+
+function showOpenNotes(container: any) {
+  const filled: Promise<void>[] = [];
+  for (const slot of container.querySelectorAll("[data-approval-notes]")) {
+    const path = slot.dataset.approvalNotes;
+    let kept = openNoteCounts.get(path);
+    if (!kept || Date.now() - kept.at > OPEN_NOTES_MS) {
+      kept = { at: Date.now(), count: countOpenNotes(path).catch(() => null) };
+      openNoteCounts.set(path, kept);
+    }
+    filled.push(kept.count.then((count) => {
+      if (!count) return;
+      const words = count === 1 ? "1 note is still open" : `${count} notes are still open`;
+      slot.innerHTML = `<prism-inline-note tone="warning"><prism-icon slot="start" name="info" size="xs"></prism-icon><span><strong>${escapeHtml(words)}</strong> on this file. Approving leaves them open; they do not block it. <a href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">Read them in the file</a></span></prism-inline-note>`;
+      slot.hidden = false;
+    }));
+  }
+  return Promise.all(filled);
 }
 
 // Each open gate's answer is the shared action renderer's form of its gate.answer listing; the person's unsent answer survives the page
@@ -1269,10 +1308,12 @@ export function render(container: any, entity: any, ctx: any) {
   bindPermissions(container, ctx);
   bindArchiveSession(container, ctx);
   bindDocuments(container, ctx);
+  // An approval card shows its open-note count as it arrives, so the page waits for it as it waits for the answer forms.
+  const noteCounts = showOpenNotes(container);
   // A change applied while the page is open names its question from the questions the page shows.
   const questions = new Map([...gates, ...(data.shippedGates ?? []), ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
   // A redraw of Attention over itself does not wait, since the page built out of sight would lie beside the page showing, with the same forms,
   // for as long as a listing takes to read; a Withdraw or Continue that a redraw adds shows in place once read.
-  return ctx.redrawing ? undefined : Promise.all(actionLists.map((list: any) => list.loaded));
+  return ctx.redrawing ? undefined : Promise.all([...actionLists.map((list: any) => list.loaded), noteCounts]);
 }
