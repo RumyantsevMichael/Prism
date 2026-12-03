@@ -809,6 +809,29 @@ body {
   gap: var(--prism-space-2);
 }
 
+/* A list's label with its add button at the end, as Components shows Add component. */
+.workspace-settings-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--prism-space-2) var(--prism-space-4);
+  min-width: 0;
+}
+
+/* The Edit component dialog: its fields one under another. */
+.component-editor-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+/* Remove component stands at the footer's start and takes only its own width there, so Cancel and Done stay beside it on a phone. */
+.component-editor .component-editor-start {
+  flex: 1 1 auto;
+}
+
 /* Git's own message, shown on request under a refused push, keeps its lines and wraps inside the section. */
 .workspace-settings-git {
   min-width: 0;

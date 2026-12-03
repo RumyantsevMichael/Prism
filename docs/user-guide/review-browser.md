@@ -418,6 +418,11 @@ The window lists **Project** and **Repositories**, and under the heading **Repos
 A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
 A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
 
+**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name**, its **Folder**, and **Uses**, a list of the components whose code it calls, in this repository or another of the workspace, such as `web/ui`.
+**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that overlaps another component's, is marked with the reason beside its field, and Done stays off until the values pass.
+An edited component's dialog also offers **Remove component**.
+A passing edit, or a removal, closes the dialog, shows in the component rows at once, and counts as one unsaved change of that repository's components, which Save commits with its other settings, while **Cancel** and Escape close the dialog without changing anything.
+
 Every change waits for **Save**, and the footer counts the unsaved changes, adding `running agents keep the settings they started with` while agent sessions of the workspace run.
 Leaving a field checks every change, and a value that breaks a rule is marked with the reason beside it and holds Save back until it passes.
 Save stores the project settings in the record store and commits and pushes each changed repository's settings to its default branch with this computer's Git credentials, through the clone that Prism keeps, without asking again, since each repository's section says so.

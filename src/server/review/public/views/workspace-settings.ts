@@ -3,6 +3,7 @@
 // until one Save, checks the changes when a field loses focus, and saves them through settings.save, which writes the store and commits and pushes
 // each repository's settings through Prism's own clone. The window stays open after Save and shows each part's outcome.
 import { READ_ONLY_NOTICE } from "./actions.js";
+import { editComponent } from "./component-editor.js";
 import { escapeHtml, plural } from "./util.js";
 
 const html = escapeHtml;
@@ -135,6 +136,8 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   let saving = false;
   let checks = 0;
   let disposed = false;
+  // The Edit component dialog while it is open over the window.
+  let editing: any = null;
 
   const repositories = () => (data?.repositories ?? []) as any[];
   const repositoryOf = (name: string) => repositories().find((item) => item.name === name) ?? null;
@@ -347,12 +350,15 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     const off = !editable(repository);
     const components = repositorySetting(repository, "components");
     if (components) {
-      const list = values.get(repositoryKey(repository.name, "components")) ?? [];
-      const rows = list.map((component: any) => {
+      const key = repositoryKey(repository.name, "components");
+      const list = values.get(key) ?? [];
+      const rows = list.map((component: any, index: number) => {
         const uses = component.dependsOn?.length ? ` · uses ${component.dependsOn.join(", ")}` : "";
-        return `<div class="workspace-settings-row"><div><strong>${html(component.name)}</strong><span class="workspace-settings-sub">${html(`${component.folder ?? ""}${uses}`)}</span></div></div>`;
+        return `<div class="workspace-settings-row"><div><strong>${html(component.name)}</strong><span class="workspace-settings-sub">${html(`${component.folder ?? ""}${uses}`)}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-edit-component="${index}"${disabledIf(off)}>Edit</prism-button></div></div>`;
       }).join("");
-      parts.push(`<div class="workspace-settings-setting"><span class="workspace-settings-label">${html(components.label)}</span><p class="workspace-settings-description">${html(components.description)}</p>${rows ? `<div class="workspace-settings-list">${rows}</div>` : ""}${savedNowHtml(repositoryKey(repository.name, "components"))}</div>`);
+      const error = invalid.get(key);
+      const add = `<prism-button size="sm" data-add-component${disabledIf(off)}><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add component</prism-button>`;
+      parts.push(`<div class="workspace-settings-setting"><div class="workspace-settings-list-head"><span class="workspace-settings-label">${html(components.label)}</span>${add}</div><p class="workspace-settings-description">${html(components.description)}</p>${rows ? `<div class="workspace-settings-list">${rows}</div>` : ""}${error ? `<prism-banner tone="danger" heading="These components break a rule">${html(error)}</prism-banner>` : ""}${savedNowHtml(key)}</div>`);
     }
     if (repository.state === "on") {
       const languages = repository.languages ?? [];
@@ -364,7 +370,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   }
 
   // The control that holds the focus, named so that a redraw finds it again: its field key, its section link, or its action.
-  const ACTIONS = ["data-back", "data-copy", "data-convert", "data-git-message", "data-new-branch", "data-pull-request"];
+  const ACTIONS = ["data-back", "data-copy", "data-convert", "data-git-message", "data-new-branch", "data-pull-request", "data-add-component"];
   function focusedControl() {
     const active = document.activeElement;
     if (!active || !body.contains(active)) return null;
@@ -372,6 +378,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     if (!control) return "";
     if (control.dataset.key) return `[data-key="${CSS.escape(control.dataset.key)}"]`;
     if (control.dataset.open) return `[data-open="${CSS.escape(control.dataset.open)}"]`;
+    if (control.dataset.editComponent) return `[data-edit-component="${CSS.escape(control.dataset.editComponent)}"]`;
     const action = ACTIONS.find((name) => control.hasAttribute(name));
     return action ? `[${action}]` : "";
   }
@@ -480,6 +487,9 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   });
 
   function mark(key: string | null, message: string | null) {
+    // A refusal of a repository's components shows under its component rows, which a redraw puts in or takes out.
+    const components = (map: Map<string, string>) => [...map].filter(([name]) => name.endsWith(":components")).join("\n");
+    const before = components(invalid);
     invalid.clear();
     if (key && message) invalid.set(key, message);
     for (const control of body.querySelectorAll<any>("[data-key]")) {
@@ -489,6 +499,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       if (error) control.setAttribute("error", error);
       else control.removeAttribute("error");
     }
+    if (components(invalid) !== before) renderSection();
     syncFooter();
   }
 
@@ -625,8 +636,48 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     } else if (target.hasAttribute("data-pull-request")) {
       const link = outcomes.get(section.slice(11))?.link;
       if (link) globalThis.open(link, "_blank", "noopener,noreferrer");
-    }
+    } else if (target.hasAttribute("data-add-component")) openComponent(section.slice(11), null);
+    else if (target.dataset.editComponent !== undefined) openComponent(section.slice(11), Number(target.dataset.editComponent));
   });
+
+  // ---- Components ----
+
+  // The Edit component dialog over the window: its Done checks the repository's components with the edit through settings.check, and the edited
+  // components it hands back become the repository's unsaved components, drawn as its rows in the window's order.
+  function openComponent(name: string, index: number | null) {
+    const repository = repositoryOf(name);
+    if (!repository || !editable(repository) || editing) return;
+    const key = repositoryKey(name, "components");
+    const components = ((values.get(key) ?? []) as any[]).map((component) => ({ ...component, dependsOn: [...(component.dependsOn ?? [])] }));
+    editing = editComponent({
+      repository: name,
+      components,
+      index,
+      check: async (edited) => {
+        const others = changedKeys().filter((item) => item.startsWith(`repository:${name}:`) && item !== key);
+        const changes = changesOf([...others, key]);
+        changes.repositories[0].settings.components = normalized(edited);
+        const answer = await apply("settings.check", changes);
+        if (answer.status === 200) return null;
+        // A refusal of another setting of the repository is the window's to mark, beside its own field.
+        if (answer.json?.code === "setting_invalid") return answer.json.key === "components" ? { rule: String(answer.json.rule ?? ""), message: String(answer.json.message ?? "") } : null;
+        return { rule: "unchecked", message: answer.json?.message ?? "The review app could not check the component. Try again in a moment." };
+      },
+      done: (edited) => {
+        if (disposed) return;
+        changed(key, edited);
+        renderSection();
+        // The focus goes to the edited or added component's Edit, or to Add component after a removal.
+        const position = edited.length === components.length - 1 ? -1 : index ?? edited.length - 1;
+        const control = body.querySelector<HTMLElement>(position < 0 ? "[data-add-component]" : `[data-edit-component="${position}"]`);
+        if (control) focusInside(control);
+        void check();
+      },
+      closed: () => {
+        editing = null;
+      }
+    });
+  }
 
   save.addEventListener("click", () => void saveChanges(changedKeys()));
 
@@ -681,7 +732,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   // Escape, the header's Close, and the scrim ask first while the window holds a change. Escape is caught on the document before the browser's
   // own dialog handling, wherever focus is, unless an open popover of the window takes it.
   const onEscape = (event: any) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !dialog.isOpen || ask?.isOpen || !changedKeys().length) return;
+    if (event.key !== "Escape" || event.defaultPrevented || !dialog.isOpen || ask?.isOpen || editing || !changedKeys().length) return;
     if ([...body.querySelectorAll<any>("prism-picker")].some((picker) => picker.isOpen)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -724,6 +775,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     document.removeEventListener("keydown", onEscape, true);
     if (hidShell) shell?.removeAttribute("aria-hidden");
     ask?.remove();
+    editing?.remove();
     if (dialog.isOpen) dialog.close();
     dialog.remove();
     if (open?.dialog === dialog) open = null;
