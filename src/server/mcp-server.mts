@@ -1571,20 +1571,23 @@ input.on("line", async (line) => {
         return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id))))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
-      // Notes delivered to the session become delivered only once a result that carries them is written; every other way out leaves them for the session's next result.
+      // Notes delivered to the session are recorded delivered right before the result that carries them is written, once nothing but the write is left,
+      // so whoever reads that result already finds them delivered; every way out before that leaves them for the session's next result.
       const deliveries = value?.structuredContent?.[DELIVERY_HOLD] ?? null;
-      let shown = false;
+      let committed = false;
       try {
         // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
         if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
         if (closing) { await result(request.id, value); return; }
         const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
-        // A cancel that arrived while the notes were taken still stops the result, and nothing runs between this check and the write.
         if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
-        if (await result(request.id, noted.value) && !closing) { shown = true; await noted.written(); }
+        if (deliveries) { committed = true; await deliveries.commit(); }
+        // A cancel that arrived while the notes were taken or recorded still stops the result, and nothing runs between this check and the write.
+        if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
+        if (await result(request.id, noted.value) && !closing) await noted.written();
         else noted.unwritten();
       } finally {
-        if (deliveries) { if (shown) await deliveries.commit(); else deliveries.release(); }
+        if (deliveries && !committed) deliveries.release();
       }
     } else if (request.method === "notifications/cancelled") {
       const id = request.params?.requestId;

@@ -7,7 +7,8 @@ import { addDeliveryChanges, deliveryKey, noteFolderChanges, noteFolderEntries, 
 import { ARTIFACT_NOTES, NOTE_ID, wellFormedName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
-import { recordStoreOf, storeWritesRefused, withArtifactStoreLock } from "./record-store.mjs";
+import { recordStoreOf, withArtifactStoreLock } from "./record-store.mjs";
+import { StoreFormatError } from "./store-format.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // Deliveries of notes to agent sessions: a person's reply in a thread whose note an agent wrote goes to that agent's session, and a note or reply that mentions a session goes to that session.
@@ -236,7 +237,7 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
     clearTimeout(timer);
     if (!final) return;
     // A store whose format is newer than this process understands takes no delivery file, so the session's record alone keeps the note from being shown again.
-    if (!(await storeWritesRefused(projectRoot))) await withArtifactStoreLock({ store }, async () => {
+    await withArtifactStoreLock({ store }, async () => {
       const byFolder = new Map<string, any[]>();
       for (const { item } of chosen) {
         if (item.to.kind === "item" && item.reached) continue;
@@ -246,7 +247,7 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
         byFolder.set(item.folder, [...(byFolder.get(item.folder) ?? []), value]);
       }
       for (const [folder, values] of byFolder) await addDeliveryChanges(store, folder, values).catch(() => []);
-    });
+    }).catch((error) => { if (!(error instanceof StoreFormatError)) throw error; });
     const next = [...shown, ...chosen.map(({ item }) => item.key)].slice(-SHOWN_KEPT);
     await writeAtomically(file, `${JSON.stringify({ shown: next })}\n`, { mode: 0o600 });
   }, undefined, { renew: true, abandonWhenUnrenewed: true }));
