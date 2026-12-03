@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { launchReviewApp } from "../../dist/server/review/review-app-client.mjs";
+import { fileURLToPath } from "node:url";
+import { appEnvironment, launchReviewApp, scriptHostLaunch } from "../../dist/server/review/review-app-client.mjs";
 import { settled, WAIT_MS } from "./fixtures/wait.mjs";
 
 // Windows Script Host's Run expands %NAME% in the command it is given, so a folder named with a defined variable, such as %USERNAME%,
 // would be rewritten on its way to the starter, and the server would start from the wrong path or not through the script host at all.
 const WINDOWS_ONLY = { skip: process.platform !== "win32" && "Windows Script Host runs on Windows only" };
+const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 async function percentFolder(context, label) {
   const folder = await mkdtemp(path.join(os.tmpdir(), `prism-${label}-%USERNAME%-`));
@@ -56,3 +60,23 @@ test("the server starts through the script host when its entry and the temporary
   assert.deepEqual(seen.launch, [], "the starter removes every launch variable before the server starts");
 });
 
+test("the script host starts Node and the starter from folders whose names hold %NAME%", WINDOWS_ONLY, async (context) => {
+  const folder = await percentFolder(context, "node");
+  const node = path.join(folder, "node.exe");
+  // A hard link costs nothing on the same volume; a copy stands in where the toolcache sits on another one.
+  try { await link(process.execPath, node); } catch { await copyFile(process.execPath, node); }
+  const starter = path.join(folder, "start-detached.mjs");
+  await copyFile(path.join(PLUGIN, "dist", "server", "review", "start-detached.mjs"), starter);
+  const { entry, report } = await reportingEntry(folder);
+  const pidFile = path.join(folder, "launch.pid");
+  const env = { ...appEnvironment(path.join(folder, "app")), ...scriptHostLaunch({ node, starter, entry, pidFile }) };
+  const host = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cscript.exe");
+  const run = spawn(host, ["//nologo", "//B", "//E:jscript", path.join(PLUGIN, "bin", "start-hidden.js")], { stdio: "ignore", windowsHide: true, env });
+  const [hostCode] = await once(run, "close");
+  assert.equal(hostCode, 0, "the script host ran the command");
+  const exit = await settled(() => readFile(`${pidFile}.exit`, "utf8").then(JSON.parse), Boolean, { timeout: 3 * WAIT_MS });
+  assert.deepEqual(exit, { code: 7, signal: null });
+  const seen = await settled(() => readReport(report));
+  assert.ok(Number.isSafeInteger(Number(await readFile(pidFile, "utf8"))));
+  assert.deepEqual(seen.launch, []);
+});
