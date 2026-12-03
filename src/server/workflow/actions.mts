@@ -20,6 +20,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
@@ -669,7 +670,7 @@ function blockIndex(value: any) {
 function wordsInput(value: any) {
   if (value === null) return null;
   let parsed;
-  try { parsed = JSON.parse(value); } catch { parsed = undefined; }
+  try { parsed = parseStoreJson(value); } catch { parsed = undefined; }
   if (parsed === null) return null;
   if (!isRecord(parsed) || Object.keys(parsed).length !== 2 || typeof parsed.text !== "string" || !Number.isSafeInteger(parsed.start) || parsed.start < 0) {
     throw invalid("words", "A JSON { text, start } with start a whole number, or empty for the whole block.", "Words must be the selected text and where it starts in the block.");
@@ -681,7 +682,7 @@ function wordsInput(value: any) {
 function mentionsInput(value: any) {
   if (value === null) return [];
   let parsed;
-  try { parsed = JSON.parse(value); } catch { parsed = undefined; }
+  try { parsed = parseStoreJson(value); } catch { parsed = undefined; }
   const accepted = 'A JSON array of { "kind": "item" or "session", "id" }, or empty for none.';
   if (!Array.isArray(parsed) || !parsed.every((item: any) => isRecord(item) && Object.keys(item).length === 2 && (item.kind === "item" || item.kind === "session") && typeof item.id === "string")) {
     throw invalid("mentions", accepted, "Mentions must be a list of work items and sessions.");
