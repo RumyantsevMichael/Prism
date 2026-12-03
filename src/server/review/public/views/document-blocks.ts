@@ -257,7 +257,9 @@ function firstStart(shown: string, text: string, from: number, end: number) {
   let compared = 0;
   for (let at = region.indexOf(anchor, from + offset); at !== -1; at = region.indexOf(anchor, at + 1)) {
     const start = at - offset;
-    if (shown.startsWith(text, start)) return start;
+    // Anchors only move later, so once a start reaches last no appearance this search may report remains.
+    if (start >= last) return -1;
+    if (region.startsWith(text, start)) return start;
     compared += text.length;
     if (compared > 4 * (at - from) + 4 * text.length) return linearStart(region, text, start + 1);
   }

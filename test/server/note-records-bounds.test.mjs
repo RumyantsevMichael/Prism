@@ -196,3 +196,38 @@ test("100 notes whose words are 999 'a' and a 'b' place on an 8 MiB block of 'a'
   assert.deepEqual(placeWords({ text: "xy", start: 5 }, { ...block, shown: "xyaaaaaaaxy" }), { status: "kept", start: 9 });
   assert.deepEqual(placeWords({ text: "aa", start: 4 }, { ...block, shown: "aaxaaxaa" }), { status: "kept", start: 3 });
 });
+
+test("placing and counting words agree with a search of every start on random blocks from a fixed seed", () => {
+  // A seeded generator, so every run checks the same blocks and a failure names one that reproduces.
+  let seed = 0x5eed1234;
+  const random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (size) => Math.floor(random() * size);
+  const starts = (shown, text) => Array.from({ length: Math.max(0, shown.length - text.length + 1) }, (_, at) => at).filter((at) => shown.startsWith(text, at));
+  const nearest = (shown, text, start) => {
+    const from = Math.min(Math.max(start, 0), shown.length);
+    let best = null;
+    for (const at of starts(shown, text)) if (best === null || Math.abs(at - from) < Math.abs(best - from)) best = at;
+    return best === null ? { status: "gone", start: null } : { status: "kept", start: best };
+  };
+  for (let round = 0; round < 20000; round += 1) {
+    const letters = ["ab", "ab ", "ab c", "a"][round % 4];
+    // Mostly short blocks, and some long enough that the search falls back to its linear matcher and widens its windows back.
+    const length = 1 + (round % 10 === 0 ? pick(3000) : pick(300));
+    const shown = Array.from({ length }, () => letters[pick(letters.length)]).join("");
+    const text = Array.from({ length: 1 + pick(round % 10 === 0 ? 40 : 6) }, () => letters[pick(letters.length)]).join("");
+    const start = pick(length + 4) - 2;
+    const block = { index: 0, kind: "paragraph", startLine: 1, endLine: 1, text: shown, shown };
+    const why = JSON.stringify({ shown, text, start });
+    assert.deepEqual(placeWords({ text, start }, block), nearest(shown, text, start), why);
+    const all = starts(shown, text);
+    const occurrence = 1 + pick(all.length + 2);
+    assert.deepEqual(wordStart(shown, text, occurrence), occurrence <= all.length ? { start: all[occurrence - 1], found: occurrence } : { start: null, found: all.length }, `${why} occurrence ${occurrence}`);
+  }
+  // Words written at 12 that now sit at 13 are kept at 13, never at 11, which holds a comma and a space.
+  assert.deepEqual(placeWords({ text: "new world", start: 12 }, { index: 0, kind: "paragraph", startLine: 1, endLine: 1, text: "Hello, brave new world", shown: "Hello, brave new world" }), { status: "kept", start: 13 });
+});
