@@ -14,13 +14,6 @@ export const READ_ONLY_REASONS: Record<string, string> = {
   unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
-// Whether a pointer is pressed on the page, which a list's held redraw waits out so the press still makes its click on the control it began on.
-let pressed = 0;
-if (typeof window !== "undefined") {
-  window.addEventListener("pointerdown", () => { pressed += 1; }, true);
-  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => { pressed = Math.max(0, pressed - 1); }, true);
-}
-const pointerPressed = () => pressed > 0;
 let readOnlyReason = "link";
 let readOnlyListener: ((text: string) => void) | null = null;
 
@@ -369,6 +362,57 @@ function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading
   </div>`;
 }
 
+// Gives element the attributes of model, leaving the ones named in own, which the element sets itself, as they are.
+function copyAttributes(element: any, model: any, own: Set<string> | null) {
+  for (const name of element.getAttributeNames()) if (!model.hasAttribute(name) && !own?.has(name)) element.removeAttribute(name);
+  for (const name of model.getAttributeNames()) if (element.getAttribute(name) !== model.getAttribute(name)) element.setAttribute(name, model.getAttribute(name));
+}
+
+// The attributes that kit elements set on themselves as they draw, which a newer drawing of the same element does not hold.
+const SELF_SET = new Set(["role", "aria-label", "aria-checked", "aria-disabled", "tabindex", "detailed", "checked"]);
+
+// A drawn kit menu picker takes a newer drawing of it in place: its attributes, its icon, and its groups and items,
+// keeping each item whose group and value stay, so its menu stays open and a focused item keeps its focus.
+function updatePicker(live: any, fresh: any) {
+  const focusedValue = live.menu.contains(document.activeElement) ? document.activeElement?.closest?.("prism-menu-item")?.getAttribute("value") ?? null : null;
+  copyAttributes(live, fresh, SELF_SET);
+  const icon = [...fresh.children].filter((child: any) => child.getAttribute("slot") === "icon");
+  if (live.iconElement && live.iconElement.innerHTML !== icon.map((child: any) => child.outerHTML).join("")) live.iconElement.replaceChildren(...icon);
+  const freshGroups = [...fresh.children].filter((child: any) => child.localName === "prism-menu-group");
+  const liveGroups = [...live.menu.children].filter((child: any) => child.localName === "prism-menu-group");
+  const label = (group: any) => group.getAttribute("label") ?? "";
+  const itemsOf = (group: any) => [...group.querySelectorAll("prism-menu-item")];
+  const values = (group: any) => itemsOf(group).map((item: any) => item.getAttribute("value")).join("\n");
+  const kept = freshGroups.length === liveGroups.length && freshGroups.every((group: any, at: number) => label(group) === label(liveGroups[at]) && values(group) === values(liveGroups[at]));
+  if (!kept) {
+    for (const group of liveGroups) group.remove();
+    live.menu.append(...freshGroups);
+  } else {
+    freshGroups.forEach((group: any, at: number) => {
+      const liveItems = itemsOf(liveGroups[at]);
+      itemsOf(group).forEach((item: any, index: number) => {
+        const own = liveItems[index];
+        copyAttributes(own, item, SELF_SET);
+        if (own.innerHTML !== item.innerHTML) own.replaceChildren(...item.childNodes);
+      });
+    });
+  }
+  live.sync?.();
+  live.menu.place?.();
+  // A picker that no longer takes input has closed its menu, so focus goes back to its button.
+  if (!live.menu.isOpen) {
+    if (live.contains(document.activeElement)) live.focus({ preventScroll: true });
+    return;
+  }
+  // An item that was drawn anew takes the focus its earlier drawing held, or the first enabled item does when its value left.
+  if (focusedValue === null || live.menu.contains(document.activeElement)) return;
+  const enabled = live.menu.enabledItems ?? [];
+  const target = enabled.find((item: any) => item.getAttribute("value") === focusedValue) ?? enabled[0];
+  if (!target) return;
+  live.menu.rove?.(target);
+  target.focus({ preventScroll: true });
+}
+
 const panels = new Set();
 
 // A kit control takes focus on its native control: the button inside a prism-button, the input of a prism-field, or the radio of a prism-choice-option.
@@ -589,43 +633,46 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     if (element) place.replaceWith(element);
   }
 
-  // A redraw would close a menu the person has open in the list, such as the Goes to picker's, so it waits until that menu closes.
-  // A press outside the menu closes it on pointerdown, so the redraw waits until that press has made its click, which would otherwise land on a replaced control.
-  let waitingMenu: any = null;
-  let held = false;
-  function deferWhileOpen() {
-    const menu = root.querySelector("prism-menu[open]");
-    if (!menu) return held;
-    held = true;
-    if (waitingMenu === menu) return true;
-    waitingMenu = menu;
-    const redraw = () => {
-      held = false;
-      if (root.isConnected) render();
+  // A redraw would close a Goes to menu the person has open, so the open picker stays in the page and takes the new listing in place:
+  // the rest of the list is drawn anew around it, while the picker takes the new value, button, and items, keeping its menu open and the focused item focused.
+  // So the card always shows what a press sends, as a pick that became unavailable shows disabled with its reason and the button falls back to the preset at once.
+  function draw(next: string) {
+    const live: any = [...root.querySelectorAll("prism-menu-picker")].find((picker: any) => picker.menu?.isOpen);
+    if (!live) {
+      root.innerHTML = next;
+      return null;
+    }
+    const template = document.createElement("template");
+    template.innerHTML = next;
+    const fresh: any = [...template.content.querySelectorAll("prism-menu-picker")].find((picker: any) => picker.dataset.focusKey === live.dataset.focusKey) ?? null;
+    const chain = (node: any, top: any) => {
+      const nodes = [];
+      for (let at = node; at && at !== top; at = at.parentNode) nodes.push(at);
+      return nodes;
     };
-    const watch = new MutationObserver(() => {
-      if (menu.hasAttribute("open") && menu.isConnected) return;
-      watch.disconnect();
-      waitingMenu = null;
-      if (!pointerPressed()) { redraw(); return; }
-      const after = () => {
-        window.removeEventListener("pointerup", after, true);
-        window.removeEventListener("pointercancel", after, true);
-        setTimeout(redraw, 0);
-      };
-      window.addEventListener("pointerup", after, true);
-      window.addEventListener("pointercancel", after, true);
-    });
-    watch.observe(menu, { attributes: true, attributeFilter: ["open"] });
-    return true;
-  }
-
-  // While a redraw waits, the drawn controls may show an action that was answered or withdrawn meanwhile, so a press on one draws the list as it is now instead.
-  function current(item: any) {
-    if (!item || !held || item.action.available) return item;
-    held = false;
-    render();
-    return null;
+    const liveChain = fresh ? chain(live, root) : [];
+    const freshChain = fresh ? chain(fresh, template.content) : [];
+    // Only plain elements lie around the picker, so the ones that hold it can take the new ones' attributes; another shape is drawn anew.
+    const same = fresh && liveChain.length === freshChain.length && liveChain.every((node: any, at: number) => node.localName === freshChain[at].localName && (at === 0 || !node.localName.includes("-")));
+    if (!same) {
+      root.innerHTML = next;
+      return null;
+    }
+    for (let at = 0; at < liveChain.length; at += 1) {
+      const kept = liveChain[at];
+      const model = freshChain[at];
+      const parent = at + 1 < liveChain.length ? liveChain[at + 1] : root;
+      for (const node of [...parent.childNodes]) if (node !== kept) node.remove();
+      const before = [];
+      for (let node = model.previousSibling; node; node = node.previousSibling) before.unshift(node);
+      const after = [];
+      for (let node = model.nextSibling; node; node = node.nextSibling) after.push(node);
+      kept.before(...before);
+      kept.after(...after);
+      if (at > 0) copyAttributes(kept, model, null);
+    }
+    updatePicker(live, fresh);
+    return live;
   }
 
   // A re-render keeps the focused control and the cursor in a text field, so a refresh never takes the person's place.
@@ -635,7 +682,6 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
       syncRunChoices();
       return;
     }
-    if (deferWhileOpen()) return;
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     const inRun = focused && [...runChoices.values()].some((controller) => controller.section.contains(focused)) ? focused : null;
     // A control that was disabled while its change was sent keeps its claim on focus until it is enabled again, unless focus moved elsewhere.
@@ -644,12 +690,14 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     waitingFocus = null;
     const selection = focused && "selectionStart" in focused ? [focused.selectionStart, (focused as any).selectionEnd] : null;
     rendered = next;
-    root.innerHTML = next;
+    const kept = draw(next);
     placeBeside();
     limitFields(root);
     syncRunChoices();
-    if (inRun?.isConnected) (inRun as any).focus({ preventScroll: true });
-    else if (focusKey) {
+    // An open picker that took the new listing in place keeps the focus it holds.
+    const keeps = Boolean(kept?.contains(document.activeElement));
+    if (inRun?.isConnected && !keeps) (inRun as any).focus({ preventScroll: true });
+    else if (focusKey && !keeps) {
       const target = [...root.querySelectorAll("[data-focus-key]")].find((element) => element.dataset.focusKey === focusKey);
       const fallback = isEnabled(target) ? target : root.querySelector(`[data-action-key="${CSS.escape(focusKey.split("|").slice(0, 2).join("|"))}"] :is(${ENABLED})`);
       if (!isEnabled(target) && target) waitingFocus = focusKey;
@@ -797,8 +845,9 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     if (event.target.closest?.("[data-run-choices]")) return;
     const button = event.target.closest("prism-button");
     if (!button || button.disabled || !root.contains(button)) return;
-    const item = current(locate(button));
-    if (!item) return;
+    const item = locate(button);
+    // A press while the action's request is on its way sends nothing more, so a double press sends once.
+    if (!item || item.entry.sending) return;
     const values = { ...(item.entry.draft?.values ?? {}) };
     if (button.hasAttribute("data-option")) {
       // An option of a choice of several joins or leaves the chosen list, kept in option order.
@@ -865,7 +914,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   // A choice of host waits in the draft like a pick, and a run action's own choice of host shows that host's choices.
   root.addEventListener("change", (event: any) => {
     const field = event.target.closest?.(":is(prism-field, prism-choice, prism-menu-picker)[data-select]");
-    const item = current(field && root.contains(field) ? locate(field) : null);
+    const item = field && root.contains(field) ? locate(field) : null;
     if (!item) return;
     item.entry.error = null;
     if (isRunAction(item.action)) {

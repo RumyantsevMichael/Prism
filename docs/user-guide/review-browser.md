@@ -261,7 +261,7 @@ Each review app that runs on a computer with Claude Code or Codex on `PATH`, and
 The record names the computer's machine id and host name, its Claude account, whether it can wake a cloud session, which needs Claude Code signed in to an account, and whether it can start a new session, and when it last said so; it holds no path, session id, or launch.
 Only records of the Claude account that this computer is signed in to count as your computers, and a computer that has not said so for 10 minutes is offline.
 A target that is unavailable shows why, and an answer sent to one is refused with `Goes to: <reason>` before anything is recorded.
-A target you picked that becomes unavailable before you send, such as a computer that goes offline, is dropped and **Goes to** returns to its preset, which is where the answer then goes unless you pick again.
+A target you picked that becomes unavailable before you send, such as a computer that goes offline, is dropped at once, also while the **Goes to** menu is open, and **Goes to** returns to its preset, which is where the answer then goes unless you pick again.
 With no target available, the answer is recorded and nothing continues the work.
 
 An answer whose target names this computer continues the work here with that way alone, and when that way no longer applies, its continuation fails with why.
