@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcp } from "./shipped-work.mjs";
-import { defer } from "./teardown.mjs";
+import { removeLast } from "./teardown.mjs";
 
 // Projects for the artifact formats, conformance, and migration acceptance tests, driven through Prism's MCP server and review server.
 
@@ -178,7 +178,7 @@ export function commitAll(root, message = "Add artifacts", date = "2026-03-14T10
 export async function formatProject(context, files = CONFORMING) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-formats-")));
   // Windows can keep a file of the project for a moment after the review server and browser that used it have stopped, so the removal retries.
-  defer(context, () => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+  removeLast(context, root);
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", AUTHOR.name);
   git(root, "config", "user.email", AUTHOR.email);

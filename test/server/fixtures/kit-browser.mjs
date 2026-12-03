@@ -2,13 +2,13 @@
 // Playwright is not a dependency of this repository, so the browser tests use an installed copy, local or global, and skip with a message that says how to install it.
 import "./no-host-path.mjs";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHROMIUM_OPTIONS } from "../../../scripts/review-demo/layout-audit.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { repainted, WAIT_MS } from "./wait.mjs";
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -37,7 +37,7 @@ export const skip = playwright ? false : "Playwright is not installed; run npm i
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   // A Git command that the review server started for a page may still be ending in the folder, which Windows reports as busy for a moment.
-  defer(context, () => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  removeLast(context, directory);
   return directory;
 }
 

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { CONFORMING, FEATURE, REQUIREMENT, checked, entryOf, read } from "./fixtures/artifact-formats.mjs";
 import { labelOf, storeRead } from "./fixtures/artifact-formats-store.mjs";
 import { runCheckout, runStore, waitFor } from "./fixtures/format-migration-runs.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { removeLast } from "./fixtures/teardown.mjs";
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
@@ -69,7 +69,7 @@ const exists = (file) => stat(file).then(() => true, () => false);
 
 async function outsideFolder(context) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-migration-outside-")));
-  defer(context, () => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   return folder;
 }
 
