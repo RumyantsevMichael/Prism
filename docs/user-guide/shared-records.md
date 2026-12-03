@@ -69,6 +69,7 @@ A file's notes move with it to another scope and are removed with it.
 
 A person's reply to an agent's note, and a person's note or reply that mentions an agent session, is delivered to that session once, whichever comes first: its running `wait_for_user_gate`, which returns with status `noted` and the notes, its next result of any Prism tool, which carries them under `deliveredNotes`, or the person's next prompt in a Claude Code session.
 A note or reply that mentions a work item is shown the same way, once, to each running session whose claim is on that initiative, and to sessions that claim it later while the note stays open.
+The session reads only what a person wrote as the person's message, and a note or reply that another agent wrote, such as an agent's mention of a work item, under a heading of its own as that agent's information, not the person's instruction.
 Each note and reply lists its `deliveries`, a session's as `{ session, state, reason, at }` with state `pending`, `delivered`, or `not-reached`, and a work item's as `{ item, state, at }` with state `kept` or `reached`; each change of a delivery is a file in the note's folder, so every machine that shares the store shows it.
 
 An agent asks you a question about a block with `ask`, which takes the block's line, optional words within it, the question, its context, optional options, and a recommendation, as a decision gate takes them.
