@@ -5,6 +5,7 @@ import { CLAUDE_CLIENT, CLOUD_ENV, LOCAL_ENV, askGate, askedGate, askerFixture, 
 import { TEAMMATE_ACCOUNT, TEAMMATE_NOTE, folderOf, waiting, writeComputer } from "./fixtures/answer-targets.mjs";
 import { contrastFailures, escapes, launch, openPage, shownTooltip, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
+import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §36 to §38, §42, §46.
 // Contract: docs/plans/answer-continues-work/remote-answer-continues/slice.md clauses 22 to 26.
@@ -16,10 +17,14 @@ const SHEET = ".attention-sheet:not([hidden])";
 const WITHDRAW_EFFECT = "Closes the question without an answer and removes it from Attention; no session starts.";
 
 // This machine's writable review page on Attention, opened through Prism so it holds a write session.
+// The fixture's review server already spent its one-time browser open, so each tab opens through its own review server over the same project.
+// At phone width Attention shows only the list until an item is picked, so the helper picks the first item there.
 async function writablePage(t, review, { colorScheme = "light", width = 1440, height = 900 } = {}) {
-  await review.review.open(["attention"]);
-  const page = await openPage(await launch(t), review.opened.at(-1), { colorScheme, viewport: { width, height } });
+  const tab = await startActionReview(t, review.review.projectRoot);
+  await tab.review.open(["attention"]);
+  const page = await openPage(await launch(t), tab.opened.at(-1), { colorScheme, viewport: { width, height } });
   await waitForView(page);
+  if (width < 700) { await page.locator("prism-inbox-item").first().click(); }
   await page.locator(`${SHEET} .gate-deliver`).first().waitFor();
   await repainted(page);
   return page;
