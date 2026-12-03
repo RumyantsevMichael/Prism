@@ -160,6 +160,12 @@ export function renderText(path: any, content: any, options: any = {}) {
   const lines = escaped.split(/\r?\n/);
   const output = [];
   const slugs = new Map();
+  // With blocks, each top-level block carries data-block, numbered in source order as the block module of notes numbers them;
+  // a fenced block or a table sits in a plain block element of its own, so a block's note controls are never clipped by its scrolling box.
+  const numbered = options.blocks === true;
+  let blockCount = 0;
+  const blockAttribute = () => (numbered ? ` data-block="${blockCount++}"` : "");
+  const wrapped = (html: string) => (numbered ? `<div class="md-block"${blockAttribute()}>${html}</div>` : html);
   // An open fence keeps its language and its lines until it closes, so the block is highlighted as a whole.
   let fence: any = null;
   // Open lists, outermost first: each keeps its type and the indent of its items, and its last item stays open so a deeper list nests inside it.
@@ -181,8 +187,8 @@ export function renderText(path: any, content: any, options: any = {}) {
   let paragraph: any = null;
   let quote: any = null;
   const flush = () => {
-    if (paragraph) output.push(`<p>${inlineLines(paragraph, options)}</p>`);
-    if (quote) output.push(`<blockquote>${quoteParagraphs(quote).map((lines) => `<p>${inlineLines(lines, options)}</p>`).join("\n")}</blockquote>`);
+    if (paragraph) output.push(`<p${blockAttribute()}>${inlineLines(paragraph, options)}</p>`);
+    if (quote) output.push(`<blockquote${blockAttribute()}>${quoteParagraphs(quote).map((lines) => `<p>${inlineLines(lines, options)}</p>`).join("\n")}</blockquote>`);
     paragraph = null;
     quote = null;
   };
@@ -194,7 +200,7 @@ export function renderText(path: any, content: any, options: any = {}) {
     if (paragraph && (fence || !line.trim() || startsBlock(line, lines[index + 1]))) flush();
     if (quote && !QUOTE.test(line) && (!line.trim() || startsBlock(line, lines[index + 1]) || !quote.at(-1).trim())) flush();
     if (fence && marker?.[0] === fence.marker) {
-      output.push(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language));
+      output.push(wrapped(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language)));
       fence = null;
     } else if (fence) {
       fence.lines.push((line as any));
@@ -215,7 +221,7 @@ export function renderText(path: any, content: any, options: any = {}) {
         index += 1;
       }
       index -= 1;
-      output.push(`<div class="table-wrap"><table><thead><tr>${headers.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      output.push(wrapped(`<div class="table-wrap"><table><thead><tr>${headers.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`));
     } else if (EXPLICIT_ANCHOR.test(line)) {
       closeList();
       output.push(`<span class="md-anchor" id="${HEADING_PREFIX}${line!.match(EXPLICIT_ANCHOR)![1]}"></span>`);
@@ -226,7 +232,7 @@ export function renderText(path: any, content: any, options: any = {}) {
       const slug = headingSlug(text);
       const seen = slugs.get(slug) ?? 0;
       slugs.set(slug, seen + 1);
-      output.push(`<h${level} id="${HEADING_PREFIX}${escapeHtml(seen ? `${slug}-${seen}` : slug)}">${inlineMarkdown(text, options)}</h${level}>`);
+      output.push(`<h${level}${blockAttribute()} id="${HEADING_PREFIX}${escapeHtml(seen ? `${slug}-${seen}` : slug)}">${inlineMarkdown(text, options)}</h${level}>`);
     } else if (item) {
       const indent = item[1].replace(/\t/g, "    ").length;
       const type = item[3] === undefined ? "ul" : "ol";
@@ -241,7 +247,7 @@ export function renderText(path: any, content: any, options: any = {}) {
         output.push(`<${type}${start}>`);
         lists.push({ type, indent });
       }
-      output.push(`<li>${inlineMarkdown(item[4], options)}`);
+      output.push(`<li${lists.length === 1 ? blockAttribute() : ""}>${inlineMarkdown(item[4], options)}`);
     } else if (lists.length && /^\s{2,}\S/.test(line)) {
       // An indented line under an item continues that item: right after the item's text it continues the same paragraph, after a blank line it starts a new one.
       output.push(`${lines[index - 1]?.trim() ? "" : "<br>"}${inlineMarkdown(line.trim(), options)}`);
@@ -256,7 +262,7 @@ export function renderText(path: any, content: any, options: any = {}) {
     }
   }
   flush();
-  if (fence) output.push(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language));
+  if (fence) output.push(wrapped(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language)));
   closeList();
   return output.join("\n");
 }

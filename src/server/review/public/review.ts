@@ -22,7 +22,8 @@ import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
 import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
-import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
+import { artifactChangesView, artifactReviewHtml, mountArtifactReview } from "./views/artifact-review.js";
+import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
 import { currentPhase } from "./views/slice.js";
@@ -2866,6 +2867,7 @@ function beginRebuild(path: any) {
   else artifact!.style.minHeight = "";
   rebuilding = true;
   linkPreview?.hide();
+  closeDocumentNotes();
   // The new view is built out of sight beside the one showing and replaces it whole once it is drawn, graphs and diagrams included,
   // so a refresh changes the page without showing it empty or half drawn.
   dropStages();
@@ -2914,6 +2916,7 @@ function dropStages() {
 
 // A page written straight into the artifact area, such as an error or a missing page, ends any build in progress.
 function writeArtifact(html: any) {
+  closeDocumentNotes();
   dropStages();
   rebuilding = false;
   endSwitching();
@@ -3065,34 +3068,22 @@ function swapIn(memory: any) {
       if (sections[index] && (sections[index].getAttribute("summary") ?? "") === summary) (sections[index] as any).open = open;
     });
   }
-  // Focus that a view named with data-focus-key comes back by that name, and a comment, which is no control, takes it without entering the tab order.
-  // A comment is never found again by position, since a list that grew or shrank would move focus to another control: one that is gone hands focus to the More comments button when one is listed.
-  // A More comments button that this redraw no longer lists, as when it lists the last comments that a press of it asked for, hands focus on as that press would:
-  // to the More comments button that follows the added comments, or else to the first comment that the press added, never to a control found by position.
+  // Focus that a view named with data-focus-key comes back by that name.
   const keyed = (key: any) => [...artifact!.querySelectorAll("[data-focus-key]")].find((control) => (control as any).dataset.focusKey === key);
-  const comment = memory.focusKey?.startsWith("comment:") === true;
-  const more = memory.focusKey === "more-comments";
   if (memory.focused?.isConnected && artifact!.contains(memory.focused) && !artifact!.contains(document.activeElement)) {
     memory.focused.focus({ preventScroll: true });
     if (memory.selection && "setSelectionRange" in memory.focused) try { memory.focused.setSelectionRange(...memory.selection); } catch {}
   }
   if (memory.focusKey && !artifact!.contains(document.activeElement)) {
-    const found = keyed(memory.focusKey) ?? (comment ? keyed("more-comments") : null);
-    if ((found as any)?.dataset.commentId !== undefined) (found as any).tabIndex = -1;
+    const found = keyed(memory.focusKey);
     // A kit field takes focus on its own control, with the cursor where it was.
     if (found) {
       const control = (found as any).control ?? found;
       control.focus({ preventScroll: true });
       if (memory.selection && "setSelectionRange" in control) try { control.setSelectionRange(...memory.selection); } catch {}
-    } else if (more) {
-      const list = artifact!.querySelector("[data-comment-list]");
-      const listed = [...(list?.querySelectorAll("[data-comment-id]") ?? [])];
-      // Without a press under way, focus goes to the last listed comment, the place in the list where the button stood.
-      const before = state.moreBefore ?? new Set(listed.slice(0, -1).map((item) => (item as any).dataset.commentId));
-      if (list) focusAfterMore(list, before);
     }
   }
-  if (!comment && !more && memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
+  if (memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace!.scrollTop = memory.top;
   restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
@@ -3104,6 +3095,8 @@ function swapIn(memory: any) {
     if (!highlightText(pendingFind.text)) showToast("The match is not visible in this view; try the Raw view.");
     pendingFind = null;
   }
+  // A store artifact's notes draw on the page once it shows, since their popovers are placed beside its text.
+  memory.afterSwap?.();
   renderedPath = memory.path;
   markCurrentSection(artifact, workspace!.getBoundingClientRect().top);
   requestAnimationFrame(() => {
@@ -3167,10 +3160,13 @@ async function showError(response: any) {
 }
 
 // A Markdown or text file's sheet: the file as rendered, and for a store artifact the line above it that shows its changes, on the rendered blocks or as numbered source lines.
+// A store artifact's document takes notes: each top-level block carries its number, the document keeps the notes' gutter, and the notes whose text is gone follow it.
 function documentSheet(data: any, state: any) {
   const options = markdownOptions(data.path, data.links);
   const changes = artifactChangesView(data, state, (content: any) => renderText(data.path, content, options));
-  return `${changes.row}<section class="document-sheet">${changes.body ?? `<prism-doc class="document-content">${renderText(data.path, data.content, options)}</prism-doc>`}</section>`;
+  const notes = Boolean(data.artifact) && !changes.body;
+  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}>${renderText(data.path, data.content, notes ? { ...options, blocks: true } : options)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
+  return `${changes.row}<section class="document-sheet">${changes.body ?? doc}</section>`;
 }
 
 // Showing or hiding a file's changes, or choosing how they show, draws the page again and keeps the choice in the file's view state.
@@ -3353,13 +3349,11 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   }
   const data = codeCloneRead(await response.json());
   const state = viewState(data.path);
-  // A Review card that lists further comment reads reads them all again with the first, so its list stays the file's first comments as they now are.
-  const readPage = (commentOffset: any) => fetchJson(`./api/artifact?${artifactQuery(data.path)}&commentOffset=${commentOffset}`);
-  if (data.artifact && (state.commentReads ?? 1) > 1) {
-    const listed = await readListedComments(data.artifact, state, readPage).catch(() => null);
+  // A read carries at most 20 notes, so the page reads the rest from each read's nextNoteOffset; reads that a change between them made disagree are left until the next poll.
+  if (data.artifact?.nextNoteOffset != null) {
+    const all = await allNotes(data).catch(() => null);
     if (path !== selectedPath) return;
-    // Reads that never agreed, or failed, leave the card as it is until the next redraw; a card not shown yet lists the first read alone.
-    if (listed) data.artifact = listed;
+    if (all) data.artifact = all;
     else if (renderedPath === path) { setBusy(false); return; }
   }
   const snapshot = JSON.stringify(data);
@@ -3399,6 +3393,7 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         ${data.branch ? `<prism-chip data-branch-label tip="The branch of the repository's code clone that this file is read from">${escapeHtml(data.branch)}</prism-chip>` : ""}
         ${named.code || structured ? `<prism-chip>${escapeHtml(kind)}</prism-chip>` : ""}
         ${source ? "<prism-chip>Read-only</prism-chip>" : structured ? "" : `<prism-chip>${diagramLabel}</prism-chip>`}
+        ${data.artifact && !structured ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
     ${formatBanner(data.format)}
@@ -3407,10 +3402,21 @@ async function showArtifact(path: any, { check = false }: any = {}) {
     ${artifactReviewHtml(data, state)}
     <div class="document-history" data-shipped-history>${documentHistoryHtml(path)}</div>
     ${documentCard}`;
-  // A store artifact shows its review view above its content, and its comment form keeps an unsent comment across the page's live updates.
-  // More comments lists further comments in place, so the page takes what the card now lists as what it shows and redraws only when that changes.
+  // A store artifact shows its review view above its content, and its notes on the document once the page shows it.
   if (view) bindViewLinks(memory.stage, openClause);
-  mountArtifactReview(memory.stage, data, { actionApi, state, readPage, onListed: (listed: any) => { if (listed.path === selectedPath) lastSnapshot = JSON.stringify(listed); } });
+  mountArtifactReview(memory.stage, state);
+  if (data.artifact && !structured) {
+    memory.afterSwap = () => mountDocumentNotes({
+      path: data.path,
+      data,
+      root: artifact!,
+      actionApi,
+      state,
+      refresh: () => { lastSnapshot = ""; void showArtifact(data.path); },
+      fetchJson,
+      openRef: (ref: string) => openRef(ref)
+    });
+  }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
   if (structured) {
@@ -3421,12 +3427,41 @@ async function showArtifact(path: any, { check = false }: any = {}) {
     endRebuild(memory);
     return;
   }
+  // A diagram view in the record store is one block that takes notes as a whole, which follow it.
+  const holder = data.artifact && data.path.toLowerCase().endsWith(".puml") ? element("prism-doc", "diagram-notes") : null;
+  if (holder) {
+    holder.setAttribute("notes", "");
+    const block = element("div", "md-block");
+    block.dataset.block = "0";
+    holder.append(block);
+    const after = element("div", "");
+    after.dataset.notesAfter = "";
+    memory.stage.append(holder, after);
+  }
   for (const diagram of data.diagrams) {
     const section = diagramCard(diagram);
-    memory.stage.appendChild(section);
+    (holder?.firstElementChild ?? memory.stage).appendChild(section);
     await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section);
   }
   endRebuild(memory);
+}
+
+// Every note of a store artifact, read 20 at a time from the first read's nextNoteOffset; reads that disagree on the count or list a note twice answer null.
+async function allNotes(data: any) {
+  const notes = [...(data.artifact.notes ?? [])];
+  const ids = new Set(notes.map((note: any) => note.id));
+  let next = data.artifact.nextNoteOffset;
+  while (next !== null && next !== undefined) {
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
+    for (const note of read.notes ?? []) {
+      if (ids.has(note.id)) return null;
+      ids.add(note.id);
+      notes.push(note);
+    }
+    next = read.nextNoteOffset;
+  }
+  return { ...data.artifact, notes, nextNoteOffset: null };
 }
 
 // Turn a repository's code content on or off, answering { message } when the app refused it.

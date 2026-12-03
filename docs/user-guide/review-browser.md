@@ -186,6 +186,7 @@ A design or correctness review needs Approve or Request changes, and Request cha
 Approving the correctness review of a finished initiative lets the agent ship it, which in a project with a record store also accepts the Proposed ADRs that its slice designs link, as [Ship an initiative](workflow.md#ship-an-initiative) describes.
 The approval of a requirement or ADR takes the same answers, and its card names the file, its scope, its recorded status, and the whole status that approving records, wrapped onto further lines when it is long.
 When the agent names the initiative the approval serves, and the slice when there is one, the card's **Asked for** row links to them, and shows an id that the roadmap does not list yet, as requirements that start a new initiative do before their roadmap entry exists, as text marked not on the roadmap yet.
+When the file has open notes, the card says how many are still open beside its answer controls, with a link to read them in the file; open notes do not block approving.
 Approving writes that status into the file's `Status:` line, and for `Approved` the day you answer into its `Approved:` line, as [Statuses change only at gates](shared-records.md#statuses-change-only-at-gates) describes.
 A decision takes one of its options, a note in your own words, or both.
 To answer in your own words after choosing an option, choose that option again, or press **Clear choice** beside **Your answer**.
@@ -913,28 +914,52 @@ When the file changed since the accepted version, or no version was accepted yet
 It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
 A file that no version was accepted for shows every block as added.
 While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text; **Hide changes** shows the file as it is.
-The changes stay shown, in the way you chose, while comments arrive and the file changes.
-It then lists the comments that people left on the file before notes existed, oldest first, each with its author's Git name, the host it came from, the line it names, and its time, and marks a comment made on an earlier version of the file.
-Comments that a record store sync brings from other machines appear the next time the page checks the file, and comments from this machine's tabs appear at once.
-The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs, and the review app reads only the comment files that the page lists and those that changed since its last read, so a file with many comments keeps the page responsive.
-The heading counts every comment on the file, while the list shows the first 20; while more follow, select **More comments** under the list to show the next 20, until every comment shows.
-After **More comments** shows the next comments, keyboard focus moves to the **More comments** button that follows them, or to the first comment it added when none follows, also when the page redrew the list meanwhile.
-Agents read the comments in the same pages of at most 20, with the total and where the next page starts.
+The changes stay shown, in the way you chose, while notes arrive and the file changes.
 
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
-The list is closed when the page opens, and it stays open or closed as you left it while comments arrive and the file changes, with the line you scrolled to still in view.
-To write a note, enter the number of the block it is about, with or without spaces around it, and your note of at most 4000 characters, then select Comment.
-A block is one of the file's top-level parts as the page renders them, counted from 0 in the order they show: each heading, paragraph, list item, table, fenced code block, and block quote, and a file that is not Markdown, such as a diagram, is the one block 0.
-Words, when you fill them in, are `{"text": "<the words>", "start": <where they start>}` with the words exactly as the block shows them without Markdown marks and where they start in the block's text counted from 0, and Prism refuses the note with `words_not_found` when the block does not show them there.
-Mentions, when you fill them in, are a list such as `[{"kind": "item", "id": "billing"}]` naming roadmap entries by id or agent sessions with `"kind": "session"`, and Prism refuses an entry that the roadmap does not hold with `mention_unknown`.
-Prism refuses a block number that the file does not have with `block_not_found`, and stores nothing on any refusal.
-A file takes at most 1000 notes and a note at most 1000 changes, past which Prism refuses with `note_limit`, and a file whose comment folder holds more than 1000 files, as a sync from elsewhere could bring, shows no comments at all.
+The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.
+
+#### Notes on the document
+
+People and agents leave notes on the file's blocks, or on words within one block, and the page shows them on the document itself without moving any of its text.
+A block is one of the file's top-level parts as the page renders them: each heading, paragraph, list item, table, fenced code block, and block quote, and a file that is not Markdown, such as a diagram, is one block.
+The words of each open note are highlighted, a note on a whole block highlights that block, and a block with notes shows a marker past the end of its text that counts them.
+A note whose words are no longer in its block highlights the whole block in the warning color, and an addressed note highlights nothing.
+Comments that people left on the file before notes existed show as open notes on the block that held their line.
+
+Select a highlight to open its notes, or a marker to open every open note of its block, in popovers beside the text, or below the words when the window leaves too little room beside the document.
+A popover is titled with the section the block sits in, shows each note's author, time, text, and replies, and closes with **Close**, Escape, or a press outside it.
+A long thread scrolls inside its popover, with the reply box kept at its foot.
+Hover over an agent's name to see its harness, model, work item, who started it, its host, and a link to its session on the Agents page.
+The header counts the file's open notes, and its Previous open note and Next open note buttons step through them in document order, opening each note in turn; beside them it counts the addressed notes.
+
+To write a note on words, select them within one block, and a **New note** popover opens; type the note, then select **Add note**.
+Nothing is stored until you select **Add note**, and Escape, a press outside the popover, or clearing the selection closes it.
+A selection that spans more than one block takes no note, and the popover says so.
+To write a note on a whole block, hover over it, or move focus into it, and select **Note on this block** in the margin beside it, or after a heading's text.
+A note holds at most 4000 characters.
+Type `@` in a note or reply to mention a work item or an agent session: choose the kind, keep typing to narrow the list, move with Up and Down, and press Enter to choose; the mention shows in the note as a chip, and the note lists under **Sent to** whether each mention reached its target.
+
+In a note's popover, write in **Reply** and select **Reply** to answer it, select **Mark addressed** when it is dealt with, or **Reopen** an addressed note.
+The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
+An addressed note shows as one collapsed line until you select **Open the whole thread**.
+A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
+Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
+A diagram takes notes on the whole diagram only, and they show after it.
+
+On a window 720 pixels wide or narrower, such as a phone, each block's notes follow it in the document instead of opening in popovers, with their words still highlighted and quoted.
+A thread with more than three replies shows its three newest, and a button shows the earlier ones.
+Tap a block to show its **Note on this block** button.
+
+Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
+The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
+A note you are still typing stays in its box while the page redraws, also when the file moves to another scope, and **Add note** then sends it to the file in its new scope.
+Prism refuses a note with `words_not_found` when the block no longer shows the selected words, and stores nothing on any refusal.
+A file takes at most 1000 notes and a note at most 1000 changes, past which Prism refuses with `note_limit`.
 The note goes to the record store as files of its own, with your Git name and this machine's host name, so it reaches every checkout that sees the file and every machine that syncs the store, and the file itself does not change.
 On a workspace's page you can write notes on the files of every scope, also another repository's, and the note names its author by the Git name of the store's clone on this machine.
-A note can then be replied to, edited by its author only, which keeps the earlier text, marked addressed, and reopened, each through the review app's actions on the target `note:<scope label>:<the file's place below its scope's folder>#<note id>`.
-Agents read the notes and every block with the file through `get_artifact`, and the review page reads every block with its whole text.
+Agents read the notes and every block with the file through `get_artifact`, in pages of at most 20 notes with the total and where the next page starts.
 A file's comments and notes belong to it: when an agent moves the file to another scope they move with it, and when an agent removes the file they are removed with it, so a new file at the same path starts without them.
-A note you are still typing stays in the form when the file moves to another scope, and Comment then sends it to the file in its new scope.
 A comment made on one machine while another machine moves the file follows the file once the two machines' stores have synced.
 A comment made on one machine while another machine removes the file leaves the store when they sync, whichever machine synced first, also when that machine then writes or moves another file to the same path, which keeps the path.
 The comment is saved in the sync folder of the machine whose sync met the two changes and is named with its line and text to the agent in that machine's next Prism result, so nothing you wrote is lost and it never shows on the later file.
@@ -1092,7 +1117,7 @@ When the store turns out to be one this machine already keeps under another addr
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
 An added workspace stays in the switcher across restarts of the app until you remove it.
 Until a checkout of one of its repositories is registered with the app, its page reads the records from the store's clone on this machine, and the switcher's button shows the workspace's name alone.
-An answer, comment, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
+An answer, note, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
 Those commits carry the clone's Git identity from the machine's Git configuration, or `Prism <prism@localhost>` when Git names none, and each change's history entry names you and this machine's review app.
 
 ### Keep a workspace in sync

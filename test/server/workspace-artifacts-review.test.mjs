@@ -740,7 +740,7 @@ const unnumbered = (page, lines) => page.evaluate((lines) => {
   return missing;
 }, lines);
 
-test("clause 40: the Review card shows the number of every line of the current version, also when the file matches its accepted version, and keeps them open while comments arrive", { skip: noBrowser }, async (context) => {
+test("clause 40: the Review card shows the number of every line of the current version, also when the file matches its accepted version, and keeps them open while notes arrive", { skip: noBrowser }, async (context) => {
   const { prism, review } = await project(context);
   const content = `${requirementFile("Billing")}${Array.from({ length: 40 }, (_, index) => `Sentence ${index + 1} of the billing rules.`).join("\n")}\n`;
   await writeArtifact(prism, FILE, content);
@@ -760,8 +760,9 @@ test("clause 40: the Review card shows the number of every line of the current v
 
   // Another tab comments while this one reads the numbers.
   assert.equal((await comment(review, { path: FILE, scope: "workspace", version: approved.version, line: 30, text: "Which currency?" })).status, 200);
-  await page.waitForFunction(() => document.body.textContent.includes("Which currency?"), null, { timeout: 10000 });
-  assert.deepEqual(await unnumbered(page, accepted), [], "the numbered lines stay open as a comment arrives");
+  // The page reads the comment as an open note, which its header counts.
+  await page.waitForFunction(() => document.querySelector("[data-artifact-notes] prism-note-nav")?.getAttribute("total") === "1", null, { timeout: 10000 });
+  assert.deepEqual(await unnumbered(page, accepted), [], "the numbered lines stay open as a note arrives");
 
   const edited = accepted.map((line) => line === "Sentence 30 of the billing rules." ? "Sentence 30 of the billing rules, in euros." : line);
   ok(await prism.call("update_artifact", { operations: [{ op: "edit", path: FILE, expectedVersion: approved.version, edits: [{ oldText: "Sentence 30 of the billing rules.", newText: "Sentence 30 of the billing rules, in euros." }] }] }));
@@ -834,20 +835,11 @@ test("clause 42: /api/artifact returns at most 20 comments in one read, takes co
   for (const value of ["0", "-1", "abc", "1.5", "%EF%BC%93", ""]) assert.equal((await view(`&commentOffset=${value}`)).status, 400, `commentOffset=${value} is refused`);
 });
 
-test("clause 42: the Review card counts every comment, lists the first 20, and reads the rest through More comments", { skip: noBrowser }, async (context) => {
+test("clause 42: the page reads every comment past the first 20 and counts each as an open note on the document", { skip: noBrowser }, async (context) => {
   const { review } = await manyComments(context);
   const browser = await launch(context);
   const page = await openPage(browser, pageUrl(review, FILE), { viewport: { width: 1000, height: 900 } });
-  await page.getByRole("heading", { name: `${MANY} comments` }).waitFor({ timeout: 10000 });
-  const shown = () => page.evaluate(() => [...document.querySelectorAll(".artifact-comment-text")].map((item) => Number(/^Comment (\d+)\./.exec(item.textContent)?.[1])));
-  assert.deepEqual(await shown(), counting(20), "the card lists the first read's comments");
-  const more = page.getByRole("button", { name: "More comments" });
-  await more.click();
-  await page.waitForFunction(() => document.querySelectorAll(".artifact-comment-text").length === 40, null, { timeout: 10000 });
-  await more.click();
-  await page.waitForFunction(() => document.querySelectorAll(".artifact-comment-text").length === 45, null, { timeout: 10000 });
-  assert.deepEqual(await shown(), counting(MANY), "the person reaches every comment, oldest first");
-  assert.equal(await more.count(), 0, "no More comments button follows the last comment");
+  await page.waitForFunction((count) => document.querySelector("[data-artifact-notes] prism-note-nav")?.getAttribute("total") === String(count), MANY, { timeout: 10000 });
   assert.deepEqual(page.errors, []);
 });
 
