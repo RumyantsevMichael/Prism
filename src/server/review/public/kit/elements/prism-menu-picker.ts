@@ -27,7 +27,8 @@ export class PrismMenuPicker extends Base {
     keyboard: [
       "A click, Enter, Space, or ArrowDown on the button opens the menu on its first enabled item.",
       "ArrowUp and ArrowDown move between the enabled items of every group; Enter, Space, or a click chooses one, closes the menu, and sends change with detail.value.",
-      "Escape or a click outside closes the menu and returns focus to the button."
+      "Escape or a click outside closes the menu and returns focus to the button.",
+      "focus() on the picker, as a view gives after it redraws, moves focus to the button."
     ]
   };
 
@@ -79,6 +80,15 @@ export class PrismMenuPicker extends Base {
 
   get disabled() {
     return this.hasAttribute("disabled");
+  }
+
+  /** The picker's focusable control, its button, so a view that redraws the picker can give focus back to it. */
+  get control() {
+    return this.button?.control ?? this.button ?? null;
+  }
+
+  focus(options?: any) {
+    this.control?.focus(options);
   }
 
   choose(value: string) {
