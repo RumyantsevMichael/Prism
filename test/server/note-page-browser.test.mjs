@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
-import { checkout, closeServers, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { browserRequest, checkout, closeServers, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { escapes, launch, settle, skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 import { defer } from "./fixtures/teardown.mjs";
 
-// Contract clauses 3, 33 to 48, 50, 53, and 60 of the notes on documents design: on a wide window the document page highlights the text that has notes, counts them in markers, opens them in popovers beside the text, writes notes on selected words or whole blocks, and shows changed and gone notes.
+// Contract clauses 3, 33 to 48, 50, 52, 53, and 60 of the notes on documents design: on a wide window the document page highlights the text that has notes, counts them in markers, opens them in popovers beside the text, writes notes on selected words or whole blocks, and shows changed and gone notes.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -42,7 +43,7 @@ async function project(context) {
   return { place, prism, other, review, version: written.version };
 }
 
-async function tab(context, review, ref, { width = 1440, height = 900, colorScheme = "light" } = {}) {
+async function tab(context, review, ref, { width = 1440, height = 900, colorScheme = "light", ready = "prism-doc [data-block]" } = {}) {
   const browser = await launch(context);
   const tabContext = await browser.newContext({ viewport: { width, height }, colorScheme });
   await tabContext.addInitScript((token) => sessionStorage.setItem("prism-write-session", token), review.writeHeaders["X-Prism-Write"]);
@@ -51,7 +52,7 @@ async function tab(context, review, ref, { width = 1440, height = 900, colorSche
   page.on("pageerror", (error) => page.errors.push(error.message));
   await page.goto(`${review.baseUrl.replace(/\/$/, "")}/review?artifact=${encodeURIComponent(ref)}`);
   await settle(page);
-  await page.locator("prism-doc [data-block]").first().waitFor({ timeout: 15000 });
+  await page.locator(ready).first().waitFor({ timeout: 15000 });
   return page;
 }
 const write = (prism, version, line, text, extra = {}, call = {}) => prism.call("update_notes", { path: PLAN, operations: [{ op: "write", version, line, text, ...extra }], ...call }).then(ok).then((result) => result.results[0].note);
@@ -96,11 +97,14 @@ for (const [width, colorScheme] of [[1440, "light"], [1440, "dark"], [1024, "lig
     const onBlock = await write(other, version, 10, "Which day exactly?");
     const addressed = await write(prism, version, 7, "Sort the items.");
     ok(await prism.call("update_notes", { path: PLAN, operations: [{ op: "set_state", note: addressed, state: "addressed" }] }));
+    // Every window of one review app shares its tabs, so opening PLAN takes over the window that shows TWIN: measure the twin first.
+    const twin = await tab(context, review, TWIN, { width, colorScheme });
+    const without = await boxes(twin);
     const page = await tab(context, review, PLAN, { width, colorScheme });
     assert.deepEqual(await page.locator("prism-doc [data-block]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-block"))), ["0", "1", "2", "3", "4", "5"]);
     assert.equal(await page.locator("prism-doc [data-block='2']").evaluate((element) => element.textContent.replace(/\s+/g, " ").trim()).then((text) => text.includes(SHOWN)), true);
-    const twin = await tab(context, review, TWIN, { width, colorScheme });
-    assert.deepEqual(await boxes(page), await boxes(twin), "every block has the same box with notes as without");
+    await page.locator("prism-doc [data-notes]").first().waitFor({ timeout: 15000 });
+    assert.deepEqual(await boxes(page), without, "every block has the same box with notes as without");
     assert.equal(await page.locator("prism-doc prism-note").count(), 0, "no note sits inside the document");
     const gutter = await page.locator("prism-doc").evaluate((doc) => Number.parseFloat(getComputedStyle(doc).paddingInlineStart));
     assert.equal(gutter, 20, "the document keeps the 20 px fold gutter");
@@ -300,7 +304,8 @@ test("clause 47: changed, words-gone, addressed, and edited notes show what chan
   const goneWords = await write(prism, version, 5, "Which report?", { words: "signed report" });
   const addressed = await write(other, version, 7, "Sort the items.");
   ok(await other.call("update_notes", { path: PLAN, operations: [{ op: "reply", note: addressed, text: "Done." }, { op: "set_state", note: addressed, state: "addressed" }, { op: "edit", note: addressed, text: "Sort the items by date." }] }));
-  await writeArtifact(prism, PLAN, DOC.replace("on the first day.", "on the first working day of the month.").replace("a signed report.", "a sealed statement."), { expectedVersion: version });
+  // The requirement block keeps the words "first day" but changes around them, so its note is placed changed with its words kept and stays highlighted.
+  await writeArtifact(prism, PLAN, DOC.replace("on the first day.", "on the first day of each month.").replace("a signed report.", "a sealed statement."), { expectedVersion: version });
   const page = await tab(context, review, PLAN);
   await page.locator(`prism-doc mark[data-notes~='${changed}']`).click();
   let dialog = page.getByRole("dialog").filter({ hasText: "Which day?" });
@@ -335,9 +340,11 @@ test("clause 47: changed, words-gone, addressed, and edited notes show what chan
 test("clause 48: notes whose text is gone show after the document in its flow, under their own heading, marked Text gone with their text", { skip: noBrowser, timeout: 180000 }, async (context) => {
   const { prism, review, version } = await project(context);
   await write(prism, version, 7, "On the first item.");
-  await writeArtifact(prism, PLAN, DOC.replace("- First item.\n", ""), { expectedVersion: version });
+  // Both items go, so no block of the item kind is left to place the note at.
+  await writeArtifact(prism, PLAN, DOC.replace("- First item.\n- Second item.\n\n", ""), { expectedVersion: version });
   const page = await tab(context, review, PLAN);
-  const section = page.locator("section", { has: page.getByRole("heading", { name: /Notes whose text is gone/ }) });
+  // The innermost section that holds the heading: the gone notes may sit inside the document sheet, after the document.
+  const section = page.locator("section", { has: page.getByRole("heading", { name: /Notes whose text is gone/ }) }).last();
   const text = await section.innerText();
   assert.match(text, /On the first item\./);
   assert.match(text, /Text gone/);
@@ -361,6 +368,47 @@ test("clause 50: a diagram view takes notes on the whole view only", { skip: noB
   assert.equal(await page.locator("[data-block]").count(), 1);
   await page.locator("[data-block='0']").hover();
   assert.equal(await page.getByRole("button", { name: "Note on this block" }).count(), 1);
+});
+
+test("clause 50: a structured API view takes notes on the whole view only, shown after it", { skip: noBrowser, timeout: 180000 }, async (context) => {
+  const { prism, review } = await project(context);
+  const file = "docs/plans/billing/api.json";
+  const spec = `${JSON.stringify({ openapi: "3.1.0", info: { title: "Billing", version: "1" }, paths: { "/invoices": { get: { summary: "List invoices", responses: { 200: { description: "The invoices" } } } } } }, null, 2)}\n`;
+  const written = await writeArtifact(prism, file, spec);
+  ok(await prism.call("update_notes", { path: file, operations: [{ op: "write", version: written.version, line: 2, text: "Name the payer field." }] }));
+  const page = await tab(context, review, file, { ready: ".artifact-header" });
+  const note = page.getByText("Name the payer field.");
+  await note.waitFor({ timeout: 20000 });
+  assert.equal(await page.locator("[data-block]").count(), 1, "the whole view is the one block 0");
+  assert.equal(await note.evaluate((element) => Boolean(element.closest("[data-block]"))), false, "the note shows after the view, not inside it");
+  await page.locator("[data-block='0']").hover();
+  assert.equal(await page.getByRole("button", { name: "Note on this block" }).count(), 1);
+});
+
+test("clause 52: the mention picker lists the agent sessions the Agents page lists, also one that wrote no note", { skip: noBrowser, timeout: 180000 }, async (context) => {
+  const { place, review } = await project(context);
+  // A live claim of a session that wrote no note, as the Agents page lists it.
+  const holder = "session-0123456789abcdef";
+  const now = Date.now();
+  const at = (minutes) => new Date(now + minutes * 60000).toISOString();
+  const folder = path.join(place.store, "initiatives", "billing");
+  const claims = path.join(folder, "claims");
+  await mkdir(claims, { recursive: true });
+  await writeFile(path.join(folder, "initiative.json"), `${JSON.stringify({ schemaVersion: 1, id: "billing", slices: { billing: { title: "Billing on time", outcome: "Invoices go out on time.", status: "not-started", parent: null, requirements: [], dependencies: [] } }, history: [] }, null, 2)}\n`);
+  await writeFile(path.join(claims, "billing.json"), `${JSON.stringify({ schemaVersion: 1, slug: "billing", holder, label: "Claude on build-2", harness: "claude-code", client: "Claude Code", activity: "design", claimedAt: at(-5), renewedAt: at(-1), expiresAt: at(25), nonce: "0123456789abcdef01234567" }, null, 2)}\n`);
+  const agents = await settled(async () => (await browserRequest(review, "/api/agents")).body?.agents ?? [], (entries) => entries.length > 0);
+  assert.ok(agents.length > 0, "the Agents page lists the claim's session");
+  const page = await tab(context, review, PLAN);
+  await dragSelect(page, 5, "first day");
+  const dialog = page.getByRole("dialog", { name: "New note on 1. Send invoices" });
+  const box = dialog.getByRole("textbox");
+  await box.click();
+  await box.pressSequentially("Ask @");
+  await dialog.getByRole("option", { name: /Agent session/ }).click();
+  const session = dialog.getByRole("option", { name: /Claude Code|Claude on build-2/ });
+  await session.first().waitFor({ timeout: 15000 });
+  await session.first().click();
+  assert.match(await box.inputValue(), new RegExp(`Ask @session:${holder}`));
 });
 
 test("clause 53: typing @ in a new note mentions a work item, which the note's text shows as a chip", { skip: noBrowser, timeout: 180000 }, async (context) => {
