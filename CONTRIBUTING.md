@@ -177,6 +177,9 @@ Every shard of a run reads that one collected table, so they all compute the sam
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
 When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
+A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
+Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a Validate attempt during the last seven days on a commit that later passed Validate, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
+Run it by hand with `node scripts/flake-log.mjs --days 7 --dry-run`, which prints the issue body instead of writing it.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
 Run one shard locally the way CI does, or list its files:
 
