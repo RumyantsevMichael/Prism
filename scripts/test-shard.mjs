@@ -12,6 +12,8 @@
 // The files that time the app against a wall-clock bound run in no shard: --timing runs them one at a time with no other test beside them,
 // since a bound such as a file opening within 500 milliseconds on the person's machine says nothing on a runner that other test files keep busy.
 //        node scripts/test-shard.mjs --timing [--list] [-- any node --test option ...]
+// --skip leaves categories of files out of a shard or the timing run, for a pull request that cannot affect them; scripts/test-selection.mjs chooses them, and main and the nightly run test everything.
+//        node scripts/test-shard.mjs --shard k/n --skip browser,ui-sweep [-- any node --test option ...]
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -39,6 +41,60 @@ export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", 
 /** The test files that the shards split: every test file but the timing files. */
 export function shardedFiles(root = ROOT) {
   return testFiles(root).filter((file) => !TIMING_FILES.includes(file));
+}
+
+// The files that check the whole review app at once: the layout check of every page and the comparisons of the app with its approved mockups.
+// They are the longest browser files, and a change outside the review app's code rarely moves what they check.
+export const UI_SWEEP_FILES = Object.freeze([
+  "code-place-compare.test.mjs",
+  "review-kit-everywhere-browser.test.mjs",
+  "review-layout-check.test.mjs",
+  "review-places-compare-marks.test.mjs",
+  "review-places-compare.test.mjs"
+]);
+
+export const BROWSER_FIXTURE = path.join(TEST_DIRECTORY, "fixtures/kit-browser.mjs");
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+\.m?js)["']/g;
+
+// Whether a module reaches the target module through its relative imports, static or dynamic.
+function reaches(file, target, seen) {
+  if (file === target) return true;
+  if (seen.has(file)) return false;
+  seen.add(file);
+  let source;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+  for (const match of source.matchAll(RELATIVE_IMPORT)) {
+    if (reaches(path.resolve(path.dirname(file), match[1]), target, seen)) return true;
+  }
+  return false;
+}
+
+/** The test files that drive a browser: each one that reaches the Playwright fixture through its imports. */
+export function browserFiles(root = ROOT, files = testFiles(root)) {
+  const target = path.resolve(root, BROWSER_FIXTURE);
+  return files.filter((file) => reaches(path.resolve(root, TEST_DIRECTORY, file), target, new Set()));
+}
+
+export const SKIPPABLE = Object.freeze(["browser", "ui-sweep"]);
+
+export function parseSkip(text) {
+  const names = (text ?? "").split(",").map((name) => name.trim()).filter(Boolean);
+  const unknown = names.filter((name) => !SKIPPABLE.includes(name));
+  if (unknown.length) throw new Error(`--skip takes ${SKIPPABLE.join(", ")}, not ${unknown.join(", ")}`);
+  return [...new Set(names)];
+}
+
+/** The files left once the skipped categories are taken out. */
+export function withoutSkipped(files, skip, root = ROOT) {
+  const left = new Set(files);
+  if (skip.includes("ui-sweep")) for (const file of UI_SWEEP_FILES) left.delete(file);
+  if (skip.includes("browser")) for (const file of browserFiles(root, files)) left.delete(file);
+  return files.filter((file) => left.has(file));
 }
 
 export function parseShard(text) {
@@ -166,24 +222,31 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
     process.exit(0);
   }
+  const skipping = own.findIndex((arg) => arg === "--skip" || arg.startsWith("--skip="));
+  const skip = skipping < 0 ? [] : parseSkip(own[skipping].includes("=") ? own[skipping].slice("--skip=".length) : own[skipping + 1]);
+  const skipped = skip.length ? ` (${skip.join(" and ")} files left out)` : "";
   if (own.includes("--timing")) {
     const missing = TIMING_FILES.filter((file) => !testFiles().includes(file));
     if (missing.length) throw new Error(`The timing files ${missing.join(", ")} are gone; update TIMING_FILES in scripts/test-shard.mjs.`);
+    const timing = withoutSkipped([...TIMING_FILES], skip);
     if (own.includes("--list")) {
-      process.stdout.write(`${TIMING_FILES.join("\n")}\n`);
+      process.stdout.write(timing.length ? `${timing.join("\n")}\n` : "");
       process.exit(0);
     }
-    process.stdout.write(`Timing run: ${TIMING_FILES.length} files, one at a time.\n`);
-    process.exit(await runTests([...TIMING_FILES], [...options.filter((option) => !option.startsWith("--test-concurrency")), "--test-concurrency=1"]));
+    process.stdout.write(`Timing run: ${timing.length} files, one at a time${skipped}.\n`);
+    // node --test given no file runs every test it finds, so an empty run starts no test process.
+    if (!timing.length) process.exit(0);
+    process.exit(await runTests(timing, [...options.filter((option) => !option.startsWith("--test-concurrency")), "--test-concurrency=1"]));
   }
   const at = own.findIndex((arg) => arg === "--shard" || arg.startsWith("--shard="));
   const { part, parts } = parseShard(at < 0 ? undefined : own[at].includes("=") ? own[at].slice("--shard=".length) : own[at + 1]);
-  const shard = shardFiles(shardedFiles(), readDurations(), parts)[part - 1];
+  const shard = shardFiles(withoutSkipped(shardedFiles(), skip), readDurations(), parts)[part - 1];
   if (own.includes("--list")) {
-    process.stdout.write(`${shard.files.join("\n")}\n`);
+    process.stdout.write(shard.files.length ? `${shard.files.join("\n")}\n` : "");
     process.exit(0);
   }
-  process.stdout.write(`Shard ${part} of ${parts}: ${shard.files.length} files, about ${Math.round(shard.seconds)} s of recorded test time.\n`);
+  process.stdout.write(`Shard ${part} of ${parts}: ${shard.files.length} files, about ${Math.round(shard.seconds)} s of recorded test time${skipped}.\n`);
+  if (!shard.files.length) process.exit(0);
   const output = process.env.PRISM_TEST_DURATIONS_OUT;
   const reporting = output && !options.some((option) => option.startsWith("--test-reporter")) ? recordingReporters(output) : [];
   process.exit(await runTests(shard.files, [...reporting, ...options]));
