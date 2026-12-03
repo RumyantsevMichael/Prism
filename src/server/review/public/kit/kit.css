@@ -3427,6 +3427,57 @@ prism-doc[notes] [data-block] > prism-note-marker {
   inset-inline-start: calc(100% + var(--prism-space-4));
 }
 
+/* A block's note button, class md-note, takes the gutter slot of a fold toggle and shows while the block is hovered, holds focus, or was tapped;
+   a heading keeps its fold toggle there and shows the button right after its text, and a list item reaches back past its list's indent. */
+prism-doc[notes] [data-block] > .md-note {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  visibility: hidden;
+}
+
+prism-doc[notes] li[data-block] > .md-note {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+}
+
+prism-doc[notes] :is(h1, h2, h3, h4, h5, h6)[data-block] > .md-note {
+  position: static;
+  margin-inline-start: var(--prism-space-2);
+  vertical-align: middle;
+}
+
+prism-doc[notes] [data-block]:is(:hover, :focus-within, [data-noting]) > .md-note {
+  visibility: visible;
+}
+
+/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+prism-doc[notes] prism-note:not([collapsed]),
+prism-doc[notes] .note-inline {
+  margin-block: 0 var(--prism-space-4);
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  box-shadow: var(--prism-shadow-lift);
+}
+
+prism-doc[notes] prism-note[collapsed] {
+  margin-block: 0 var(--prism-space-4);
+}
+
+prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
+  border-inline-start-color: var(--prism-color-success);
+}
+
+prism-doc[notes] prism-note:is([changed], [gone]) {
+  border-inline-start-color: var(--prism-color-warning);
+}
+
+prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {
+  list-style: none;
+}
+
 /* ---------- prism-note-nav: the open-note count with previous and next ---------- */
 
 prism-note-nav {

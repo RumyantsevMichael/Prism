@@ -208,11 +208,14 @@ export class PrismPopover extends Base {
     if (this.anchor) {
       this.anchor = null;
       this.column = null;
+      (this as any).margin = null;
       this.removeAttribute("anchored");
       this.closeButton.hidden = true;
       for (const name of ["width", "max-height", "top", "left"]) this.style.removeProperty(name);
     }
     if (wasOpen) emit(this, "prism-close", {});
+    // The anchored popovers left open close up the stack in the margin.
+    PrismPopover.stack();
   }
 
   listen() {
@@ -254,8 +257,51 @@ export class PrismPopover extends Base {
     this.style.setProperty("left", `${left}px`);
   }
 
+  /**
+   * Lays out every anchored popover open in the margin as one stack down it, in the order of their words: each starts at its words or below the one above it,
+   * the stack is moved up as a whole where it would pass the window's foot, and when the popovers together are taller than the window, the tallest give up height first,
+   * so they never overlap and none reaches outside the window.
+   */
+  static stack() {
+    const members = [...open].filter((popover: any) => popover.anchor && popover.margin && popover.isOpen) as any[];
+    if (!members.length) return;
+    const sample = members[0];
+    const margin = pixels(sample, "--prism-space-3");
+    const gap = pixels(sample, "--prism-space-3");
+    const cap = Math.max(0, Math.min(pixels(sample, "--prism-dialog-height"), globalThis.innerHeight - 2 * margin));
+    members.sort((a, b) => a.margin.top - b.margin.top);
+    const heights = members.map((popover) => {
+      popover.style.setProperty("max-height", `${cap}px`);
+      return popover.getBoundingClientRect().height;
+    });
+    const room = globalThis.innerHeight - 2 * margin - gap * (members.length - 1);
+    if (heights.reduce((sum, height) => sum + height, 0) > room) {
+      let left = Math.max(0, room);
+      const order = heights.map((height, index) => [height, index]).sort((a, b) => a[0] - b[0]);
+      order.forEach(([height, index], position) => {
+        const share = Math.min(height, left / (order.length - position));
+        heights[index] = share;
+        left -= share;
+      });
+      members.forEach((popover, index) => popover.style.setProperty("max-height", `${heights[index]}px`));
+    }
+    const tops: number[] = [];
+    members.forEach((popover, index) => {
+      tops[index] = Math.max(margin, popover.margin.top, index ? tops[index - 1] + heights[index - 1] + gap : margin);
+    });
+    let limit = globalThis.innerHeight - margin;
+    for (let index = members.length - 1; index >= 0; index -= 1) {
+      tops[index] = Math.max(margin, Math.min(tops[index], limit - heights[index]));
+      limit = tops[index] - gap;
+    }
+    members.forEach((popover, index) => {
+      popover.style.setProperty("top", `${tops[index]}px`);
+      popover.style.setProperty("left", `${popover.margin.left}px`);
+    });
+  }
+
   // Beside its words: in the margin past the text column when it has the list width, else below or above them; always inside the window and the document pane,
-  // at most the dialog height tall, and pushed down past an anchored popover opened before it, so a block's notes stack without overlapping.
+  // at most the dialog height tall, and stacked with the other anchored popovers in the margin, so a block's notes stack without overlapping.
   placeBeside() {
     const narrow = globalThis.matchMedia?.(NARROW).matches ?? false;
     this.toggleAttribute("data-narrow", narrow);
@@ -271,20 +317,11 @@ export class PrismPopover extends Base {
     if (!narrow && room >= pixels(this, "--prism-list-width")) {
       const width = Math.min(pixels(this, "--prism-popover-width"), pane.right - margin - (column.right + gap));
       this.style.setProperty("width", `${width}px`);
-      const tall = globalThis.innerHeight - 2 * margin;
-      this.style.setProperty("max-height", `${Math.max(0, Math.min(cap, tall))}px`);
-      const box = this.getBoundingClientRect();
-      let top = words.top;
-      for (const other of open) {
-        if (other === this || !(other as any).anchor) continue;
-        const placed = (other as any).getBoundingClientRect();
-        if (placed.left < column.right + gap + width && placed.right > column.right + gap && placed.bottom > top && placed.top < top + box.height) top = placed.bottom + pixels(this, "--prism-space-3");
-      }
-      top = Math.min(Math.max(margin, top), globalThis.innerHeight - margin - box.height);
-      this.style.setProperty("top", `${top}px`);
-      this.style.setProperty("left", `${column.right + gap}px`);
+      (this as any).margin = { top: words.top, left: column.right + gap };
+      PrismPopover.stack();
       return;
     }
+    (this as any).margin = null;
     const below = globalThis.innerHeight - words.bottom - gap - margin;
     const above = words.top - gap - margin;
     let box = this.getBoundingClientRect();

@@ -6,11 +6,12 @@ const REGIONS = ["author", "on", "earlier", "thread", "composer", "actions"];
 
 export class PrismNote extends Base {
   declare changedElement: any;
+  declare changedText: any;
   declare expand: any;
   declare labels: any;
   declare regions: any;
   static tag = "prism-note";
-  static observedAttributes = ["type", "state", "collapsed", "changed"];
+  static observedAttributes = ["type", "state", "collapsed", "changed", "gone"];
   static catalog = {
     purpose: "One note or question on a document: its author on one line, the words it is on, its text, its thread, its actions, and its reply box, with the content aligned to the author's name past the avatar; an addressed note can show collapsed as one line.",
     options: [
@@ -18,6 +19,7 @@ export class PrismNote extends Base {
       { name: "state", values: ["open", "addressed"], default: "open", description: "An addressed note is labelled Addressed, and collapsed shows its reply count." },
       { name: "collapsed", values: ["boolean"], default: "false", description: "Shows one line of the author and the text cut to that line with Open the whole thread, whose press removes collapsed and sends toggle with detail.open true." },
       { name: "changed", values: ["boolean"], default: "false", description: "Says Text changed since above the block text it was written on." },
+      { name: "gone", values: ["boolean"], default: "false", description: "Says Text gone above the text it was written on, for a note that no block of the version holds." },
       { name: "slot=\"author\"", values: ["children"], default: "", description: "The author line: a prism-avatar, the name in strong, an agent's work item, which shortens first, and the time." },
       { name: "slot=\"on\"", values: ["children"], default: "", description: "Written on “<words>”, for a note on text changed since, on words that are gone, or on a phone." },
       { name: "slot=\"earlier\"", values: ["children"], default: "", description: "The block text the note was written on, or an earlier text of an edited note." },
@@ -26,7 +28,7 @@ export class PrismNote extends Base {
       { name: "slot=\"actions\"", values: ["children"], default: "", description: "Small buttons such as Reply, Mark addressed, and Edit." },
       { name: "children", values: ["HTML"], default: "", description: "The note's text, with its mentions as prism-mention chips, its Sent to list, and its gate." }
     ],
-    states: ["open", "question", "changed", "addressed", "collapsed", "thread"],
+    states: ["open", "question", "changed", "gone", "addressed", "collapsed", "thread"],
     keyboard: ["Tab reaches the note's buttons and fields; Open the whole thread takes Enter or Space."]
   };
 
@@ -53,7 +55,8 @@ export class PrismNote extends Base {
       emit(this, "toggle", { open: true });
     });
     this.changedElement = make(this, "p", "prism-note-changed");
-    this.changedElement.append(make(this, "prism-icon", "", { name: "warning", size: "xs" }), "Text changed since");
+    this.changedText = make(this, "span", "");
+    this.changedElement.append(make(this, "prism-icon", "", { name: "warning", size: "xs" }), this.changedText);
     head.append(regions.author, this.labels, this.expand);
     const own = [head, this.changedElement, ...Object.values<any>(regions)];
     const place = () => {
@@ -85,6 +88,8 @@ export class PrismNote extends Base {
     if (this.labels.innerHTML !== markup) this.labels.innerHTML = markup;
     this.labels.hidden = !markup;
     this.expand.hidden = !collapsed;
-    this.changedElement.hidden = !this.hasAttribute("changed");
+    const gone = this.hasAttribute("gone");
+    this.changedText.textContent = gone ? "Text gone" : "Text changed since";
+    this.changedElement.hidden = !gone && !this.hasAttribute("changed");
   }
 }
