@@ -1195,10 +1195,12 @@ When neither commit is in the repository's code clone, or Prism is still cloning
 Work on a slice that exists only on the machine that holds it, unpushed or uncommitted, shows only as its presence under **Work in progress**, such as `in progress in feature-x on vm, not pushed`, named from the slice's latest verification run and its live claim, and never as its content.
 The review app shows no content of a commit that no branch of a code clone holds.
 
-### Add a workspace from its store
+### Connect to or create a workspace
 
-Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and give the store's address: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
+Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and answer **What do you want to do?**: **Connect to an existing workspace** when your team already uses Prism or you set it up on another computer, or **Create a new workspace** for a project that does not use Prism yet.
 Only a tab that can make changes adds or removes a workspace; see [Which tabs can make changes](#which-tabs-can-make-changes).
+
+To connect, give the **Workspace address**, which **Workspace settings** › **Project** shows with **Copy** on a computer that has the workspace: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
 Prism clones only the store, into `stores/` of its state directory, with the machine's Git configuration and credential helpers, and never asks for a password on a terminal.
 A store that this machine already keeps, because a checkout here names it, is added without cloning.
 An address that carries credentials is refused before Git runs: a user name, password, or token in an HTTP or HTTPS URL, any user name in a `git://` URL, a password in SSH user information, or a query or fragment, which can carry a token.
@@ -1206,13 +1208,24 @@ An SSH login name such as the `git` of `git@github.com:acme/store.git` is no cre
 Credentials come from the machine's Git configuration, such as a credential helper or SSH keys.
 When the clone fails, the dialog shows Git's reason without any user name, password, or token, and Prism keeps no folder and no workspace.
 Prism also refuses, and leaves as it is, a folder at the clone's place in `stores/` that is no clone of that store.
-A store with no commit yet is added only after you confirm it with **Add empty store**.
+A repository that holds no commit yet is refused beside the address with **This repository holds no commit yet. Choose Create a new workspace to start one there.**
 When the store turns out to be one this machine already keeps under another address, such as an SSH host alias, the address joins that workspace instead, which Prism tells by the store's first commit.
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
 An added workspace stays in the switcher across restarts of the app until you remove it.
 Until a checkout of one of its repositories is registered with the app, its page reads the records from the store's clone on this machine, and the switcher's button shows the workspace's name alone.
 An answer, comment, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
 Those commits carry the clone's Git identity from the machine's Git configuration, or `Prism <prism@localhost>` when Git names none, and each change's history entry names you and this machine's review app.
+
+To create one, first make a new, empty repository on GitHub, GitLab, or your own Git server, with no README, licence, or `.gitignore`, then give a **Workspace name** and that **Empty repository address**, and choose **Create**.
+Prism clones the repository, makes it the workspace's store with a first commit holding the roadmap record that carries the name, and pushes that commit with the machine's Git credentials to the repository's default branch, or to `main` when the repository names none.
+A name that is empty, padded with spaces, longer than 64 characters, or more than one line is refused beside the name before Git runs.
+A repository that already holds a workspace, with `roadmap.json` or a `repositories` or `initiatives` folder at the root of its default branch, is connected instead, and nothing is written to it.
+A repository that holds other files is refused beside the address with **That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.**, and Prism keeps no clone of it.
+When the push fails, the dialog shows Git's reason and Prism keeps no clone.
+
+Once Prism answers, the dialog goes on into the workspace's settings window.
+After **Create** it opens on **Repositories**, where you add the workspace's code next, with **<name> created** in its footer; after connecting it opens on **Project**, so you can check that everything came across, with **Added <name>.**, or **<name> already holds this store, so the address joined it.** when the address joined a workspace this machine already keeps.
+**Open <name>** opens the workspace's page, and closing the window leaves the page you are on as it was; the switcher lists the workspace either way.
 
 ### Keep a workspace in sync
 

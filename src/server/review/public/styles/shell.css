@@ -391,11 +391,35 @@ body {
   margin-top: var(--prism-space-5);
 }
 
-/* The Add workspace dialog: the address field, and what the store answered, such as that it holds no commit yet. */
+/* The Add workspace dialog: the choice of connecting or creating, the chosen part's steps and fields, and what is under way. */
 .workspace-add-form {
   display: grid;
-  gap: var(--prism-space-4);
+  gap: var(--prism-space-5);
   min-width: 0;
+}
+
+.workspace-add-part:not([hidden]),
+.workspace-add-steps {
+  display: grid;
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.workspace-add-steps {
+  gap: var(--prism-space-2);
+}
+
+.workspace-add-label {
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.workspace-add-steps ol {
+  display: grid;
+  gap: var(--prism-space-1);
+  margin: 0;
+  padding-left: var(--prism-space-6);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
 }
 
 .workspace-add-note {
@@ -665,6 +689,13 @@ body {
 }
 
 /* The workspace settings window: Settings' sections and body, a lead under each section's name, and its fields one under another in a column of reading width. */
+/* The footer note, with the check of a workspace that Add workspace just created or connected before its text. */
+.workspace-settings-note {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
 .workspace-settings-section {
   min-width: 0;
 }

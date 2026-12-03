@@ -345,7 +345,8 @@ function workspaceForms() {
     canWrite: () => Boolean(writeSession()),
     confirm: confirmAction,
     toast: (message: any, options: any) => showToast(message, options),
-    open: (url: string, notice: any) => openWithNotice(url, notice)
+    open: (url: string, notice: any) => openWithNotice(url, notice),
+    added: () => void (projectPoller ? projectPoller.now() : refreshProjects())
   });
   return forms;
 }

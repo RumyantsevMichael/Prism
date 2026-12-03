@@ -258,11 +258,29 @@
   </prism-dialog>
   <prism-dialog id="workspace-add-dialog" heading="Add a workspace">
     <form id="workspace-add-form" class="workspace-add-form" novalidate>
-      <prism-field id="workspace-add-url" name="url" label="Store address" placeholder="https://github.com/acme/store.git" hint="An HTTPS or SSH URL, a host:path address, or the absolute path of a folder. Credentials come from this machine's Git configuration, never from the address." required></prism-field>
-      <p id="workspace-add-empty" class="workspace-add-note" hidden></p>
+      <prism-choice id="workspace-add-choice" label="What do you want to do?" value="connect">
+        <prism-choice-option value="connect">Connect to an existing workspace<span slot="detail">Your team already uses Prism, or you set it up on another computer.</span></prism-choice-option>
+        <prism-choice-option value="create">Create a new workspace<span slot="detail">Start a workspace for a project that does not use Prism yet.</span></prism-choice-option>
+      </prism-choice>
+      <div id="workspace-add-connect" class="workspace-add-part">
+        <prism-field id="workspace-add-url" name="url" label="Workspace address" placeholder="git@github.com:acme/exports-prism.git" hint="Find it in Workspace settings › Project on a computer that has the workspace, or ask a teammate. Your own Git access is used."></prism-field>
+      </div>
+      <div id="workspace-add-create" class="workspace-add-part" hidden>
+        <div class="workspace-add-steps">
+          <span class="workspace-add-label">Before you start</span>
+          <ol>
+            <li>On GitHub, GitLab or your own Git server, create a new repository, for example exports-prism.</li>
+            <li>Leave it empty: no README, no licence, no .gitignore.</li>
+            <li>Paste its address below. Your code repositories are added in the next step.</li>
+          </ol>
+        </div>
+        <prism-field id="workspace-add-name" name="name" label="Workspace name" hint="How this workspace is named in the context selector. You can change it later."></prism-field>
+        <prism-field id="workspace-add-store" name="store" label="Empty repository address" placeholder="git@github.com:acme/exports-prism.git" hint="Prism keeps this workspace's plans and records in it and shares them with your team through it."></prism-field>
+      </div>
+      <p id="workspace-add-progress" class="workspace-add-note" role="status" hidden></p>
     </form>
     <prism-button slot="footer" id="workspace-add-cancel">Cancel</prism-button>
-    <prism-button slot="footer" id="workspace-add-submit" variant="primary">Add workspace</prism-button>
+    <prism-button slot="footer" id="workspace-add-submit" variant="primary">Connect</prism-button>
   </prism-dialog>
   <prism-dialog id="palette" class="palette" heading="Command palette" size="lg" placement="top" bare>
     <prism-field id="palette-input" type="search" variant="bare" label="Search or jump to" placeholder="An initiative, slice, document, or file, or text in a document">

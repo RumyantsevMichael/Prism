@@ -38,12 +38,16 @@ const PHRASES: Record<string, string> = {
 };
 const OUTCOMES_SAVED = new Set(["saved", "pushed_branch"]);
 
-/** The window's dependencies: the app's root path, the tab's write session header, whether the tab can write, and the page's toast. */
+/**
+ * The window's dependencies: the app's root path, the tab's write session header, whether the tab can write, and the page's toast.
+ * arrival is set when Add workspace continues into the window: the section it opens on, the footer's note, and the button that opens the workspace's page.
+ */
 export interface WorkspaceSettingsOptions {
   appRoot: string;
   writeHeaders: () => Record<string, string>;
   canWrite: () => boolean;
   toast: (message: string, options?: any) => void;
+  arrival?: { section: "project" | "repositories"; note: string; open: { label: string; go: () => void } };
 }
 
 // One field of the window: the project-wide setting, the workspace name, or a repository's setting or conversion.
@@ -88,7 +92,7 @@ export function openWorkspaceSettings(workspace: { id: string; name: string }, o
   return open;
 }
 
-function createWindow(workspace: { id: string; name: string }, { appRoot, writeHeaders, canWrite, toast }: WorkspaceSettingsOptions) {
+function createWindow(workspace: { id: string; name: string }, { appRoot, writeHeaders, canWrite, toast, arrival }: WorkspaceSettingsOptions) {
   const base = `${appRoot}w/${workspace.id}`;
   const writable = canWrite();
   const dialog: any = document.createElement("prism-dialog");
@@ -99,7 +103,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   dialog.setAttribute("height", "fixed");
   const panes = document.createElement("div");
   panes.className = "settings workspace-settings-panes";
-  panes.dataset.pane = "list";
+  panes.dataset.pane = arrival ? "section" : "list";
   const nav = document.createElement("nav");
   nav.className = "settings-sections prism-groups";
   nav.setAttribute("aria-label", "Workspace settings sections");
@@ -116,11 +120,24 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   save.setAttribute("variant", "primary");
   save.textContent = "Save";
   dialog.append(panes, note, dismiss, save);
+  // After Add workspace, the footer offers the new workspace's page while the window holds no change.
+  let openPage: any = null;
+  if (arrival) {
+    openPage = document.createElement("prism-button");
+    openPage.slot = "footer";
+    openPage.setAttribute("variant", "primary");
+    openPage.textContent = arrival.open.label;
+    openPage.addEventListener("click", () => {
+      dispose();
+      arrival.open.go();
+    });
+    dialog.append(openPage);
+  }
 
   // What the window read, the values it shows, and what the latest save and check said.
   let data: any = null;
   let problem: string | null = null;
-  let section = "project";
+  let section: string = arrival?.section ?? "project";
   const read = new Map<string, any>();
   const values = new Map<string, any>();
   const invalid = new Map<string, string>();
@@ -132,7 +149,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   const onBranch = new Map<string, { value: any; base: any }>();
   // The pushed keys that the latest read found changed on the default branch to a third value, whose pushed value now counts as a change.
   const released = new Set<string>();
-  let outcomeNote: string | null = null;
+  let outcomeNote: string | null = arrival?.note ?? null;
   let saving = false;
   let checks = 0;
   let disposed = false;
@@ -213,7 +230,10 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
 
   function syncFooter() {
     const changed = changedKeys().length;
-    if (outcomeNote !== null && !saving) note.textContent = outcomeNote;
+    if (outcomeNote !== null && !saving) {
+      note.textContent = outcomeNote;
+      if (outcomeNote === arrival?.note) note.prepend(checkIcon());
+    }
     else if (saving) note.textContent = "Saving…";
     else {
       const count = changed ? `${plural(changed, "unsaved change")}` : "No unsaved changes";
@@ -221,6 +241,17 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     }
     dismiss.textContent = changed ? "Cancel" : "Close";
     save.toggleAttribute("disabled", !writable || !data || !changed || saving || invalid.size > 0);
+    if (openPage) {
+      openPage.hidden = Boolean(changed) || saving;
+      save.hidden = !openPage.hidden;
+    }
+  }
+
+  function checkIcon() {
+    const icon = document.createElement("prism-icon");
+    icon.setAttribute("name", "check");
+    icon.setAttribute("size", "sm");
+    return icon;
   }
 
   // A change ends the latest save's note, so the footer counts the changes again.
