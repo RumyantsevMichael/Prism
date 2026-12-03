@@ -32,7 +32,7 @@ import { TouchedError, touchedRecords } from "./touched-records.mjs";
 import { applyAction, componentIndexingStatus, listActions, listActionTargets, parseTarget } from "../workflow/actions.mjs";
 import { archiveEndedLaunches, archiveLaunch, listLaunches, unarchiveLaunch } from "../session/launched-sessions.mjs";
 import { readRunOptions, runOptionsQuery } from "../session/run-options.mjs";
-import { listAgents } from "./agents.mjs";
+import { listAgents, listMentionSessions } from "./agents.mjs";
 import { listCodingAgents } from "../session/coding-agents.mjs";
 import { readWorkspaceIdentity } from "./workspace-identity.mjs";
 import { readStoredPreferences, writePreferences } from "./review-preferences.mjs";
@@ -1993,6 +1993,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/agents" && request.method === "GET") {
       // Every agent once: this computer's launched sessions and the workspace's claims that none of them holds; reading needs no write session.
       sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+    } else if (route === "/api/mention-sessions" && request.method === "GET") {
+      // The sessions a note may mention, each with its holder id, for the mention picker alone: only the page's write session, which writes the mention, may read them.
+      if (!writableRequest(request)) {
+        sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+        return;
+      }
+      sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));

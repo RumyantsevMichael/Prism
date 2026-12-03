@@ -148,7 +148,15 @@ type Options = {
   refresh: () => void;
   fetchJson: (url: string) => Promise<any>;
   openRef: (ref: string) => void;
+  // The agent sessions a mention may name, each with its holder id, as the review server serves them to the mention picker alone.
+  mentionSessions?: () => Promise<any[]>;
 };
+
+// The sessions the picker lists, kept across redraws so a reopened composer lists them at once, and read again once they are this old.
+const SESSIONS_FRESH_MS = 15000;
+let mentionSessions: Promise<any[]> | null = null;
+let sessionsReadAt = 0;
+let knownSessions: any[] = [];
 
 /** Draws the notes of a store artifact on its page: the document's prism-doc, the header's navigator, and the notes after the document or the view. */
 export function mountDocumentNotes(options: Options) {
@@ -303,6 +311,26 @@ class Controller {
 
   itemTitle(id: string) {
     return this.roadmap.get(id) ?? id;
+  }
+
+  // A listed session by its name, harness, work item, machine, and whether it runs.
+  sessionName(session: any) {
+    const harness = session.harness && session.harness !== session.name ? session.harness : "";
+    return [session.name, harness, session.workItem?.title ?? session.workItem?.id ?? "", session.machine ?? "", session.running ? "running" : "not running"].filter(Boolean).join(" · ");
+  }
+
+  // The sessions a mention may name; a tab that cannot read them lists none, since it cannot write a note either.
+  loadSessions() {
+    if (!this.options.mentionSessions) return Promise.resolve(knownSessions);
+    if (Date.now() - sessionsReadAt > SESSIONS_FRESH_MS) {
+      mentionSessions = null;
+      sessionsReadAt = Date.now();
+    }
+    mentionSessions ??= this.options.mentionSessions().then((sessions) => (knownSessions = Array.isArray(sessions) ? sessions : [])).catch(() => {
+      mentionSessions = null;
+      return knownSessions;
+    });
+    return mentionSessions;
   }
 
   // ---------- Header ----------
@@ -738,6 +766,8 @@ class Controller {
 
   mentionName(mention: any) {
     if (mention.kind === "item") return this.itemTitle(mention.id);
+    const listed = knownSessions.find((session) => session.id === mention.id);
+    if (listed) return this.sessionName(listed);
     const author = this.notes.flatMap((note) => [note.author, ...(note.replies ?? []).map((reply: any) => reply.author)]).find((candidate) => candidate?.type === "agent" && candidate.session === mention.id);
     return author ? [author.name, author.workItem ? this.itemTitle(author.workItem) : ""].filter(Boolean).join(" · ") : mention.id;
   }
@@ -1007,13 +1037,17 @@ class Controller {
     const items = [...this.roadmap.entries()];
     const itemKind = make("prism-mention-kind", { value: "item", label: "Work item", hint: "Reaches the sessions working on it now, or the agents that start on it later" });
     for (const [itemId, title] of items) itemKind.append(make("prism-list-item", { value: itemId }, title));
-    const sessions = new Map<string, string>();
-    for (const author of this.notes.flatMap((note) => [note.author, ...(note.replies ?? []).map((reply: any) => reply.author)])) {
-      if (author?.type === "agent" && author.session && !sessions.has(author.session)) sessions.set(author.session, [author.name, author.workItem ? this.itemTitle(author.workItem) : "", author.machine ?? ""].filter(Boolean).join(" · "));
-    }
+    // Agent sessions are the sessions the Agents page lists, also those that wrote no note, each chosen by its holder id.
     const sessionKind = make("prism-mention-kind", { value: "session", label: "Agent session", hint: "Continues that session's work" });
-    for (const [session, name] of sessions) sessionKind.append(make("prism-list-item", { value: session }, name));
+    const listSessions = (sessions: any[]) => {
+      for (const session of sessions) {
+        if (typeof session?.id !== "string" || sessionKind.querySelector(`prism-list-item[value="${CSS.escape(session.id)}"]`)) continue;
+        sessionKind.append(make("prism-list-item", { value: session.id }, this.sessionName(session)));
+      }
+    };
+    listSessions(knownSessions);
     picker.append(itemKind, sessionKind);
+    void this.loadSessions().then(listSessions);
     // The roadmap may arrive after the composer is drawn.
     if (!items.length) {
       void this.options.fetchJson("./api/entity?ref=roadmap").then((entity: any) => {

@@ -538,6 +538,13 @@ const actionApi = {
     if (!response) return { status: 0, json: { message: "The review app did not answer, so the host's models could not be read. Try again in a moment." } };
     return { status: response.status, json: await response.json().catch(() => ({ message: "The server returned an unreadable response." })) };
   },
+  // The agent sessions a note may mention, with their holder ids, which only the page's write session may read.
+  async mentionSessions() {
+    if (connection === "stopped") throw new Error(STOPPED_MESSAGE);
+    const response = await appFetch("./api/mention-sessions", { cache: "no-store", headers: writeHeaders() });
+    if (!response.ok) throw new Error("The agent sessions could not be read.");
+    return (await response.json().catch(() => ({}))).sessions ?? [];
+  },
   confirm: confirmAction,
   toast: (message: any) => showToast(message)
 };
@@ -3393,7 +3400,7 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         ${data.branch ? `<prism-chip data-branch-label tip="The branch of the repository's code clone that this file is read from">${escapeHtml(data.branch)}</prism-chip>` : ""}
         ${named.code || structured ? `<prism-chip>${escapeHtml(kind)}</prism-chip>` : ""}
         ${source ? "<prism-chip>Read-only</prism-chip>" : structured ? "" : `<prism-chip>${diagramLabel}</prism-chip>`}
-        ${data.artifact && !structured ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
+        ${data.artifact ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
     ${formatBanner(data.format)}
@@ -3405,7 +3412,7 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   // A store artifact shows its review view above its content, and its notes on the document once the page shows it.
   if (view) bindViewLinks(memory.stage, openClause);
   mountArtifactReview(memory.stage, state);
-  if (data.artifact && !structured) {
+  if (data.artifact) {
     memory.afterSwap = () => mountDocumentNotes({
       path: data.path,
       data,
@@ -3414,7 +3421,8 @@ async function showArtifact(path: any, { check = false }: any = {}) {
       state,
       refresh: () => { lastSnapshot = ""; void showArtifact(data.path); },
       fetchJson,
-      openRef: (ref: string) => openRef(ref)
+      openRef: (ref: string) => openRef(ref),
+      mentionSessions: () => actionApi.mentionSessions()
     });
   }
   bindChanges(memory.stage, state, path);
@@ -3422,28 +3430,37 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   if (structured) {
     const container = document.createElement("div");
     container.className = "structured-view";
-    memory.stage.appendChild(container);
+    // A structured view of a store artifact, such as an API view, is one block that takes notes as a whole, which follow it.
+    if (data.artifact) memory.stage.append(fileBlock(container));
+    else memory.stage.appendChild(container);
     await renderView(container, data, viewContext(data.path, state));
     endRebuild(memory);
     return;
   }
   // A diagram view in the record store is one block that takes notes as a whole, which follow it.
-  const holder = data.artifact && data.path.toLowerCase().endsWith(".puml") ? element("prism-doc", "diagram-notes") : null;
-  if (holder) {
-    holder.setAttribute("notes", "");
-    const block = element("div", "md-block");
-    block.dataset.block = "0";
-    holder.append(block);
-    const after = element("div", "");
-    after.dataset.notesAfter = "";
-    memory.stage.append(holder, after);
-  }
+  const block = data.artifact && data.path.toLowerCase().endsWith(".puml") ? element("div", "md-block") : null;
+  if (block) memory.stage.append(fileBlock(block));
   for (const diagram of data.diagrams) {
     const section = diagramCard(diagram);
-    (holder?.firstElementChild ?? memory.stage).appendChild(section);
+    (block ?? memory.stage).appendChild(section);
     await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section);
   }
   endRebuild(memory);
+}
+
+// A non-Markdown store artifact's view as its one block 0 in a notes-mode document, followed by the place its notes show.
+function fileBlock(content: HTMLElement) {
+  const holder = element("prism-doc", "diagram-notes");
+  holder.setAttribute("notes", "");
+  const block = content.classList.contains("md-block") ? content : element("div", "md-block");
+  if (block !== content) block.append(content);
+  block.dataset.block = "0";
+  holder.append(block);
+  const after = element("div", "");
+  after.dataset.notesAfter = "";
+  const fragment = document.createDocumentFragment();
+  fragment.append(holder, after);
+  return fragment;
 }
 
 // Every note of a store artifact, read 20 at a time from the first read's nextNoteOffset; reads that disagree on the count or list a note twice answer null.
