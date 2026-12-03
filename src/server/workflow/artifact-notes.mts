@@ -266,17 +266,17 @@ function keptForm(change: any) {
   return { ...rest, block: { index: block.index, kind: block.kind, hash: textHash(block.text), bytes: Buffer.byteLength(block.text) } satisfies WrittenRef };
 }
 
-/** The change a regular note file holds as a read keeps it, or null: parsed once per path and size. */
-async function keptChange(target: string, name: string) {
-  const info = await lstat(target).catch(() => null);
-  if (!info?.isFile() || info.size > NOTE_FILE_MAX) return null;
+/** The change a regular note file holds as a read keeps it, or null: parsed once per path and size, with the file's lstat when the caller took it. */
+async function keptChange(target: string, name: string, stat: any = null) {
+  const info = stat ?? await lstat(target).catch(() => null);
+  if (!info?.isFile() || Number(info.size) > NOTE_FILE_MAX) return null;
   const key = `${target}\0${info.size}`;
   const known = changes.get(key);
   if (known !== undefined) return known;
   const bytes = await readNoteFile(target);
   const change = bytes ? keptForm(storedChange(name, bytes)) : null;
   // A file that changed size while it was read is a file being replaced, which a later read takes as it then is.
-  if (bytes?.length === info.size) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) + 64 * change.mentions.length + Buffer.byteLength(JSON.stringify(change.mentions)) : info.size);
+  if (bytes?.length === Number(info.size)) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) + 64 * change.mentions.length + Buffer.byteLength(JSON.stringify(change.mentions)) : Number(info.size));
   return change;
 }
 
@@ -577,31 +577,106 @@ export async function noteOf(seen: any, scope: any, address: any, artifact: Arti
 /** The id of the review app's history entry that one change file of a note stands for, the same on every machine that holds the file: from the note's id and the file's name, which never change. */
 export const noteChangeId = (note: string, name: string) => createHash("sha256").update(`${note}/${name}`).digest("hex").slice(0, 32);
 
+// One call of personNoteChanges reads at most this many change files per change it lists that this process has not read yet, and checks the stamps of at most this many more that it read before,
+// so change files by agents or holding no change under newer names than every person's change cost a bounded amount of work per call, and each later call goes on past what the earlier ones learned.
+const READS_PER_LISTED = 4;
+const STAMPS_PER_LISTED = 50;
+// What a change file held is taken for this long after its stamp was last checked, since each change a call lists is read again from the file before it is listed.
+const LEARNED_TRUSTED_MS = 60000;
+// A change within this long before a listing or a read may share its stamp with a later one on a file system whose clock is coarse, so such a listing or file is never taken by its stamp.
+const RACY_MS = 1000;
+// The note folder listings kept: never fewer than the folders that the last call took, so its next call finds each one again.
+const NOTE_LISTINGS_KEPT = 1024;
+let noteListingsKept = NOTE_LISTINGS_KEPT;
+const noteListings = new Map<string, { stamp: string; racy: boolean; entries: Entry[]; files: Map<string, { stamp: string; racy: boolean; checked: number; person: boolean; at: string | null }> }>();
+const stampOf = (info: any) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+const racyAt = (info: any, now: number) => now - Number(info.mtimeMs) < RACY_MS || now - Number(info.ctimeMs) < RACY_MS;
+const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+// The listing this process keeps of one folder, taken again once the folder's stamp changed, with what it learned of each file still named; null for a missing folder or a link in its place.
+async function keptListing(target: string, now: number) {
+  const info = await lstat(target, { bigint: true }).catch(() => null);
+  if (!info?.isDirectory()) { noteListings.delete(target); return { listing: null, taken: false }; }
+  const stamp = stampOf(info);
+  const kept = noteListings.get(target);
+  let listing = kept;
+  const taken = !(kept && kept.stamp === stamp && !kept.racy);
+  if (taken) {
+    const entries = await folderEntries(target);
+    const files = new Map();
+    // What the process learned of each file still named stays, checked by the file's stamp when a call next needs it, since an entry replaced under its name changed the folder.
+    if (kept) for (const entry of entries) if (kept.files.has(entry.name)) files.set(entry.name, { ...kept.files.get(entry.name)!, checked: -Infinity });
+    listing = { stamp, racy: racyAt(info, now), entries, files };
+  }
+  noteListings.delete(target);
+  noteListings.set(target, listing!);
+  while (noteListings.size > noteListingsKept) noteListings.delete(noteListings.keys().next().value!);
+  return { listing: listing!, taken };
+}
+
 /**
  * The changes that people made from the review app to the notes of artifacts, given as [{ scope, address, ... }], newest first by file name, which is time order:
  * each as { artifact, note, name, change }, with artifact the given entry and change as a read keeps it, its first change's block as { index, kind, hash, bytes }.
  * A change by an agent, one dated more than a few minutes after the clock, and a file that holds no change are left out.
- * latest, when given, stops at that many, and since each file's time is its name's, only the newest names are read; each read file is kept by its path and size, so a later read costs a listing of the folders.
+ * latest, when given, stops at that many, and since each file's time is its name's, only the newest names are read: each folder's listing is kept by its stamp and what each file held by the file's,
+ * and one call reads at most READS_PER_LISTED files that it does not know per change it lists and checks at most STAMPS_PER_LISTED stamps of files it knows,
+ * so an honest store costs about latest file reads; once the reads end, the call lists the newest known changes after those it has, and the next call goes on past what this one learned.
+ * It yields to the event loop after each artifact whose folders it lists again, so no call holds the event loop long.
  */
 export async function personNoteChanges<T extends { scope: any; address: any }>(seen: any, artifacts: T[], { latest = Infinity, now = Date.now() }: { latest?: number; now?: number } = {}) {
-  const candidates: { artifact: T; note: string; name: string; target: string }[] = [];
+  const bounded = Number.isFinite(latest);
+  let reads = bounded ? Math.max(1, latest) * READS_PER_LISTED : Infinity;
+  let stamps = bounded ? Math.max(1, latest) * STAMPS_PER_LISTED : Infinity;
+  const candidates: { artifact: T; note: string; name: string; target: string; listing: any }[] = [];
+  let folders = 0;
   // A name dated past the clock's slack sorts after every name that may be listed, so it is never read.
   const ahead = `${nameTime(new Date(now + FUTURE_SLACK_MS).toISOString())}~`;
   for (const artifact of artifacts) {
     const target = await resolvedFolder(seen, artifact.scope, artifact.address);
     if (!target) continue;
-    for (const entry of keptFolders(await folderEntries(target))) {
+    const { listing: notes, taken } = await keptListing(target, now);
+    if (!notes) continue;
+    let walked = taken;
+    for (const entry of keptFolders(notes.entries)) {
       const folder = path.join(target, entry.name);
-      for (const file of keptFiles(await folderEntries(folder))) if (file.name < ahead) candidates.push({ artifact, note: entry.name, name: file.name, target: path.join(folder, file.name) });
+      const { listing, taken: again } = await keptListing(folder, now);
+      folders += 1;
+      if (!listing) continue;
+      walked ||= again;
+      for (const file of keptFiles(listing.entries)) if (file.name < ahead) candidates.push({ artifact, note: entry.name, name: file.name, target: path.join(folder, file.name), listing });
     }
+    if (walked) await yieldTurn();
   }
+  noteListingsKept = Math.max(NOTE_LISTINGS_KEPT, artifacts.length + folders + 64);
   candidates.sort((left, right) => left.name < right.name ? 1 : left.name > right.name ? -1 : 0);
   const found = [];
   for (const candidate of candidates) {
     if (found.length >= latest) break;
+    let known = candidate.listing.files.get(candidate.name);
+    // A known file is taken as it was for a while after its stamp was last checked, then checked again by its stamp within the call's budget, and taken as it was once that budget ends.
+    if (known && (known.racy || now - known.checked >= LEARNED_TRUSTED_MS) && stamps > 0) {
+      stamps -= 1;
+      const info = await lstat(candidate.target, { bigint: true }).catch(() => null);
+      if (!info?.isFile()) { candidate.listing.files.delete(candidate.name); continue; }
+      if (stampOf(info) === known.stamp && !known.racy) known.checked = now;
+      else { candidate.listing.files.delete(candidate.name); known = undefined; }
+    }
+    if (!known) {
+      // A name this process does not know waits for a later call once this call's reads end, while the known changes after it are still listed.
+      if (reads <= 0) continue;
+      reads -= 1;
+      const info = await lstat(candidate.target, { bigint: true }).catch(() => null);
+      if (!info?.isFile()) continue;
+      const change = await keptChange(candidate.target, candidate.name, info);
+      const author = change?.kind === "state" ? change.by : change?.author;
+      known = { stamp: stampOf(info), racy: racyAt(info, now), checked: now, person: author?.type === "person", at: change?.at ?? null };
+      candidate.listing.files.set(candidate.name, known);
+    }
+    if (!known.person || aheadOfClock(known.at, now)) continue;
+    // A listed change is taken from the file as it is now, which the kept change gives without a read while the file's size is unchanged.
     const change = await keptChange(candidate.target, candidate.name);
     const author = change?.kind === "state" ? change.by : change?.author;
-    if (author?.type !== "person" || aheadOfClock(change.at, now)) continue;
+    if (author?.type !== "person" || aheadOfClock(change.at, now)) { candidate.listing.files.delete(candidate.name); continue; }
     found.push({ artifact: candidate.artifact, note: candidate.note, name: candidate.name, change });
   }
   return found;
