@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { cloneAddedStore } from "../workflow/record-store-remote.mjs";
@@ -86,6 +87,17 @@ async function holdsWorkspace(base: string) {
   });
 }
 
+// Whether a clone holds any ref, such as a tag or a remote branch, which a clone of a repository whose default branch is unborn can still hold.
+async function holdsAnyRef(base: string) {
+  const refs = await runGit(base, ["for-each-ref", "--count=1", "--format=%(refname)"]);
+  return !refs.ok || Boolean(refs.text);
+}
+
+// A repository is empty, and so can become a new workspace's store, only when its clone holds no commit and no ref at all.
+async function emptyRepository(base: string) {
+  return await holdsNoCommit(base) && !(await holdsAnyRef(base));
+}
+
 // The new workspace's first commit in a clone that holds none: the roadmap record that names it, pushed to the branch the clone is on, which is the remote's default branch or main.
 // It answers null once the push landed, or Git's or the sync's message.
 async function pushFirstCommit(base: string, name: string) {
@@ -93,6 +105,21 @@ async function pushFirstCommit(base: string, name: string) {
   const status: any = await syncRecordStoreNow(base, { commit: { message: FIRST_COMMIT, files: ["roadmap.json"] } });
   if (status?.state === "ok" && (await runGit(base, ["rev-parse", "--verify", "--quiet", "@{upstream}"])).ok) return null;
   return withoutCredentials(status?.message || `The store's sync ended as ${status?.state ?? "unknown"}.`);
+}
+
+// The new workspace's first commit, pushed from a clone of the repository's own in a temporary folder, which is removed whatever happens, so a clone that was already
+// in the stores folder never holds a commit that did not reach the remote. A repository that is no longer empty is refused as any other that holds files.
+async function pushFirstCommitApart(url: string, name: string) {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "prism-create-"));
+  try {
+    let fresh;
+    try { fresh = await cloneAddedStore(url, { directory: scratch, refuseEmpty: false }); }
+    catch (error) { return withoutCredentials(error.message); }
+    if (!(await emptyRepository(fresh.base))) throw fail(409, "store_not_empty", NOT_EMPTY);
+    return await pushFirstCommit(fresh.base, name);
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 // A folder store is the person's own folder, named by its absolute path or a file:// URL.
@@ -182,12 +209,14 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
       // A refused create keeps no clone that it made, and leaves one that was already here as it was.
       const drop = () => (cloned.cloned ? rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) : Promise.resolve());
       if (create) {
-        if (await holdsNoCommit(cloned.base)) {
-          const failed = await pushFirstCommit(cloned.base, create.name);
+        if (await emptyRepository(cloned.base)) {
+          // A clone that was already here is never written to: the first commit is made and pushed from a clone of its own, and the kept clone takes it from the remote.
+          const failed = cloned.cloned ? await pushFirstCommit(cloned.base, create.name) : await pushFirstCommitApart(url, create.name);
           if (failed) {
             await drop();
             throw fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
           }
+          if (!cloned.cloned) await syncRecordStoreNow(cloned.base).catch(() => null);
           await remember(identity, url, seenUrls);
           return { identity, merged: false, created: true };
         }
