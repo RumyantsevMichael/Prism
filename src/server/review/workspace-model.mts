@@ -19,7 +19,7 @@ import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
-import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
+import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, questionGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -1069,9 +1069,11 @@ async function withAskers(projectRoot: string, items: any[]) {
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
-    const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
+    // A question at a block keeps its asker as an approval gate does, under its own note-gate target.
+    const question = typeof item.target === "string" && item.target.startsWith("note-gate:");
+    const key = question ? { gate: item.id, target: item.target } : item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
     if (!key) return item;
-    const target = key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
+    const target = question ? item.target : key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine = read.known && own !== null;
@@ -1336,8 +1338,8 @@ async function computeAttention(projectRoot: string) {
     const item: any = items.get(id);
     if (item?.readyToShip && item.state !== "shipped") watch.push({ type: "ready-to-ship", initiative });
   }
-  needsYou.push(...await approvalGates(projectRoot));
-  answered.push(...await answeredApprovals(projectRoot));
+  needsYou.push(...await approvalGates(projectRoot), ...await questionGateItems(projectRoot));
+  answered.push(...await answeredApprovals(projectRoot), ...await questionGateItems(projectRoot, { answered: true }));
   needsYou.sort((left, right) => (left.type === "gate") === (right.type === "gate") ? gateOrder(left, right) : left.type === "gate" ? -1 : 1);
   if (roadmap.error) needsYou.push({ type: "roadmap-problem", path: config.paths.roadmap, message: roadmap.error });
   else if (!roadmap.exists && config.paths.roadmap) needsYou.push({ type: "roadmap-missing", path: roadmap.recordPath });
@@ -1397,6 +1399,39 @@ async function answeredApprovals(projectRoot: string) {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
       askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
       workItem: await workItem(servedWorkItem(gate))
+    };
+  }));
+  return items.filter(Boolean);
+}
+
+// The ways a question at a block offers to continue once answered: a new orchestration session only when it names an initiative, and the asker's resume and wake always.
+const QUESTION_CONTINUATIONS = [
+  { value: "new-session", label: "New orchestration session" },
+  { value: "resume", label: "Resume the session that asked" },
+  { value: "wake", label: "Wake the cloud session that asked" }
+];
+
+/**
+ * The question gates that agents asked at blocks of the store artifacts the checkout sees, as Attention items of kind decision with their artifact, target, and block,
+ * the text a reader sees of the block the question is about, and continuations, the ways the card offers to continue once it is answered:
+ * pending ones, or with answered those answered in the last 7 days whose asker Prism recorded; none when the project names no store or the store cannot be read.
+ */
+async function questionGateItems(projectRoot: string, { answered = false }: { answered?: boolean } = {}) {
+  const config = await readWorkflowConfig(projectRoot);
+  if ((config.workspace?.store ?? null) === null) return [];
+  const gates = await questionGates(projectRoot, { answered }).catch(() => []);
+  if (!gates.length) return [];
+  const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const workItem = servedWorkItems(projectRoot);
+  const items = await Promise.all(gates.map(async (gate: any) => {
+    if (answered && !(await readGateAsker(projectRoot, { gate: gate.id, target: gate.target })).known) return null;
+    return {
+      type: "gate", id: gate.id, kind: "decision", question: gate.question, context: gate.context ?? null, options: gate.options ?? null, recommended: gate.recommended ?? null,
+      askedAt: gate.askedAt, answer: gate.answer ? { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt } : null,
+      initiative: null, slice: null, artifacts: [], target: gate.target, note: gate.note, block: gate.block, words: gate.words?.text ?? null,
+      artifact: { path: gate.artifact.path, location: gate.artifact.location, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
+      continuations: QUESTION_CONTINUATIONS.filter((item) => item.value !== "new-session" || typeof gate.initiative === "string"),
+      workItem: await workItem(typeof gate.initiative === "string" ? { initiative: gate.initiative, slice: null } : null)
     };
   }));
   return items.filter(Boolean);

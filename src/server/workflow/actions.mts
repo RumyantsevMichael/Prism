@@ -18,7 +18,7 @@ import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPerson
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
@@ -55,6 +55,7 @@ import {
 
 const GATE_ID = /^gate-[0-9a-f]{8,32}$/;
 const APPROVAL_ID = /^approval-[0-9a-f]{8,32}$/;
+const QUESTION_GATE_ID = /^gate-[0-9a-f]{16}$/;
 const NOTE_LIMIT = 4000;
 // A scope label is workspace, a repository name, or <repository>/<component>, and neither a label nor an artifact path holds a ":".
 const SCOPE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
@@ -106,6 +107,9 @@ export function parseTarget(reference: any): any {
   // A note is named by its artifact's scope label, the artifact's location below that scope's folder, and its id, none of which holds a "#".
   match = /^note:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3])) return { kind: "note", reference, scope: match[1], location: match[2], note: match[3] };
+  // A question gate kept with an artifact's notes is named as its note is, by the artifact's scope label and location below that scope's folder, and by its gate id.
+  match = /^note-gate:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && QUESTION_GATE_ID.test(match[3])) return { kind: "note-gate", reference, scope: match[1], location: match[2], gate: match[3] };
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -215,6 +219,20 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
     return { ...parsed, artifact: found, noteRecord: found.note, person };
   }
+  if (parsed.kind === "note-gate") {
+    // A question gate lives with its artifact's notes in the store: a pending one is a target, and an answered one whose asker Prism recorded stays one while Attention lists it,
+    // so the person can continue the work from it; a withdrawn one is none.
+    const found = await storeQuestionTarget(projectRoot, parsed.scope, parsed.location, parsed.gate).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    const asker = await askerOf(projectRoot, { gate: parsed.gate, target: parsed.reference }, env);
+    const answeredRecently = found?.gate.status === "answered" && Date.now() - (Date.parse(found.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS;
+    if (!found || !(found.gate.status === "pending" || (answeredRecently && asker.known))) throw unknownTarget(parsed.reference);
+    const gateRecord = { ...found.gate, artifact: { path: found.path, scope: found.scope } };
+    const context: any = { ...parsed, gateRecord, question: found, revision: found.revision, asker };
+    if (state === undefined) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    return context;
+  }
   if (parsed.kind === "approval") {
     // An approval gate lives in its artifact's status record in the store, so an answered or replaced one is no target.
     // An answered one whose asker Prism recorded stays a target while Attention lists it, so the person can continue the work from it.
@@ -290,7 +308,7 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
 }
 
 // The state of a gate's asker as its card reads it, { state, reason }: waiting while a wait holds it, then open, not-running, or unknown from this machine's kept session.
-async function askerOf(projectRoot: string, key: { initiative?: string; gate: string }, env: NodeJS.ProcessEnv) {
+async function askerOf(projectRoot: string, key: { initiative?: string; gate: string; target?: string }, env: NodeJS.ProcessEnv) {
   const [{ readGateAsker, targetOf }, { askerState, readAskerSessions }] = await Promise.all([import("./gate-askers.mjs"), import("../session/asker-sessions.mjs")]);
   const read = await readGateAsker(projectRoot, key as any);
   const kept: Record<string, any> = await readAskerSessions(env).catch(() => ({}));
@@ -640,6 +658,16 @@ const GATE_WITHDRAW = {
   change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
 };
 
+// A question at a block is answered as a decision gate is, against its note's newest change, and the answer marks its note addressed by the person who answered.
+const QUESTION_ANSWER = {
+  ...GATE_ANSWER,
+  kinds: ["note-gate"],
+  effect: "Records your answer and marks the question's note addressed; the agent that asked resumes with it.",
+  revision: (context: any) => context.revision,
+  unavailable: (context: any) => context.gateRecord.answer ? "The question already has an answer." : null,
+  change: undefined
+};
+
 const APPROVAL_WITHDRAW = {
   ...GATE_WITHDRAW,
   kinds: ["approval"],
@@ -647,6 +675,14 @@ const APPROVAL_WITHDRAW = {
   revision: (context: any) => context.ambiguous ? null : context.gateRecord.current,
   unavailable: (context: any) => context.ambiguous ?? withdrawUnavailable(context),
   unavailableCode: (context: any) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
+  change: undefined
+};
+
+const QUESTION_WITHDRAW = {
+  ...GATE_WITHDRAW,
+  kinds: ["note-gate"],
+  effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
+  revision: (context: any) => context.revision,
   change: undefined
 };
 
@@ -955,17 +991,19 @@ function wakeReason(context: any, c: any) {
 function continuationOptions(context: any) {
   const c = context.continuation;
   if (!c) return [];
+  // A question at a block that names no initiative offers only the asker's wake and resume, since a new session would have nothing to resume from.
+  const offered = context.kind === "note-gate" && c.initiative === null ? (item: any) => item.value !== "new-session" : () => true;
   return [
     { value: "new-session", label: "New orchestration session", consequence: "Starts a new orchestration session of the initiative on this computer that acts first on your answer; you confirm it outside the browser.", reason: newSessionReason(c) },
     { value: "resume", label: "Resume the session that asked", consequence: "Resumes the session that asked, headless on this computer, with a message that your answer is in Prism's records; you confirm it outside the browser.", reason: resumeReason(context, c) },
     { value: "wake", label: "Wake the cloud session that asked", consequence: "Sends the cloud session that asked a pointer to your answer from this computer; you confirm it outside the browser.", reason: wakeReason(context, c) }
-  ];
+  ].filter(offered);
 }
 
 // A session that waits on the question, or an open asker, reads the answer itself, and a launched asker resumes from its launched session.
 function continueUnavailable(context: any) {
   const c = context.continuation;
-  if (c?.shipped && context.kind === "approval") return shippedActionReason(c.shipped);
+  if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
@@ -978,14 +1016,14 @@ function continueUnavailable(context: any) {
 const GATE_CONTINUE = {
   ...launchBase,
   id: "gate.continue",
-  kinds: ["gate", "approval"],
+  kinds: ["gate", "approval", "note-gate"],
   label: "Continue",
   group: "Question",
   effect: "Continues the work with your answer in the way you pick; nothing starts until you confirm outside the browser.",
   target: (context: any) => context.reference,
   fields: (context: any) => [choice("continuation", "Continue with", continuationOptions(context), { required: true })],
   recommended: (context: any) => context.continuation && newSessionReason(context.continuation) === null ? { value: "new-session", reason: "A new session reads your answer from the records and needs no live session." } : null,
-  revision: (context: any) => context.kind === "approval" ? (context.ambiguous ? null : context.gateRecord.current) : context.coordination.revision,
+  revision: (context: any) => context.kind === "approval" ? (context.ambiguous ? null : context.gateRecord.current) : context.kind === "note-gate" ? context.revision : context.coordination.revision,
   unavailable: continueUnavailable,
   unavailableCode: (context: any) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
   after: (values: any) => ({ continuation: values.continuation }),
@@ -1325,7 +1363,7 @@ const MACHINE_PRISM_RUNS = {
 };
 
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1531,7 +1569,7 @@ export async function applyAction({ projectRoot, target, action, input, revision
     before: checked.current.value,
     after: checked.after,
     at: new Date().toISOString(),
-    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" }),
+    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" || parsed.kind === "note-gate" }),
     via: typeof via === "string" && via ? via : "review-app"
   });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
@@ -1565,6 +1603,28 @@ export async function applyAction({ projectRoot, target, action, input, revision
       if (error?.code === "artifact_nonconforming") throw fail("artifact_nonconforming", error.message, { reason: error.message, artifacts: error.artifacts });
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
+  } else if (parsed.kind === "note-gate") {
+    const checked = await check(definition, read, request);
+    applied = await entryOf(checked, read);
+    const withdrawn = definition.id === "gate.withdraw";
+    // An answer records who gave it and marks the note addressed by them, so a checkout whose Git names no user is refused rather than recording an anonymous one.
+    if (!applied.by.name) throw fail("author_unknown", `Git names no user.name for this checkout, so the ${withdrawn ? "withdrawal" : "answer"} cannot record who gave it; set one with git config user.name and try again.`);
+    // The store write repeats the gate's state and the note's newest change under the artifact lock, so an answer that lands after the read above is refused, never overwritten.
+    const recorded = await answerStoreQuestion(projectRoot, {
+      label: parsed.scope, below: parsed.location, id: parsed.gate, choice: withdrawn ? null : checked!.after.choice, note: withdrawn ? null : checked!.after.note,
+      withdrawn, by: { name: applied.by.name, host: personHost() }, revision: read.revision
+    }).catch((error) => {
+      if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
+      if (error?.code === "note_changed") throw fail("stale_revision", "The question changed since the page read it.");
+      if (error?.code === "invalid_answer") throw fail("invalid_input", error.message, { field: null });
+      if (error?.code === "note_limit") throw fail(error.code, error.message, { reason: error.message });
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    // The answer's history entry is the one that its change file gives every reader, as a note action's is.
+    const { initiative: _initiative, artifact: _artifact, ...entry } = recorded.applied;
+    applied = entry;
+    const actions = withdrawn ? [] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions, artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, note: recorded.note };
   } else if (parsed.kind === "artifact" || parsed.kind === "note") {
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);

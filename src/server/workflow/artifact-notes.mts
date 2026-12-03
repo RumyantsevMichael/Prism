@@ -36,7 +36,16 @@ const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
 const CARRIED_PREFIX = "c-";
-const KINDS = new Set(["note", "reply", "edit", "state"]);
+const KINDS = new Set(["note", "reply", "edit", "state", "answer"]);
+const GATE_ID = /^gate-[0-9a-f]{16}$/;
+const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** The bounds of a question gate's parts, as a decision gate of an initiative takes them. */
+const QUESTION_CONTEXT_MAX = 8000;
+const OPTION_LABEL_MAX = 200;
+const CONSEQUENCE_MAX = 300;
+const RECOMMENDATION_MAX = 500;
+const OPTIONS_MAX = 8;
+const ANSWER_NOTE_MAX = 4000;
 const STATES = new Set(["open", "addressed"]);
 const TYPES = new Set(["comment", "question"]);
 
@@ -100,11 +109,37 @@ const storedWords = (words: any, block: any) => words === null
   || (hasKeys(words, ["text", "start"]) && block.kind !== "file" && textOf(words.text, 1, NOTE_WORDS_MAX) && words.text.trim() !== ""
     && Number.isSafeInteger(words.start) && words.start >= 0 && block.shown.slice(words.start, words.start + words.text.length) === words.text);
 
+// A question's options are those of a decision gate: one to eight { id, label, consequence } with distinct lowercase slug ids, or null for a free answer.
+const storedOptions = (options: any) => options === null || (Array.isArray(options) && options.length >= 1 && options.length <= OPTIONS_MAX
+  && options.every((option: any) => hasKeys(option, ["id", "label", "consequence"]) && OPTION_ID.test(option.id) && textOf(option.label, 1, OPTION_LABEL_MAX) && option.label.trim() !== ""
+    && textOf(option.consequence, 1, CONSEQUENCE_MAX) && option.consequence.trim() !== "")
+  && new Set(options.map((option: any) => option.id)).size === options.length);
+// A recommendation names one of the options with why, or only why for a free answer.
+const storedRecommended = (recommended: any, options: any) => hasKeys(recommended, ["option", "reason"]) && textOf(recommended.reason, 1, RECOMMENDATION_MAX) && recommended.reason.trim() !== ""
+  && (recommended.option === null ? options === null : options !== null && options.some((option: any) => option.id === recommended.option));
+/** Whether a question's gate is of the form Prism writes: { id, kind: "decision", question, context, options, recommended, initiative }. */
+const storedGate = (gate: any, text: string) => hasKeys(gate, ["id", "kind", "question", "context", "options", "recommended", "initiative"]) && GATE_ID.test(gate.id) && gate.kind === "decision"
+  && gate.question === text && textOf(gate.context, 1, QUESTION_CONTEXT_MAX) && gate.context.trim() !== "" && storedOptions(gate.options)
+  && storedRecommended(gate.recommended, gate.options) && nullableText(gate.initiative, 200);
+const NOTE_KEYS = ["kind", "location", "version", "block", "words", "type", "text", "author", "mentions", "at"];
+
 const FORMS: Record<string, { keys: string[]; check: (value: any) => boolean }> = {
   note: {
-    keys: ["kind", "location", "version", "block", "words", "type", "text", "author", "mentions", "at"],
+    keys: NOTE_KEYS,
     check: (value) => textOf(value.location, 1, 4096) && VERSION_FORM.test(value.version) && storedBlock(value.block) && storedWords(value.words, value.block)
       && TYPES.has(value.type) && noteText(value.text) && storedAuthor(value.author) && storedMentions(value.mentions)
+  },
+  // A question note's first file holds its gate beside what every note's holds, so the gate lives and moves with the note.
+  question: {
+    keys: [...NOTE_KEYS, "gate"],
+    check: (value) => value.type === "question" && FORMS.note.check(value) && storedGate(value.gate, value.text)
+  },
+  // A person's answer to a question's gate, or its withdrawal without an answer, which choice null and withdrawn true record.
+  answer: {
+    keys: ["kind", "gate", "choice", "note", "withdrawn", "by", "at"],
+    check: (value) => GATE_ID.test(value.gate) && value.by?.type === "person" && storedAuthor(value.by) && typeof value.withdrawn === "boolean"
+      && (value.choice === null || (typeof value.choice === "string" && OPTION_ID.test(value.choice))) && nullableText(value.note, ANSWER_NOTE_MAX)
+      && (value.withdrawn ? value.choice === null && value.note === null : value.choice !== null || value.note !== null)
   },
   reply: { keys: ["kind", "reply", "text", "author", "mentions", "at"], check: (value) => REPLY_ID.test(value.reply) && noteText(value.text) && storedAuthor(value.author) && storedMentions(value.mentions) },
   edit: { keys: ["kind", "reply", "text", "mentions", "author", "at"], check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && noteText(value.text) && storedAuthor(value.author) && storedMentions(value.mentions) },
@@ -124,7 +159,8 @@ export function storedChange(name: string, bytes: any) {
     value = parseStoreJson(text);
   } catch { return null; }
   if (!isRecord(value) || typeof value.kind !== "string" || !KINDS.has(value.kind)) return null;
-  const form = FORMS[value.kind];
+  // A comment's first file holds no gate, and a question's holds one.
+  const form = FORMS[value.kind === "note" && value.type === "question" ? "question" : value.kind];
   if (!hasKeys(value, form.keys) || !form.check(value)) return null;
   if (!storedTime(value.at) || !name.startsWith(`${nameTime(value.at)}-`)) return null;
   return value;
@@ -495,7 +531,7 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
     const first = folder.files.find((file) => file.change?.kind === "note");
     if (!first) continue;
     const value = first.change;
-    models.push(base(folder.id, { type: value.type, author: value.author, at: value.at, version: value.version, block: value.block, words: value.words, text: value.text, mentions: value.mentions, carriedOver: null, firstFile: first.name, firstTarget: first.target }, {}));
+    models.push(base(folder.id, { type: value.type, author: value.author, at: value.at, version: value.version, block: value.block, words: value.words, text: value.text, mentions: value.mentions, gate: value.gate ?? null, carriedOver: null, firstFile: first.name, firstTarget: first.target }, {}));
   }
   // A comment that people left before notes existed is an open note at the block holding its line on its version, which the record store's history gives by the version's hash.
   const comments = (await commentFolderOf(seen, scope, address)).entries.filter((entry: any) => entry.comment);
@@ -506,7 +542,7 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
     const block = content === null ? null : commentBlock(blocksOf(artifact.name, comment.version, content), content, comment.line);
     models.push(base(`${CARRIED_PREFIX}${id}`, {
       type: "comment", author: { type: "person", name: comment.author.name, host: comment.author.host }, at: comment.at, version: comment.version, block, words: null, text: comment.text,
-      mentions: [], carriedOver: { comment: id, line: comment.line }, firstFile: null
+      mentions: [], gate: null, carriedOver: { comment: id, line: comment.line }, firstFile: null
     }, {}));
   }
   const notes = [];
@@ -525,9 +561,15 @@ function buildNote(model: any, placement: Placement) {
   const earlierTexts: any[] = [];
   const stateHistory: any[] = [];
   const replies = new Map<string, any>();
+  let answer: any = null;
   for (const file of model.files) {
     const change = file.change;
     if (!change || file.name === model.firstFile || change.kind === "note") continue;
+    // A question's gate takes the first answer or withdrawal of its own id, and a later one changes nothing, also when two machines wrote both before either synced.
+    if (change.kind === "answer") {
+      if (model.gate && change.gate === model.gate.id && answer === null) answer = change;
+      continue;
+    }
     if (change.kind === "reply" && !replies.has(change.reply)) {
       replies.set(change.reply, { id: change.reply, author: change.author, at: change.at, text: change.text, edited: false, earlierTexts: [], mentions: change.mentions, deliveries: [], textAt: change.at });
     } else if (change.kind === "edit" && change.reply === null && sameAuthor(change.author, model.author)) {
@@ -544,9 +586,19 @@ function buildNote(model: any, placement: Placement) {
   const note = {
     id: model.id, type: model.type, state: stateHistory.at(-1)?.state ?? "open", author: model.author, at: model.at, version: model.version, block: null as any, words: model.words, placement,
     text, edited: earlierTexts.length > 0, earlierTexts, mentions, deliveries: [], stateHistory,
-    replies: [...replies.values()].map(({ textAt, ...reply }) => { void textAt; return reply; }), gate: null, carriedOver: model.carriedOver
+    replies: [...replies.values()].map(({ textAt, ...reply }) => { void textAt; return reply; }), gate: model.gate ? questionGate(model.gate, model.at, answer) : null, carriedOver: model.carriedOver
   };
   return { note, model, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
+}
+
+/**
+ * A question's gate as a read returns it: { id, kind, question, context, options, recommended, initiative, askedAt, status, answer, withdrawn },
+ * status pending, answered, or withdrawn, answer { choice, note, answeredAt, by } once answered, and withdrawn { at, by } once withdrawn without an answer.
+ */
+function questionGate(gate: any, askedAt: string, answer: any) {
+  const answered = answer && !answer.withdrawn ? { choice: answer.choice, note: answer.note, answeredAt: answer.at, by: answer.by } : null;
+  const withdrawn = answer?.withdrawn ? { at: answer.at, by: { name: answer.by.name, host: answer.by.host } } : null;
+  return { ...gate, askedAt, status: answered ? "answered" : withdrawn ? "withdrawn" : "pending", answer: answered, withdrawn };
 }
 
 /** A note as a read returns it, with the block it was written on bounded as blocks are, or whole for the review app. */
@@ -676,7 +728,7 @@ export async function personNoteChanges<T extends { scope: any; address: any }>(
       const info = await lstat(candidate.target, { bigint: true }).catch(() => null);
       if (!info?.isFile()) continue;
       const { change, read } = await keptChangeRead(candidate.target, candidate.name, info);
-      const author = change?.kind === "state" ? change.by : change?.author;
+      const author = change?.kind === "state" || change?.kind === "answer" ? change.by : change?.author;
       known = { stamp: stampOf(info), racy: racyAt(info, now), checked: now, person: author?.type === "person", at: change?.at ?? null };
       // A file that could not be opened or read whole is not recorded, so a later call reads it again; one read whole, or over the limit, is recorded until its stamp changes.
       if (read) candidate.listing.files.set(candidate.name, known);
@@ -684,7 +736,7 @@ export async function personNoteChanges<T extends { scope: any; address: any }>(
     if (!known.person || aheadOfClock(known.at, now)) continue;
     // A listed change is taken from the file as it is now, which the kept change gives without a read while the file's size is unchanged.
     const change = await keptChange(candidate.target, candidate.name);
-    const author = change?.kind === "state" ? change.by : change?.author;
+    const author = change?.kind === "state" || change?.kind === "answer" ? change.by : change?.author;
     if (author?.type !== "person" || aheadOfClock(change.at, now)) { candidate.listing.files.delete(candidate.name); continue; }
     found.push({ artifact: candidate.artifact, note: candidate.note, name: candidate.name, change });
   }
@@ -729,6 +781,7 @@ export async function personNotesSince(seen: any, scope: any, address: any, arti
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
   write: { required: ["version", "line", "text"], optional: ["words", "occurrence", "mentions"] },
+  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options"] },
   reply: { required: ["note", "text"], optional: ["mentions"] },
   edit: { required: ["note", "text"], optional: ["reply", "mentions"] },
   set_state: { required: ["note", "state"], optional: [] }
@@ -742,11 +795,11 @@ const invalid = (index: number, why: string) => fail("invalid_input", `Operation
 
 // The shape of each operation, checked before any of them is looked at against the artifact.
 function checkShape(operations: any, places: boolean) {
-  if (!Array.isArray(operations) || operations.length < 1 || operations.length > 20) throw fail("invalid_input", "update_notes takes operations, 1 to 20 of write, reply, edit, and set_state; nothing was stored.");
+  if (!Array.isArray(operations) || operations.length < 1 || operations.length > 20) throw fail("invalid_input", "update_notes takes operations, 1 to 20 of write, ask, reply, edit, and set_state; nothing was stored.");
   operations.forEach((operation: any, index: number) => {
     if (!isRecord(operation) || typeof operation.op !== "string") throw invalid(index, "is no object with an op");
     const form = places && operation.op === "place" ? PLACE : Object.hasOwn(OPERATIONS, operation.op) ? OPERATIONS[operation.op] : undefined;
-    if (!form) throw invalid(index, `has op ${JSON.stringify(operation.op)}, which is none of write, reply, edit, and set_state, and no operation removes a note, reply, or earlier text`);
+    if (!form) throw invalid(index, `has op ${JSON.stringify(operation.op)}, which is none of write, ask, reply, edit, and set_state, and no operation removes a note, reply, or earlier text`);
     for (const key of Object.keys(operation)) if (key !== "op" && !form.required.includes(key) && !form.optional.includes(key)) throw invalid(index, `has the field ${key}, which ${operation.op} does not take`);
     for (const key of form.required) if (!Object.hasOwn(operation, key)) throw invalid(index, `needs ${key}`);
     if (Object.hasOwn(operation, "version") && typeof operation.version !== "string") throw invalid(index, "needs version, the version that the last get_artifact returned");
@@ -757,7 +810,8 @@ function checkShape(operations: any, places: boolean) {
       const words = operation.words ?? null;
       if (words !== null && !(hasKeys(words, ["text", "start"]) && typeof words.text === "string" && Number.isSafeInteger(words.start) && words.start >= 0)) throw invalid(index, "needs words as { text, start } or null");
     }
-    for (const key of operation.op === "place" ? ["text"] : ["text", "words", "note", "reply"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
+    for (const key of operation.op === "place" ? ["text"] : ["text", "words", "note", "reply", "question", "context"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
+    if (operation.op === "ask") checkQuestion(operation, index);
     if (Object.hasOwn(operation, "state") && !STATES.has(operation.state)) throw invalid(index, "needs state open or addressed");
     if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, MENTION_ID_MAX)))) {
       throw invalid(index, 'needs mentions as a list of { kind: "item" | "session", id }');
@@ -766,6 +820,28 @@ function checkShape(operations: any, places: boolean) {
       throw fail("text_invalid", `The mentions of operation ${index + 1}, written one after another as their tokens @item:<id> and @session:<id> with duplicates, take more than the ${MENTION_TOKENS_MAX} characters a text holds, at most ${MENTIONS_MAX} mentions; nothing was stored.`);
     }
   });
+}
+
+// A question's options and recommendation take the form a decision gate's ask takes in update_coordination_state.
+function checkQuestion(operation: any, index: number) {
+  const options = operation.options ?? null;
+  if (options !== null && !(Array.isArray(options) && options.length >= 1 && options.length <= OPTIONS_MAX && options.every((option: any) => isRecord(option) && Object.keys(option).every((key) => ["id", "label", "consequence"].includes(key))
+    && typeof option.id === "string" && OPTION_ID.test(option.id) && typeof option.label === "string" && option.label.trim() !== "" && option.label.length <= OPTION_LABEL_MAX)
+    && new Set(options.map((option: any) => option.id)).size === options.length)) {
+    throw invalid(index, `needs options as 1 to ${OPTIONS_MAX} { id, label, consequence } with distinct lowercase slug ids and labels of at most ${OPTION_LABEL_MAX} characters`);
+  }
+  const missing = (options ?? []).filter((option: any) => typeof option.consequence !== "string" || option.consequence.trim() === "" || option.consequence.length > CONSEQUENCE_MAX).map((option: any) => option.id);
+  if (missing.length) throw invalid(index, `needs a consequence of at most ${CONSEQUENCE_MAX} characters for each option, one sentence on what happens if the person picks it; missing for ${missing.join(", ")}`);
+  if (operation.question.trim() === "" || operation.question.length > NOTE_TEXT_MAX) throw fail("text_invalid", `A question holds 1 to ${NOTE_TEXT_MAX} characters and not only whitespace; nothing was stored.`);
+  if (operation.context.trim() === "" || operation.context.length > QUESTION_CONTEXT_MAX) {
+    throw invalid(index, `needs context, at most ${QUESTION_CONTEXT_MAX} characters that say in plain language what the choice changes, so a person who has not followed the work can answer from the question alone`);
+  }
+  const recommended = operation.recommended;
+  if (!isRecord(recommended) || Object.keys(recommended).some((key) => key !== "option" && key !== "reason") || typeof recommended.reason !== "string" || recommended.reason.trim() === "" || recommended.reason.length > RECOMMENDATION_MAX) {
+    throw invalid(index, `needs recommended as { option, reason } with a reason of at most ${RECOMMENDATION_MAX} characters`);
+  }
+  if (options !== null && !options.some((option: any) => option.id === recommended.option)) throw invalid(index, "needs recommended.option naming one of the question's options");
+  if (options === null && recommended.option !== undefined) throw invalid(index, "has recommended.option, but a question without options takes only recommended.reason");
 }
 
 function checkText(text: string) {
@@ -792,7 +868,7 @@ async function checkMentions(mentions: any[] | undefined, author: any, itemExist
  * so a refused call stores nothing. author is the caller's author record, and itemExists tells whether the roadmap holds an entry.
  * Returns { results, notes }: for each operation { note, reply? } with the ids it touched, and each touched note as get_artifact returns it.
  */
-export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean }) {
+export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false, initiative = null }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean; initiative?: string | null }) {
   checkShape(operations, places);
   const model = await readModel(seen, scope, address, artifact);
   const byId = new Map(model.notes.map((entry) => [entry.note.id, { ...entry, open: entry.note.state === "open", index: entry.note.placement.status === "gone" ? null : entry.note.placement.index }]));
@@ -812,7 +888,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     if (note) note.files += 1;
   };
   for (const operation of operations) {
-    if (operation.op === "write" || operation.op === "place") {
+    if (operation.op === "write" || operation.op === "ask" || operation.op === "place") {
       if (operation.version !== artifact.version) throw fail("stale_version", `${artifact.name} is at another version now; read it again with get_artifact and write the note on its current version; nothing was stored.`, { version: artifact.version });
       const placed = operation.op === "place";
       const block = placed ? model.blocks.find((candidate) => candidate.index === operation.block) : blockAtLine(model.blocks, operation.line);
@@ -821,7 +897,9 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
           ? `${artifact.name} has no block ${operation.block} on this version; choose a block that the page shows; nothing was stored.`
           : `Line ${operation.line} of ${artifact.name} ${operation.line > lineCount(artifact.content) ? "lies past its end" : "holds no block"}; name a line of the block the note is about; nothing was stored.`);
       }
-      checkText(operation.text);
+      const asking = operation.op === "ask";
+      const text = asking ? operation.question : operation.text;
+      checkText(text);
       let words: Words | null = null;
       if (placed && (operation.words ?? null) !== null) {
         // The page selected the words, so they stand where it says or the note is refused, never moved to another occurrence.
@@ -844,16 +922,19 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
         }
         words = { text: operation.words, start: found.start };
       }
-      const mentions = await checkMentions(operation.mentions, author, itemExists);
+      const mentions = asking ? [] : await checkMentions(operation.mentions, author, itemExists);
       const open = [...byId.values()].find((note) => note.open && note.author.type === "agent" && sameAuthor(note.author, author) && note.index === block.index);
       if (open) throw fail("note_open_on_block", `This session already has the open note ${open.note.id} on this block; reply to it with reply instead of adding another note, or mark it addressed first; nothing was stored.`, { note: open.note.id });
       if (total >= NOTES_PER_ARTIFACT_MAX) throw fail("note_limit", `${artifact.name} already holds the ${NOTES_PER_ARTIFACT_MAX} notes that an artifact may hold, so nothing was stored.`);
       const id = `n-${randomBytes(8).toString("hex")}`;
       const written = { index: block.index, kind: block.kind, text: block.text, shown: block.shown };
-      add(id, { kind: "note", location: model.location, version: artifact.version, block: written, words, type: "comment", text: operation.text, author, mentions });
+      // A question is a note whose first file holds its decision gate, so the gate lives, moves, and is removed with the artifact's notes.
+      const options = asking ? (operation.options ?? null)?.map((option: any) => ({ id: option.id, label: option.label, consequence: option.consequence })) ?? null : null;
+      const gate = asking ? { id: `gate-${randomBytes(8).toString("hex")}`, kind: "decision", question: text, context: operation.context, options, recommended: { option: operation.recommended.option ?? null, reason: operation.recommended.reason }, initiative } : null;
+      add(id, { kind: "note", location: model.location, version: artifact.version, block: written, words, type: asking ? "question" : "comment", text, author, mentions, ...(gate ? { gate } : {}) });
       byId.set(id, { note: { id } as any, model: null, author, files: 1, replies: new Map(), open: true, index: block.index });
       total += 1;
-      results.push({ note: id });
+      results.push(gate ? { note: id, gate: gate.id } : { note: id });
     } else if (operation.op === "reply") {
       const note = known(operation.note);
       checkText(operation.text);
@@ -900,4 +981,81 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   // The review app names each change it applied by its file, so its history entry is the one every reader derives from that file.
   if (places) return { results, notes, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
+}
+
+// The question notes of an artifact read from their folders alone, without the artifact's text: each as { folder, first, model } with model as readModel builds it.
+async function questionModels(seen: any, scope: any, address: any) {
+  const found = [];
+  for (const folder of await noteFolders(seen, scope, address)) {
+    if (!NEW_NOTE_ID.test(folder.id)) continue;
+    const first = folder.files.find((file) => file.change?.kind === "note");
+    if (!first || first.change.type !== "question" || !first.change.gate) continue;
+    const value = first.change;
+    found.push({
+      folder, first,
+      model: { id: folder.id, type: value.type, author: value.author, at: value.at, version: value.version, block: value.block, words: value.words, text: value.text, mentions: value.mentions, gate: value.gate, carriedOver: null, firstFile: first.name, firstTarget: first.target, files: folder.files }
+    });
+  }
+  return found;
+}
+
+/**
+ * Every question gate of an artifact's notes, read from the notes' own files, oldest first: { note, gate, version, block, words, author, state, revision },
+ * with gate as a note read returns it, version the artifact's version it was asked on, block the block it was asked at { index, kind, text, shown },
+ * text and shown null when its text holds more than BLOCK_TEXT_MAX bytes unless whole, state the note's state, and revision the name of the note's newest change file.
+ */
+export async function questionGatesOf(seen: any, scope: any, address: any, { whole = false }: { whole?: boolean } = {}) {
+  const gates = [];
+  for (const { model } of await questionModels(seen, scope, address)) {
+    const { note } = buildNote(model, GONE);
+    gates.push({ note: model.id, gate: note.gate, version: model.version, block: await returnedBlock(model, whole), words: model.words, author: model.author, state: note.state, revision: model.files.at(-1)?.name ?? model.id });
+  }
+  return gates.sort((left, right) => left.gate.askedAt < right.gate.askedAt ? -1 : left.gate.askedAt > right.gate.askedAt ? 1 : left.note < right.note ? -1 : left.note > right.note ? 1 : 0);
+}
+
+/**
+ * Record a person's answer to a question gate of an artifact's notes, or its withdrawal, while the caller holds the store's artifact lock:
+ * an answer adds an answer file and a state file that marks the question's note addressed by the person who answered, and a withdrawal adds only an answer file with withdrawn true.
+ * revision, when given, is the name of the note's newest change file that the page read, refused with note_changed and data.revision when the note changed since.
+ * Refused with unknown_gate when no question of the artifact holds the gate, gate_answered when it already has an answer or was withdrawn, and invalid_answer for a choice the gate does not offer.
+ * Returns { note, gate, changes: [{ note, name, at, value }] } with gate as a read returns it after the change.
+ */
+export async function answerQuestionGate(seen: any, scope: any, address: any, id: string, { choice = null, note = null, withdrawn = false, by, revision = null }: { choice?: string | null; note?: string | null; withdrawn?: boolean; by: any; revision?: string | null }) {
+  const held = (await questionModels(seen, scope, address)).find(({ model }) => model.gate.id === id);
+  if (!held) throw fail("unknown_gate", `No question on this artifact holds the gate ${id}; nothing was recorded.`);
+  const { model } = held;
+  const current = buildNote(model, GONE).note;
+  const newest = model.files.at(-1)?.name ?? model.id;
+  if (revision !== null && revision !== newest) throw fail("note_changed", `The question ${model.id} changed since the page read it; nothing was recorded.`, { revision: newest });
+  if (current.gate.status !== "pending") throw fail("gate_answered", `The question gate ${id} ${current.gate.status === "answered" ? "already has an answer" : "was withdrawn"}; nothing was recorded.`);
+  if (!withdrawn) {
+    const options = model.gate.options;
+    if (choice !== null && !(options ?? []).some((option: any) => option.id === choice)) throw fail("invalid_answer", `The question gate ${id} offers no option ${JSON.stringify(choice)}; nothing was recorded.`);
+    if (choice === null && note === null) throw fail("invalid_answer", `An answer to the question gate ${id} picks an option or gives a note; nothing was recorded.`);
+  }
+  if (model.files.length + (withdrawn ? 1 : 2) > FILES_PER_NOTE_MAX) throw fail("note_limit", `The note ${model.id} already holds the changes that a note may hold, so nothing was recorded.`);
+  const person = { type: "person", name: by.name, host: by.host };
+  const writes = [];
+  const answeredAt = nextTime();
+  writes.push({ at: answeredAt, value: { kind: "answer", gate: id, choice: withdrawn ? null : choice, note: withdrawn ? null : note, withdrawn, by: person, at: answeredAt } });
+  if (!withdrawn) {
+    const at = nextTime();
+    writes.push({ at, value: { kind: "state", state: "addressed", by: person, at } });
+  }
+  const files = [];
+  for (const { at, value } of writes) {
+    const name = changeName(at);
+    const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
+    if (!storedChange(name, bytes)) throw fail("invalid_answer", "The answer is not of the form that every reader takes, so nothing was recorded.");
+    const relative = `${notesFolder(scope, address)}/${model.id}/${name}`;
+    if (!storePathFits(relative)) throw fail("artifact_path_too_long", "The question lies at a location too long for its answer's file to fit a store path, so nothing was recorded.");
+    files.push({ target: await resolveStatusFile(seen, relative), bytes, name, at, value });
+  }
+  for (const { target, bytes } of files) {
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeAtomically(target, bytes);
+  }
+  if (seen.store.sync) scheduleRecordSync(seen.store.base);
+  const after = (await questionModels(seen, scope, address)).find((entry) => entry.model.gate.id === id);
+  return { note: model.id, gate: after ? buildNote(after.model, GONE).note.gate : current.gate, changes: files.map(({ target, at, value }) => ({ note: model.id, name: path.basename(target), at, value })) };
 }

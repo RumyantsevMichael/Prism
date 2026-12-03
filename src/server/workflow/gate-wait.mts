@@ -48,9 +48,16 @@ export function gateSource({ projectRoot, initiative, artifact, scope }: { proje
   if (typeof artifact === "string" && artifact) {
     let since = false;
     return async () => {
-      const { artifactApprovalGates } = await import("./store-artifacts.mjs");
+      const { artifactApprovalGates, artifactQuestionGates } = await import("./store-artifacts.mjs");
       let gates;
-      try { gates = await artifactApprovalGates(projectRoot, artifact, scope, undefined, { since }); }
+      // Any store artifact holds question gates with its notes, and only a requirement or ADR holds approval gates too.
+      try {
+        const approvals = await artifactApprovalGates(projectRoot, artifact, scope, undefined, { since }).catch((error: any) => {
+          if (error?.code === "not_a_status_artifact") return [];
+          throw error;
+        });
+        gates = [...approvals, ...await artifactQuestionGates(projectRoot, artifact, scope, undefined)];
+      }
       catch (error) { if (since && ["scope_invalid", "component_unknown"].includes(error?.code)) return []; throw error; }
       since = true;
       return gates.map((gate: any) => ({ ...gate, artifact }));

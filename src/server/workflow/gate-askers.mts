@@ -15,12 +15,15 @@ const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
 const DEFAULT_HOLD_MS = 15 * 60 * 1000;
 
-/** An initiative's gate, or an approval gate, which names the initiative it serves in named when it names one. */
-export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null };
+/**
+ * An initiative's gate, or an artifact's gate, which names the initiative it serves in named when it names one: an approval gate of a requirement or ADR,
+ * or a question gate kept with an artifact's notes, which gives its note-gate target in target. Both keep their shared record beside the approval gates'.
+ */
+export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string };
 /** What the asking tool call knows of its session: the harness label, the launch host, its session id, the cloud link, and the launch. */
 export type AskerContext = { harness: string | null; host: string | null; sessionId: string | null; cloud: SessionLink | null; launch: string | null };
 
-export const targetOf = (key: GateTarget) => (key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
+export const targetOf = (key: GateTarget) => (key.initiative === undefined ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
 const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate });
 
 const askerCall = new AsyncLocalStorage<AskerContext>();
@@ -91,7 +94,7 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
     const sessionId = context.host === "claude-code" || context.host === "codex" ? context.sessionId : null;
-    // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an approval gate the one it serves or none.
+    // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an artifact's gate the one it serves or none.
     const byInitiative = new Map<string | null, string[]>();
     for (const key of keys) {
       const initiative = key.initiative ?? (typeof key.named === "string" ? key.named : null);

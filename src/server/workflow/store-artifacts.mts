@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { applyNoteOperations, listNotes, noteChangeId, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { answerQuestionGate, applyNoteOperations, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -90,6 +90,12 @@ export const UPDATE_NOTES_SCHEMA = object({
   initiative: workItemId,
   operations: { type: "array", minItems: 1, maxItems: 20, items: { oneOf: [
     object({ op: { const: "write" }, version: { type: "string", minLength: 1, maxLength: 200 }, line: { type: "integer", minimum: 1, maximum: 9007199254740991 }, text: noteText, words: noteText, occurrence: { type: "integer", minimum: 1, maximum: 9007199254740991 }, mentions }, ["op", "version", "line", "text"]),
+    object({
+      op: { const: "ask" }, version: { type: "string", minLength: 1, maxLength: 200 }, line: { type: "integer", minimum: 1, maximum: 9007199254740991 }, words: noteText, occurrence: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+      question: noteText, context: { type: "string", maxLength: 8000 },
+      options: { type: "array", minItems: 1, maxItems: 8, items: object({ id: { type: "string", minLength: 1, maxLength: 40 }, label: { type: "string", minLength: 1, maxLength: 200 }, consequence: { type: "string", minLength: 1, maxLength: 300 } }) },
+      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"])
+    }, ["op", "version", "line", "question", "context", "recommended"]),
     object({ op: { const: "reply" }, note: noteId, text: noteText, mentions }, ["op", "note", "text"]),
     object({ op: { const: "edit" }, note: noteId, reply: noteId, text: noteText, mentions }, ["op", "note", "text"]),
     object({ op: { const: "set_state" }, note: noteId, state: { enum: ["open", "addressed"] } }, ["op", "note", "state"])
@@ -115,7 +121,7 @@ export const ARTIFACT_TOOLS = Object.freeze([
   },
   {
     name: "update_notes",
-    description: `In a project whose .prism/workflow.md names a record store, write notes on a store artifact that get_artifact reads, at its blocks or at words within one block, reply to them, edit your own, and mark them addressed or open again. A note is how an agent says something about a document to the people and agents who read it, in place of a line comment. get_artifact returns blocks, the blocks of the version it returns that overlap its returned lines, each whole as { index, kind, startLine, endLine, text, shown }, where shown is the text a reader sees without Markdown marks, and text and shown are null for a block whose text holds more than 64 KiB, which still takes notes and words, and notes, at most 20 from noteOffset (1-based, default 1), oldest first, with totalNotes and nextNoteOffset; each note is { id, type, state, author, at, version, block, words, placement, text, edited, earlierTexts, mentions, deliveries, stateHistory, replies, gate, carriedOver }, where block { index, kind, text, shown } is the block it was written on, with text and shown null when its text holds more than 64 KiB, and placement { status, index, line, words } says where it stands on the returned version: same, changed, or gone, and for a note on words whether they are kept at a start in that block's shown text or gone. A comment that people left before notes existed reads as an open note with the id c-<comment id> and carriedOver { comment, line }. Pass path and optionally scope and component as update_artifact takes them, optionally initiative, the roadmap id of the work item the notes serve, which the author records, and operations, 1 to 20 of write { version, line, text, words?, occurrence?, mentions? }, which adds a note on the block holding line of version, the current version that get_artifact returned, about the occurrence-th (default 1) appearance of words in that block's shown text when words is given; reply { note, text, mentions? }; edit { note, reply?, text, mentions? }, which changes the text of your own note or reply and keeps the earlier text; and set_state { note, state }, open or addressed, which is recorded whoever wrote the note and also when the state does not change. A text holds 1 to 4000 characters, words 1 to 1000, and a mention is { kind: "item", id } naming a roadmap entry by an id of 1 to ${MENTION_ID_MAX} characters, each kept once; the mentions of one write, reply, or edit, written one after another as their tokens @item:<id> and @session:<id> with duplicates, take at most ${MENTION_TOKENS_MAX} characters, so at most ${MENTIONS_MAX} mentions, and text_invalid refuses more; an agent never mentions a session. Prism checks every operation before it writes, so a refused call stores nothing, and returns results, for each operation { note, reply? } with the ids it touched, and notes, each touched note as get_artifact returns it. Refusals: stale_version and data.version for a version that is not the current one, block_not_found for a line past the end or one that holds no block, words_not_found for words that the block's shown text does not hold occurrence times or any words on a whole-file block such as a diagram (quote them as shown gives them), note_open_on_block and data.note when this session already has an open note on that block (reply to it instead), note_unknown, not_author for an edit of another author's text, mention_unknown for an item the roadmap does not hold, agent_mention_session, text_invalid, note_limit past 1000 notes on an artifact or 1000 changes to a note, invalid_input for a malformed operation, and not_an_artifact, artifact_not_found, or the store's own refusal for a path the store does not hold. No operation removes a note, a reply, or an earlier text; notes move with their artifact to another scope and are removed with it.`,
+    description: `In a project whose .prism/workflow.md names a record store, write notes on a store artifact that get_artifact reads, at its blocks or at words within one block, reply to them, edit your own, and mark them addressed or open again. A note is how an agent says something about a document to the people and agents who read it, in place of a line comment. get_artifact returns blocks, the blocks of the version it returns that overlap its returned lines, each whole as { index, kind, startLine, endLine, text, shown }, where shown is the text a reader sees without Markdown marks, and text and shown are null for a block whose text holds more than 64 KiB, which still takes notes and words, and notes, at most 20 from noteOffset (1-based, default 1), oldest first, with totalNotes and nextNoteOffset; each note is { id, type, state, author, at, version, block, words, placement, text, edited, earlierTexts, mentions, deliveries, stateHistory, replies, gate, carriedOver }, where block { index, kind, text, shown } is the block it was written on, with text and shown null when its text holds more than 64 KiB, and placement { status, index, line, words } says where it stands on the returned version: same, changed, or gone, and for a note on words whether they are kept at a start in that block's shown text or gone. A comment that people left before notes existed reads as an open note with the id c-<comment id> and carriedOver { comment, line }. Pass path and optionally scope and component as update_artifact takes them, optionally initiative, the roadmap id of the work item the notes serve, which the author records, and operations, 1 to 20 of write { version, line, text, words?, occurrence?, mentions? }, which adds a note on the block holding line of version, the current version that get_artifact returned, about the occurrence-th (default 1) appearance of words in that block's shown text when words is given; reply { note, text, mentions? }; edit { note, reply?, text, mentions? }, which changes the text of your own note or reply and keeps the earlier text; set_state { note, state }, open or addressed, which is recorded whoever wrote the note and also when the state does not change; and ask { version, line, words?, occurrence?, question, context, options?, recommended }, which adds a question note on that block, or on those words, and records its decision gate, with context, options, and recommended in the form a decision gate's ask in update_coordination_state takes, for the person to answer inside the note and on Attention: its result carries gate, the gate's id, which wait_for_user_gate with artifact, this path, waits on, and the person's answer marks the question addressed. A question that names initiative offers the person a new orchestration session of that initiative once answered; one that names none offers only to wake or resume the session that asked. A read returns a question's gate as { id, kind, question, context, options, recommended, initiative, askedAt, status, answer, withdrawn }, status pending, answered, or withdrawn, and every other note's gate as null. A text holds 1 to 4000 characters, words 1 to 1000, and a mention is { kind: "item", id } naming a roadmap entry by an id of 1 to ${MENTION_ID_MAX} characters, each kept once; the mentions of one write, reply, or edit, written one after another as their tokens @item:<id> and @session:<id> with duplicates, take at most ${MENTION_TOKENS_MAX} characters, so at most ${MENTIONS_MAX} mentions, and text_invalid refuses more; an agent never mentions a session. Prism checks every operation before it writes, so a refused call stores nothing, and returns results, for each operation { note, reply?, gate? } with the ids it touched, and notes, each touched note as get_artifact returns it. Refusals: stale_version and data.version for a version that is not the current one, block_not_found for a line past the end or one that holds no block, words_not_found for words that the block's shown text does not hold occurrence times or any words on a whole-file block such as a diagram (quote them as shown gives them), note_open_on_block and data.note when this session already has an open note on that block (reply to it instead), note_unknown, not_author for an edit of another author's text, mention_unknown for an item the roadmap does not hold, agent_mention_session, text_invalid, note_limit past 1000 notes on an artifact or 1000 changes to a note, invalid_input for a malformed operation, and not_an_artifact, artifact_not_found, or the store's own refusal for a path the store does not hold. No operation removes a note, a reply, or an earlier text; notes move with their artifact to another scope and are removed with it.`,
     inputSchema: UPDATE_NOTES_SCHEMA,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   }
@@ -1667,13 +1673,17 @@ export async function applyPersonNote(projectRoot: string, { location, label, ve
   });
 }
 
-const NOTE_CHANGE_ACTIONS: Record<string, (change: any) => string> = { note: () => "note.write", reply: () => "note.reply", edit: () => "note.edit", state: (change) => change.state === "addressed" ? "note.address" : "note.reopen" };
+const NOTE_CHANGE_ACTIONS: Record<string, (change: any) => string> = {
+  note: () => "note.write", reply: () => "note.reply", edit: () => "note.edit", state: (change) => change.state === "addressed" ? "note.address" : "note.reopen",
+  answer: (change) => change.withdrawn ? "gate.withdraw" : "gate.answer"
+};
 // What each change kind changed, as the review app's note action records it as after.
 const NOTE_CHANGE_AFTER: Record<string, (change: any) => any> = {
   note: (change) => ({ version: change.version, block: change.block.index, words: change.words, text: change.text, mentions: change.mentions }),
   reply: (change) => ({ text: change.text, mentions: change.mentions }),
   edit: (change) => ({ reply: change.reply, text: change.text, mentions: change.mentions }),
-  state: (change) => ({ state: change.state })
+  state: (change) => ({ state: change.state }),
+  answer: (change) => change.withdrawn ? "withdrawn" : { choice: change.choice, note: change.note }
 };
 
 /**
@@ -1684,11 +1694,11 @@ const NOTE_CHANGE_AFTER: Record<string, (change: any) => any> = {
 function noteChangeEntry({ note, name, change }: { note: string; name: string; change: any }, { path: file, scope, location }: { path: string | null; scope: any; location: string }) {
   const folder = scopeFolder(scope);
   const below = folder === "" ? location : location.slice(folder.length + 1);
-  const author = change.kind === "state" ? change.by : change.author;
+  const author = change.kind === "state" || change.kind === "answer" ? change.by : change.author;
   return {
     id: noteChangeId(note, name),
     action: NOTE_CHANGE_ACTIONS[change.kind](change),
-    target: change.kind === "note" ? `artifact:${scope.label}:${file ?? below}` : `note:${scope.label}:${below}#${note}`,
+    target: change.kind === "note" ? `artifact:${scope.label}:${file ?? below}` : change.kind === "answer" ? `note-gate:${scope.label}:${below}#${change.gate}` : `note:${scope.label}:${below}#${note}`,
     before: null,
     after: NOTE_CHANGE_AFTER[change.kind](change),
     at: change.at,
@@ -1717,8 +1727,121 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       if (held.length === 0) throw notFound(file);
       const [{ scope, record }] = held;
       const content = decode(contentOf(file, record), file);
-      return applyNoteOperations(seen, scope, address, { name: file, content, version: record.version }, input.operations, { author, itemExists });
+      const initiative = typeof input.initiative === "string" ? input.initiative : null;
+      const applied = await applyNoteOperations(seen, scope, address, { name: file, content, version: record.version }, input.operations, { author, itemExists, initiative });
+      // Each question's gate records the calling session as its asker, as every gate does, under the note-gate target that its answer and continuations name.
+      const asked = applied.results.filter((result: any) => typeof result.gate === "string");
+      if (asked.length) {
+        const { recordGateAskers } = await import("./gate-askers.mjs");
+        const location = artifactLocation(scope, address);
+        await recordGateAskers(input.projectRoot, asked.map((result: any) => ({ gate: result.gate, named: initiative, target: noteGateTarget(scope, location, result.gate) })));
+      }
+      return applied;
     });
+  });
+}
+
+/** The review app's target of a question gate: note-gate:<scope label>:<location below the scope's folder>#<gate id>. */
+export function noteGateTarget(scope: any, location: string, gate: string) {
+  const folder = scopeFolder(scope);
+  return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
+}
+
+// A question gate's block as a card shows it: the block's text a reader sees, or null for a block too large to return.
+const questionBlock = (block: any) => block ? { index: block.index, kind: block.kind, text: block.shown ?? null } : null;
+
+/**
+ * Every question gate on the store artifacts the checkout sees, as { ...gate, note, version, block, words, state, revision, target, artifact: { path, location, scope, kind, title } },
+ * with gate as a note read returns it, block { index, kind, text } the block it was asked at as a reader sees it, and target its note-gate target.
+ * pending lists the gates without an answer; answered lists those answered at most 7 days ago, newest answer first, for their continuations.
+ */
+export async function questionGates(projectRoot: string, { answered = false, now = Date.now() }: { answered?: boolean; now?: number } = {}) {
+  return refusing(async () => {
+    await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const gates = [];
+    for (const entry of await holdings(seen, "", null)) {
+      const address = artifactAddress(seen.kinds, entry.path);
+      if (!address) continue;
+      const found = await questionGatesOf(seen, entry.scope, address);
+      if (!found.length) continue;
+      const location = artifactLocation(entry.scope, address);
+      const stored = await readStored(entry.target).catch(() => null);
+      for (const item of found) {
+        const kept = answered
+          ? item.gate.status === "answered" && now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS
+          : item.gate.status === "pending";
+        if (!kept) continue;
+        gates.push({
+          ...item.gate, note: item.note, version: item.version, block: questionBlock(item.block), words: item.words, state: item.state, revision: item.revision,
+          target: noteGateTarget(entry.scope, location, item.gate.id),
+          artifact: { path: entry.path, location, scope: entry.scope, kind: entry.kind, title: documentTitle(stored) }
+        });
+      }
+    }
+    if (answered) gates.sort((left: any, right: any) => (Date.parse(right.answer.answeredAt) || 0) - (Date.parse(left.answer.answeredAt) || 0));
+    return gates;
+  });
+}
+
+/**
+ * The question gate that a note-gate target names, note-gate:<scope label>:<location below the scope's folder>#<gate id>, as
+ * { path, location, scope, kind, version, askedVersion, gate, note, block, words, state, revision }, with version the artifact's current version, askedVersion the one the question was asked on, gate as a note read returns it, and revision the name of its note's newest change file;
+ * null when no scope with that label holds the artifact or no question of it holds the gate.
+ */
+export async function storeQuestionTarget(projectRoot: string, label: string, below: string, id: string) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
+    const location = seen && belowScope(seen, label, below);
+    const held = location && await atLocation(seen, location);
+    if (!held || held.scope.label !== label) return null;
+    const found = (await questionGatesOf(seen, held.scope, held.address)).find((item: any) => item.gate.id === id);
+    if (!found) return null;
+    const { version: askedVersion, ...rest } = found;
+    return { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version, askedVersion, ...rest, block: questionBlock(found.block) };
+  });
+}
+
+/**
+ * Record a person's answer to the question gate that a note-gate target names, or its withdrawal, under the store's artifact lock, as answerQuestionGate records it, by { name, host }:
+ * the answer marks the question's note addressed by that person. revision is the newest change file of the question's note that the page read.
+ * Returns { note, gate, applied }, with applied the review app's history entry that the answer's file gives every reader.
+ */
+export async function answerStoreQuestion(projectRoot: string, { label, below, id, choice = null, note = null, withdrawn = false, by, revision = null }: { label: string; below: string; id: string; choice?: string | null; note?: string | null; withdrawn?: boolean; by: any; revision?: string | null }) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot);
+    return withArtifactStoreLock(seen, async () => {
+      const location = belowScope(seen, label, below);
+      const held = location && await atLocation(seen, location);
+      if (!held || held.scope.label !== label) throw fail("unknown_gate", `No scope of the record store holds the artifact at ${below}.`);
+      const answered = await answerQuestionGate(seen, held.scope, held.address, id, { choice, note, withdrawn, by, revision });
+      const [change] = answered.changes;
+      return { note: answered.note, gate: answered.gate, applied: noteChangeEntry({ note: change.note, name: change.name, change: change.value }, { path: checkoutPath(seen.kinds, held.address), scope: held.scope, location }) };
+    });
+  });
+}
+
+/**
+ * The question gates of the store artifact at a project-relative path as a gate wait reads them, each as { id, kind, question, options, status, answer?, withdrawn? }:
+ * pending ones without an answer, answered ones with it, and withdrawn ones with withdrawn { at, by }; [] when no seen scope holds the path or it is no artifact path.
+ */
+export async function artifactQuestionGates(projectRoot: string, file: string, scope: any, component: any) {
+  return refusing(async () => {
+    const { config, kinds } = await configuration(projectRoot);
+    const normalized = normalizeArtifactPath(file);
+    const address = normalized ? artifactAddress(kinds, normalized) : null;
+    if (!address || address.rest === "") return [];
+    const seen = await seenScopes(projectRoot);
+    const given = scopeInput(config, namedScope(seen, scope, component));
+    const held = await holders(seen, address, scopesFor(seen, address.kind, given));
+    const gates = [];
+    for (const entry of held) {
+      for (const { gate } of await questionGatesOf(seen, entry.scope, address)) {
+        const { answer, withdrawn, ...rest } = gate;
+        gates.push({ ...rest, ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}) });
+      }
+    }
+    return gates;
   });
 }
 
