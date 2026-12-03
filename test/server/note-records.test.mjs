@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { checkout, isolateGit, ok, refused, requirementFile, server, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
 // Contract clauses 1 to 28 of the notes on documents design, except the words of clauses 13 and 17, which note-words.test.mjs checks: blocks, note records, carried-over comments, and the agent tools get_artifact and update_notes.
@@ -43,6 +48,32 @@ async function project(context) {
   const roadmap = ok(await agentA.call("get_roadmap", {}));
   ok(await agentA.call("update_roadmap", { expectedRevision: roadmap.revision ?? null, operations: [{ op: "add_initiative", id: "billing", title: "Billing", intent: "Send invoices on time.", band: "Next" }] }));
   return { place, api, agentA, agentB, version: written.version };
+}
+// The tools a Prism server advertises, as a client lists them before it calls one.
+async function listedTools(context) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "prism-note-tools-"));
+  const env = isolatedEnv({ PRISM_REVIEW_APP: "off" });
+  delete env.CLAUDE_PROJECT_DIR;
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url))], { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] });
+  context.after(async () => {
+    const exited = child.exitCode === null && child.signalCode === null ? new Promise((resolve) => child.once("exit", resolve)) : Promise.resolve();
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill(), 5000);
+    await exited;
+    clearTimeout(timer);
+    await rm(root, { recursive: true, force: true });
+  });
+  const answers = new Map();
+  readline.createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    answers.get(message.id)?.(message);
+  });
+  const request = (id, method, params) => new Promise((resolve) => {
+    answers.set(id, resolve);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+  await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: CLIENT });
+  return (await request(2, "tools/list", {})).result.tools;
 }
 const notesOf = async (prism, file = PLAN, extra = {}) => ok(await prism.call("get_artifact", { path: file, ...extra }));
 const update = (prism, operations, extra = {}) => prism.call("update_notes", { path: PLAN, operations, ...extra });
@@ -191,11 +222,97 @@ test("clauses 6, 14, and 22: a note on a block over 64 KiB keeps the whole block
   assert.deepEqual(small.notes[0].block, { index: 0, kind: "heading", text: "# Fence", shown: "Fence" });
 });
 
-test("clause 9: a mention names an item or a session, any number of them, and a text holds 1 to 4000 characters", async (context) => {
-  const { agentA, version: current } = await project(context);
+// The characters a list of mentions takes written one after another as their tokens, @item:<id> and @session:<id>.
+const tokenLength = (mentions) => mentions.reduce((sum, mention) => sum + `@${mention.kind}:${mention.id}`.length, 0);
+// 33 roadmap entries: 32 whose ids take the 120 characters an initiative id may hold, and one each of 88 and 89 characters.
+const LONG_IDS = Array.from({ length: 32 }, (_, index) => `long-${String(index).padStart(2, "0")}-${"x".repeat(112)}`);
+const SHORT_FIT = `fit-${"y".repeat(84)}`;
+const SHORT_PAST = `past-${"z".repeat(84)}`;
+const item = (id) => ({ kind: "item", id });
+
+test("clause 9: a text holds 1 to 4000 characters, and the mentions a note, reply, or edit gives take at most the 4000 characters of a text as their tokens", async (context) => {
+  const { agentA, agentB, version: current } = await project(context);
   refused(await update(agentA, [{ op: "write", version: current, line: 8, text: "   " }]), "text_invalid");
   refused(await update(agentA, [{ op: "write", version: current, line: 8, text: "x".repeat(4001) }]), "text_invalid");
   ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "x".repeat(4000) }]));
+  const roadmap = ok(await agentA.call("get_roadmap", {}));
+  ok(await agentA.call("update_roadmap", { expectedRevision: roadmap.revision ?? null, operations: [...LONG_IDS, SHORT_FIT, SHORT_PAST].map((id) => ({ op: "add_initiative", id, title: `Item ${id.slice(0, 7)}`, intent: "Hold a long id.", band: "Later" })) }));
+  const fits = [...LONG_IDS.slice(0, 31).map(item), item(SHORT_FIT)];
+  assert.equal(tokenLength(fits), 4000);
+  const past = [...LONG_IDS.slice(0, 31).map(item), item(SHORT_PAST)];
+  assert.equal(tokenLength(past), 4001);
+  // Mentions whose tokens take exactly 4000 characters are kept, each one, also with a text far shorter than its tokens.
+  const id = ok(await update(agentA, [{ op: "write", version: current, line: 3, text: "Read this.", mentions: fits }])).results[0].note;
+  const kept = (await notesOf(agentA)).notes.find((note) => note.id === id);
+  assert.deepEqual(kept.mentions, fits);
+  // One character more is refused in a note, a reply, and an edit, and stores nothing.
+  const before = (await notesOf(agentA)).totalNotes;
+  refused(await update(agentB, [{ op: "write", version: current, line: 3, text: "Read this.", mentions: past }]), "text_invalid");
+  refused(await update(agentB, [{ op: "reply", note: id, text: "And this.", mentions: past }]), "text_invalid");
+  refused(await update(agentA, [{ op: "edit", note: id, text: "Read this again.", mentions: past }]), "text_invalid");
+  // Duplicates count as given, though a note keeps each mention once.
+  refused(await update(agentB, [{ op: "write", version: current, line: 3, text: "Read this.", mentions: [...fits.slice(0, 31), item(LONG_IDS[0]), item(SHORT_FIT)] }]), "text_invalid");
+  const after = await notesOf(agentA);
+  assert.equal(after.totalNotes, before);
+  const unchanged = after.notes.find((note) => note.id === id);
+  assert.equal(unchanged.text, "Read this.");
+  assert.deepEqual(unchanged.replies, []);
+  assert.deepEqual(unchanged.mentions, fits);
+});
+
+test("clauses 9 and 12: a note, reply, or edit file a store sync brings whose mentions take more than 4000 characters as tokens is left out of every read, so a page of notes stays small", async (context) => {
+  const { place, agentA, version: current } = await project(context);
+  const id = ok(await update(agentA, [{ op: "write", version: current, line: 8, text: "Kept." }])).results[0].note;
+  const folder = noteFolder(place.store);
+  const [firstName] = await readdir(path.join(folder, id));
+  const first = JSON.parse(await readFile(path.join(folder, id, firstName), "utf8"));
+  const author = { type: "person", name: "Grace", host: "laptop" };
+  // Times after the note's own first file, so a reply or an edit in the form Prism writes would apply to it.
+  const base = Date.now() + 60000;
+  const at = (index) => new Date(base + index * 1000).toISOString();
+  const file = async (note, value, index) => {
+    await mkdir(path.join(folder, note), { recursive: true });
+    await writeFile(path.join(folder, note, `${value.at.replace(/[:.]/g, "-")}-${index.toString(16).padStart(8, "0")}.json`), `${JSON.stringify(value)}\n`);
+  };
+  // 20 note files of about 4 MiB, each with 130000 distinct mentions, as another machine might bring them.
+  const many = Array.from({ length: 130000 }, (_, index) => item(`i${index.toString(36)}`));
+  for (let index = 0; index < 20; index += 1) {
+    await file(`n-${(index + 1).toString(16).padStart(16, "0")}`, { ...first, text: `Flood ${index}.`, author, mentions: many, at: at(index) }, index);
+  }
+  // A note whose mentions take 2400 characters as tokens is read whole.
+  const fitting = Array.from({ length: 300 }, (_, index) => item(index.toString(36).padStart(2, "0")));
+  assert.equal(tokenLength(fitting), 2400);
+  const good = "n-00000000000000ff";
+  await file(good, { ...first, text: "Many mentions.", author, mentions: fitting, at: at(30) }, 30);
+  // A reply and an edit of the kept note past the bound are left out, and the note keeps its text and has no reply.
+  const over = Array.from({ length: 600 }, (_, index) => item(index.toString(36).padStart(2, "0")));
+  assert.ok(tokenLength(over) > 4000);
+  await file(id, { kind: "reply", reply: "r-00000000000000aa", text: "Flooded reply.", author, mentions: over, at: at(40) }, 40);
+  await file(id, { kind: "edit", reply: null, text: "Flooded edit.", mentions: over, author: first.author, at: at(41) }, 41);
+  const started = Date.now();
+  const response = await agentA.call("get_artifact", { path: PLAN, limit: 1 });
+  const elapsed = Date.now() - started;
+  const read = ok(response);
+  assert.equal(read.totalNotes, 2, "only the kept note and the fitting note are read");
+  const byId = Object.fromEntries(read.notes.map((note) => [note.id, note]));
+  assert.deepEqual(byId[good].mentions, fitting);
+  assert.equal(byId[id].text, "Kept.");
+  assert.deepEqual(byId[id].replies, []);
+  assert.ok(Buffer.byteLength(JSON.stringify(response)) < 64 * 1024, "the read stays within 64 KiB");
+  assert.ok(elapsed < 5000, `the read took ${elapsed} ms`);
+});
+
+test("clause 9: update_notes advertises the mention bound in its input schema and description", async (context) => {
+  const tool = (await listedTools(context)).find((entry) => entry.name === "update_notes");
+  assert.ok(tool, "update_notes is listed");
+  const operations = tool.inputSchema.properties.operations.items.oneOf;
+  for (const op of ["write", "reply", "edit"]) {
+    const operation = operations.find((entry) => entry.properties.op.const === op);
+    assert.equal(operation.properties.mentions.maxItems, 571, `${op} takes at most the 571 mentions a text could hold`);
+    assert.equal(operation.properties.mentions.items.properties.id.maxLength, 200);
+  }
+  assert.match(tool.description, /4000 characters/);
+  assert.doesNotMatch(tool.description, /any number of mentions/);
 });
 
 test("clauses 23 to 25: update_notes adds, replies, edits, and sets state, checks every operation first, and refuses stale versions, missing blocks, unknown notes, and other authors' edits", async (context) => {
