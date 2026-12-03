@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, truncate, writeFile } from "node:fs/promises";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -98,4 +98,27 @@ test("a person's note change that one read failed to open is listed by the reads
   const listed = [];
   for (let read = 0; read < 3; read += 1) listed.push(noteActions(await appliedArtifactActions(api, { latest: LATEST })).length);
   assert.deepEqual(listed, [1, 1, 1], `each later read lists the person's change: ${listed}`);
+});
+
+test("a person's note change under more newer over-limit files than one read takes is listed by a later read", { timeout: 120000 }, async (context) => {
+  const place = await workspace(context);
+  const api = await checkout(place, "api");
+  git(api, "config", "user.name", "Ada Reviewer");
+  const prism = await server(context, place, api);
+  ok(await prism.call("update_artifact", { operations: [{ op: "write", path: `docs/${LOCATION}`, content: requirementFile("F0"), expectedVersion: null }] }));
+  const folder = path.join(place.store, "artifact-notes", ...LOCATION.split("/"), noteId(1));
+  await mkdir(folder, { recursive: true });
+  const at = timeOf(0);
+  await writeFile(path.join(folder, nameOf(at, 0)), JSON.stringify(stateChange(person, at)) + "\n");
+  // Sparse files one byte over the 4 MiB limit, which no read takes at their size.
+  for (let index = 1; index <= READ_BUDGET; index += 1) {
+    const file = path.join(folder, nameOf(timeOf(index), index));
+    await writeFile(file, "");
+    await truncate(file, 4 * 1024 * 1024 + 1);
+  }
+  // Past the window in which a just-written file is never taken by its stamp.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const listed = [];
+  for (let read = 0; read < 3; read += 1) listed.push(noteActions(await appliedArtifactActions(api, { latest: LATEST })).length);
+  assert.deepEqual(listed.slice(1), [1, 1], `the reads after the first list the person's change: ${listed}`);
 });

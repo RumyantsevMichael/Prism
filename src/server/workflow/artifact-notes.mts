@@ -271,10 +271,12 @@ async function keptChange(target: string, name: string, stat: any = null) {
   return (await keptChangeRead(target, name, stat)).change;
 }
 
-/** keptChange's change, with whether it came from the file's whole bytes, read now or before, rather than from a failed or interrupted read that a later call may repeat. */
+/** keptChange's change, with whether it is settled at the file's stamp: taken from its whole bytes, read now or before, or from a size no read takes, rather than from a failed or interrupted read that a later call may repeat. */
 async function keptChangeRead(target: string, name: string, stat: any = null) {
   const info = stat ?? await lstat(target).catch(() => null);
-  if (!info?.isFile() || Number(info.size) > NOTE_FILE_MAX) return { change: null, read: false };
+  if (!info?.isFile()) return { change: null, read: false };
+  // A file over the limit is never read at its size, so it holds no change until its stamp changes.
+  if (Number(info.size) > NOTE_FILE_MAX) return { change: null, read: true };
   const key = `${target}\0${info.size}`;
   const known = changes.get(key);
   if (known !== undefined) return { change: known, read: true };
@@ -676,7 +678,7 @@ export async function personNoteChanges<T extends { scope: any; address: any }>(
       const { change, read } = await keptChangeRead(candidate.target, candidate.name, info);
       const author = change?.kind === "state" ? change.by : change?.author;
       known = { stamp: stampOf(info), racy: racyAt(info, now), checked: now, person: author?.type === "person", at: change?.at ?? null };
-      // A file that could not be opened or read whole is not recorded, so a later call reads it again.
+      // A file that could not be opened or read whole is not recorded, so a later call reads it again; one read whole, or over the limit, is recorded until its stamp changes.
       if (read) candidate.listing.files.set(candidate.name, known);
     }
     if (!known.person || aheadOfClock(known.at, now)) continue;
