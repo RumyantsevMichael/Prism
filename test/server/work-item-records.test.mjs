@@ -1,8 +1,4 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { APPROVED_REQUIREMENT, DRAFT_ADR, DRAFT_REQUIREMENT, INPUT, addEntries, derivedEntry, itemDone, itemProject, itemUpdate, storeRead, workItem } from "./fixtures/work-items.mjs";
 import { answerGate, browserRequest } from "./fixtures/workspace-artifacts.mjs";
@@ -129,23 +125,19 @@ test("§15: research that could not reach outside sources is recorded as a gap, 
 });
 
 test("§12: an item returns every comment on its cited artifacts made since its record last changed, for each item that cites them", async (context) => {
-  const { place, call } = await itemProject(context);
+  const { call, review } = await itemProject(context);
   await itemDone(call, "sync", [{ op: "cite", adrs: [DRAFT_ADR] }]);
   await itemDone(call, "export", [{ op: "cite", adrs: [DRAFT_ADR] }]);
-  // The review app now writes notes, so a comment from before notes arrives as a store sync brings it from another machine.
   const comment = async (text) => {
     const artifact = await storeRead(call, DRAFT_ADR);
-    const at = new Date().toISOString();
-    const folder = path.join(place.store, "artifact-comments", ...artifact.location.split("/"));
-    await mkdir(folder, { recursive: true });
-    const value = { location: artifact.location, version: artifact.version, line: 1, text, author: { name: "Ada Reviewer", host: os.hostname() }, at, entry: randomBytes(16).toString("hex"), by: { name: "Ada Reviewer", email: null, checkout: "acme/api" }, via: "review-app" };
-    await writeFile(path.join(folder, `${at.replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`), `${JSON.stringify(value)}\n`);
+    const written = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "note.write", target: `artifact:api:${DRAFT_ADR}`, input: { block: "0", text, mentions: "[]" }, revision: artifact.version } });
+    assert.equal(written.status, 200, JSON.stringify(written.body));
   };
   await comment("Prefer polling.");
   for (const item of ["sync", "export"]) {
     const comments = (await workItem(call, item)).comments;
     assert.deepEqual(comments.map((entry) => [entry.artifact.path, entry.text]), [[DRAFT_ADR, "Prefer polling."]], item);
-    assert.deepEqual(Object.keys(comments[0]).sort(), ["artifact", "at", "author", "id", "line", "text"]);
+    assert.deepEqual(Object.keys(comments[0]).sort(), ["artifact", "at", "author", "id", "line", "note", "reply", "text"]);
   }
   await itemDone(call, "sync", [{ op: "add_input", ...INPUT }]);
   assert.deepEqual((await workItem(call, "sync")).comments, [], "a change to the record sets the point after which comments count");
