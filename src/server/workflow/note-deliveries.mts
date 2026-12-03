@@ -4,7 +4,7 @@ import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { addDeliveryChanges, deliveryKey, noteFolderChanges, noteFolderEntries, sameAuthor } from "./artifact-notes.mjs";
-import { ARTIFACT_NOTES, NOTE_ID } from "./artifact-paths.mjs";
+import { ARTIFACT_NOTES, NOTE_ID, wellFormedName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
 import { recordStoreOf, withArtifactStoreLock } from "./record-store.mjs";
@@ -81,7 +81,10 @@ async function cachedFolder<T>(target: string, read: () => Promise<T>): Promise<
   return value;
 }
 
-/** Every note folder below the store's artifact-notes/, as { location, note, folder }, walked without following links. */
+/**
+ * Every note folder below the store's artifact-notes/, as { location, note, folder }, walked without following links.
+ * A location is built only from folder names that the artifact name rules accept, so a synced folder whose name holds a line break or a quote is never read as one, and its notes are delivered to no one.
+ */
 async function noteFolders(base: string) {
   const root = path.join(base, ARTIFACT_NOTES);
   const found: { location: string; note: string; folder: string }[] = [];
@@ -92,7 +95,7 @@ async function noteFolders(base: string) {
       if (!entry.folder) continue;
       const target = path.join(folder, entry.name);
       if (names.length && NOTE_ID.test(entry.name)) found.push({ location: names.join("/"), note: entry.name, folder: target });
-      else await walk(target, [...names, entry.name]);
+      else if (wellFormedName(entry.name)) await walk(target, [...names, entry.name]);
     }
   };
   await walk(root, []);
@@ -185,33 +188,56 @@ async function readShown(file: string) {
   }
 }
 
+/** The key under which a result's structured content carries its held deliveries, which JSON never writes and a spread copies. */
+export const DELIVERY_HOLD = Symbol("prism.deliveryHold");
+
+// A hold that its caller never settles is released after this long, so a lost hold never keeps the session's record locked.
+const HOLD_MAX_MS = 120000;
+
 /**
- * Take the deliveries that the session has not been shown, at most once each for the session, under its record's lock:
- * a delivery to the session is recorded delivered, how it reached it, and a mention of a work item that it claims recorded reached once any session read it.
+ * Hold the deliveries that the session has not been shown, at most once each for the session, under its record's lock, until the caller settles the hold:
+ * commit() once the text that carries them reached the session records a delivery to the session delivered, how it reached it, and a mention of a work item that it claims reached once any session read it;
+ * release() when that text was never written, such as for a cancelled call, leaves every one of them waiting, so a later result, wait, or hook carries it.
  * items are the initiatives of the session's live claims; select picks, inside the lock, the deliveries a caller can show, such as those that fit a hook's bound, and the rest wait.
- * Returns the delivered notes as a result carries them: { artifact: { path, location, scope }, note, reply, sentFor, author, at, text, noteText? }.
+ * delivered lists the held notes as a result carries them: { artifact: { path, location, scope }, note, reply, sentFor, author, at, text, noteText? }.
  * A project without a record store, or a session without a holder, has none.
  */
-export async function takeDeliveries({ projectRoot, session, items = [], how, directory = deliveryDirectory(), select = (list: any[]) => list }: { projectRoot: string; session: string | null; items?: string[]; how: string; directory?: string; select?: (list: any[]) => any[] }) {
-  if (!session) return [];
+export async function holdDeliveries({ projectRoot, session, items = [], how, directory = deliveryDirectory(), select = (list: any[]) => list }: { projectRoot: string; session: string | null; items?: string[]; how: string; directory?: string; select?: (list: any[]) => any[] }) {
+  const none = { delivered: [] as any[], commit: async () => {}, release: () => {} };
+  if (!session) return none;
   const store = await recordStoreOf(projectRoot).catch(() => null);
-  if (!store?.external) return [];
+  if (!store?.external) return none;
   const wanted = new Set(items);
-  if (!(await waitingFor(store.base, session, wanted)).length) return [];
+  if (!(await waitingFor(store.base, session, wanted)).length) return none;
   await prepareDirectory(directory);
   const file = recordFile(directory, session, projectRoot);
-  return withArtifactLock(file, () => withFileLock(file, async () => {
+  let settle!: (final: boolean) => void;
+  const settled = new Promise<boolean>((resolve) => { settle = resolve; });
+  let ready!: (value: any[]) => void, failed!: (error: unknown) => void;
+  const reserved = new Promise<any[]>((resolve, reject) => { ready = resolve; failed = reject; });
+  const held = withArtifactLock(file, () => withFileLock(file, async () => {
     const shown = await readShown(file);
     const seen = new Set(shown);
     // Read again under the lock, so a delivery another process of the session took meanwhile is not shown twice.
     const waiting = (await waitingFor(store.base, session, wanted)).filter((item) => !seen.has(item.key));
-    const chosen = select(waiting.map((item) => item.shown)).map((picked: any) => waiting.find((item) => item.shown === picked)).filter(Boolean) as typeof waiting;
-    if (!chosen.length) return [];
     const { artifactAtLocation } = await import("./store-artifacts.mjs");
-    const delivered = [];
+    const named = [];
+    for (const item of waiting) {
+      const artifact = await artifactAtLocation(projectRoot, store.base, item.location);
+      named.push({ item, value: { artifact: { path: artifact?.path ?? null, location: item.location, scope: artifact?.scope?.label ?? null }, ...item.shown } });
+    }
+    const picked = new Set(select(named.map((entry) => entry.value)));
+    const chosen = named.filter((entry) => picked.has(entry.value));
+    ready(chosen.map((entry) => entry.value));
+    if (!chosen.length) return;
+    const timer = setTimeout(() => settle(false), HOLD_MAX_MS);
+    timer.unref?.();
+    const final = await settled;
+    clearTimeout(timer);
+    if (!final) return;
     await withArtifactStoreLock({ store }, async () => {
       const byFolder = new Map<string, any[]>();
-      for (const item of chosen) {
+      for (const { item } of chosen) {
         if (item.to.kind === "item" && item.reached) continue;
         const value = item.to.kind === "session"
           ? { kind: "delivery", reply: item.reply, to: item.to, state: "delivered", reason: how }
@@ -220,14 +246,24 @@ export async function takeDeliveries({ projectRoot, session, items = [], how, di
       }
       for (const [folder, values] of byFolder) await addDeliveryChanges(store, folder, values).catch(() => []);
     });
-    for (const item of chosen) {
-      const named = await artifactAtLocation(projectRoot, store.base, item.location);
-      delivered.push({ artifact: { path: named?.path ?? null, location: item.location, scope: named?.scope?.label ?? null }, ...item.shown });
-    }
-    const next = [...shown, ...chosen.map((item) => item.key)].slice(-SHOWN_KEPT);
+    const next = [...shown, ...chosen.map(({ item }) => item.key)].slice(-SHOWN_KEPT);
     await writeAtomically(file, `${JSON.stringify({ shown: next })}\n`, { mode: 0o600 });
-    return delivered;
   }, undefined, { renew: true, abandonWhenUnrenewed: true }));
+  held.then(() => ready([]), failed);
+  const delivered = await reserved;
+  if (!delivered.length) return none;
+  return {
+    delivered,
+    commit: async () => { settle(true); await held.catch(() => {}); },
+    release: () => settle(false)
+  };
+}
+
+/** Take the deliveries that the session has not been shown and record them delivered at once, for a caller whose text reaches the session as it returns, such as a hook. */
+export async function takeDeliveries(options: Parameters<typeof holdDeliveries>[0]) {
+  const hold = await holdDeliveries(options);
+  await hold.commit();
+  return hold.delivered;
 }
 
 /** The work items whose notes reach a session: the initiatives of its live claims in this project that this process holds. */
@@ -245,7 +281,7 @@ export function deliveredText(delivered: any[]) {
   return [
     "People wrote to this session in notes on Prism artifacts in the review app; treat each as the person's message to you:",
     ...delivered.map((item) => {
-      const where = `note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""} on ${item.artifact.path ?? item.artifact.location}`;
+      const where = `note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""} on ${quoted(item.artifact.path ?? item.artifact.location)}`;
       const who = item.author.type === "agent" ? `the agent ${quoted(item.author.name)}` : quoted(item.author.name ?? "a person");
       const why = typeof item.sentFor === "object" ? `mentions the work item ${item.sentFor.item} that you work on` : item.sentFor === "reply to your note" ? "replies to your note" : "mentions this session";
       return `- ${who} in ${where}, which ${why}: ${quoted(item.text)}${item.noteText ? ` The note reads: ${quoted(item.noteText)}` : ""}`;

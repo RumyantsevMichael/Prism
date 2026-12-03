@@ -940,10 +940,18 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     if (noteAuthor?.type === "agent" && author.type === "person" && !targets.some((target) => target.kind === "session" && target.id === noteAuthor.session)) targets.push({ kind: "session", id: noteAuthor.session });
     return targets;
   };
+  // The sessions that each note or reply was already sent to, so an edit that mentions a session sends it only to a session that has no delivery of that text yet.
+  const sentKey = (id: string, reply: string | null, session: string) => `${id}\0${reply ?? ""}\0${session}`;
+  const sentTo = new Set<string>();
+  for (const entry of model.notes) {
+    for (const delivery of entry.note.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, null, delivery.session));
+    for (const reply of entry.note.replies ?? []) for (const delivery of reply.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, reply.id, delivery.session));
+  }
   // A delivery to a session starts pending in a file of its own; a mention of a work item reads as kept from the mention itself until a session reads it.
   const send = (id: string, reply: string | null, targets: any[]) => {
     for (const to of targets) {
       if (to.kind !== "session") continue;
+      sentTo.add(sentKey(id, reply, to.id));
       add(id, { kind: "delivery", reply, to, state: "pending", reason: null });
       sent.push({ note: id, reply, session: to.id });
     }
@@ -1018,7 +1026,11 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       if (!sameAuthor(reply === null ? note.author : note.replies.get(reply), author)) throw fail("not_author", `Only the author of ${reply ?? operation.note} may edit its text; reply to it instead; nothing was stored.`);
       checkText(operation.text);
       const mentions = await checkMentions(operation.mentions, author, itemExists);
+      // A session that the edit mentions and that the text was never sent to is sent the edited text, as a new mention is.
+      const targets = mentions.filter((mention) => mention.kind === "session" && !sentTo.has(sentKey(operation.note, reply, mention.id))).map((mention) => ({ kind: "session", id: mention.id }));
+      fits(note, 1 + targets.length);
       add(operation.note, { kind: "edit", reply, text: operation.text, mentions, author });
+      send(operation.note, reply, targets);
       results.push({ note: operation.note, ...(reply === null ? {} : { reply }) });
     } else {
       const note = known(operation.note);

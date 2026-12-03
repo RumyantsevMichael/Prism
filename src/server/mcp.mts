@@ -63,7 +63,7 @@ import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { ARTIFACT_TYPES } from "./workflow/artifact-formats.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, MAX_WAIT_GATES, HOOK_WAIT_MINUTES, MAX_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
-import { claimedItems, deliveredText, HOW, takeDeliveries } from "./workflow/note-deliveries.mjs";
+import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
@@ -1900,18 +1900,20 @@ async function withPersonChanges(name: string, argumentsValue: any, value: any) 
 }
 
 // A successful call of a session carries the notes that people's replies and mentions delivered to it since its last result, once each, unless a running wait of the session returned them.
+// The notes stay held under DELIVERY_HOLD in the result's structured content, and become delivered only once the result is written; a dropped result releases them for the next one.
 async function withDeliveredNotes(argumentsValue: any, value: any) {
-  if (MIGRATION_SCOPE !== null || !Array.isArray(value?.content) || value.isError || value.structuredContent?.status === "cancelled") return value;
-  let delivered;
+  if (MIGRATION_SCOPE !== null || !Array.isArray(value?.content) || value.isError || value.structuredContent?.status === "cancelled" || value.structuredContent?.[DELIVERY_HOLD]) return value;
+  let hold;
   try {
     const projectRoot = await requestedProjectRoot(argumentsValue ?? {});
     const session = claimHolder();
-    delivered = await takeDeliveries({ projectRoot, session, items: await claimedItems(projectRoot, session), how: HOW.result });
+    hold = await holdDeliveries({ projectRoot, session, items: await claimedItems(projectRoot, session), how: HOW.result });
   } catch {
     return value;
   }
+  const delivered = hold.delivered;
   if (!delivered.length) return value;
-  return { ...value, content: [...value.content, { type: "text", text: deliveredText(delivered) }], structuredContent: { ...value.structuredContent, deliveredNotes: delivered } };
+  return { ...value, content: [...value.content, { type: "text", text: deliveredText(delivered) }], structuredContent: { ...value.structuredContent, deliveredNotes: delivered, [DELIVERY_HOLD]: hold } };
 }
 
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
@@ -2180,14 +2182,21 @@ input.on("line", async (line) => {
         return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
-      // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
-      if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
-      if (closing) { await result(request.id, value); return; }
-      const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
-      // A cancel that arrived while the notes were taken still stops the result, and nothing runs between this check and the write.
-      if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
-      if (await result(request.id, noted.value) && !closing) await noted.written();
-      else noted.unwritten();
+      // Notes delivered to the session become delivered only once a result that carries them is written; every other way out leaves them for the session's next result.
+      const deliveries = value?.structuredContent?.[DELIVERY_HOLD] ?? null;
+      let shown = false;
+      try {
+        // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
+        if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
+        if (closing) { await result(request.id, value); return; }
+        const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
+        // A cancel that arrived while the notes were taken still stops the result, and nothing runs between this check and the write.
+        if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
+        if (await result(request.id, noted.value) && !closing) { shown = true; await noted.written(); }
+        else noted.unwritten();
+      } finally {
+        if (deliveries) { if (shown) await deliveries.commit(); else deliveries.release(); }
+      }
     } else if (request.method === "notifications/cancelled") {
       const id = request.params?.requestId;
       if (callsInProgress.has(id)) cancelledCalls.add(id);

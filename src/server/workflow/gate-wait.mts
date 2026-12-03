@@ -3,7 +3,7 @@ import { forgetAskedGates } from "./approval-deliveries.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates, readGateAsker, type GateTarget } from "./gate-askers.mjs";
-import { HOW, sessionAskerKey, takeDeliveries } from "./note-deliveries.mjs";
+import { DELIVERY_HOLD, HOW, holdDeliveries, sessionAskerKey } from "./note-deliveries.mjs";
 
 // Whether a session wrote notes, so Prism keeps a record of it as their asker.
 const notesAsker = (projectRoot: string, session: string) => readGateAsker(projectRoot, sessionAskerKey(session)).then((asker) => asker.known, () => false);
@@ -231,9 +231,10 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       if (result?.status === "resolved" && last) return (value = { ...last, gateIds: ids });
       if (result && result.status !== "answered") return (value = { ...result, gateIds: ids });
       // A note that a person's reply or mention delivered to the waiting session ends the wait with it, once, while no answer has been found.
-      if (!result && !last && deliveries) {
-        const delivered = await takeDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => []);
-        if (delivered.length) return (value = { status: "noted", deliveredNotes: delivered, waiting: ids, gateIds: ids });
+      // The deliveries stay held, not delivered, until the wait's result is written: the caller commits the hold under DELIVERY_HOLD then, or releases it when the result is dropped.
+      if (!result && !last && deliveries && !signal?.aborted) {
+        const hold = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => null);
+        if (hold?.delivered.length) return (value = { status: "noted", deliveredNotes: hold.delivered, waiting: ids, gateIds: ids, [DELIVERY_HOLD]: hold });
       }
       if (result) {
         last = result;

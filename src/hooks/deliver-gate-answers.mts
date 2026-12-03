@@ -210,22 +210,18 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
     await approvals.receive([]);
   }
   // Notes that people's replies and mentions sent to this session reach it with the prompt too, as many as the context's bound leaves room for; the rest wait for its next Prism result.
-  const notes = await takeDeliveries({ projectRoot, session, how: HOW.hook, directory: deliveryDirectory(environment), select: (list) => fitting(list, MAX_CONTEXT_CHARACTERS - text.length) }).catch(() => []);
+  const notes = await takeDeliveries({ projectRoot, session, how: HOW.hook, directory: deliveryDirectory(environment), select: (list) => fitting(list, MAX_CONTEXT_CHARACTERS - (text ? text.length + 1 : 0)) }).catch(() => []);
   if (notes.length) text = [text, deliveredText(notes)].filter(Boolean).join("\n");
   return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
 }
 
 const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
 
-// The delivered notes whose lines fit the room left, each counted with room for its artifact's path and the lines around them; the first fits whenever any room is left.
+// The delivered notes whose text, as deliveredText renders it, fits the room left; a note that does not fit is not taken, so it waits for the session's next Prism result or wait.
 function fitting(list: any[], room: number) {
-  const picked = [];
-  let used = 400;
+  const picked: any[] = [];
   for (const item of list) {
-    used += JSON.stringify(item).length + 300;
-    if (used > room && picked.length) break;
-    if (used > room && room < 1000) break;
-    picked.push(item);
+    if (deliveredText([...picked, item]).length <= room) picked.push(item);
   }
   return picked;
 }
