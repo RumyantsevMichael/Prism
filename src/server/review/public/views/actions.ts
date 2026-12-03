@@ -264,12 +264,14 @@ function formHintHtml(id: string, words: any, form: any) {
   return `<p class="action-hint is-form${words.ready ? " is-ready" : ""}" id="${id}-hint" aria-live="polite"><prism-icon name="check-circle" size="sm"${words.ready ? "" : " hidden"}></prism-icon><span class="action-hint-text">${escapeHtml(words.hint)}</span></p>`;
 }
 
+// The option of a choice field with this value that can be chosen now, or null.
+const availableOption = (field: any, value: any) => (value === null ? null : (field.options ?? []).find((option: any) => option.value === value && !option.reason) ?? null);
+
 // A choice field of a Deliver group as a kit menu picker: its options in the named groups, each with its label and a detail under it,
 // the chosen one's display in the button after the form's icon for it, and disabled when no option can be chosen.
 function deliverPickerHtml(field: any, input: any, { disabled, key, deliver }: { disabled: any; key: any; deliver: any }) {
   const options = field.options ?? [];
-  const picked = normalized(input[field.name]) ?? field.preset ?? null;
-  const chosen = options.find((option: any) => option.value === picked && !option.reason) ?? null;
+  const chosen = availableOption(field, normalized(input[field.name])) ?? availableOption(field, field.preset ?? null);
   const groups = (deliver.groups ?? [[null, ""]]).map(([group, label]: any) => {
     const own = options.filter((option: any) => group === null || option.group === group);
     if (!own.length) return "";
@@ -428,8 +430,20 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     const key = keyOf(target, action);
     let entry = entries.get(key);
     if (!entry) entries.set(key, entry = { key, id: ++sequence, target, error: null, sending: false });
+    if (!hostFieldOf(action)) dropStalePick(key, action);
     entry.draft = hostFieldOf(action) ? runDraftOf(target, action) : drafts[key] ?? null;
     return entry;
+  }
+
+  // A Deliver group's pick that a later listing marks unavailable or no longer lists is discarded, so the form falls back to the field's preset.
+  function dropStalePick(key: string, action: any) {
+    const name = form?.deliver?.field;
+    const values = drafts[key]?.values;
+    const field = name && values && Object.hasOwn(values, name) ? (action.fields ?? []).find((candidate: any) => candidate.name === name && Array.isArray(candidate.options)) : null;
+    const picked = field ? normalized(values[name]) : null;
+    if (picked === null || availableOption(field, picked)) return;
+    delete values[name];
+    if (!Object.keys(values).length) delete drafts[key];
   }
 
   const actionsOf = () => wanted.flatMap((target) => ((listings.get(target) as any)?.actions ?? []).filter((action: any) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action: any) => ({ target, action })));

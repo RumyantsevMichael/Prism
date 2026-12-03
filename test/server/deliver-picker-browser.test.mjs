@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLOUD_ENV, askedGate } from "./fixtures/answer-continues.mjs";
+import { CLOUD_ENV, askedGate, card } from "./fixtures/answer-continues.mjs";
 import { writeComputer } from "./fixtures/answer-targets.mjs";
 import { launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
-// The card's Goes to picker keeps the person's place: focus comes back to the picker's button after a pick.
+// The card's Goes to picker keeps the person's place and never claims the answer is only recorded while a target can take it:
+// focus comes back to the picker's button after a pick, and a pick that a later listing makes unavailable falls back to the preset.
 
 const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const SHEET = ".attention-sheet:not([hidden])";
@@ -72,5 +73,33 @@ test("choosing a Goes to target with the mouse returns focus to the picker's but
   await repainted(page);
   const after = await focused(page);
   assert.deepEqual([after.tag, after.inPicker], ["prism-button", true], `focus is on the picker's button: ${JSON.stringify(after)}`);
+  assert.deepEqual(page.errors, []);
+});
+
+test("a picked Goes to target that goes offline falls back to the preset, and Send answer sends it", { skip, timeout: 90000 }, async (t) => {
+  const { s, id, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await sheet.locator(".gate-deliver prism-menu-picker prism-button").click();
+  await page.locator("prism-menu[open]").waitFor();
+  await page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "studio" }).click();
+  assert.match(await settled(() => pickerText(page), (text) => /studio/.test(text)), /New session · studio/);
+  await sheet.locator("prism-choice-option").filter({ hasText: "Drop" }).click();
+  // studio is last seen long ago, so the next listing marks it unavailable.
+  await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 45 });
+  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
+  const shown = await settled(() => pickerText(page), (text) => !/studio/.test(text));
+  assert.doesNotMatch(shown, /Only recorded/, "a picker with an available target never says the answer is only recorded");
+  assert.match(shown, /Claude Code · cloud/, "the preset is shown");
+  await page.locator("prism-menu-picker prism-button").click();
+  const studioItem = page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "studio" });
+  assert.equal(await studioItem.getAttribute("disabled"), "", "studio cannot be chosen");
+  assert.equal(await studioItem.getAttribute("checked"), null, "the stale pick is no longer checked");
+  await page.keyboard.press("Escape");
+  await sheet.locator(".gate-deliver prism-button").filter({ hasText: "Send answer" }).click();
+  const continuation = await settled(async () => (await card(review, id))?.continuation, Boolean);
+  assert.ok(continuation, "the answer was recorded and continues by the preset");
+  assert.doesNotMatch(await sheet.innerText(), /Goes to: /, "the server did not refuse a stale target");
+  assert.deepEqual(s.runs(), [], "no new session started on studio");
   assert.deepEqual(page.errors, []);
 });
