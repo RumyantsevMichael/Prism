@@ -656,12 +656,14 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (refuseChange(request, response)) return;
     let body;
     try { body = await readJson(request); } catch (error) { sendJson(response, 400, { code: "invalid_request", message: error.message }); return; }
-    if (!body || typeof body !== "object" || Array.isArray(body) || (body.confirmEmpty !== undefined && typeof body.confirmEmpty !== "boolean")) {
-      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of url and, optionally, confirmEmpty true or false." });
+    const create = body?.create;
+    if (!body || typeof body !== "object" || Array.isArray(body) || (body.confirmEmpty !== undefined && typeof body.confirmEmpty !== "boolean")
+      || (create !== undefined && (!create || typeof create !== "object" || Array.isArray(create)))) {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of url and, optionally, confirmEmpty true or false, or create, an object of name." });
       return;
     }
     try {
-      const { identity, merged } = await added.add(body.url, { confirmEmpty: body.confirmEmpty === true, keptStores, seenUrls: (identity: string) => workspaces.get(storeWorkspaceId(identity))?.urls ?? [] });
+      const { identity, merged, created } = await added.add(body.url, { confirmEmpty: body.confirmEmpty === true, create: create === undefined ? null : { name: create.name }, keptStores, seenUrls: (identity: string) => workspaces.get(storeWorkspaceId(identity))?.urls ?? [] });
       const id = storeWorkspaceId(identity);
       addedUsage.set(id, ++sequence);
       const view = await addedView(added.list().find((entry: any) => entry.id === id)).catch(() => workspaces.get(id) ?? null);
@@ -669,7 +671,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       // Adding fetched the store, so the workspace's clones follow the registrations it holds now.
       if (view) void followRegistrations(view, { now: true }).catch(() => {});
       const workspace = (await workspaceList()).find((entry) => entry.id === id);
-      sendJson(response, 200, { workspace, merged });
+      sendJson(response, 200, { workspace, merged, ...(create === undefined ? {} : { created }) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
       sendJson(response, error.status, { code: error.code, message: error.message });

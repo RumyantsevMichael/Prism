@@ -192,6 +192,11 @@ function serializeRoadmap(record: any) {
   return `${JSON.stringify(record, null, 2)}\n`;
 }
 
+/** The bytes of a new workspace's first roadmap record, empty but for its workspace name, which the caller has checked with workspaceNameProblem. */
+export function firstRoadmapBytes(workspaceName: string) {
+  return serializeRoadmap({ ...emptyRoadmap(), workspaceName });
+}
+
 /**
  * Merge three versions of the roadmap record by structure for store sync: each initiative entry by id, their order, open questions, and each scalar.
  * Returns { contents } with the canonical bytes of a valid merged record, or { conflict } when a unit changed differently on both sides or the result is invalid.

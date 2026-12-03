@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readFile, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { cloneAddedStore } from "../workflow/record-store-remote.mjs";
-import { localStoreChanges, moveUnderSyncLock, runGit } from "../workflow/record-store-sync.mjs";
+import { localStoreChanges, moveUnderSyncLock, runGit, syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
+import { firstRoadmapBytes, workspaceNameProblem } from "../workflow/roadmap.mjs";
 import { addressWithoutCredentials, credentialsIn, isRemoteStore, managedStoresDirectory, remoteLabel, storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { storeWorkspaceId } from "./workspaces.mjs";
@@ -14,6 +15,9 @@ import { storeWorkspaceId } from "./workspaces.mjs";
 const FILE = "workspaces.json";
 const SCHEMA_VERSION = 1;
 const URL_MAX = 2048;
+const NOT_EMPTY = "That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.";
+const NOT_A_SERVER = "Give the address of an empty repository on a Git server: an HTTPS or SSH URL, or a host:path address.";
+const FIRST_COMMIT = "prism: create the workspace";
 const CREDENTIALS = "Prism refused the address because it carries credentials. Give the store's address without a user name, password, or token: credentials come from the machine's Git configuration, such as its credential helper or SSH keys.";
 
 /** A refusal of an add or a remove, with the HTTP status and code the review app answers. */
@@ -71,6 +75,26 @@ async function holdsNoCommit(base: string) {
   return !(await runGit(base, ["rev-parse", "--verify", "--quiet", "HEAD"])).ok;
 }
 
+// Whether a clone's branch holds a workspace: roadmap.json, or a repositories or initiatives folder, at its root.
+async function holdsWorkspace(base: string) {
+  const listed = await runGit(base, ["ls-tree", "-z", "HEAD"]);
+  if (!listed.ok) return false;
+  return listed.text.split("\0").filter(Boolean).some((line) => {
+    const [info, name] = line.split("\t");
+    const type = info.split(" ")[1];
+    return (name === "roadmap.json" && type === "blob") || ((name === "repositories" || name === "initiatives") && type === "tree");
+  });
+}
+
+// The new workspace's first commit in a clone that holds none: the roadmap record that names it, pushed to the branch the clone is on, which is the remote's default branch or main.
+// It answers null once the push landed, or Git's or the sync's message.
+async function pushFirstCommit(base: string, name: string) {
+  await writeFile(path.join(base, "roadmap.json"), firstRoadmapBytes(name));
+  const status: any = await syncRecordStoreNow(base, { commit: { message: FIRST_COMMIT, files: ["roadmap.json"] } });
+  if (status?.state === "ok" && (await runGit(base, ["rev-parse", "--verify", "--quiet", "@{upstream}"])).ok) return null;
+  return withoutCredentials(status?.message || `The store's sync ended as ${status?.state ?? "unknown"}.`);
+}
+
 // A folder store is the person's own folder, named by its absolute path or a file:// URL.
 async function folderStore(url: string) {
   const identity = await storeIdentity(url);
@@ -82,7 +106,7 @@ async function folderStore(url: string) {
 
 /**
  * The added workspaces of one app folder, read once and written after every change, with adds and removes one at a time.
- * add and remove answer { identity, merged } and { clone, message }; each refusal is a WorkspaceError.
+ * add and remove answer { identity, merged, created } and { clone, message }; each refusal is a WorkspaceError.
  */
 export async function createAddedWorkspaces({ directory, storesDirectory = () => managedStoresDirectory() }: { directory: string; storesDirectory?: any }): Promise<any> {
   const entries = await readAddedWorkspaces(directory);
@@ -110,7 +134,16 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
    * so a newly cloned store whose root commit one of them shares joins that workspace instead.
    * seenUrls(identity) lists the URLs the app already saw for that store's workspace, in the order first seen.
    */
-  async function add(url: string, { confirmEmpty = false, keptStores = async () => [], seenUrls = () => [] }: any = {}) {
+  /**
+   * With create, { name }, the store becomes a new workspace named name when its repository holds no commit: Prism pushes a first commit holding the roadmap record that names it,
+   * and the answer carries created true; a repository that already holds a workspace is added as without create, with created false, and one that holds other files is refused.
+   */
+  async function add(url: string, { confirmEmpty = false, create = null, keptStores = async () => [], seenUrls = () => [] }: any = {}) {
+    // A name that the workspace name rule refuses is refused before the address is read or any Git command runs.
+    if (create) {
+      const problem = workspaceNameProblem(create.name);
+      if (problem) throw fail(400, "name_invalid", problem.replace("workspaceName", "The workspace name"));
+    }
     // The address is checked before any Git command runs or any folder is made, so a credential in it reaches neither Git nor the disk.
     // A control character, such as a line break, belongs in no address and would only reach Git's arguments and the saved list.
     if (typeof url !== "string" || !url.trim() || url.length > URL_MAX || /[\u0000-\u001f\u007f]/.test(url.trim())) throw fail(400, "url_invalid", "Give the store's address: an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
@@ -118,12 +151,14 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
     if (credentialsIn(url)) throw fail(400, "url_has_credentials", CREDENTIALS);
     const remote = isRemoteStore(url);
     if (!remote && !path.isAbsolute(url)) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
+    // A new workspace is kept in a repository on a Git server, which Prism clones and pushes to, never in a folder of this machine.
+    if (create && (!remote || /^file:\/\//i.test(url))) throw fail(400, "url_invalid", NOT_A_SERVER);
     return serial(async () => {
       if (!remote || /^file:\/\//i.test(url)) {
         const identity = await folderStore(url);
         if (!identity) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
         await remember(identity, url, seenUrls);
-        return { identity, merged: false };
+        return { identity, merged: false, created: false };
       }
       const identity = await storeIdentity(url);
       if (!identity) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
@@ -133,19 +168,36 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
         for (const known of entry.urls) {
           if (await storeIdentity(known) === identity) {
             await remember(entry.identity, url, seenUrls);
-            return { identity: entry.identity, merged: true };
+            return { identity: entry.identity, merged: true, created: false };
           }
         }
       }
       let cloned;
       try {
-        cloned = await cloneAddedStore(url, { directory: storesDirectory(), refuseEmpty: !confirmEmpty });
+        cloned = await cloneAddedStore(url, { directory: storesDirectory(), refuseEmpty: !create && !confirmEmpty });
       } catch (error) {
         if (error.code === "clone_folder_taken" || error.code === "store_empty") throw fail(409, error.code, error.message);
         throw fail(502, "clone_failed", error.message);
       }
+      // A refused create keeps no clone that it made, and leaves one that was already here as it was.
+      const drop = () => (cloned.cloned ? rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) : Promise.resolve());
+      if (create) {
+        if (await holdsNoCommit(cloned.base)) {
+          const failed = await pushFirstCommit(cloned.base, create.name);
+          if (failed) {
+            await drop();
+            throw fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
+          }
+          await remember(identity, url, seenUrls);
+          return { identity, merged: false, created: true };
+        }
+        if (!(await holdsWorkspace(cloned.base))) {
+          await drop();
+          throw fail(409, "store_not_empty", NOT_EMPTY);
+        }
+      }
       // A clone that was already here is used as it is, but an empty one is still the person's to confirm.
-      if (!cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
+      if (!create && !cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
         throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
       }
       if (cloned.cloned) {
@@ -159,12 +211,12 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
             if (![...roots].some((root) => theirs.has(root))) continue;
             await rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
             await remember(kept.identity, url, seenUrls);
-            return { identity: kept.identity, merged: true };
+            return { identity: kept.identity, merged: true, created: false };
           }
         }
       }
       await remember(identity, url, seenUrls);
-      return { identity, merged: false };
+      return { identity, merged: false, created: false };
     });
   }
 
