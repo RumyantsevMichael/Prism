@@ -337,15 +337,22 @@ const answeredSuffix = (answeredGate: string | null) => (answeredGate === null ?
 /**
  * The asker that a launch resumes after the person answered its gate: the gate, and the initiative it names or, for an approval
  * gate that names none, the artifact path; null for a launch that is no resumed asker or a record whose fields do not keep their rules.
+ * A session resumed for a note that the person sent it, a reply to its own note or a mention, names the note and its artifact path in place of a gate.
  */
-export interface AskerResume { gate: string; initiative: string | null; artifact: string | null }
+export interface AskerResume { gate: string | null; note?: string | null; initiative: string | null; artifact: string | null }
 const ASKED_GATE = /^(gate|approval)-[0-9a-f]{8,32}$/;
+const SENT_NOTE = /^(?:n-[0-9a-f]{16}|c-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8})$/;
 // An artifact path reaches the resumed session's message and the dialog, so only plain path characters pass.
 const ARTIFACT_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 export function askerResumeOf(value: any): AskerResume | null {
-  if (!value || typeof value !== "object" || typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
-  const initiative = value.initiative ?? null;
+  if (!value || typeof value !== "object") return null;
   const artifact = value.artifact ?? null;
+  if ((value.gate ?? null) === null && typeof value.note === "string" && SENT_NOTE.test(value.note)) {
+    if ((value.initiative ?? null) !== null || typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact)) return null;
+    return { gate: null, note: value.note, initiative: null, artifact };
+  }
+  if (typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
+  const initiative = value.initiative ?? null;
   if (initiative !== null && (typeof initiative !== "string" || !SLUG_PATTERN.test(initiative))) return null;
   if (initiative === null && (typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact))) return null;
   return { gate: value.gate, initiative, artifact: initiative === null ? artifact : null };
@@ -354,8 +361,9 @@ export function askerResumeOf(value: any): AskerResume | null {
 /** What the resumed asker's question belongs to: the initiative, or the artifact of an approval gate that names none. */
 export const askerSubject = (resume: AskerResume) => (resume.initiative !== null ? `the initiative ${resume.initiative}` : resume.artifact!);
 
-/** The message that a resumed asker gets: the person answered its gate, whose answer it reads from Prism's records. */
+/** The message that a resumed asker gets: the person answered its gate, whose answer it reads from Prism's records, or wrote to it in a note. */
 export function askerResumeText(resume: AskerResume) {
+  if (resume.gate === null) return `Prism: the person wrote to you in note ${resume.note} on ${resume.artifact} in the review app. Read the note with get_artifact and continue.`;
   return `Prism: the person answered your question ${resume.gate} of ${askerSubject(resume)} in the review app. Read the answer from Prism's records and continue.`;
 }
 

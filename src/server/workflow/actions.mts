@@ -20,6 +20,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
+import { continueDeliveries } from "./note-deliveries.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
@@ -1644,6 +1645,8 @@ export async function applyAction({ projectRoot, target, action, input, revision
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
+    // A person's own note or reply that was sent to sessions continues each that is not running, apart from the response; a change that a store sync brings starts nothing.
+    if (written.deliveries?.sent.length) continueDeliveries({ projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, env });
     // The note action's history entry is the one that its change file gives every reader, so Recent changes lists it alike on this page, after a reload, and in every checkout that sees the artifact.
     const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
     applied = entry;

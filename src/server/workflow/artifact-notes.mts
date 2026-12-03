@@ -36,7 +36,7 @@ const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
 const CARRIED_PREFIX = "c-";
-const KINDS = new Set(["note", "reply", "edit", "state", "answer"]);
+const KINDS = new Set(["note", "reply", "edit", "state", "answer", "delivery"]);
 const GATE_ID = /^gate-[0-9a-f]{16}$/;
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The bounds of a question gate's parts, as a decision gate of an initiative takes them. */
@@ -47,6 +47,10 @@ const RECOMMENDATION_MAX = 500;
 const OPTIONS_MAX = 8;
 const ANSWER_NOTE_MAX = 4000;
 const STATES = new Set(["open", "addressed"]);
+/** The states of a delivery to a session, and of a mention of a work item. */
+export const SESSION_DELIVERY_STATES = ["pending", "delivered", "not-reached"];
+export const ITEM_DELIVERY_STATES = ["kept", "reached"];
+const DELIVERY_REASON_MAX = 1000;
 const TYPES = new Set(["comment", "question"]);
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -143,7 +147,14 @@ const FORMS: Record<string, { keys: string[]; check: (value: any) => boolean }> 
   },
   reply: { keys: ["kind", "reply", "text", "author", "mentions", "at"], check: (value) => REPLY_ID.test(value.reply) && noteText(value.text) && storedAuthor(value.author) && storedMentions(value.mentions) },
   edit: { keys: ["kind", "reply", "text", "mentions", "author", "at"], check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && noteText(value.text) && storedAuthor(value.author) && storedMentions(value.mentions) },
-  state: { keys: ["kind", "state", "by", "at"], check: (value) => STATES.has(value.state) && storedAuthor(value.by) }
+  state: { keys: ["kind", "state", "by", "at"], check: (value) => STATES.has(value.state) && storedAuthor(value.by) },
+  // Where a note or one of its replies stands with a session it was sent to, or with a work item it mentions: each change of that state is a file of its own,
+  // written by the review app that stored it or by the session's own Prism server that showed it, so every machine that shares the store shows it.
+  delivery: {
+    keys: ["kind", "reply", "to", "state", "reason", "at"],
+    check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to)
+      && (value.to.kind === "session" ? SESSION_DELIVERY_STATES : ITEM_DELIVERY_STATES).includes(value.state) && nullableText(value.reason, DELIVERY_REASON_MAX)
+  }
 };
 
 /**
@@ -554,6 +565,37 @@ async function readModel(seen: any, scope: any, address: any, artifact: Artifact
   return { blocks, notes, location };
 }
 
+const FINAL_DELIVERY = new Set(["delivered", "reached"]);
+/** The key of one delivery: the reply it belongs to, or the note itself, and its session or work item. */
+export const deliveryKey = (reply: string | null, to: { kind: string; id: string }) => `${reply ?? ""}\0${to.kind}:${to.id}`;
+
+/**
+ * The deliveries that a note's delivery changes, in name order, record, by the reply they belong to or null for the note itself, each a session's { session, state, reason, at } or a work item's { item, state, at },
+ * in the order each was first sent: a delivery that reached its session stays delivered, and a mention that reached a session stays reached, whatever a later file says,
+ * so a review app that recorded a session not reached after the session had read the note never undoes that; otherwise the latest file decides.
+ */
+export function deliveriesOf(changes: any[]) {
+  const found = new Map<string, any>();
+  for (const change of changes) {
+    if (change?.kind !== "delivery") continue;
+    const key = deliveryKey(change.reply, change.to);
+    if (FINAL_DELIVERY.has(found.get(key)?.state)) continue;
+    found.set(key, { reply: change.reply, to: change.to, state: change.state, reason: change.reason, at: change.at });
+  }
+  const byReply = new Map<string | null, any[]>();
+  for (const value of found.values()) {
+    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at } : { item: value.to.id, state: value.state, at: value.at };
+    byReply.set(value.reply, [...(byReply.get(value.reply) ?? []), entry]);
+  }
+  return byReply;
+}
+
+/** A note's or reply's deliveries with each work item it mentions that no session read yet, which is kept for the agents that start on it, from the time it was written. */
+const withKeptItems = (deliveries: any[], mentions: any[], at: string) => [
+  ...deliveries,
+  ...mentions.filter((mention) => mention.kind === "item" && !deliveries.some((entry) => entry.item === mention.id)).map((mention) => ({ item: mention.id, state: "kept", at }))
+];
+
 // A note from its first record and its change files in name order: replies, edits of the note's and each reply's text by their own author, and every change of state.
 // Its block is filled in by returnedNote for the notes that a read returns.
 function buildNote(model: any, placement: Placement) {
@@ -583,9 +625,12 @@ function buildNote(model: any, placement: Placement) {
       stateHistory.push({ state: change.state, by: change.by, at: change.at });
     }
   }
+  // A delivery of a reply that the note does not hold is left out, as a reply's edit is.
+  const deliveries = deliveriesOf(model.files.map((file: any) => file.change));
+  for (const [id, reply] of replies) reply.deliveries = withKeptItems(deliveries.get(id) ?? [], reply.mentions, reply.at);
   const note = {
     id: model.id, type: model.type, state: stateHistory.at(-1)?.state ?? "open", author: model.author, at: model.at, version: model.version, block: null as any, words: model.words, placement,
-    text, edited: earlierTexts.length > 0, earlierTexts, mentions, deliveries: [], stateHistory,
+    text, edited: earlierTexts.length > 0, earlierTexts, mentions, deliveries: withKeptItems(deliveries.get(null) ?? [], mentions, model.at), stateHistory,
     replies: [...replies.values()].map(({ textAt, ...reply }) => { void textAt; return reply; }), gate: model.gate ? questionGate(model.gate, model.at, answer) : null, carriedOver: model.carriedOver
   };
   return { note, model, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
@@ -887,6 +932,25 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     const note = byId.get(id);
     if (note) note.files += 1;
   };
+  // The deliveries to sessions that the call creates, for the review app that applied a person's change to continue: [{ note, reply, session }].
+  const sent: { note: string; reply: string | null; session: string }[] = [];
+  // A note or reply is sent to each session and work item it mentions, and a person's reply to the session of the agent that wrote the note; nothing else is sent anywhere.
+  const sendsOf = (mentions: any[], noteAuthor: any) => {
+    const targets = mentions.map((mention) => ({ kind: mention.kind, id: mention.id }));
+    if (noteAuthor?.type === "agent" && author.type === "person" && !targets.some((target) => target.kind === "session" && target.id === noteAuthor.session)) targets.push({ kind: "session", id: noteAuthor.session });
+    return targets;
+  };
+  // A delivery to a session starts pending in a file of its own; a mention of a work item reads as kept from the mention itself until a session reads it.
+  const send = (id: string, reply: string | null, targets: any[]) => {
+    for (const to of targets) {
+      if (to.kind !== "session") continue;
+      add(id, { kind: "delivery", reply, to, state: "pending", reason: null });
+      sent.push({ note: id, reply, session: to.id });
+    }
+  };
+  const fits = (note: any, count: number) => {
+    if (note.files + count > FILES_PER_NOTE_MAX) throw fail("note_limit", `The note ${note.note.id} would hold more than the ${FILES_PER_NOTE_MAX} changes that a note may hold, so nothing was stored.`);
+  };
   for (const operation of operations) {
     if (operation.op === "write" || operation.op === "ask" || operation.op === "place") {
       if (operation.version !== artifact.version) throw fail("stale_version", `${artifact.name} is at another version now; read it again with get_artifact and write the note on its current version; nothing was stored.`, { version: artifact.version });
@@ -933,6 +997,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const gate = asking ? { id: `gate-${randomBytes(8).toString("hex")}`, kind: "decision", question: text, context: operation.context, options, recommended: { option: operation.recommended.option ?? null, reason: operation.recommended.reason }, initiative } : null;
       add(id, { kind: "note", location: model.location, version: artifact.version, block: written, words, type: asking ? "question" : "comment", text, author, mentions, ...(gate ? { gate } : {}) });
       byId.set(id, { note: { id } as any, model: null, author, files: 1, replies: new Map(), open: true, index: block.index });
+      send(id, null, sendsOf(mentions, null));
       total += 1;
       results.push(gate ? { note: id, gate: gate.id } : { note: id });
     } else if (operation.op === "reply") {
@@ -940,7 +1005,10 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       checkText(operation.text);
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const reply = `r-${randomBytes(8).toString("hex")}`;
+      const targets = sendsOf(mentions, note.author).filter((target) => target.kind === "session");
+      fits(note, 1 + targets.length);
       add(operation.note, { kind: "reply", reply, text: operation.text, author, mentions });
+      send(operation.note, reply, targets);
       note.replies.set(reply, author);
       results.push({ note: operation.note, reply });
     } else if (operation.op === "edit") {
@@ -979,7 +1047,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   const notes = [];
   for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
   // The review app names each change it applied by its file, so its history entry is the one every reader derives from that file.
-  if (places) return { results, notes, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
+  if (places) return { results, notes, sent, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
 }
 
@@ -1058,4 +1126,39 @@ export async function answerQuestionGate(seen: any, scope: any, address: any, id
   if (seen.store.sync) scheduleRecordSync(seen.store.base);
   const after = (await questionModels(seen, scope, address)).find((entry) => entry.model.gate.id === id);
   return { note: model.id, gate: after ? buildNote(after.model, GONE).note.gate : current.gate, changes: files.map(({ target, at, value }) => ({ note: model.id, name: path.basename(target), at, value })) };
+}
+
+/** The entries of a folder in name order, as { name, folder, file }, without following links, or [] for a missing folder. */
+export const noteFolderEntries = (target: string) => folderEntries(target);
+
+/** The change files of one note folder that a read keeps, in name order, as { name, target, change }, change null for a file that holds none. */
+export async function noteFolderChanges(folder: string) {
+  const found = [];
+  for (const file of keptFiles(await folderEntries(folder))) {
+    const target = path.join(folder, file.name);
+    found.push({ name: file.name, target, change: await keptChange(target, file.name) });
+  }
+  return found;
+}
+
+/**
+ * Add delivery changes to a note's folder below the record store's artifact-notes/, each a value without its time, which the write gives it:
+ * every file is checked in the form a reader takes before the first is written, and a note that holds FILES_PER_NOTE_MAX files takes none.
+ * The caller holds the store's artifact lock, so no move of the artifact runs meanwhile; returns the values written with their times.
+ */
+export async function addDeliveryChanges(store: { base: string; sync: boolean }, folder: string, values: any[]) {
+  const held = keptFiles(await folderEntries(folder)).length;
+  if (!values.length || held + values.length > FILES_PER_NOTE_MAX) return [];
+  const files = [];
+  for (const value of values) {
+    const at = nextTime();
+    const change = { ...value, at };
+    const name = changeName(at);
+    const bytes = Buffer.from(`${JSON.stringify(change)}\n`, "utf8");
+    if (change.kind !== "delivery" || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
+    files.push({ target: path.join(folder, name), bytes, change });
+  }
+  for (const { target, bytes } of files) await writeAtomically(target, bytes);
+  if (store.sync) scheduleRecordSync(store.base);
+  return files.map((file) => file.change);
 }

@@ -9,6 +9,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -197,16 +198,36 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   const gates = own.filter(({ gate }) => gate.answer);
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
-  if (!gates.length && !approved.length) {
+  let text = "";
+  if (gates.length || approved.length) {
+    const answers = bounded("The user answered these Prism user gates in the review browser.", [
+      userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, (gateAnswer as any)),
+      approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
+    ]);
+    await approvals.receive(approved.filter((item: any) => shown(answers, item)));
+    text = answers.text;
+  } else {
     await approvals.receive([]);
-    return null;
   }
-  const { text, shown } = bounded("The user answered these Prism user gates in the review browser.", [
-    userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, (gateAnswer as any)),
-    approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
-  ]);
-  await approvals.receive(approved.filter((item: any) => shown.includes(item)));
-  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } };
+  // Notes that people's replies and mentions sent to this session reach it with the prompt too, as many as the context's bound leaves room for; the rest wait for its next Prism result.
+  const notes = await takeDeliveries({ projectRoot, session, how: HOW.hook, directory: deliveryDirectory(environment), select: (list) => fitting(list, MAX_CONTEXT_CHARACTERS - text.length) }).catch(() => []);
+  if (notes.length) text = [text, deliveredText(notes)].filter(Boolean).join("\n");
+  return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
+}
+
+const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
+
+// The delivered notes whose lines fit the room left, each counted with room for its artifact's path and the lines around them; the first fits whenever any room is left.
+function fitting(list: any[], room: number) {
+  const picked = [];
+  let used = 400;
+  for (const item of list) {
+    used += JSON.stringify(item).length + 300;
+    if (used > room && picked.length) break;
+    if (used > room && room < 1000) break;
+    picked.push(item);
+  }
+  return picked;
 }
 
 async function main() {

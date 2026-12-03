@@ -62,7 +62,8 @@ import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { ARTIFACT_TYPES } from "./workflow/artifact-formats.mjs";
-import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, MAX_WAIT_GATES, HOOK_WAIT_MINUTES, MAX_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, MAX_WAIT_GATES, HOOK_WAIT_MINUTES, MAX_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { claimedItems, deliveredText, HOW, takeDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
@@ -995,7 +996,7 @@ const tools = [
   },
   {
     name: "wait_for_user_gate",
-    description: "Wait until the user answers recorded user gates in the review browser, then return the answers. Call it once right after asking the user and recording the gates, with every gate id just recorded; after the first answer it waits briefly for answers to the others. The call can last hours; Claude Code moves it to the background after about two minutes, and its result wakes the session when the user answers. On Codex it returns deferred at once, and a Stop hook continues the session with the answer after the turn ends. It returns answered with the recorded answer, changed with the person's new history entries when the person changes the initiative in the review app, whether here or through a store sync, resolved when the gate was removed (answered in the conversation or withdrawn), withdrawn with withdrawn [{ id, at, by: { name } }] when the person withdrew a gate in the review browser without an answer, which is never an answer to act on, timeout, unknown_gate, deferred, or unsupported_host when this host can wait neither in the background nor after the turn. For the approval gates that update_artifact ask_approval records on a requirement or ADR, and the question gates that update_notes ask records at a block of any store artifact, pass artifact, its project-relative path, and scope when two scopes hold it, in place of initiative; an answered approval or question gate needs no resolve, and the person's answer to a question marks its note addressed.",
+    description: "Wait until the user answers recorded user gates in the review browser, then return the answers. Call it once right after asking the user and recording the gates, with every gate id just recorded; after the first answer it waits briefly for answers to the others. The call can last hours; Claude Code moves it to the background after about two minutes, and its result wakes the session when the user answers. On Codex it returns deferred at once, and a Stop hook continues the session with the answer after the turn ends. It returns answered with the recorded answer, changed with the person's new history entries when the person changes the initiative in the review app, whether here or through a store sync, resolved when the gate was removed (answered in the conversation or withdrawn), withdrawn with withdrawn [{ id, at, by: { name } }] when the person withdrew a gate in the review browser without an answer, which is never an answer to act on, noted with deliveredNotes when a person's reply to a note of this session, or a note that mentions this session or a work item it claims, arrives first, with waiting the gates to wait on again once you have acted on the notes, timeout, unknown_gate, deferred, or unsupported_host when this host can wait neither in the background nor after the turn. For the approval gates that update_artifact ask_approval records on a requirement or ADR, and the question gates that update_notes ask records at a block of any store artifact, pass artifact, its project-relative path, and scope when two scopes hold it, in place of initiative; an answered approval or question gate needs no resolve, and the person's answer to a question marks its note addressed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1287,6 +1288,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
         watchChanges: coordinates,
         heartbeatMs: Number(process.env.PRISM_GATE_WAIT_HEARTBEAT_MS) || 60000,
         settleMs: process.env.PRISM_GATE_WAIT_SETTLE_MS === undefined ? undefined : Number(process.env.PRISM_GATE_WAIT_SETTLE_MS),
+        deliveries: { session: claimHolder(), items: await claimedItems(projectRoot, claimHolder()).catch(() => []) },
         onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, "Waiting for the user's answer in the review browser")
       });
       endingWaits.add(running);
@@ -1302,6 +1304,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
   const list = value.gateIds.join(", ");
   const text = ({
     changed: () => changedText(value),
+    noted: () => notedText(value, deliveredText),
     answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
     resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
     withdrawn: () => withdrawnText(value),
@@ -1896,6 +1899,21 @@ async function withPersonChanges(name: string, argumentsValue: any, value: any) 
   return { ...value, content: [...value.content, { type: "text", text: personChangesText(changes) }], structuredContent: { ...value.structuredContent, personChanges: changes } };
 }
 
+// A successful call of a session carries the notes that people's replies and mentions delivered to it since its last result, once each, unless a running wait of the session returned them.
+async function withDeliveredNotes(argumentsValue: any, value: any) {
+  if (MIGRATION_SCOPE !== null || !Array.isArray(value?.content) || value.isError || value.structuredContent?.status === "cancelled") return value;
+  let delivered;
+  try {
+    const projectRoot = await requestedProjectRoot(argumentsValue ?? {});
+    const session = claimHolder();
+    delivered = await takeDeliveries({ projectRoot, session, items: await claimedItems(projectRoot, session), how: HOW.result });
+  } catch {
+    return value;
+  }
+  if (!delivered.length) return value;
+  return { ...value, content: [...value.content, { type: "text", text: deliveredText(delivered) }], structuredContent: { ...value.structuredContent, deliveredNotes: delivered } };
+}
+
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
 // A dependents' run checks a finished scope whose leaves are all done, so it works on no slice in progress and needs no claim.
 const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_change_map", "update_design_view"]);
@@ -2159,7 +2177,7 @@ input.on("line", async (line) => {
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
         const facts = await callFacts(meta);
-        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id)))));
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withPersonChanges(name, argumentsValue, await callTool(name, argumentsValue, meta, request.id))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
