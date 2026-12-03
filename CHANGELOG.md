@@ -1,26 +1,5 @@
 # Changelog
 
-## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-03)
-
-
-### Added
-
-* remove change maps ([#549](https://github.com/RumyantsevMichael/Prism/issues/549)) ([60343fa](https://github.com/RumyantsevMichael/Prism/commit/60343fa12ddfa6ad7308b450d306687f464bff03))
-* **review:** build the approved layout changes from the UI review ([#555](https://github.com/RumyantsevMichael/Prism/issues/555)) ([1bb7819](https://github.com/RumyantsevMichael/Prism/commit/1bb781998ca13eca72374b6ecf48828860926f4e))
-* **review:** fix UI issues in attention, roadmap, code and slice pages ([#548](https://github.com/RumyantsevMichael/Prism/issues/548)) ([ab20aef](https://github.com/RumyantsevMichael/Prism/commit/ab20aef90432ac3a3e09ee636516b7469c0e8ddd))
-* **server:** run every session through one personal server ([#536](https://github.com/RumyantsevMichael/Prism/issues/536)) ([fbd340a](https://github.com/RumyantsevMichael/Prism/commit/fbd340a9fd6d3e234aa4bcd8f7370f6ea528a4c5))
-
-
-### Fixed
-
-* **review:** keep Code place pushes and reads moving under load ([#571](https://github.com/RumyantsevMichael/Prism/issues/571)) ([2f38455](https://github.com/RumyantsevMichael/Prism/commit/2f38455a8b89836bedf8f5507111a2b95e799c27))
-* **review:** keep warning while a saved store conflict copy waits ([#568](https://github.com/RumyantsevMichael/Prism/issues/568)) ([f9a8822](https://github.com/RumyantsevMichael/Prism/commit/f9a882289d87a4d774acba1403806a44afd9fb73)), closes [#531](https://github.com/RumyantsevMichael/Prism/issues/531)
-* **review:** read a launch's result marks again after its record is re-read ([#552](https://github.com/RumyantsevMichael/Prism/issues/552)) ([c961cfc](https://github.com/RumyantsevMichael/Prism/commit/c961cfc766f5a3046fa4e9e13e3586910a900f65))
-* **review:** round the first tab with the panel's corner ([#547](https://github.com/RumyantsevMichael/Prism/issues/547)) ([3f7267d](https://github.com/RumyantsevMichael/Prism/commit/3f7267d7cf6b912d7990e8d55edd9e972be00644))
-* settle three personal server test races and the sidebar reset race ([#578](https://github.com/RumyantsevMichael/Prism/issues/578)) ([7923b97](https://github.com/RumyantsevMichael/Prism/commit/7923b973f41853764b22217e3a316965ffb74868))
-* **store:** never push removals of records another Prism version left unwritten ([#553](https://github.com/RumyantsevMichael/Prism/issues/553)) ([7dbfece](https://github.com/RumyantsevMichael/Prism/commit/7dbfece12e94b50f7922d3f88926eb3b3563a818)), closes [#530](https://github.com/RumyantsevMichael/Prism/issues/530)
-* **store:** refuse unknown Git transports for store remotes ([#550](https://github.com/RumyantsevMichael/Prism/issues/550)) ([4dc9776](https://github.com/RumyantsevMichael/Prism/commit/4dc9776ee4147dd391b5d4d3b6fcd6fc40b24f4f))
-
 ## [0.38.0](https://github.com/RumyantsevMichael/Prism/compare/v0.37.0...v0.38.0) (2026-12-01)
 
 
