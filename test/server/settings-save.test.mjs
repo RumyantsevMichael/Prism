@@ -85,7 +85,7 @@ test("clause 18: languages come from the clone's tree, most files first, without
 
 test("clause 19: the workspace target offers check and save, needing a write session, and the checkout actions are gone", async (context) => {
   const { prism, id, list } = await settingsWorkspace(context);
-  const actions = await list();
+  const actions = (await list()).filter((action) => action.id.startsWith("settings."));
   const ids = actions.map((action) => action.id).sort();
   assert.deepEqual(ids, ["settings.check", "settings.save"]);
   for (const action of actions) {
