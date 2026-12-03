@@ -117,7 +117,7 @@ export async function listAgents({ projectRoot, env = process.env, now = Date.no
 
 /**
  * The agent sessions a note may mention: one per session holder id that an entry of the agents list stands for, also a session that wrote no note,
- * with its name, harness, work item, machine where known, and whether it runs. Only the mention picker reads this, so the agents list itself names no holder.
+ * with its name, harness, claim label, activity, work item, machine where known, and whether it runs. Only the mention picker reads this, so the agents list itself names no holder.
  */
 export async function listMentionSessions({ projectRoot, env = process.env, now = Date.now() }: { projectRoot: string; env?: NodeJS.ProcessEnv; now?: number }) {
   const [{ launches }, { claims }, roadmap] = await Promise.all([
@@ -139,22 +139,29 @@ export async function listMentionSessions({ projectRoot, env = process.env, now 
     const live = claims.find((claim: any) => claim.holder === launch.holder && claim.initiative === launch.initiative && !lapsed(claim)) ?? null;
     add({
       id: launch.holder,
-      name: live?.client ?? live?.label ?? launch.hostLabel ?? launch.host ?? "Agent session",
+      name: live?.client ?? launch.hostLabel ?? launch.host ?? "Agent session",
       harness: launch.hostLabel ?? launch.host ?? null,
+      label: live?.label ?? null,
+      activity: live?.activity ?? null,
       workItem: { id: launch.initiative, title: titles.get(launch.initiative) ?? launch.initiative },
       machine,
-      running: launch.state === "running" || launch.state === "waiting"
+      running: launch.state === "running" || launch.state === "waiting",
+      state: launch.state ?? null
     });
   }
   for (const claim of claims) {
     if (typeof claim.holder !== "string" || !claim.holder) continue;
+    // A claim names no machine apart from its label, which names who runs it and where.
     add({
       id: claim.holder,
-      name: claim.client ?? claim.label ?? "Agent session",
+      name: claim.client ?? claim.host ?? claim.label ?? "Agent session",
       harness: claim.host ?? null,
+      label: claim.label ?? null,
+      activity: claim.activity ?? null,
       workItem: { id: claim.initiative, title: titles.get(claim.initiative) ?? claim.initiativeTitle ?? claim.initiative },
       machine: null,
-      running: !lapsed(claim)
+      running: !lapsed(claim),
+      state: lapsed(claim) ? "expired" : "working"
     });
   }
   return { sessions: [...sessions.values()].sort((left, right) => Number(right.running) - Number(left.running) || String(left.name).localeCompare(String(right.name)) || left.id.localeCompare(right.id)) };

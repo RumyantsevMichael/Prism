@@ -313,10 +313,19 @@ class Controller {
     return this.roadmap.get(id) ?? id;
   }
 
-  // A listed session by its name, harness, work item, machine, and whether it runs.
+  // A listed session by its name and harness, as a chip names it.
   sessionName(session: any) {
     const harness = session.harness && session.harness !== session.name ? session.harness : "";
-    return [session.name, harness, session.workItem?.title ?? session.workItem?.id ?? "", session.machine ?? "", session.running ? "running" : "not running"].filter(Boolean).join(" · ");
+    return [session.name, harness].filter(Boolean).join(" · ");
+  }
+
+  // A listed session's second line: its work and work item, who runs it where, and whether it runs.
+  sessionDetail(session: any) {
+    const item = session.workItem?.title ?? session.workItem?.id ?? "";
+    const work = item && session.activity === "design" ? `Design of ${item}` : item && session.activity === "implementation" ? `Implementation of ${item}` : item;
+    const where = [session.label, session.label?.endsWith(` on ${session.machine}`) ? "" : session.machine].filter(Boolean).join(" · ");
+    const state = session.state === "waiting" ? "waits on a question" : session.running ? "working" : "not running";
+    return [work, where, state].filter(Boolean).join(" · ");
   }
 
   // The sessions a mention may name; a tab that cannot read them lists none, since it cannot write a note either.
@@ -1042,7 +1051,10 @@ class Controller {
     const listSessions = (sessions: any[]) => {
       for (const session of sessions) {
         if (typeof session?.id !== "string" || sessionKind.querySelector(`prism-list-item[value="${CSS.escape(session.id)}"]`)) continue;
-        sessionKind.append(make("prism-list-item", { value: session.id }, this.sessionName(session)));
+        sessionKind.append(make("prism-list-item", { value: session.id },
+          make("prism-icon", { slot: "icon", name: "agent", size: "sm", "aria-hidden": "true" }),
+          this.sessionName(session),
+          make("span", { slot: "detail" }, this.sessionDetail(session))));
       }
     };
     listSessions(knownSessions);
