@@ -15,7 +15,7 @@ class PrismMaximize extends Base {
   connectedCallback() {
     if (!this.button) {
       this.button = make(this, "prism-button", "prism-maximize-button", { variant: "ghost", size: "sm" });
-      this.button.append(make(this, "prism-icon"));
+      this.button.append(make(this, "prism-icon", "", { size: "sm" }));
       this.button.addEventListener("click", () => emit(this, "prism-maximize-request", { maximized: !this.hasAttribute("maximized") }));
       this.append(this.button);
     }

@@ -71,13 +71,26 @@ class PrismResizer extends Base {
     this.toggleAttribute("dragging", true);
     const [startX, start] = [event.clientX, this.current()];
     const widthAt = (clientX) => start + (this.getAttribute("edge") === "start" ? startX - clientX : clientX - startX);
-    const move = (next) => this.report(widthAt(next.clientX), false);
+    let frame = 0;
+    let latest = startX;
+    let moved = false;
+    const move = (next) => {
+      moved = true;
+      latest = next.clientX;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        this.report(widthAt(latest), false);
+      });
+    };
     const stop = (last) => {
+      cancelAnimationFrame(frame);
+      frame = 0;
       this.removeEventListener("pointermove", move);
       this.removeEventListener("pointerup", stop);
       this.removeEventListener("pointercancel", stop);
       this.toggleAttribute("dragging", false);
-      this.report(widthAt(last.clientX), true);
+      if (moved) this.report(widthAt(last.clientX), true);
     };
     this.addEventListener("pointermove", move);
     this.addEventListener("pointerup", stop);

@@ -17,7 +17,6 @@ import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
-import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
 import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
@@ -25,7 +24,7 @@ import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
 import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
@@ -263,12 +262,10 @@ async function sliceArtifacts(root, directory, slices, slug, id) {
       review = { path: reviewPath, invalid: true };
     }
   }
-  const changeMap = await recordFile(root, { kind: "change-map", initiative: id, slice: slug });
   return {
     folder,
     files,
     narrative: files.includes(`${folder}/slice.md`) ? `${folder}/slice.md` : null,
-    changeMap: await isFile(root, changeMap) ? changeMap : null,
     review
   };
 }
@@ -488,23 +485,9 @@ function supersedingItem(roadmap, id) {
   const by = roadmap.items.find((item) => item.id === decision.by);
   return { id: decision.by, title: by?.title ?? decision.by };
 }
-async function derivedChangeMapState(projectRoot, id, slug, design, verification) {
-  if (!design?.baselineId || !verification?.passed || !verification.snapshotId || verification.designAcceptedAt !== design.acceptedAt) return null;
-  const source = await readText(projectRoot, await recordFile(projectRoot, { kind: "change-map", initiative: id, slice: slug }));
-  let document = null;
-  try {
-    document = source === null ? null : parseStoreJson(source);
-  } catch {
-    return { derived: false };
-  }
-  if (document && !document.derived) return { derived: false };
-  if (document?.derived?.runId === verification.id) return { derived: true, runId: verification.id, document };
-  const key = { projectRoot, initiative: id, slice: slug };
-  const last = lastChangeMapDerivation(key);
-  if (last?.runId === verification.id && last.status === "empty") return { derived: true, empty: true, runId: verification.id };
-  if (last && ["failed", "unavailable"].includes(last.status)) return { derived: true, failed: last.reason ?? last.status };
-  startChangeMapDerivation(key);
-  return { derived: true, pending: true, runId: verification.id };
+function verifiedFiles(design, verification) {
+  if (!design?.acceptedAt || !verification?.passed || verification.designAcceptedAt !== design.acceptedAt || verification.filesFrom !== "start-content" || verification.filesTruncated || !Array.isArray(verification.files)) return null;
+  return { files: verification.files, frozen: (design.frozenTests ?? []).map((test) => test.path) };
 }
 function coveringClaim(slices, slug) {
   for (let owner = slices[slug]?.parent ?? null; owner !== null && Object.hasOwn(slices, owner); owner = slices[owner].parent ?? null) {
@@ -582,7 +565,6 @@ async function loadSliceView(projectRoot, id, slug, { intelligenceDirectories } 
   const derived = initiative.derived;
   const latest = await latestVerification(projectRoot, id, slug).catch(() => null);
   const verification = latest?.failing?.length ? { ...latest, failingLinks: await failingTestLinks(projectRoot, id, slug, latest.failing).catch(() => []) } : latest;
-  const { document: changeMapDocument, ...changeMap } = await derivedChangeMapState(projectRoot, id, slug, slice.design, verification) ?? {};
   const totals = await loadInitiativeRunTotals(projectRoot, initiative);
   const runTotals = totals === null ? null : totals.slices[slug] ?? { slice: totals.initiative, waves: [], designRuns: [], withDescendants: totals.initiative };
   return {
@@ -600,12 +582,36 @@ async function loadSliceView(projectRoot, id, slug, { intelligenceDirectories } 
     artifacts: initiative.slices[slug],
     verification,
     code: await verifiedCode(projectRoot, id, slug).catch(() => null),
-    changeMap: Object.keys(changeMap).length ? changeMap : null,
-    designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...intelligenceDirectories ? [intelligenceDirectories] : []).catch(() => null) }).catch(() => null),
+    designView: await loadDesignView(projectRoot, id, slug, { verified: verifiedFiles(slice.design, verification), units: await readPublishedUnits(projectRoot, ...intelligenceDirectories ? [intelligenceDirectories] : []).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch(() => []),
     runTotals
   };
+}
+async function sliceRequirements(projectRoot, references) {
+  const files = /* @__PURE__ */ new Map();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, /* @__PURE__ */ new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch(() => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section = sections.find((entry) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 function presenceText(where, branch, host, suffix) {
   return `in progress${branch ? ` in ${branch}` : ""}${where ?? (host ? ` on ${host}` : "")}${suffix}`;
@@ -1261,10 +1267,6 @@ async function describeRecord(projectRoot, config, artifactPath, key, snapshot) 
       return null;
     }
   };
-  if (key?.kind === "change-map") {
-    const document = await json();
-    return { kind: "change-map", plannedChanges: Array.isArray(document?.concepts) ? document.concepts.length : 0 };
-  }
   if (key?.kind === "review") return { kind: "review-ledger", openFindings: reviewSummary(await json()).unresolved };
   if (key?.kind) return { kind: key.kind };
   const slices = snapshot.record.record?.slices ?? {};

@@ -71,6 +71,11 @@
   box-shadow: inset 0 var(--prism-stroke-strong) 0 var(--prism-doc-tab-group-color);
 }
 
+/* The strip's first tab or head meets the island's corner, so it rounds with it, and its hover, drag, and selected surfaces and its top edge round too. */
+:host([first]) .tab {
+  border-start-start-radius: var(--prism-doc-tab-corner);
+}
+
 .select {
   display: flex;
   align-items: center;
@@ -85,6 +90,12 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.text::after {
+  content: "";
+  display: block;
 }
 
 :host([preview]) .text {

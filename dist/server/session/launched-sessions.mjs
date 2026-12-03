@@ -623,12 +623,18 @@ async function pageViewer(projectRoot, at) {
     }
     return pendingOf.get(initiative);
   };
-  const viewOf = async (folder, record) => {
+  const factsOf = async (folder, record) => {
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
     const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
     const permission = (await launchRequests(folder, record, at))[0] ?? null;
-    return launchView(await confirmedLaunchRecord(folder, record), { now: at, gates: facts, permission, results });
+    return { gates: facts, permission, results };
+  };
+  const viewOf = async (folder, record) => {
+    let read = await factsOf(folder, record);
+    const current = await confirmedLaunchRecord(folder, record);
+    if (current !== record) read = await factsOf(folder, current);
+    return launchView(current, { now: at, ...read });
   };
   return { checkout, store, viewOf };
 }

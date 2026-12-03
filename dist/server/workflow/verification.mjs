@@ -5,7 +5,6 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { conservationStore } from "../conservation/conservation-store.mjs";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
@@ -248,7 +247,7 @@ function killGroup(child, signal) {
     }
   }
 }
-const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT)$/;
+const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
 function commandEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
@@ -404,9 +403,8 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
       if (outcome.logged) log = logPath;
       const after = await contentTree(root, config).catch(() => null);
       const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before ? "tracked_files_changed" : null;
-      const snapshotId = reason === null && design.baselineId ? await conservationStore.capture(root, { initiative, slice }).then((captured) => captured.snapshotId, () => null) : null;
       if (reason === null && design.startTree) await setSliceRef(root, initiative, slice, "passed", before);
-      entry = { ...base, ...boundary, finishedAt: (/* @__PURE__ */ new Date()).toISOString(), durationMs: outcome.durationMs, exitCode: outcome.exitCode, signal: outcome.signal, timedOut: outcome.timedOut, passed: reason === null, ...reason ? { reason } : {}, tree: before, ...after !== before ? { treeAfter: after } : {}, ...snapshotId ? { snapshotId } : {}, ...reason === "command_failed" && outcome.failing.length ? { failing: outcome.failing.slice(0, MAX_FAILING_NAMES), failingCount: outcome.failing.length } : {}, outputTail: tail(outcome.output, RECORDED_TAIL_CHARS), output: outcome.output };
+      entry = { ...base, ...boundary, finishedAt: (/* @__PURE__ */ new Date()).toISOString(), durationMs: outcome.durationMs, exitCode: outcome.exitCode, signal: outcome.signal, timedOut: outcome.timedOut, passed: reason === null, ...reason ? { reason } : {}, tree: before, ...after !== before ? { treeAfter: after } : {}, ...reason === "command_failed" && outcome.failing.length ? { failing: outcome.failing.slice(0, MAX_FAILING_NAMES), failingCount: outcome.failing.length } : {}, outputTail: tail(outcome.output, RECORDED_TAIL_CHARS), output: outcome.output };
     }
   }
   if (treeId(entry.tree)) Object.assign(entry, await runFiles(root, design, entry.tree));
@@ -837,6 +835,7 @@ export {
   configuredTestCommand,
   failingTests,
   homeRelative,
+  killGroup,
   publicRemote,
   reportContractDefects,
   repositoryOf,

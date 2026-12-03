@@ -85,8 +85,10 @@ samp {
   color: var(--prism-color-ink-strong);
 }
 
+/* A link reads by its color and carries no underline at rest; a document's prose keeps one, since its links sit inside running text. */
 a {
   color: var(--prism-color-accent-text);
+  text-decoration: none;
   text-decoration-color: color-mix(in srgb, var(--prism-color-accent) 35%, transparent);
   text-underline-offset: 0.2em;
 }
@@ -184,6 +186,14 @@ prism-tabs {
   overflow-y: hidden;
   border-bottom: var(--prism-stroke) solid var(--prism-color-line);
   scrollbar-width: thin;
+}
+
+/* sticky: the tabs stay at the top of the scrolling page while the content of the selected tab scrolls under them. */
+prism-tabs[sticky] {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
+  background: var(--prism-color-surface);
 }
 
 /* ---------- prism-doc-tabs: the strip of open documents, sunken under the page, scrolling inside itself ----------
@@ -325,6 +335,12 @@ prism-menu-item + prism-menu-group {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-menu-group-label::after {
+  content: "";
+  display: block;
+}
+
 /* A wide menu, such as Appearance, takes the menu width; its title row names it and shows its shortcut. */
 prism-menu[size="wide"] {
   width: min(var(--prism-menu-width), calc(100vw - 2 * var(--prism-space-3)));
@@ -354,6 +370,12 @@ prism-menu[size="wide"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-menu-title > span::after {
+  content: "";
+  display: block;
 }
 
 .prism-menu-group-items {
@@ -447,6 +469,12 @@ prism-segmented[wrap] > .prism-segment {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-segment-text::after {
+  content: "";
+  display: block;
 }
 
 .prism-segment:hover:not(:disabled) {
@@ -550,6 +578,12 @@ prism-field {
   font-size: var(--prism-font-size-md);
   letter-spacing: inherit;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-field-control::after {
+  content: "";
+  display: block;
 }
 
 /* A text area grows with its text from three lines up to a limit, then scrolls; a browser without field-sizing gets the same from the element's script. */
@@ -951,6 +985,9 @@ prism-tree-item {
   gap: var(--prism-space-3);
   min-width: 0;
   height: var(--prism-row-height);
+  /* A row out of view skips layout, so a long tree, such as a sidebar of hundreds of branches, stays quick while its width changes. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--prism-row-height);
   /* Each level steps in by the twisty and its gap, so a child's glyph sits exactly under its parent's glyph. */
   padding: 0 var(--prism-space-3) 0 calc(var(--prism-space-3) + var(--prism-tree-level, 0) * (var(--prism-icon-size-xs) + var(--prism-space-3)));
   border-radius: var(--prism-radius-sm);
@@ -969,6 +1006,19 @@ prism-tree-item {
 prism-tree-item[aria-expanded] > .prism-tree-row {
   color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
+}
+
+/* sticky: each open item's row stays at the top of the scrolling tree, one row below its parent's, while its children scroll under it,
+   until its last child leaves; a page whose scroller has padding gives the offset as --prism-tree-sticky-top. */
+prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row {
+  position: sticky;
+  top: calc(var(--prism-tree-sticky-top, 0px) + var(--prism-tree-level, 0) * var(--prism-row-height));
+  z-index: var(--prism-layer-sticky);
+  background: var(--prism-tree-sticky-background, var(--prism-color-surface));
+}
+
+prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row:hover {
+  background: var(--prism-color-chrome-hover);
 }
 
 prism-tree-item[selected] > .prism-tree-row {
@@ -1031,6 +1081,12 @@ prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-tree-label::after {
+  content: "";
+  display: block;
 }
 
 .prism-tree-end {
@@ -1124,6 +1180,12 @@ prism-field + .prism-group-heading {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-group-heading > span::after {
+  content: "";
+  display: block;
 }
 
 .prism-group-heading > .prism-group-count {
@@ -1398,6 +1460,12 @@ prism-place-head {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-place-head-title::after {
+  content: "";
+  display: block;
+}
+
 .prism-place-head-end {
   display: inline-flex;
   align-items: center;
@@ -1519,6 +1587,12 @@ prism-list-item[active] {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-list-label::after {
+  content: "";
+  display: block;
+}
+
 .prism-list-meta {
   flex: 0 1 auto;
   min-width: 0;
@@ -1529,6 +1603,12 @@ prism-list-item[active] {
   font-weight: var(--prism-font-weight-regular);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-list-meta::after {
+  content: "";
+  display: block;
 }
 
 .prism-list-icon {
@@ -1600,6 +1680,12 @@ prism-list-item[two-line] > .prism-list-detail {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+prism-list-item[two-line] > .prism-list-detail::after {
+  content: "";
+  display: block;
 }
 
 /* A match inside an option's text. */
@@ -2018,7 +2104,7 @@ prism-hover-card {
   position: fixed;
   z-index: var(--prism-layer-popup);
   display: flex;
-  flex-direction: column;
+  align-items: stretch;
   width: max-content;
   max-width: min(var(--prism-hover-card-width), calc(100vw - 2 * var(--prism-space-3)));
   max-height: var(--prism-hover-card-height);
@@ -2037,18 +2123,21 @@ prism-hover-card:not(:defined) {
   display: none;
 }
 
+/* The actions sit in the card's top end corner beside the content, level with its first line, and stay there while the body scrolls. */
 .prism-hover-card-head {
   display: flex;
   flex: none;
-  justify-content: flex-end;
-  gap: var(--prism-space-2);
-  padding: var(--prism-space-3) var(--prism-space-5) 0;
+  align-self: flex-start;
+  order: 1;
+  gap: var(--prism-space-1);
+  padding: var(--prism-space-3) var(--prism-space-3) 0 0;
 }
 
 .prism-hover-card-body {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   padding: var(--prism-space-4) var(--prism-space-5);
   overflow-wrap: anywhere;
@@ -2059,7 +2148,35 @@ prism-hover-card:not(:defined) {
 }
 
 .prism-hover-card-head:not([hidden]) + .prism-hover-card-body {
-  padding-top: var(--prism-space-2);
+  padding-inline-end: var(--prism-space-2);
+}
+
+/* A filled card's body holds one block marked data-fill, such as a source file, that takes the rest of its height and scrolls by itself in both directions. */
+prism-hover-card[fill] .prism-hover-card-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > [data-fill] {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > :not([data-fill]) {
+  flex: none;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > prism-code[data-fill] {
+  display: block;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > prism-code[data-fill] > pre {
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
 }
 
 .prism-hover-card-body > :first-child {
@@ -2086,6 +2203,12 @@ prism-hover-card:not(:defined) {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-hover-card-body .eyebrow::after {
+  content: "";
+  display: block;
 }
 
 /* ---------- prism-picker: a label, one field-like button with the value and its detail, a hint or error, and a popover to choose in ---------- */
@@ -2142,6 +2265,12 @@ prism-picker [hidden] {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-picker-button > .prism-picker-text::after {
+  content: "";
+  display: block;
+}
+
 .prism-picker-button > :is(prism-spinner, prism-icon) {
   flex: none;
 }
@@ -2174,6 +2303,26 @@ prism-picker [hidden] {
 }
 
 /* The popover: the filter, the options in a list that scrolls on its own, then the empty text or the extra controls. */
+/* The filter takes the row, and tools such as a Group by choice keep their width beside it. */
+.prism-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.prism-picker-bar > .prism-picker-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prism-picker-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
 .prism-picker-popover .prism-popover-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2311,9 +2460,10 @@ prism-disclosure {
   overflow-wrap: anywhere;
 }
 
+/* The content starts at the element's own edge, as the rest of the page does, rather than under the toggle's text. */
 .prism-disclosure-body {
   min-width: 0;
-  padding: var(--prism-space-3) 0 0 calc(var(--prism-space-3) * 2 + var(--prism-icon-size-xs));
+  padding: var(--prism-space-3) 0 0;
 }
 
 .prism-disclosure-body > :first-child {
@@ -2429,6 +2579,19 @@ prism-banner[tone="success"] { --prism-banner-tone: var(--prism-color-success); 
   min-width: 0;
 }
 
+/* ---------- prism-advised: the marker of a suggested change at the end of a tree or menu item ---------- */
+
+/* A round accent dot; its author gives it role="img", an aria-label, and a tip, which the kit tooltip shows. */
+.prism-advised {
+  display: inline-block;
+  flex: none;
+  width: var(--prism-dot-size);
+  height: var(--prism-dot-size);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+  vertical-align: middle;
+}
+
 /* ---------- prism-toast: glass at the bottom of the window ---------- */
 
 prism-toast {
@@ -2469,6 +2632,29 @@ prism-toast[popover] {
 
 prism-toast[popover]:not(:popover-open) {
   display: none;
+}
+
+/* A toast with an action holds its one button under the message, at the icon's edge, so it is as wide as its message and takes the pointer. */
+prism-toast[actionable],
+prism-toast[popover][actionable] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  width: max-content;
+  pointer-events: auto;
+}
+
+prism-toast[actionable] .prism-toast-message {
+  min-width: 0;
+}
+
+prism-toast[actionable] .prism-toast-message:first-child {
+  grid-column: 1 / -1;
+}
+
+prism-toast .prism-toast-action {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 prism-toast[tone="info"] .prism-toast-icon { color: var(--prism-color-info); }
@@ -2545,6 +2731,12 @@ prism-claim {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-claim-text::after {
+  content: "";
+  display: block;
 }
 
 .prism-claim-session {
@@ -2747,6 +2939,12 @@ prism-step[state="current"] > .prism-step-bar {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-step-name::after {
+  content: "";
+  display: block;
 }
 
 prism-step[state="done"] .prism-step-name {
@@ -2978,6 +3176,12 @@ prism-breadcrumbs {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-breadcrumbs-link::after {
+  content: "";
+  display: block;
+}
+
 .prism-breadcrumbs-item:last-child > .prism-breadcrumbs-link {
   min-width: 0;
   color: var(--prism-color-ink-strong);
@@ -3188,7 +3392,8 @@ prism-contents {
   grid-row: 1 / span 40;
   align-self: stretch;
   min-width: 0;
-  margin-block: calc(var(--prism-contents-inset, 0px) * -1);
+  /* --prism-contents-reach lets the rule reach further up, to a line above the content such as a tab bar's, with the list kept where it was. */
+  margin-block: calc((var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) * -1) calc(var(--prism-contents-inset, 0px) * -1);
   border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
   font-size: var(--prism-font-size-sm);
 }
@@ -3201,7 +3406,7 @@ prism-contents {
   flex-direction: column;
   box-sizing: border-box;
   max-height: var(--prism-contents-fit, 100vh);
-  padding: var(--prism-contents-inset, 0px) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
+  padding: calc(var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
 }
 
 .prism-contents-head {
@@ -3422,12 +3627,45 @@ prism-code[rows] .prism-code-row {
   border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
 }
 
+/* A line's numbers and mark stay at the start while its text scrolls sideways, on the block's own color so the text passes under them. */
+prism-code[rows] {
+  --prism-code-number-box: calc(var(--prism-code-digits, 1) * 1ch + var(--prism-space-5) + var(--prism-space-3));
+}
+
+prism-code[rows] .prism-code-row > :is(.prism-code-number, .prism-code-mark) {
+  position: sticky;
+  left: 0;
+  z-index: var(--prism-layer-raised);
+  background-color: var(--prism-color-sunken);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-number {
+  left: var(--prism-code-number-box);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-mark {
+  left: var(--prism-code-number-box);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-number + .prism-code-mark {
+  left: calc(2 * var(--prism-code-number-box));
+}
+
 .prism-code-row[data-op="add"] > * {
-  background: var(--prism-color-diff-added-soft);
+  background-color: var(--prism-color-diff-added-soft);
 }
 
 .prism-code-row[data-op="del"] > * {
-  background: var(--prism-color-diff-removed-soft);
+  background-color: var(--prism-color-diff-removed-soft);
+}
+
+/* A sticky number or mark of a changed line keeps the change's opaque tint, so text passing beneath it never shows through. */
+prism-code[rows] .prism-code-row[data-op="add"] > :is(.prism-code-number, .prism-code-mark) {
+  background-color: var(--prism-color-diff-added-soft);
+}
+
+prism-code[rows] .prism-code-row[data-op="del"] > :is(.prism-code-number, .prism-code-mark) {
+  background-color: var(--prism-color-diff-removed-soft);
 }
 
 .prism-code-row[data-op="add"] > .prism-code-mark {
@@ -3487,12 +3725,27 @@ prism-scroll-map > [data-kind="conflict"] {
   background: var(--prism-color-warning);
 }
 
-/* The part in view: a veil over the strip that lets clicks through to the marks under it. */
+/* The part in view: a see-through thumb over the strip, drawn as the theme's scrollbars are; dragging it scrolls, as a native thumb does. */
 prism-scroll-map > [data-kind="view"] {
-  inset-inline: 0;
-  background: var(--prism-color-glass-edge);
+  inset-inline: var(--prism-stroke);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-scroll-thumb);
   cursor: default;
-  pointer-events: none;
+  touch-action: none;
+}
+
+prism-scroll-map > [data-kind="view"]:hover,
+prism-scroll-map[dragging] > [data-kind="view"] {
+  background: var(--prism-color-scroll-thumb-hover);
+}
+
+/* The scroller a scroll map stands for shows no scrollbar of its own, so the map is its one scrollbar. */
+[data-prism-scroll-map] {
+  scrollbar-width: none;
+}
+
+[data-prism-scroll-map]::-webkit-scrollbar {
+  display: none;
 }
 
 /* ---------- prism-lib-table: one bordered list of records with a head row, group heads, and rows ---------- */
@@ -3507,10 +3760,11 @@ prism-lib-table {
   overflow: hidden;
 }
 
+/* The cells of a row line up at its top, so a tall row, such as one with a wrapped title or several links, still reads across from its first line. */
 .prism-lib-row {
   display: grid;
   grid-template-columns: var(--prism-lib-columns, minmax(0, 1fr));
-  align-items: center;
+  align-items: start;
   gap: var(--prism-space-5);
   min-width: 0;
   min-height: calc(var(--prism-row-height) + var(--prism-space-5));
@@ -3543,7 +3797,7 @@ prism-lib-table {
 /* A record's title follows its kind's glyph; a long title wraps rather than ending in an ellipsis, since a plain link has no tooltip to show the rest. */
 .prism-lib-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--prism-space-3);
   min-width: 0;
 }
@@ -3555,8 +3809,10 @@ prism-lib-table {
   overflow-wrap: anywhere;
 }
 
+/* The kind's glyph stands beside the title's first line. */
 .prism-lib-kind {
   flex: none;
+  margin-block-start: var(--prism-glyph-line-offset-sm);
   color: var(--prism-color-ink-muted);
 }
 
@@ -3578,6 +3834,26 @@ prism-lib-table {
 .prism-lib-title-text > a {
   font-weight: var(--prism-font-weight-medium);
   overflow-wrap: anywhere;
+}
+
+/* A title line holds the link and, at the cell's end, an item that keeps its width beside the title's first line, such as the record's scope. */
+.prism-lib-title-text > .prism-lib-title-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-3);
+  align-self: stretch;
+  min-width: 0;
+}
+
+.prism-lib-title-line > a {
+  min-width: 0;
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.prism-lib-title-line > :not(a) {
+  flex: none;
 }
 
 .prism-lib-title-text > .prism-lib-cell {
@@ -3641,14 +3917,20 @@ prism-lib-table {
   flex: none;
 }
 
+/* Where the group comes from follows its name and count, so it reads as part of the group head rather than at the far end of the row. */
 .prism-lib-group-source {
   min-width: 0;
-  margin-left: auto;
   overflow: hidden;
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-lib-group-source::after {
+  content: "";
+  display: block;
 }
 
 /* A row's details, which the row unfolds under its cells, such as a launched session's terminal command and actions; they span every column. */
@@ -3812,6 +4094,12 @@ prism-row[wrap] > .prism-row-tile {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-title::after {
+  content: "";
+  display: block;
+}
+
 /* A title that links to where the row is handled reads as the title and ends with an ellipsis of its own, so the link is never cut off;
    its focus ring stays inside the title's box. */
 .prism-row-title > a {
@@ -3819,6 +4107,12 @@ prism-row[wrap] > .prism-row-tile {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-title > a::after {
+  content: "";
+  display: block;
 }
 
 prism-row[wrap] .prism-row-title > a {
@@ -3850,6 +4144,12 @@ prism-row[wrap] .prism-row-title > a {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-description::after {
+  content: "";
+  display: block;
 }
 
 /* A wrapping row shows its title, its description, and its detail in full. */
@@ -3925,6 +4225,12 @@ prism-row[stack] > .prism-row-action {
   font-size: var(--prism-font-size-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-time::after {
+  content: "";
+  display: block;
 }
 
 /* In a phone-width window a row keeps its tile, its text, and its action. */
@@ -4006,6 +4312,12 @@ prism-count-link {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-count-link-label::after {
+  content: "";
+  display: block;
 }
 
 .prism-count-link-count {
@@ -4125,6 +4437,12 @@ prism-inbox:focus-visible:not(:has(prism-inbox-item[selected])) prism-inbox-item
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-inbox-title::after {
+  content: "";
+  display: block;
+}
+
 .prism-inbox-description {
   min-width: 0;
   overflow: hidden;
@@ -4132,6 +4450,12 @@ prism-inbox:focus-visible:not(:has(prism-inbox-item[selected])) prism-inbox-item
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-inbox-description::after {
+  content: "";
+  display: block;
 }
 
 .prism-inbox-end {

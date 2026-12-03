@@ -8,6 +8,7 @@ import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { sessionGates } from "./deliver-gate-answers.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_LISTED_GATES = 5;
 const MAX_QUESTION_CHARACTERS = 160;
@@ -58,10 +59,10 @@ async function keepQuestionsInGates({ input = process.stdin, environment = proce
   ].join("\n");
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
-async function main() {
+async function main(input) {
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await keepQuestionsInGates();
+    const output = await keepQuestionsInGates({ input });
     if (output) process.stdout.write(`${JSON.stringify(output)}
 `);
   } catch {
@@ -69,7 +70,7 @@ async function main() {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("keep-questions-in-gates", main);
 }
 export {
   keepQuestionsInGates

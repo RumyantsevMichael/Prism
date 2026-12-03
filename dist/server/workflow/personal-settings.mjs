@@ -52,6 +52,23 @@ async function readDocument(file) {
   }
   return { document: { ...parsed, settings: isObject(parsed.settings) ? parsed.settings : {} }, problem: null };
 }
+const DEFAULT_DRAIN_SECONDS = 120;
+const DRAIN_RANGE = Object.freeze({ min: 5, max: 3600 });
+const drainSecondsOf = (value) => typeof value === "number" && Number.isInteger(value) && value >= DRAIN_RANGE.min && value <= DRAIN_RANGE.max ? value : DEFAULT_DRAIN_SECONDS;
+async function serverObject({ directory = null, env = process.env }) {
+  const file = directory === null ? personalSettingsFile(env) : path.join(directory, SETTINGS_FILE);
+  const read = await readDocument(file).catch(() => null);
+  return read && !read.problem && isObject(read.document?.server) ? read.document.server : null;
+}
+async function readServerSettings(options = {}) {
+  const server = await serverObject(options);
+  return { drainSeconds: drainSecondsOf(server?.drainSeconds) };
+}
+const SERVER_MOVES = Object.freeze(["end-waits", "when-idle"]);
+async function readServerMove(options = {}) {
+  const server = await serverObject(options);
+  return SERVER_MOVES.includes(server?.move) ? server.move : "end-waits";
+}
 function personalEntry(document, setting) {
   const entry = document?.settings?.[setting.name];
   return isObject(entry) && setting.values.includes(entry.value) ? entry : null;
@@ -140,9 +157,13 @@ async function updatePersonalSettings(change, { env = process.env, now = () => /
   });
 }
 export {
+  DEFAULT_DRAIN_SECONDS,
   PERSONAL_SETTINGS,
   PersonalSettingsError,
+  SERVER_MOVES,
   personalSettingsFile,
   readPersonalSettings,
+  readServerMove,
+  readServerSettings,
   updatePersonalSettings
 };

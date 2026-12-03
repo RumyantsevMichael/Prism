@@ -8,6 +8,7 @@ class PrismTree extends Base {
     options: [
       { name: "label", values: ["text"], default: "", description: "The tree's accessible name." },
       { name: "branching", values: ["boolean"], default: "false", description: "Its top items may hold children, as initiatives hold slices, so a top leaf keeps the twisty's room and lines up with the parents of other groups' trees." },
+      { name: "sticky", values: ["boolean"], default: "false", description: "Keeps each open item's row at the top of the scrolling tree, under its parent's row, while its children scroll under it, as an editor's file tree does; --prism-tree-sticky-top offsets it for a scroller with padding and --prism-tree-sticky-background gives the rows the scroller's color." },
       { name: "folders", values: ["boolean"], default: "false", description: "A tree of folders and files: every leaf keeps the twisty's room, so a file's glyph stands one level further in than the glyph of the folder that holds it and a file beside folders lines up with them." },
       { name: "rail", values: ["boolean"], default: "false", description: "Shows each top item's start glyph alone, with a count badge on it and the label as its tooltip, as a collapsed sidebar does." },
       { name: ".prism-groups", values: ["kit class"], default: "", description: "The column that holds group headings and their trees, so a heading keeps the same distance to its rows in every sidebar and list." },

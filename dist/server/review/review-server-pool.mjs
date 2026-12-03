@@ -166,7 +166,11 @@ function createReviewServerPool({ start = startReviewServer, app } = {}) {
     void client?.start().catch(() => {
     });
   }
-  return { get, close, register, startApp };
+  function launchRun(projectRoot, run, settings = {}) {
+    if (!client) return Promise.reject(new Error("No review app launches runs for this session."));
+    return client.launchRun(projectRoot, run, settings);
+  }
+  return { get, close, register, startApp, launchRun };
 }
 async function startWorkspacesReview({ env = process.env, openBrowser: browserOpener = openBrowser, app = {} } = {}) {
   if (reviewAppDisabled(env)) throw new Error("the workspace list is served by the shared review app, which PRISM_REVIEW_APP turns off here.");

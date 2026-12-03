@@ -190,27 +190,16 @@ async function storedView(root, initiative, slice) {
   }
 }
 const lastSegment = (name) => name.split(/::|\.|#|\//).filter(Boolean).at(-1) ?? name;
-const ACTUAL = { ADD: "added", MODIFY: "changed", DELETE: "removed" };
-function comparePlannedChanges(changes, concepts) {
-  const actual = /* @__PURE__ */ new Map();
-  for (const entry of concepts) {
-    const file = (entry.after?.[0] ?? entry.before?.[0])?.path;
-    if (!file) continue;
-    if (!actual.has(file)) actual.set(file, []);
-    actual.get(file).push({ action: entry.action, unit: entry.kind === "file" ? null : entry.label });
-  }
+function comparePlannedFiles(changes, files, frozen = []) {
+  const actual = new Map(files.map((file) => [file.path, [{ action: file.blob === null ? "DELETE" : "MODIFY", unit: null }]]));
   const matched = /* @__PURE__ */ new Set();
   const rows = changes.map((change) => {
-    const files = [...actual.keys()].filter((file) => change.path.endsWith("/") ? file.startsWith(change.path) : file === change.path);
-    files.forEach((file) => matched.add(file));
-    const done = files.flatMap((file) => actual.get(file));
-    if (!done.length) return { path: change.path, planned: change, actual: [], reading: "untouched" };
-    const doneUnits = done.filter((item) => item.unit).map((item) => item.unit);
-    const missing = change.units.filter((unit) => !doneUnits.some((name) => lastSegment(name) === lastSegment(unit)));
-    const extra = doneUnits.filter((name) => !change.units.some((unit) => lastSegment(unit) === lastSegment(name)));
-    return { path: change.path, planned: change, actual: done, reading: missing.length ? "partly" : "as-planned", missing, extra: change.units.length ? extra : [] };
+    const found = [...actual.keys()].filter((file) => change.path.endsWith("/") ? file.startsWith(change.path) : file === change.path);
+    found.forEach((file) => matched.add(file));
+    const done = found.flatMap((file) => actual.get(file));
+    return done.length ? { path: change.path, planned: change, actual: done, reading: "as-planned" } : { path: change.path, planned: change, actual: [], reading: "untouched" };
   });
-  for (const [file, done] of actual) if (!matched.has(file)) rows.push({ path: file, planned: null, actual: done, reading: "unplanned" });
+  for (const [file, done] of actual) if (!matched.has(file) && !frozen.includes(file)) rows.push({ path: file, planned: null, actual: done, reading: "unplanned" });
   return rows;
 }
 function unitPlaces(index, change) {
@@ -225,7 +214,6 @@ function unitPlaces(index, change) {
   }
   return places;
 }
-const describeActual = (item) => item.unit ? `${ACTUAL[item.action] ?? item.action} \`${item.unit}\`` : `${ACTUAL[item.action] ?? item.action} the file`;
 async function workTreeMismatch(root, initiative, test) {
   const bytes = await readFrozenTestOf(root, initiative, test.path).catch(() => null);
   if (bytes === null) return `${test.path} no longer exists.`;
@@ -243,7 +231,7 @@ async function frozenMismatch(root, initiative, owners, test, frozen) {
   const same = bytes ? sha256(bytes) === test.sha256 : (test.frozenSha256 ?? test.sha256) === frozen.sha256;
   return same ? null : `${test.path} changed after the examples were written, before the design froze it.`;
 }
-async function loadDesignView(projectRoot, initiative, slice, { changeMap = null, units = null } = {}) {
+async function loadDesignView(projectRoot, initiative, slice, { verified = null, units = null } = {}) {
   const root = await realpath(projectRoot);
   const design = await designSource(root, initiative, slice).catch(() => ({ source: null }));
   if (design.source === null) return null;
@@ -272,7 +260,6 @@ async function loadDesignView(projectRoot, initiative, slice, { changeMap = null
   const served = new Set(planned.changes.flatMap((change) => change.clauses));
   const byClause = inherited ? allClauses.filter((clause) => served.has(clause.number)) : allClauses;
   const changeProblems = [...planned.problems];
-  const verified = Boolean(changeMap);
   if (!verified) {
     for (const change of planned.changes) {
       if (change.action === "add" || change.path.endsWith("/")) continue;
@@ -296,15 +283,14 @@ async function loadDesignView(projectRoot, initiative, slice, { changeMap = null
     stale,
     changes: planned.changes,
     changeProblems,
-    comparison: verified ? comparePlannedChanges(planned.changes, changeMap.concepts ?? []) : null
+    comparison: verified ? comparePlannedFiles(planned.changes, verified.files, verified.frozen) : null
   };
 }
 export {
   DesignViewError,
   UPDATE_DESIGN_VIEW_SCHEMA,
-  comparePlannedChanges,
+  comparePlannedFiles,
   contractClauses,
-  describeActual,
   loadDesignView,
   plannedChanges,
   updateDesignView

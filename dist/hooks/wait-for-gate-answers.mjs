@@ -6,6 +6,7 @@ import { NOTICE_FOLDER } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { takeWaitRequest } from "../server/workflow/gate-wait-requests.mjs";
 import { MAIN_AGENT, threadAgent } from "../server/workflow/call-agent.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 async function readHookInput(input) {
   const chunks = [];
@@ -57,9 +58,9 @@ async function waitForGateAnswers({ input = process.stdin, directory, pollMs, se
   ];
   return { decision: "block", reason: lines.join("\n") };
 }
-async function main() {
+async function main(input) {
   try {
-    const output = await waitForGateAnswers();
+    const output = await waitForGateAnswers({ input });
     if (output) process.stdout.write(`${JSON.stringify(output)}
 `);
   } catch {
@@ -67,7 +68,7 @@ async function main() {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("wait-for-gate-answers", main);
 }
 export {
   waitForGateAnswers

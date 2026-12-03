@@ -1,4 +1,4 @@
-/* The record, document, source, and diagram views: change maps, review ledgers, coordination state, evidence, graphs, JSON, documents, source files, link previews, and diagrams.
+/* The record, document, source, and diagram views: review ledgers, coordination state, evidence, graphs, JSON, documents, source files, link previews, and diagrams.
    Every value comes from kit/tokens.css; the kit draws every control, chip, badge, panel, tree, meter, dialog, and code block, and this sheet only lays them out. */
 
 /* ---------- The page header of a record, document, or file ---------- */
@@ -669,6 +669,13 @@ body.has-maximized::after {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.graph-node-box strong::after,
+.graph-node-box span::after {
+  content: "";
+  display: block;
+}
+
 .graph-node-box strong {
   font-size: var(--prism-font-size-md);
   font-weight: var(--prism-font-weight-semibold);
@@ -721,111 +728,7 @@ body.has-maximized::after {
   outline-offset: var(--prism-stroke);
 }
 
-/* The actions of a change map: each has a color for its swatch, its graph node, and its edges. */
-.action-add { --action-color: var(--prism-color-success); }
-.action-modify { --action-color: var(--prism-color-info); }
-.action-replace { --action-color: var(--prism-color-accent); }
-.action-delete { --action-color: var(--prism-color-danger); }
-.action-keep { --action-color: var(--prism-color-ink-faint); }
-
-/* ---------- Change map ---------- */
-
-.change-controls {
-  margin-top: var(--prism-space-4);
-}
-
-.action-swatch {
-  display: inline-block;
-  width: var(--prism-dot-size);
-  height: var(--prism-dot-size);
-  margin-inline-end: var(--prism-space-2);
-  border-radius: var(--prism-radius-xs);
-  background: var(--action-color);
-}
-
-.action-count {
-  color: var(--prism-color-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.change-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--prism-space-5);
-  min-width: 0;
-}
-
-.change-group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--prism-space-3);
-  min-width: 0;
-}
-
-.change-group-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-3);
-  min-width: 0;
-  margin: 0;
-  font-size: var(--prism-font-size-md);
-  font-weight: var(--prism-font-weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.change-group-title code {
-  font-family: var(--prism-font-code);
-  font-size: var(--prism-font-size-code);
-}
-
-.change-record.is-target {
-  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
-  outline-offset: var(--prism-stroke);
-}
-
-.change-reason {
-  margin: 0 0 var(--prism-space-4);
-  overflow-wrap: anywhere;
-}
-
-.change-sides {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: start;
-  gap: var(--prism-space-4);
-  min-width: 0;
-}
-
-.change-side {
-  display: grid;
-  gap: var(--prism-space-2);
-  min-width: 0;
-}
-
-.change-arrow {
-  margin-top: var(--prism-space-6);
-  color: var(--prism-color-ink-muted);
-}
-
-.change-requirements {
-  display: grid;
-  gap: var(--prism-space-2);
-  min-width: 0;
-  margin-top: var(--prism-space-4);
-}
-
-.change-evidence {
-  margin-top: var(--prism-space-4);
-}
-
-.candidate-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-2);
-  min-width: 0;
-}
+/* ---------- Lists shared by record views ---------- */
 
 .plain-list {
   display: grid;
@@ -838,13 +741,11 @@ body.has-maximized::after {
   overflow-wrap: anywhere;
 }
 
-.candidate-list p,
 .candidate-ranking p {
   margin: var(--prism-space-1) 0;
   overflow-wrap: anywhere;
 }
 
-.candidate-list > li,
 .candidate-ranking > li {
   display: grid;
   gap: var(--prism-space-1);
@@ -873,10 +774,6 @@ body.has-maximized::after {
 
 .diagnostic-list li.is-blocking {
   border-color: var(--prism-color-danger);
-}
-
-.diagnostic-message {
-  min-width: 0;
 }
 
 /* ---------- Review ledger ---------- */
@@ -1297,14 +1194,6 @@ body.has-maximized::after {
 
 /* ---------- Link previews: a kit hover card that shows the whole linked section or file and scrolls ---------- */
 
-.link-preview-content > :first-child {
-  margin-top: 0;
-}
-
-.link-preview-content > :last-child {
-  margin-bottom: 0;
-}
-
 .preview-source {
   margin: 0;
   overflow: hidden;
@@ -1312,6 +1201,12 @@ body.has-maximized::after {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.preview-source::after {
+  content: "";
+  display: block;
 }
 
 .preview-source[data-code-subject] {
@@ -1335,7 +1230,7 @@ body.has-maximized::after {
   margin: calc(-1 * var(--prism-space-2)) 0 var(--prism-space-5);
 }
 
-.link-preview-content > .shipped-history {
+.link-preview .shipped-history {
   margin-bottom: var(--prism-space-3);
 }
 
@@ -1361,6 +1256,13 @@ body.has-maximized::after {
 /* The page's content policy refuses inline styles, so a preview names each line number itself. */
 .preview-lines li::before {
   content: attr(data-line);
+}
+
+/* The line numbers stay in place while the lines scroll sideways. */
+.preview-lines li::before {
+  position: sticky;
+  left: 0;
+  background: var(--prism-color-sunken);
 }
 
 .preview-diagram {
@@ -1413,13 +1315,16 @@ body.has-maximized::after {
   }
 }
 
-/* A code location links to its file on the host in the ink color, and a mark after the commit says the work tree had uncommitted changes. */
+/* A code location links to its file on the host in the ink color without an underline, as the badge it sits in already reads as one item,
+   and a mark after the commit says the work tree had uncommitted changes. */
 a.code-link {
   color: inherit;
+  text-decoration: none;
 }
 
 a.code-link:hover {
   color: var(--prism-color-accent-text);
+  text-decoration: underline;
 }
 
 .code-dirty {
@@ -1473,14 +1378,22 @@ a.code-link:hover {
 }
 
 .code-place {
+  position: relative;
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: var(--prism-list-width) minmax(0, 1fr);
+  grid-template-columns: var(--code-files-width, var(--prism-list-width)) minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
 }
 
+/* The file tree's edge, which drags to set its width, stands on the line between the tree and the open file. */
+.code-place-resizer {
+  right: auto;
+  left: calc(var(--code-files-width, var(--prism-list-width)) - var(--prism-space-2) / 2);
+}
+
 .code-place-files {
+  --prism-tree-sticky-top: calc(-1 * var(--prism-space-4));
   display: flex;
   flex-direction: column;
   gap: var(--prism-space-4);
@@ -1538,13 +1451,39 @@ a.code-link:hover {
   background: var(--prism-color-surface);
 }
 
-.code-place-title,
-.code-place-versions {
+.code-place-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  min-width: 0;
+}
+
+.code-place-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--prism-space-2);
   min-width: 0;
+}
+
+/* The version picker takes the width its open version needs, up to half the row, and cuts a longer name off. */
+.code-place-versions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+}
+
+.code-place-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.code-place-grouping-label {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  white-space: nowrap;
 }
 
 .code-place-name {
@@ -1602,6 +1541,10 @@ a.code-link:hover {
     border-inline-end: 0;
   }
 
+  .code-place-resizer {
+    display: none;
+  }
+
   .code-place[data-screen="tree"] > .code-place-file,
   .code-place[data-screen="file"] > .code-place-files {
     display: none;
@@ -1612,19 +1555,19 @@ a.code-link:hover {
   }
 }
 
-/* On a phone the version chips stand on one row that scrolls sideways, and the conflict notes stand between the head and the code. */
+/* On a phone the version picker takes its own row under the file's name, and the conflict notes stand between the head and the code. */
 @media (max-width: 720px) {
   .code-place-head {
     padding-inline: var(--prism-space-4);
   }
 
+  .code-place-head-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .code-place-versions {
-    display: grid;
-    grid-auto-columns: max-content;
-    grid-auto-flow: column;
-    justify-content: start;
-    overflow-x: auto;
-    scrollbar-width: none;
+    max-width: none;
   }
 
   .code-place-body {
@@ -1663,13 +1606,19 @@ a.code-link:hover {
 
 /* ---------- Requirements, Decisions, and Diagrams: a filter and Group by above one library table ---------- */
 
+/* The filter and Group by stay at the top of the page while the records scroll under them. */
 .library-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--prism-space-3) var(--prism-space-6);
   min-width: 0;
-  margin-bottom: var(--prism-space-5);
+  margin-bottom: var(--prism-space-3);
+  padding: var(--prism-space-2) 0;
+  background: var(--prism-color-surface);
 }
 
 .library-filter {

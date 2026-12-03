@@ -265,7 +265,7 @@ function shownActionEntries() {
   return entries;
 }
 const lastListings = /* @__PURE__ */ new WeakMap();
-function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null }) {
+function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null, readOnly = false }) {
   if (!lastListings.has(api)) lastListings.set(api, /* @__PURE__ */ new Map());
   const known = lastListings.get(api);
   const listings = new Map(targets.filter((target) => known.has(target)).map((target) => [target, known.get(target)]));
@@ -287,7 +287,7 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     return entry;
   }
   const actionsOf = () => wanted.flatMap((target) => (listings.get(target)?.actions ?? []).filter((action) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action) => ({ target, action })));
-  const writable = () => wanted.length > 0 && wanted.every((target) => listings.get(target)?.writable === true);
+  const writable = () => !readOnly && wanted.length > 0 && wanted.every((target) => listings.get(target)?.writable === true);
   const itemOf = (target, action, items = actionsOf()) => items.find((item) => item.target === target && item.action.id === action.id) ?? { target, action };
   function layoutOf(target, action) {
     const items = actionsOf();
@@ -386,7 +386,7 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     const items = actionsOf();
     if (!items.length) return `<p class="empty-note">${escapeHtml(emptyText)}</p>`;
     const options = { writable: writable(), renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form };
-    const readOnly = writable() || !notice ? "" : readOnlyNotice();
+    const readOnly2 = writable() || !notice ? "" : readOnlyNotice();
     let section = null;
     const rows = items.map(({ target, action }) => {
       const own = sections?.find((candidate) => candidate.actions.includes(action.id)) ?? null;
@@ -395,7 +395,7 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
       const named = Boolean(own) && own.actions.length === 1 && own.heading === action.label;
       return `${head}${actionHtml(action, entryOf(target, action), { ...options, named })}`;
     });
-    return `${readOnly}<div class="action-list${compact ? " is-compact" : ""}${form ? " is-form" : ""}">${rows.join("")}</div>`;
+    return `${readOnly2}<div class="action-list${compact ? " is-compact" : ""}${form ? " is-form" : ""}">${rows.join("")}</div>`;
   }
   function render() {
     const next = html();

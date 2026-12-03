@@ -1,10 +1,9 @@
 // Generated from src/server/review/public/views/initiative.ts by scripts/native-build/compile.mjs.
-import { activeDetails } from "./coordination-state.js";
 import { applyWidths } from "./entities.js";
 import { stateBadge, unmetText } from "./roadmap.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
-import { artifactChip, badge, bindLinks, card, emptyNote, escapeHtml, keyValues, pageSub, plural, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
-import { runTotalsHtml, runTotalsSummary, runTotalsTableHtml } from "./run-totals.js";
+import { badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
+import { runTotalsHtml, runTotalsCardHtml, runTotalsSummary } from "./run-totals.js";
 import { codeChip } from "./code-location.js";
 import { claimChip, claimOf } from "./claims.js";
 import { componentChip } from "./components.js";
@@ -12,11 +11,35 @@ import { createActionList } from "./actions.js";
 import { REFRESH_MS, stateOf } from "./agents.js";
 import { shippedHistoryHtml } from "./shipped-history.js";
 import { preference, setPreference } from "../kit/preferences.js";
+import { render as renderSlice, viewCount } from "./slice.js";
+function activeDetails(entry, ctx) {
+  return `<div class="active-details activity-${escapeHtml(String(entry.activity ?? "").toLowerCase())}">
+    <p class="active-head">${chip(escapeHtml(entry.activity), { tone: "accent" })}${entry.label ? ` <span class="slice-label">${escapeHtml(entry.label)}</span>` : ""}</p>
+    ${keyValues([
+    ["Workers", entry.workers?.length ? `<span class="chip-row">${entry.workers.map((worker) => chip(escapeHtml(worker))).join("")}</span>` : null],
+    ["Review lanes", entry.reviewLanes?.length ? `<span class="chip-row">${entry.reviewLanes.map((lane) => chip(`${escapeHtml(lane.id)} \xB7 ${escapeHtml(lane.reviewer)}`)).join("")}</span>` : null],
+    ["Review", entry.reviewPath ? recordChip(entry.reviewPath, ctx) : null],
+    ["Findings", entry.findingsPath ? recordChip(entry.findingsPath, ctx) : null],
+    ["Workspace", entry.workspace ? chip(escapeHtml(entry.workspace.split("/").filter(Boolean).pop() ?? entry.workspace), { tip: entry.workspace, attributes: " data-code-subject" }) : null]
+  ])}
+  </div>`;
+}
 const MODES = [["board", "Board"], ["list", "List"], ["graph", "Graph"]];
+const TABS = [["slices", "Slices", "grid"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["runs", "Runs", "clock"]];
 const STATUS_COLUMNS = [["not-started", "Not started"], ["design-review", "Design review"], ["in-progress", "In progress"], ["blocked", "Blocked"], ["deferred", "Deferred"], ["done", "Done"]];
 const FIXED_COLUMNS = /* @__PURE__ */ new Set(["not-started", "in-progress", "blocked", "done"]);
+const STATUS_TIPS = {
+  "not-started": "Not started: no one is designing or building this slice yet",
+  "design-review": "Design review: the slice's design waits at its gate for an answer",
+  "in-progress": "In progress: an agent is designing or building this slice",
+  blocked: "Blocked: the slice waits on something it cannot do itself",
+  deferred: "Deferred: the slice is set aside for later",
+  split: "Split: the slice was divided into smaller slices",
+  done: "Done: the slice is built, verified, and reviewed where it needs a review"
+};
 function statusBadge(value) {
-  return status(value);
+  const tip = STATUS_TIPS[value];
+  return status(value, { attributes: tip ? ` tip="${escapeHtml(tip)}"` : "" });
 }
 function sliceLink(data, slug) {
   const ref = `slice:${data.id}/${slug}`;
@@ -27,7 +50,6 @@ function statusOf(data, slug) {
 }
 function sliceSignals(artifacts) {
   const parts = [];
-  if (artifacts?.changeMap) parts.push(badge("change map"));
   if (artifacts?.review && !artifacts.review.invalid) {
     const review = artifacts.review;
     parts.push(review.blocking ? badge(`${review.blocking} blocking`, "danger") : review.unresolved ? badge(`${review.unresolved} open`, "warning") : badge("review clean", "success"));
@@ -197,11 +219,10 @@ function facts(data, ctx) {
     ["Rationale", item?.rationale ? escapeHtml(item.rationale) : null],
     ["Needs", item?.requires.length ? `<span class="chip-row">${relatedChips(item.requires, data, ctx, "needs")}</span>` : null],
     ["Unblocks", item?.requiredBy.length ? `<span class="chip-row">${relatedChips(item.requiredBy, data, ctx, "unblocks")}</span>` : null],
-    ["Requirements", item?.requirements.length ? `<span class="chip-row">${requirementGroups(item.requirements, ctx)}</span>` : null],
-    ["Records", `<span class="chip-row">${[artifactChip(data.recordPath, ctx, "Initiative record"), ctx.hasArtifact(data.statePath) ? artifactChip(data.statePath, ctx, "Coordination state") : ""].join("")}</span>`]
+    ["Requirements", item?.requirements.length ? `<span class="chip-row">${requirementGroups(item.requirements, ctx)}</span>` : null]
   ]);
   const open = ctx.state.factsOpen ?? true;
-  return `<prism-disclosure class="initiative-facts" summary="Rationale, dependencies, requirements, and records"${open ? " open" : ""}>${rows2}</prism-disclosure>`;
+  return `<prism-disclosure class="initiative-facts" summary="Rationale, dependencies, and requirements"${open ? " open" : ""}>${rows2}</prism-disclosure>`;
 }
 function frontier(data, ctx) {
   const candidates = data.derived.designCandidates;
@@ -219,19 +240,57 @@ function frontier(data, ctx) {
   return `<p class="initiative-frontier"><span class="initiative-frontier-glyph">${status("not-started", { glyphOnly: true, attributes: ' aria-hidden="true"' })}</span><span>${lines.join(" \xB7 ")}</span></p>`;
 }
 let headSequence = 0;
+const shipped = (data) => data.roadmapItem?.state === "shipped";
+function tabsHtml(tab, slices) {
+  return `<prism-tabs class="initiative-tabs" label="Initiative" data-initiative-tabs>${TABS.map(([value, label, icon]) => {
+    const count = value === "slices" && slices ? `<prism-badge slot="end" variant="count">${slices}</prism-badge>` : value === "views" ? '<prism-badge slot="end" variant="count" data-initiative-views-count hidden></prism-badge>' : "";
+    return `<prism-tab value="${value}"${value === tab ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${count}</prism-tab>`;
+  }).join("")}</prism-tabs>`;
+}
+function runsPane(data) {
+  const totals = data.runTotals?.initiative ?? null;
+  return `${totals ? runTotalsCardHtml(totals, "initiative") : emptyState("No runs yet", "No agent has run a slice of this initiative.")}<p class="muted initiative-runs-agents">Each run's sessions and their state are on the Agents page. ${AGENTS_LINK}</p>`;
+}
+function mountRootPanes(container, data, ctx) {
+  const ref = `slice:${data.id}/${data.derived.root}`;
+  let reading = null;
+  const read = () => reading ??= typeof ctx.fetchJson === "function" ? ctx.fetchJson(`./api/entity?ref=${encodeURIComponent(ref)}`) : Promise.reject(new Error("The root slice cannot be read here."));
+  const drawn = /* @__PURE__ */ new Set();
+  const draw = async (value) => {
+    if (value !== "design" && value !== "views" || drawn.has(value)) return;
+    drawn.add(value);
+    const pane = container.querySelector(`[data-initiative-pane="${value}"]`);
+    try {
+      await renderSlice(pane, await read(), ctx, { embed: value });
+    } catch (error) {
+      drawn.delete(value);
+      pane.innerHTML = `<p class="error">${escapeHtml(error?.message ?? String(error))}</p>`;
+    }
+  };
+  read().then((entity) => {
+    const count = viewCount(entity?.data?.views);
+    const badge2 = container.querySelector("[data-initiative-views-count]");
+    if (!badge2 || !count) return;
+    badge2.textContent = String(count);
+    badge2.hidden = false;
+  }, () => {
+  });
+  return draw;
+}
 function headControls(data, ctx, ids) {
   const summary = runTotalsSummary(data.runTotals?.initiative ?? null);
   const totals = summary ? `<prism-button id="${ids.totals}" size="sm" variant="ghost" class="initiative-totals" tip="Run totals of this initiative"><prism-icon name="clock" size="xs"></prism-icon><span>${summary}</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>` : "";
   const lastRun = '<span class="initiative-last-run-slot" data-last-run-slot></span>';
   if (!ctx.actionApi) return `${lastRun}${totals}`;
-  return `${lastRun}${totals}<prism-button id="${ids.launch}" size="sm" class="initiative-launch" data-launch-open data-focus-key="initiative-launch"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span></prism-button><prism-button size="sm" class="initiative-settings" data-initiative-settings-open data-focus-key="initiative-settings"><prism-icon name="settings" size="xs"></prism-icon><span>Settings</span></prism-button>`;
+  const launch = shipped(data) ? "" : `<prism-button id="${ids.launch}" size="sm" class="initiative-launch" data-launch-open data-focus-key="initiative-launch"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span></prism-button>`;
+  return `${lastRun}${totals}${launch}<prism-button size="sm" class="initiative-settings" data-initiative-settings-open data-focus-key="initiative-settings"><prism-icon name="settings" size="xs"></prism-icon><span>Settings</span></prism-button>`;
 }
 function overlays(data, ctx, ids, head) {
-  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsTableHtml([{ totals: data.runTotals.initiative, scope: "initiative" }])}</prism-popover>` : "";
+  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsCardHtml(data.runTotals.initiative, "initiative")}</prism-popover>` : "";
   if (!ctx.actionApi) return totals;
   const title = data.roadmapItem?.title ?? data.id;
   return `${totals}
-    ${head ? `<prism-dialog class="initiative-launch-dialog" heading="Launch ${escapeHtml(title)}" size="lg" data-launch-dialog>
+    ${head && !shipped(data) ? `<prism-dialog class="initiative-launch-dialog" heading="Launch ${escapeHtml(title)}" size="lg" data-launch-dialog>
       <div class="initiative-latest-run" data-launch-latest hidden></div>
       <p class="initiative-settings-lead">These are this initiative's settings; change any of them before the run starts.</p>
       <prism-banner class="initiative-launch-note" tone="warning" data-launch-hold hidden><div data-launch-lines></div></prism-banner>
@@ -242,10 +301,10 @@ function overlays(data, ctx, ids, head) {
       <prism-button slot="footer" variant="primary" data-launch-confirm disabled><prism-icon name="play" size="xs"></prism-icon><span data-launch-label>Launch</span></prism-button>
     </prism-dialog>` : ""}
     <prism-dialog class="initiative-settings-dialog" heading="Settings of ${escapeHtml(title)}" size="lg" data-initiative-settings-dialog>
-      <p class="initiative-settings-lead">How agents run this initiative's slices. Changes apply when you press Apply.</p>
+      <p class="initiative-settings-lead">${shipped(data) ? "How agents ran this initiative's slices. The initiative has shipped, so its settings can no longer change." : "How agents run this initiative's slices. Changes apply when you press Apply."}</p>
       <div data-initiative-settings></div>
-      <prism-button slot="footer" data-settings-cancel>Cancel</prism-button>
-      <prism-button slot="footer" variant="primary" data-settings-apply disabled>Apply</prism-button>
+      <prism-button slot="footer" data-settings-cancel>${shipped(data) ? "Close" : "Cancel"}</prism-button>
+      ${shipped(data) ? "" : '<prism-button slot="footer" variant="primary" data-settings-apply disabled>Apply</prism-button>'}
     </prism-dialog>`;
 }
 const HEAD_RUN_TEXT = Object.freeze({ failed: "Last run failed", blocked: "Last run blocked", waiting: "Waiting for you", running: "Running" });
@@ -408,15 +467,16 @@ function mountOverlays(container, data, ctx, endRoot) {
   const drafts = ctx.state.actionDrafts ??= {};
   const dialog = container.querySelector("[data-initiative-settings-dialog]");
   const apply = dialog?.querySelector("[data-settings-apply]");
-  if (!dialog || !apply) return;
+  const readOnly = shipped(data);
+  if (!dialog || !apply && !readOnly) return;
   let list = null;
   const showCount = () => {
-    if (!list) return;
+    if (!list || !apply) return;
     const changes = list.changes();
     apply.textContent = changes ? `Apply ${plural(changes, "change")}` : "Apply";
     apply.toggleAttribute("disabled", !changes);
   };
-  list = createActionList({ root: dialog.querySelector("[data-initiative-settings]"), targets: [target], api: ctx.actionApi, drafts, groups: ["Initiative settings"], renderMarkdown: ctx.renderMarkdown ?? null, palette: true, batch: true, emptyText: "This initiative has no settings to change.", onRender: () => showCount() });
+  list = createActionList({ root: dialog.querySelector("[data-initiative-settings]"), targets: [target], api: ctx.actionApi, drafts, groups: ["Initiative settings"], renderMarkdown: ctx.renderMarkdown ?? null, palette: true, batch: true, readOnly, notice: !readOnly, emptyText: "This initiative has no settings to change.", onRender: () => showCount() });
   showCount();
   const focusAction = list.focusAction.bind(list);
   list.focusAction = (id, chosen) => {
@@ -430,7 +490,7 @@ function mountOverlays(container, data, ctx, endRoot) {
     list.discard();
     showCount();
   });
-  apply.addEventListener("click", async () => {
+  apply?.addEventListener("click", async () => {
     apply.toggleAttribute("disabled", true);
     if (await list.applyAll()) dialog.close?.();
     showCount();
@@ -476,7 +536,22 @@ async function render(container, entity, ctx) {
   const counts = data.derived.counts;
   const summary = `${plural(data.derived.leaves.length, "leaf slice")} \xB7 ${counts.done} done \xB7 ${counts["in-progress"]} in progress \xB7 ${counts.blocked} blocked`;
   const toolbar = `<div class="initiative-toolbar"><prism-segmented label="View" value="${escapeHtml(mode)}" data-initiative-mode>${MODES.map(([value, label]) => `<span value="${value}">${label}</span>`).join("")}</prism-segmented>${frontier(data, ctx)}</div>`;
-  container.innerHTML = `${top}${shaping}${sliceProgress(data)}${facts(data, ctx)}${totalsInPage}${toolbar}<div data-initiative-body></div>${overlays(data, ctx, ids, Boolean(endRoot))}`;
+  const tab = TABS.some(([value]) => value === ctx.state.initiativeTab) ? ctx.state.initiativeTab : "slices";
+  const panes = {
+    slices: `${toolbar}<div data-initiative-body></div>`,
+    design: '<prism-spinner label="Loading the design"></prism-spinner>',
+    views: '<prism-spinner label="Loading the views"></prism-spinner>',
+    runs: runsPane(data)
+  };
+  container.innerHTML = `${top}${shaping}${sliceProgress(data)}${facts(data, ctx)}${tabsHtml(tab, data.derived.leaves.length)}${TABS.map(([value, label]) => `<div class="initiative-tab-pane" role="tabpanel" aria-label="${label}" data-initiative-pane="${value}"${value === tab ? "" : " hidden"}>${panes[value]}</div>`).join("")}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+  const drawRoot = mountRootPanes(container, data, ctx);
+  container.querySelector("[data-initiative-tabs]")?.addEventListener("prism-select", (event) => {
+    const value = event.detail?.value;
+    if (event.target !== event.currentTarget || !TABS.some(([known]) => known === value)) return;
+    ctx.state.initiativeTab = value;
+    for (const pane of container.querySelectorAll("[data-initiative-pane]")) pane.hidden = pane.dataset.initiativePane !== value;
+    void drawRoot(value);
+  });
   const body = container.querySelector("[data-initiative-body]");
   if (mode === "graph") await graph(body, data, ctx);
   else if (mode === "list") body.innerHTML = card("Slice tree", `<ul class="slice-outline root">${tree(data, data.derived.root, 0, ctx)}</ul>`, { eyebrow: summary });
@@ -488,6 +563,7 @@ async function render(container, entity, ctx) {
     ctx.rerender();
   });
   finish();
+  await drawRoot(tab);
 }
 export {
   latestLaunch,

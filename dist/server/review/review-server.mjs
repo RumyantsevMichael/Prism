@@ -8,11 +8,11 @@ import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PLUGIN_ROOT, pluginVersion } from "../plugin-root.mjs";
-import { CHANGE_MAP_FILES, getChangeMap } from "../conservation/change-map.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { listComponents } from "../workflow/components.mjs";
 import { artifactKinds, parseWorkflowConfig, readWorkflowConfig } from "../workflow/workflow-config.mjs";
-import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, withRecordReads } from "../workflow/record-store.mjs";
+import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listRecordStoreOtherCopies, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, storeFormatOf, withRecordReads } from "../workflow/record-store.mjs";
+import { storeFormatMessage } from "../workflow/store-format.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
@@ -245,6 +245,7 @@ async function listCheckoutArtifacts(projectRoot) {
   const isArtifact = await artifactPathTest(projectRoot);
   for (const file of [...results]) if (isArtifact(file)) results.delete(file);
   await walkArtifacts(projectRoot, `${RECORD_DIRECTORY}/initiatives`, results);
+  for (const file of [...results]) if (/(^|\/)(change-map|concept-delta)\.json$/.test(file)) results.delete(file);
   const roadmap = recordPath({ kind: "roadmap" });
   if (await resolveRecordFile(projectRoot, roadmap).then(({ target }) => stat(target)).then((info) => info.isFile(), () => false)) results.add(roadmap);
   return [...results].sort();
@@ -392,13 +393,14 @@ function linkedDiagramPaths(artifactPath, content) {
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+const INTERNAL_RECORD = /(^|\/)(initiatives|plans)\/[^/]+\/(initiative|state)\.json$/i;
+function internalRecord(ref) {
+  return typeof ref === "string" && INTERNAL_RECORD.test(ref.split(path.sep).join("/"));
+}
 function artifactKind(artifactPath, data) {
   const name = path.posix.basename(artifactPath.split(path.sep).join("/"));
   if (!isRecord(data)) {
     return "json";
-  }
-  if (CHANGE_MAP_FILES.includes(name) && Array.isArray(data.concepts)) {
-    return "change-map";
   }
   if (name === "review.json" && Array.isArray(data.waves) && Array.isArray(data.findings)) {
     return "review-ledger";
@@ -417,16 +419,6 @@ async function loadJsonArtifact(projectRoot, artifactPath, content) {
   }
   const kind = artifactKind(artifactPath, data);
   const result = { kind, data };
-  if (kind === "change-map") {
-    try {
-      const key = await keyOfPath(projectRoot, artifactPath);
-      if (key?.kind !== "change-map") throw new Error("Only a slice change map record has a readiness summary.");
-      const { concepts, selectedCount, nextOffset, ...summary } = await getChangeMap({ projectRoot, initiative: key.initiative, slice: key.slice, limit: 1 });
-      result.summary = summary;
-    } catch (error) {
-      result.summaryError = error.message;
-    }
-  }
   if (kind === "review-ledger") {
     const key = await keyOfPath(projectRoot, artifactPath).catch(() => null);
     result.runTotals = key?.kind === "review" ? await readReviewRunTotals(projectRoot, key) : null;
@@ -642,6 +634,11 @@ async function readBody(request) {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
+async function readOnlyStore(projectRoot) {
+  const check = await storeFormatOf(projectRoot).catch(() => null);
+  if (!check?.refused) return null;
+  return { readOnly: true, storeFormat: check.storeFormat, format: check.format, release: check.release, heldChanges: check.heldChanges, message: storeFormatMessage(check) };
+}
 const ACTION_STATUS = {
   unknown_target: 404,
   unknown_action: 404,
@@ -654,6 +651,8 @@ const ACTION_STATUS = {
   author_unknown: 409,
   comment_limit: 409,
   already_answered: 409,
+  // A store of a newer format than this process understands refuses every store action.
+  store_format_newer: 409,
   // A format migration run's answer and rerun are refused by the run's state.
   run_not_asking: 409,
   run_not_failed: 409,
@@ -1108,12 +1107,12 @@ function createProjectReview({
       for (const [slug, slice] of Object.entries(records)) {
         const claim = slice?.claim ?? slice?.expiredClaim ?? null;
         const host = typeof claim?.host === "string" && claim.host.trim() ? claim.host.trim() : "Agent";
-        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} \xB7 ${claim.model}` : host });
+        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} \xB7 ${claim.model}` : host, initiativeTitle: title ?? id });
       }
       return { initiative: id, title, root: view?.derived?.root ?? null, children: view?.derived?.children ?? {}, titles: Object.fromEntries(Object.entries(records).map(([slug, slice]) => [slug, slice.title])) };
     }));
     const answer = placeAnswer({ repositories: read.map(({ repository }) => repository), models, preparing, owners, work, ...shown });
-    return { answer, models, owners, slice: (owner) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent" } };
+    return { answer, models, owners, slice: (owner) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent", initiativeTitle: owner.initiative } };
   }
   async function serveCodePlace(response, shown) {
     const state = await codePlaceState(shown);
@@ -1591,6 +1590,7 @@ function createProjectReview({
         artifacts = [...artifacts.filter((file) => !isArtifact(file)), ...storeIndex.refs];
       }
       const available = /* @__PURE__ */ new Set([...artifacts, ...sources, ...storeIndex?.every ?? [], ...workspace ? await codeRefs() : []]);
+      artifacts = artifacts.filter((ref) => !internalRecord(ref));
       const snapshot = await followMovedRecords(available);
       const repositories = workspace ? await storeRepositories() : [];
       for (const tab of snapshot.openTabs) {
@@ -1601,7 +1601,7 @@ function createProjectReview({
       const checkout = workspace && await isStoreWithoutCheckout(projectRoot) ? null : await readWorkspaceIdentity(projectRoot);
       const named = workspace ? { workspace: await workspace.describe(), checkout, storeRefs: await storeArtifactRefs(projectRoot), sync: await workspace.sync?.() ?? null, repositories: await codeRepositories() } : { workspace: checkout };
       const scoped = storeIndex ? { artifactScopes: storeIndex.artifactScopes, scopes: storeIndex.scopes, ...storeIndex.scopeFilter ? { scopeFilter: storeIndex.scopeFilter, unknownScopes: storeIndex.unknownScopes } : {}, notes: storeIndex.notes } : { artifactScopes: await listArtifactScopes(projectRoot) };
-      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...privateServer ? { privateServer } : {}, ...openWriteTab ? { writeTab: true } : {} }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), storeFormat: await readOnlyStore(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...privateServer ? { privateServer } : {}, ...openWriteTab ? { writeTab: true } : {} }), "application/json; charset=utf-8");
     } else if (["/api/code/place", "/api/code/files", "/api/code/versions", "/api/code/diff", "/api/code/branches", "/api/code/tree", "/api/code/file", "/api/code/components"].includes(route) && request.method === "GET") {
       await serveCode(response, route, url);
     } else if (route === "/api/slice-files" && request.method === "GET") {
@@ -1623,7 +1623,7 @@ function createProjectReview({
       if (found) sendJson(response, 200, found);
       else send(response, 404, route === "/api/frozen-test" ? "The slice's accepted design freezes no test at that path, or no copy of it is left." : "The slice has no verification run with that id.");
     } else if (route === "/api/store/conflicts" && request.method === "GET") {
-      send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []), others: await listRecordStoreOtherCopies(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
     } else if (route === "/api/store/conflict" && request.method === "GET") {
       const conflict = await readRecordStoreConflict(projectRoot, url.searchParams.get("savedAs")).catch(() => null);
       if (conflict) send(response, 200, JSON.stringify(conflict), "application/json; charset=utf-8");
@@ -1750,6 +1750,10 @@ function createProjectReview({
         return;
       }
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
+      if (internalRecord(ref ?? artifactPath)) {
+        send(response, 404, "Prism keeps this record for its own work, so the review app does not show it.");
+        return;
+      }
       if (ref !== null) {
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");
@@ -1901,6 +1905,7 @@ export {
   exchangeWriteGrant,
   findMissingTabs,
   fromPage,
+  internalRecord,
   isTrustedHost,
   listArtifactScopes,
   listArtifacts,

@@ -6,14 +6,15 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
-import { isRemoteStore, remoteLabel, withoutCredentials } from "./remote-url.mjs";
+import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
@@ -116,7 +117,7 @@ const ARTIFACT_LEDGER_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-
 const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
 function isStoreFile(relative) {
   if (typeof relative !== "string") return false;
-  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json") return true;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === STORE_FORMAT_FILE) return true;
   const names = relative.split("/");
   if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
   if (names[0] === ARTIFACT_STATUS) return names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName);
@@ -158,7 +159,8 @@ const STORE_FILE_BOUNDS = Object.freeze({
   asker: 64 * KiB,
   runs: 4 * MiB,
   "root-text": MiB,
-  "root-git": 64 * KiB
+  "root-git": 64 * KiB,
+  "store-format": STORE_FORMAT_BYTES_MAX
 });
 const COMMENTS_PER_ARTIFACT_MAX = 1e3;
 const STORE_TREE_FILES_MAX = 25e4;
@@ -168,6 +170,7 @@ const isRootStoreFile = (relative) => INERT_FILES.has(relative) || Object.hasOwn
 function storeFileBound(relative) {
   if (INERT_FILES.has(relative)) return STORE_FILE_BOUNDS["root-text"];
   if (typeof relative === "string" && Object.hasOwn(HOUSEKEEPING, relative)) return STORE_FILE_BOUNDS["root-git"];
+  if (relative === STORE_FORMAT_FILE) return STORE_FILE_BOUNDS["store-format"];
   if (typeof relative !== "string" || !isStoreFile(relative)) return null;
   const top = relative.split("/")[0];
   const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration" }[top] ?? parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind;
@@ -263,6 +266,8 @@ async function resolveStore(projectRootPath) {
     if (inside(root, base2) || inside(base2, root)) throw fail("store_unavailable", `The clone ${base2} of the record store named under Workspace in .prism/workflow.md overlaps the project root. Keep the host's plugin data directory outside the project.`, { resolved: base2 });
     return { root, base: base2, contain: base2, external: true, sync: workspace.sync === true };
   }
+  const transport = unknownTransport(configured);
+  if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
   let base;
@@ -286,7 +291,14 @@ async function checkedRepository(store) {
   if (!pending) {
     pending = (async () => {
       const name = (await readWorkflowConfig(store.root)).workspace?.repository ?? null;
-      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite: () => ensureHousekeeping(store) });
+      const beforeWrite = async () => {
+        await refuseFormatOf(store.base);
+        await ensureHousekeeping(store);
+      };
+      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite }).catch((error) => {
+        if (error instanceof StoreFormatError) return { repository: name, created: false };
+        throw error;
+      });
     })();
     pending.catch((error) => {
       if ((!REPOSITORY_REFUSALS.includes(error?.code) || error?.pending === true) && nameChecks.get(key)?.pending === pending) nameChecks.delete(key);
@@ -321,9 +333,47 @@ function checkArtifactFolders(config) {
 function recordsUnavailable(error) {
   return error?.code === "store_unavailable" || error?.code === "artifact_folder_invalid" || REPOSITORY_REFUSALS.includes(error?.code) || error?.code === "invalid_path" && error.storeLayout === true;
 }
+async function formatOf(base) {
+  const call = toolCalls.getStore();
+  const cached = call?.open ? call.formats?.get(base) : void 0;
+  const pending = cached ?? checkStoreFormat(base);
+  if (call?.open && !cached) (call.formats ??= /* @__PURE__ */ new Map()).set(base, pending);
+  const check = await pending;
+  noteStoreFormat(base, check);
+  return check;
+}
+async function refuseFormatOf(base) {
+  const check = await formatOf(base);
+  if (check.refused) throw new StoreFormatError(check);
+  return check;
+}
+async function storeFormatOf(projectRootPath) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  return { base: store.base, ...await formatOf(store.base) };
+}
+async function refuseStoreWrites(projectRootPath) {
+  let check;
+  try {
+    check = await storeFormatOf(projectRootPath);
+  } catch {
+    return;
+  }
+  if (check?.refused) throw new StoreFormatError(check);
+}
+async function heldInOf(projectRootPath) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  const value = await readHeldIn(store.base);
+  return value === null ? null : { base: store.base, ...value };
+}
+async function storeWritesRefused(projectRootPath) {
+  return (await storeFormatOf(projectRootPath).catch(() => null))?.refused === true;
+}
 async function recordSyncStatus(projectRootPath) {
   const store = await recordStoreOf(projectRootPath).catch(() => null);
-  return store?.sync ? readSyncStatus(store.base) : null;
+  const status = store?.sync ? await readSyncStatus(store.base) : null;
+  return status === null ? null : { ...status, savedCopies: (await listSavedCopies(store.base).catch(() => [])).length };
 }
 async function describeRecordStore(projectRootPath) {
   const root = await projectRoot(projectRootPath);
@@ -343,6 +393,9 @@ async function describeRecordStore(projectRootPath) {
 }
 async function listRecordStoreConflicts(projectRootPath) {
   return listSavedConflicts((await recordStoreOf(projectRootPath)).base);
+}
+async function listRecordStoreOtherCopies(projectRootPath) {
+  return (await listSavedCopies((await recordStoreOf(projectRootPath)).base)).filter((copy) => !copy.record).map(({ path: path2, savedAs, at }) => ({ path: path2, savedAs, at }));
 }
 async function readRecordStoreConflict(projectRootPath, savedAs) {
   return readSavedConflict((await recordStoreOf(projectRootPath)).base, savedAs);
@@ -408,6 +461,7 @@ async function readBytes(target, max) {
 async function ensureHousekeeping(store) {
   const directory = store.base;
   await mkdir(directory, { recursive: true });
+  if (store.external) await beforeStoreWrite(directory);
   for (const [name, contents] of Object.entries(HOUSEKEEPING)) {
     const target = path.join(directory, name);
     if (!await regularFile(target)) await writeAtomically(target, contents);
@@ -867,6 +921,7 @@ async function moveLegacyRecords(projectRootPath) {
 }
 async function ensureRecords(root) {
   if (checkoutlessRoots.has(root)) return { moved: [], conflicts: [] };
+  if ((await storeFormatOf(root).catch(() => null))?.refused) return { moved: [], conflicts: [] };
   const { report, store, config } = await recordsMoved(root);
   if (store.external && inToolCallOf(root)) {
     const artifacts = await migrateArtifactsOnce(root, store, config);
@@ -908,6 +963,7 @@ async function synced(store) {
 }
 async function openStore(projectRootPath, { write = false } = {}) {
   const store = await recordStoreOf(projectRootPath);
+  if (write && store.external) await refuseFormatOf(store.base);
   const scope = write ? null : currentScope();
   if (!scope) {
     if (write || store.external) await ensureRecords(store.root);
@@ -960,6 +1016,7 @@ async function removeRecord(projectRootPath, key) {
   const { store, located } = await locate(projectRootPath, key, { write: true });
   await assertContained(store.contain, located.target, storeLabel(store), null, { write: true });
   if (!await regularFile(located.target)) return false;
+  await ensureHousekeeping(store);
   await rm(located.target, { force: true });
   await rmdir(path.dirname(located.target)).catch(() => {
   });
@@ -1089,6 +1146,8 @@ async function removeInitiativeRecords(projectRootPath, initiative) {
   await synced(store);
   const target = path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"));
   await assertContained(store.contain, path.join(target, "x"), storeLabel(store), null, { write: true });
+  if (store.external) await refuseFormatOf(store.base);
+  await ensureHousekeeping(store);
   for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
@@ -1284,6 +1343,7 @@ async function resolveLedgerFile(seen, name) {
 }
 async function withArtifactStoreLock(seen, action, options = {}) {
   const lock = path.join(seen.store.base, ARTIFACTS);
+  await refuseFormatOf(seen.store.base);
   return withArtifactLock(lock, () => withFileLock(lock, async () => {
     await ensureHousekeeping(seen.store);
     return action();
@@ -1362,6 +1422,7 @@ export {
   folderChecks,
   forgetMigrations,
   forgetStoreWithoutCheckout,
+  heldInOf,
   inArtifactStore,
   isManagedRecordFile,
   isRootStoreFile,
@@ -1375,6 +1436,7 @@ export {
   listInitiatives,
   listRecordEntries,
   listRecordStoreConflicts,
+  listRecordStoreOtherCopies,
   listSliceRecords,
   listStoreArtifacts,
   listWorkItemRecords,
@@ -1395,6 +1457,7 @@ export {
   recordStoreSummary,
   recordSyncStatus,
   recordsUnavailable,
+  refuseStoreWrites,
   removeInitiativeRecords,
   removeRecord,
   repositoryId,
@@ -1409,6 +1472,8 @@ export {
   sliceDocumentFolder,
   statusFileResolver,
   storeFileBound,
+  storeFormatOf,
+  storeWritesRefused,
   takeMigrationReports,
   toolCallContext,
   useStoreWithoutCheckout,

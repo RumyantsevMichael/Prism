@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "../server/machine-environment.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const ORCHESTRATE = "orchestrate";
 const CHILD_SKILLS = /* @__PURE__ */ new Set(["setup", "design", "implement", "review", "triage", "ideate"]);
@@ -88,9 +90,9 @@ async function keepOrchestratorRole({ input = process.stdin, environment = proce
   if (CHILD_SKILLS.has(skill) && await isOrchestrating(marker)) return deny(skill);
   return null;
 }
-async function main() {
+async function main(input) {
   try {
-    const output = await keepOrchestratorRole();
+    const output = await keepOrchestratorRole({ input });
     if (output) process.stdout.write(`${JSON.stringify(output)}
 `);
   } catch {
@@ -98,7 +100,7 @@ async function main() {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("keep-orchestrator-role", main);
 }
 export {
   CHILD_SKILLS,

@@ -1,6 +1,6 @@
 // Generated from src/server/review/public/views/evidence.ts by scripts/native-build/compile.mjs.
 import { jsonTreeHtml } from "./json-tree.js";
-import { badge, bindLinks, chip, emptyState, escapeHtml, evidenceChip, keyValues, plural, recordChip, shortId, stat } from "./util.js";
+import { badge, bindLinks, chip, emptyState, escapeHtml, evidenceChip, keyValues, plural, shortId, stat } from "./util.js";
 const KIND_LABELS = {
   comparison: "Comparison",
   snapshot: "Repository snapshot",
@@ -67,7 +67,6 @@ const codes = (items) => items.map((item) => `<code data-code-subject>${escapeHt
 function comparison(record, ctx) {
   const failures = (record.observations ?? []).filter((item) => item.severity === "failure").length;
   return `${keyValues([
-    ["Change map", record.deltaPath ? recordChip(record.deltaPath, ctx) : null],
     ["Delta revision", record.deltaRevision ? chip(`<code>${escapeHtml(shortId(record.deltaRevision))}</code>`, { tip: record.deltaRevision }) : null],
     ["Baseline", evidenceChip(record.baselineId, "Baseline snapshot")],
     ["Result", evidenceChip(record.resultSnapshotId, "Result snapshot")],

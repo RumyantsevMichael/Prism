@@ -1,12 +1,22 @@
 // Generated from src/server/review/public/kit/shorten.ts by scripts/native-build/compile.mjs.
 const watched = /* @__PURE__ */ new Map();
+const hostOf = /* @__PURE__ */ new WeakMap();
 let resizes = null;
 let mutations = null;
-function measure(host) {
+function reading(host) {
   const entry = watched.get(host);
-  if (!entry) return;
-  const { text, focusable } = entry;
-  const shortened = text.isConnected && text.clientWidth > 0 && text.scrollWidth > text.clientWidth;
+  if (!entry) return null;
+  const { text } = entry;
+  if (text.checkVisibility?.({ contentVisibilityAuto: true }) === false && text.isConnected) return null;
+  return text.isConnected && text.clientWidth > 0 && text.scrollWidth > text.clientWidth;
+}
+function measure(host) {
+  apply(host, reading(host));
+}
+function apply(host, shortened) {
+  const entry = watched.get(host);
+  if (!entry || shortened === null) return;
+  const { focusable } = entry;
   if (shortened !== host.hasAttribute("shortened")) {
     if (shortened) host.setAttribute("shortened", "");
     else host.removeAttribute("shortened");
@@ -23,9 +33,13 @@ function measure(host) {
 function watchShortening(host, text, { focusable = () => false } = {}) {
   if (!globalThis.ResizeObserver || !globalThis.MutationObserver) return;
   resizes ??= new ResizeObserver((entries) => {
+    const hosts = /* @__PURE__ */ new Set();
     for (const entry of entries) {
-      for (const [host2, item] of watched) if (item.text === entry.target || host2 === entry.target) measure(host2);
+      const owner = hostOf.get(entry.target);
+      if (owner && watched.has(owner)) hosts.add(owner);
     }
+    const readings = [...hosts].map((owner) => [owner, reading(owner)]);
+    for (const [owner, shortened] of readings) apply(owner, shortened);
   });
   if (!mutations) globalThis.document?.fonts?.addEventListener?.("loadingdone", () => {
     for (const host2 of watched.keys()) measure(host2);
@@ -37,11 +51,14 @@ function watchShortening(host, text, { focusable = () => false } = {}) {
         if (watched.has(node)) hosts.add(node);
       }
     }
-    for (const host2 of hosts) measure(host2);
+    const readings = [...hosts].map((owner) => [owner, reading(owner)]);
+    for (const [owner, shortened] of readings) apply(owner, shortened);
   });
   const previous = watched.get(host);
   if (previous) resizes.unobserve(previous.text);
   watched.set(host, { text, focusable, added: previous?.added ?? false });
+  hostOf.set(text, host);
+  hostOf.set(host, host);
   resizes.observe(text);
   resizes.observe(host);
   mutations.observe(host, { childList: true, characterData: true, subtree: true });

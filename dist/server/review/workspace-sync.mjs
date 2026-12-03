@@ -4,7 +4,7 @@ import { withoutCredentials } from "../workflow/remote-url.mjs";
 const WORKSPACE_FETCH_MS = 60 * 1e3;
 const WORKSPACE_FETCH_MAX_MS = 15 * 60 * 1e3;
 const FAILED = /* @__PURE__ */ new Set(["fetch_failed", "git_failed", "not_a_repository"]);
-const FETCHED = /* @__PURE__ */ new Set(["ok", "conflicts", "push_rejected", "merge_failed"]);
+const FETCHED = /* @__PURE__ */ new Set(["ok", "conflicts", "push_rejected", "merge_failed", "format_newer"]);
 function gitReason(message) {
   const lines = withoutCredentials(String(message ?? "")).split("\n").map((line2) => line2.trim()).filter(Boolean);
   const line = lines.findLast((item) => /^(fatal|error):/i.test(item)) ?? lines.at(-1) ?? "";

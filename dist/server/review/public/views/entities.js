@@ -53,7 +53,6 @@ function parseEntityRef(ref) {
   return null;
 }
 const RECORD_KINDS = [
-  [/(^|\/)change-map\.json$/i, "Change map"],
   [/(^|\/)review\.json$/i, "Review ledger"],
   [/(^|\/)state\.json$/i, "Coordination state"],
   [/(^|\/)initiative\.json$/i, "Initiative record"],

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { NativeRepositoryIntelligence, contentFingerprint, openNativeRepositoryIntelligence } from "../repository-intelligence/native-repository-intelligence.mjs";
 import { privateDirectory, regularBytes, semanticError } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "../workflow/artifact-store.mjs";
-import { CHANGE_MAP_FILES, resolveArtifactPath } from "./change-map.mjs";
+import { resolveProjectFile } from "../workflow/project-file-path.mjs";
 import { isManagedRecordFile, keyOfPath, recordPath, sliceDocumentFolder } from "../workflow/record-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -21,10 +21,6 @@ async function trackedIgnored(root) {
 }
 const conservationError = (code, message, details = {}) => Object.assign(semanticError(code, message), details);
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b, "en"))) : item);
-const withinScope = (file, scope) => scope.some((entry) => {
-  const prefix = entry.replace(/\/+$/, "");
-  return prefix !== "" && (file === prefix || file.startsWith(`${prefix}/`));
-});
 const validId = (id) => {
   if (!/^[a-f\d]{64}$/.test(id)) throw conservationError("validation_failed", "Evidence IDs must be SHA-256 values.");
   return id;
@@ -39,6 +35,7 @@ async function retainImmutable(target, bytes, expectedHash, corruptMessage) {
     }
   }));
 }
+const CHANGE_MAP_FILES = ["change-map.json", "concept-delta.json"];
 function withRenamedChangeMaps(outputs) {
   const names = [...CHANGE_MAP_FILES, ...CHANGE_MAP_FILES.map((name) => `${name}.lock`)];
   const siblings = outputs.filter((file) => names.includes(path.posix.basename(file))).flatMap((file) => names.map((name) => `${path.posix.dirname(file)}/${name}`));
@@ -78,7 +75,7 @@ class ConservationStore {
   // A slice's records live under .prism, which snapshots never count; its generated review.md stays beside slice.md and is registered here.
   async sliceOutputs(projectRoot, initiative, slice) {
     const folder = await sliceDocumentFolder(projectRoot, initiative, slice);
-    const records = ["change-map", "review"].map((kind) => recordPath({ kind, initiative, slice }));
+    const records = [recordPath({ kind: "review", initiative, slice })];
     const projection = folder === null ? [] : [`${folder}/review.md`, `${folder}/review.md.lock`];
     return [...records, ...projection];
   }
@@ -95,7 +92,7 @@ class ConservationStore {
       }
       throw conservationError("invalid_path", "Register evidence outputs before creating them; an existing source file cannot be claimed by filename.", { file: output });
     }
-    for (const output of outputs) if (!(owned.includes(output) && output.endsWith("/review.md"))) await resolveArtifactPath(root, output, false, path.posix.basename(output));
+    for (const output of outputs) if (!(owned.includes(output) && output.endsWith("/review.md"))) await resolveProjectFile(root, output, false, path.posix.basename(output));
     await withArtifactLock(registry, () => withFileLock(registry, async () => {
       const current = await this.outputs(root), next = [.../* @__PURE__ */ new Set([...current, ...outputs])].sort();
       if (canonical(current) !== canonical(next)) await writeAtomically(registry, canonical({ schemaVersion: 1, outputs: next }), { mode: 384 });
@@ -107,7 +104,7 @@ class ConservationStore {
     for (const output of outputs) {
       const name = path.posix.basename(output);
       if (!["state.json", "recovery.md", "initiative.json", "initiative.md", "roadmap.json", "roadmap.md"].includes(name)) throw conservationError("invalid_path", "Only coordination evidence can be registered here.");
-      await resolveArtifactPath(root, output, false, name);
+      await resolveProjectFile(root, output, false, name);
     }
     await withArtifactLock(registry, () => withFileLock(registry, async () => {
       const current = await this.outputs(root), additions = [];
@@ -143,24 +140,6 @@ class ConservationStore {
     const records = await privateDirectory(path.join(directory, "records")), target = path.join(records, `${id}.json`);
     await retainImmutable(target, bytes, id, "Existing immutable evidence is corrupt.");
     return id;
-  }
-  async link(projectRoot, snapshotId, evidenceId) {
-    const { directory } = await this.location(projectRoot, true);
-    const links = await privateDirectory(path.join(directory, "analyses"));
-    const target = path.join(links, `${validId(snapshotId)}.json`);
-    await withArtifactLock(target, () => withFileLock(target, () => writeAtomically(target, canonical({ evidenceId: validId(evidenceId) }), { mode: 384 })));
-  }
-  async analysis(projectRoot, snapshotId) {
-    const { directory } = await this.location(projectRoot);
-    try {
-      const pointer = parseStoreJson((await regularBytes(path.join(directory, "analyses", `${validId(snapshotId)}.json`), 4096)).toString());
-      const record = await this.get(projectRoot, pointer.evidenceId, "analysis");
-      if (record.snapshotId !== snapshotId) throw conservationError("evidence_missing", "The retained analysis belongs to another snapshot.");
-      return record;
-    } catch (error) {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    }
   }
   async get(projectRoot, id, kind) {
     const { root, directory } = await this.location(projectRoot);
@@ -304,6 +283,5 @@ export {
   canonical,
   conservationError,
   conservationStore,
-  digest,
-  withinScope
+  digest
 };

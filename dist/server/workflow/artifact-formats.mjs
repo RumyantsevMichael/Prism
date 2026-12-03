@@ -107,9 +107,10 @@ function requirementOutline(text) {
     const match = /^(\d+)\.\s+\S/.exec(section.title);
     if (!match) return null;
     const field = (label) => section.body.map((item) => new RegExp(`^${label}:\\s*(.*?)\\s*$`).exec(item.value)?.[1]).find((value) => value !== void 0) ?? null;
-    return { number: Number(match[1]), disposition: field("Disposition") };
+    return { number: Number(match[1]), title: section.title.slice(match[0].length - 1).trim(), disposition: field("Disposition"), pattern: field("Pattern"), requirement: field("Requirement") };
   }).filter(Boolean);
-  return { status, sections: numbered };
+  const title2 = items.map((item) => !item.fenced && /^#\s+(.*?)\s*$/.exec(item.value)?.[1]).find(Boolean) ?? null;
+  return { status, title: title2, sections: numbered };
 }
 const inspectRequirements = (oneShall) => (text) => inspectRequirementFile(text, oneShall);
 function inspectRequirementFile(text, oneShall) {

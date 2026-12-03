@@ -7,7 +7,8 @@ class PrismTabs extends Base {
     purpose: "A strip of sub-tabs with exactly one selected tab; tabs that do not fit scroll inside the strip.",
     options: [
       { name: "label", values: ["text"], default: "", description: "The tablist's accessible name." },
-      { name: "value", values: ["property"], default: "", description: "The selected tab's value; setting it selects that tab." }
+      { name: "value", values: ["property"], default: "", description: "The selected tab's value; setting it selects that tab." },
+      { name: "sticky", values: ["boolean"], default: "false", description: "Keeps the tabs at the top of the scrolling page while the selected tab's content scrolls under them, on the surface color." }
     ],
     states: ["default", "second-selected", "disabled-tab"],
     keyboard: ["Tab enters the strip at the selected tab and leaves it at the next control.", "ArrowLeft and ArrowRight move focus between tabs and wrap at the ends.", "Home and End move to the first and last tab.", "Enter, Space, or a click selects the focused tab and sends prism-select."]

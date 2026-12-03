@@ -20,7 +20,7 @@ async function withReviewGatesLocked(projectRoot, initiative, active, operations
   for (const operation of operations) {
     const slice = operation.entry?.slice || operation.slice, current = simulated.get(slice);
     const entry = operation.entry || (current ? { ...current, ...operation.set } : void 0);
-    if (gated(operation.op, entry)) for (const kind of ["review", "change-map"]) paths.add((await locateRecord(projectRoot, { kind, initiative, slice })).target);
+    if (gated(operation.op, entry)) paths.add((await locateRecord(projectRoot, { kind: "review", initiative, slice })).target);
     if (["finish", "release"].includes(operation.op)) simulated.delete(slice);
     else if (entry) simulated.set(slice, entry);
   }

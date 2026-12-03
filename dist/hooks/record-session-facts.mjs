@@ -1,6 +1,7 @@
 // Generated from src/hooks/record-session-facts.mts by scripts/native-build/compile.mjs.
 import path from "node:path";
 import { realpath } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeHostAdapter } from "../server/session/host-adapters/claude-code.mjs";
 import { createCodexHostAdapter } from "../server/session/host-adapters/codex.mjs";
@@ -12,6 +13,8 @@ import {
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
 import { codexSessionDirectory, writeCodexSession } from "../server/session/agent-harnesses.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
+import { apartLines, runHookCommand } from "../server/hook-relay.mjs";
+import { releaseNotice } from "../server/machine-environment.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = /* @__PURE__ */ new Set(["SessionStart", "UserPromptSubmit"]);
 async function readHookInput(input = process.stdin) {
@@ -75,19 +78,31 @@ async function recordSessionFacts({
   }
   return { ...capture, hookOutput };
 }
-async function main() {
+function withStartLines(hookOutput, event) {
+  const lines = event === "SessionStart" ? [...apartLines(), ...releaseNotice ? [releaseNotice] : []] : [];
+  if (!lines.length) return hookOutput;
+  const added = hookOutput?.hookSpecificOutput?.additionalContext;
+  return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...added ? [added] : [], ...lines].join("\n") } };
+}
+async function main(input) {
+  let event = null;
+  let hookOutput = null;
   try {
-    const result = await recordSessionFacts();
-    if (result.hookOutput) {
-      process.stdout.write(`${JSON.stringify(result.hookOutput)}
-`);
+    const text = await readHookInput(input);
+    try {
+      event = JSON.parse(text)?.hook_event_name;
+    } catch {
     }
+    hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
   } catch {
   }
+  const output = withStartLines(hookOutput, event);
+  if (output) process.stdout.write(`${JSON.stringify(output)}
+`);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-session-facts", main);
 }
 export {
   recordSessionFacts

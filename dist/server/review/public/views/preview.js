@@ -15,10 +15,10 @@ const DIAGRAM_HEIGHT = 400;
 const isHeading = (node) => /^H[1-6]$/.test(node.tagName);
 function sectionOf(container, anchor) {
   const target = anchor ? anchorTarget(container, anchor) : null;
-  const heading = target && isHeading(target) ? target : null;
+  const heading2 = target && isHeading(target) ? target : null;
   const start = target ?? container.firstElementChild;
   const blocks = [];
-  const level = heading ? Number(heading.tagName[1]) : 7;
+  const level = heading2 ? Number(heading2.tagName[1]) : 7;
   for (let node = start; node; node = node.nextElementSibling) {
     if (target && node !== target && isHeading(node) && Number(node.tagName[1]) <= level) break;
     const copy = node.cloneNode(true);
@@ -111,7 +111,7 @@ async function previewHtml({ ref, anchor = null }, { fetchJson, fetchArtifact, r
   const [data, history] = await Promise.all([fetchArtifact(ref), documentHistory(ref, fetchJson)]);
   return `${shippedHistoryHtml(history)}${await fileSummary(data, anchor, { renderMarkdown, kindLabel, drawDiagram, describe })}`;
 }
-function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kindLabel, currentPath, drawDiagram = null, onShowInPanel = null, describe = null }) {
+function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kindLabel, currentPath, drawDiagram = null, onShowInPanel = null, onOpenAsTab = null, describe = null }) {
   const popover = document.createElement("prism-hover-card");
   popover.className = "link-preview";
   popover.hidden = true;
@@ -120,6 +120,7 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
   let anchorElement = null;
   let showTimer = 0;
   let hideTimer = 0;
+  let hiding = false;
   let request = 0;
   let pending = null;
   function targetOf(element) {
@@ -144,24 +145,36 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
       const html = await load(target);
       if (current !== request || anchorElement !== element || !element.isConnected) return;
       const content = document.createElement("div");
-      content.className = "link-preview-content";
       content.innerHTML = html;
-      const parts = [content];
-      if (onShowInPanel && !parseEntityRef(target.ref)) {
+      const source = content.querySelector(":scope > prism-code, :scope > .preview-lines");
+      if (source) source.setAttribute("data-fill", "");
+      const wide = Boolean(content.querySelector("prism-doc, prism-code, .preview-lines, .preview-diagram"));
+      const parts = [...content.childNodes];
+      const action = (icon, label, tip, run) => {
         const button = document.createElement("prism-button");
         button.setAttribute("slot", "actions");
         button.setAttribute("variant", "ghost");
         button.setAttribute("size", "sm");
-        button.textContent = "Show in side panel";
-        button.setAttribute("tip", "Show the whole file beside this page (Alt+click the link)");
+        button.setAttribute("shape", "square");
+        button.setAttribute("label", label);
+        button.setAttribute("tip", tip);
+        const glyph = document.createElement("prism-icon");
+        glyph.setAttribute("name", icon);
+        glyph.setAttribute("size", "sm");
+        button.append(glyph);
         button.addEventListener("click", () => {
           hide();
-          onShowInPanel(target.ref, target.anchor);
+          run();
         });
-        parts.unshift(button);
-      }
+        return button;
+      };
+      const actions = [];
+      if (onOpenAsTab) actions.push(action("tabs", "Open as tab", "Open as a kept tab (Ctrl+click or Cmd+click the link)", () => onOpenAsTab(target.ref, target.anchor)));
+      if (onShowInPanel && !parseEntityRef(target.ref)) actions.push(action("panel", "Show in side panel", "Show the whole file beside this page (Alt+click the link)", () => onShowInPanel(target.ref, target.anchor)));
+      parts.unshift(...actions);
       popover.replaceContent(...parts);
-      popover.toggleAttribute("wide", Boolean(content.querySelector("prism-doc, prism-code, .preview-lines, .preview-diagram")));
+      popover.toggleAttribute("fill", Boolean(source));
+      popover.toggleAttribute("wide", wide);
       const sheet = popover.querySelector("[data-diagram-sheet]");
       if (sheet) themeDiagram(sheet.querySelector("svg"));
       popover.showAt(element);
@@ -170,6 +183,7 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
     }
   }
   function hide() {
+    hiding = false;
     clearTimeout(showTimer);
     pending = null;
     request += 1;
@@ -178,10 +192,12 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
   }
   function scheduleHide() {
     clearTimeout(hideTimer);
+    hiding = true;
     hideTimer = setTimeout(hide, HIDE_DELAY_MS);
   }
   function enter(element) {
     clearTimeout(hideTimer);
+    hiding = false;
     if (element === anchorElement) {
       cancelSwitch();
       return;
@@ -233,9 +249,20 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
   root.addEventListener("click", hide);
   popover.addEventListener("pointerenter", () => {
     clearTimeout(hideTimer);
+    hiding = false;
     cancelSwitch();
   });
   popover.addEventListener("pointerleave", scheduleHide);
+  let aimFrom = null;
+  document.addEventListener("pointermove", (event) => {
+    const from = aimFrom;
+    aimFrom = { x: event.clientX, y: event.clientY };
+    if (!from || !hiding || popover.hidden || pending || popover.contains(event.target)) return;
+    const card = popover.getBoundingClientRect();
+    const edge = from.y <= card.top ? card.top : from.y >= card.bottom ? card.bottom : null;
+    if (edge === null) return;
+    if (heading(from, { x: card.left, y: edge }, { x: card.right, y: edge }, aimFrom)) scheduleHide();
+  }, { passive: true });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !popover.hidden) hide();
   });
@@ -248,6 +275,11 @@ function createLinkPreview({ root, fetchJson, fetchArtifact, renderMarkdown, kin
   document.addEventListener("scroll", follow, { capture: true, passive: true });
   window.addEventListener("resize", follow);
   return { hide };
+}
+function heading(a, b, c, point) {
+  const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const [one, two, three] = [side(a, b, point), side(b, c, point), side(c, a, point)];
+  return !((one < 0 || two < 0 || three < 0) && (one > 0 || two > 0 || three > 0));
 }
 export {
   createLinkPreview,

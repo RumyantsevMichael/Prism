@@ -122,8 +122,11 @@ class PrismDocTabs extends Base {
     this.resizes?.disconnect();
     this.ends?.disconnect();
   }
-  // Marks the last shown tab of each group with group-end, which draws the separator that closes the group.
+  // Marks the last shown tab of each group with group-end, which draws the separator that closes the group,
+  // and the strip's first shown tab or head with first, which rounds with the island's corner.
   markGroupEnds() {
+    const opening = this.stops[0] ?? null;
+    for (const stop of [...this.tabs, ...this.heads]) if (stop.hasAttribute("first") !== (stop === opening)) stop.toggleAttribute("first", stop === opening);
     const shown = this.tabs.filter((tab) => !tab.hidden);
     shown.forEach((tab, index) => {
       const group = tab.getAttribute("group");

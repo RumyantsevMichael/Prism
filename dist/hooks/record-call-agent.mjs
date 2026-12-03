@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordCallAgent } from "../server/workflow/call-agent.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 async function readHookInput(input) {
   const chunks = [];
@@ -22,15 +23,15 @@ async function recordCallAgentHook({ input = process.stdin, directory } = {}) {
   if (!session) return false;
   return recordCallAgent({ session, toolUseId: hookInput.tool_use_id, agentId: hookInput.agent_id, ...directory ? { directory } : {} });
 }
-async function main() {
+async function main(input) {
   try {
-    await recordCallAgentHook();
+    await recordCallAgentHook({ input });
   } catch {
   }
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-call-agent", main);
 }
 export {
   recordCallAgentHook

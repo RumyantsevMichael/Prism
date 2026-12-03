@@ -15,13 +15,19 @@ function publicRemote(url) {
       return null;
     }
   }
-  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):([^:?#\s][^?#\s]*)$/.exec(url.split(/[?#]/)[0]);
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9][A-Za-z0-9.-]+):(?!\/\/)([^:?#\s][^?#\s]*)$/.exec(url.split(/[?#]/)[0]);
   return scp ? `${scp[1]}:${scp[2]}` : null;
 }
 const STORE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const NETWORK_URL = /^(?:https?|ssh|git):\/\//i;
 const PLAINTEXT_URL = /^(?:http|git):\/\//i;
-const STORE_SCP = /^(?:[^@/\\\s]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:[^:\s][^\s]*$/;
+const STORE_SCP = /^(?:[^@/\\\s]+@)?[A-Za-z0-9][A-Za-z0-9.-]+:(?!\/\/)[^:\s][^\s]*$/;
+const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
+function unknownTransport(value) {
+  if (typeof value !== "string" || !ANY_URL.test(value) || STORE_URL.test(value)) return null;
+  return value.slice(0, value.indexOf(":"));
+}
+const STORE_PROTOCOLS = "https:http:ssh:git:file";
 function isRemoteStore(value) {
   return typeof value === "string" && (STORE_URL.test(value) || STORE_SCP.test(value));
 }
@@ -93,7 +99,7 @@ function networkStoreIdentity(value) {
   return scp && networkIdentity(scp[1], scp[2]);
 }
 async function storeIdentity(value, { root = process.cwd() } = {}) {
-  if (typeof value !== "string" || !value.trim()) return null;
+  if (typeof value !== "string" || !value.trim() || unknownTransport(value)) return null;
   if (NETWORK_URL.test(value)) return networkStoreIdentity(value);
   if (/^file:\/\//i.test(value)) {
     let parsed;
@@ -174,6 +180,7 @@ function credentialsIn(value) {
   return Boolean(scp && scp[1].includes(":"));
 }
 export {
+  STORE_PROTOCOLS,
   addressWithoutCredentials,
   credentialsIn,
   isRemoteStore,
@@ -184,5 +191,6 @@ export {
   publicRemote,
   remoteLabel,
   storeIdentity,
+  unknownTransport,
   withoutCredentials
 };

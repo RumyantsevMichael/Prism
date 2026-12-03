@@ -136,6 +136,7 @@
         <prism-tree label="This computer's settings">
           <prism-tree-item value="prism-runs" label="Prism's own runs"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
           <prism-tree-item value="agents" label="Coding agents"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
+          <prism-tree-item value="harnesses" label="Harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon></prism-tree-item>
         </prism-tree>
         <h3 class="prism-group-heading"><span>Prism</span></h3>
         <prism-tree label="About Prism">
@@ -160,6 +161,10 @@
               <span value="compact">Compact</span>
               <span value="comfortable">Comfortable</span>
             </prism-segmented>
+          </div>
+          <div class="settings-row" id="settings-notify-row" hidden>
+            <div><strong>Notifications</strong><span class="settings-hint">A desktop notification appears when a question arrives while this page is in the background.</span></div>
+            <span id="settings-notify"></span>
           </div>
           <div class="settings-row" id="settings-quiet-row" hidden>
             <div><strong>Code</strong><span class="settings-hint">The Code place hides a branch whose last commit is older than this many days, until you show the quiet branches.</span></div>
@@ -232,6 +237,11 @@
           <p class="settings-hint coding-agents-lead">Claude Code and Codex run through Prism's own integrations. Prism launches every other agent here through the Agent Client Protocol.</p>
           <div id="settings-agents-list"></div>
         </section>
+        <section class="settings-section" data-section="harnesses" aria-labelledby="settings-harnesses" hidden>
+          <h3 id="settings-harnesses">Harnesses</h3>
+          <p class="settings-hint harnesses-lead">Prism installs its plugin into these coding tools after you confirm each change outside the browser.</p>
+          <div id="settings-harnesses-list"></div>
+        </section>
         <section class="settings-section" data-section="about" aria-labelledby="settings-about" hidden>
           <h3 id="settings-about">About Prism</h3>
           <div class="about">
@@ -239,8 +249,10 @@
             <div class="about-text">
               <p class="about-name">Prism</p>
               <p class="about-version">Version <span id="about-version">not known</span></p>
+              <p class="about-version" id="about-starter" hidden></p>
             </div>
           </div>
+          <div id="about-releases" class="about-releases" hidden></div>
           <div class="settings-row">
             <div><strong>Component catalog</strong><span class="settings-hint">Every control of the review app in each of its states.</span></div>
             <prism-button id="about-catalog" size="sm"><prism-icon name="external" size="sm"></prism-icon>Open the catalog</prism-button>

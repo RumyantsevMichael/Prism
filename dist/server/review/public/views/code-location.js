@@ -37,7 +37,7 @@ function codeChip(code) {
   const parts = codeParts(code);
   if (!parts) return "";
   const title = `Last passing run${code.branch ? ` on ${code.branch}` : ""} at ${code.head.slice(0, 7)}${code.dirty === true ? " with uncommitted changes" : ""}`;
-  return `<prism-chip class="code-location" tip="${escapeHtml(title)}">${parts.branch ? `${parts.branch} \xB7 ` : ""}${parts.commit}${code.dirty === true ? '<span class="code-dirty" aria-label="with uncommitted changes">*</span>' : ""}</prism-chip>`;
+  return `<prism-chip class="code-location" tip="${escapeHtml(title)}"><prism-icon slot="start" name="branch" size="xs" aria-hidden="true"></prism-icon>${parts.branch ? `${parts.branch} \xB7 ` : ""}${parts.commit}${code.dirty === true ? '<span class="code-dirty" aria-label="with uncommitted changes">*</span>' : ""}</prism-chip>`;
 }
 export {
   codeChip,

@@ -23,7 +23,9 @@ const askFile = (folder, id, nonce) => path.join(permissionsFolder(folder), `${i
 const OUTCOME_FOLDER = "permission-outcomes";
 const outcomesFolder = (folder) => path.join(folder, OUTCOME_FOLDER);
 const outcomeFile = (folder, id, nonce) => path.join(outcomesFolder(folder), `${id}.${nonce}.json`);
-const ESCAPED = /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const HIDDEN_CLASS = "\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}";
+const HIDDEN_CHARACTER = new RegExp(`[${HIDDEN_CLASS}]`, "u");
+const ESCAPED = new RegExp(`[\\\\${HIDDEN_CLASS}]`, "gu");
 const NAMED_ESCAPES = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "	": "\\t" };
 function shownForm(value) {
   return value.replace(ESCAPED, (character) => NAMED_ESCAPES[character] ?? `\\u{${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
@@ -262,6 +264,7 @@ function permissionBroker({ folder, launch, run, host, hostLabel, confirm }) {
   };
 }
 export {
+  HIDDEN_CHARACTER,
   PERMISSION_TEXT_MAX,
   REQUEST_ID_PATTERN,
   answerRequest,

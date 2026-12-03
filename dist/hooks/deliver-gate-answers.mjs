@@ -10,6 +10,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
 async function readHookInput(input) {
@@ -179,10 +180,10 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   await approvals.receive(approved.filter((item) => shown.includes(item)));
   return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } };
 }
-async function main() {
+async function main(input) {
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await deliverGateAnswers();
+    const output = await deliverGateAnswers({ input });
     if (output) {
       process.stdout.write(`${JSON.stringify(output)}
 `);
@@ -192,7 +193,7 @@ async function main() {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("deliver-gate-answers", main);
 }
 export {
   deliverGateAnswers,

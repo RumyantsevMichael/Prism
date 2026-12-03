@@ -26,6 +26,7 @@ import {
 import { recordFinishedRuns } from "../server/session/run-records.mjs";
 import { readWorkflowConfig, runStatisticsCollection } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_USAGE_READ_BUDGET_MS = 1500;
 const FINALIZATION_BUDGET_MS = 2500;
@@ -884,13 +885,13 @@ async function recordSessionTrace({
     return { status: "ignored", reasonCode: SESSION_TRACE_REASON.INVALID_EVENT };
   }
 }
-async function main() {
+async function main(input) {
   configureRecordSync({ pullOnRead: false });
-  await recordSessionTrace();
+  await recordSessionTrace({ input });
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-session-trace", main);
 }
 export {
   createSessionTraceNormalizer,

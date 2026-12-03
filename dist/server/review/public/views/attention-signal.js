@@ -17,9 +17,9 @@ function notificationText(count, project) {
   return { title: count === 1 ? "A question waits for you" : `${count} questions wait for you`, body: `Prism \xB7 ${project}` };
 }
 function notifyControl(permission) {
-  if (permission === "granted") return '<p class="notify-control muted">Desktop notifications are on for new questions while this page is in the background.</p>';
-  if (permission === "denied") return '<p class="notify-control muted">Desktop notifications are blocked for this page in the browser settings.</p>';
-  if (permission === "default") return '<p class="notify-control"><prism-button size="sm" data-notify>Notify me about new questions</prism-button> <span class="muted">A desktop notification appears when a question arrives while this page is in the background.</span></p>';
+  if (permission === "granted") return '<span class="notify-control muted">On for new questions while a Prism page is in the background.</span>';
+  if (permission === "denied") return '<span class="notify-control muted">Blocked for this page in the browser settings.</span>';
+  if (permission === "default") return '<span class="notify-control"><prism-button size="sm" data-notify>Notify me about new questions</prism-button></span>';
   return "";
 }
 export {

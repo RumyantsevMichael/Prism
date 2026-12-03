@@ -1,7 +1,7 @@
 // Generated from src/server/repository-intelligence/semantic-native-provider.mts by scripts/native-build/compile.mjs.
 import { NativeRepositoryIntelligence, openNativeRepositoryIntelligence } from "./native-repository-intelligence.mjs";
 import { nativeSemanticRuntime, semanticError } from "./native-semantic-runtime.mjs";
-import { answeringPreparation, baselineIndex, componentDiagnostics, componentResult, componentStates, indexComponents, prepareComponents, searchComponents, selectComponents, selectedComponents, unionIndex, unionSnapshot, verifyComponents } from "./component-indexes.mjs";
+import { answeringPreparation, componentDiagnostics, componentResult, componentStates, indexComponents, prepareComponents, searchComponents, selectedComponents, unionIndex, unionSnapshot, verifyComponents } from "./component-indexes.mjs";
 import { domainFor, searchExclusion } from "../../native-runtime/domains.mjs";
 import { isTestUnit, sharedDependencyGroups } from "./shared-dependencies.mjs";
 import { moduleInterfaceReport } from "./module-interfaces.mjs";
@@ -11,7 +11,6 @@ import { sharedShapes } from "./shared-shapes.mjs";
 import { sameNameGroups } from "./same-name-units.mjs";
 import { complexUnits } from "./complex-units.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
-import { retainAnalysis } from "../conservation/conservation-analysis.mjs";
 const domains = /* @__PURE__ */ new Set(["code", "instruction", "documentation", "configuration"]);
 const exact = (node, value) => [node.name, node.qualifiedName, node.selector].includes(value);
 const pinned = (hit) => hit.reasons?.some((reason) => ["explicit-design-reference", "expected-modification-target", "exact-symbol"].includes(reason));
@@ -351,7 +350,6 @@ async function searchRepositoryConcepts(input, options = {}) {
   let results = await provider.semanticSearch(input.query, input.filters, input.limit || 10);
   if (results === null) results = await lexicalResults([provider.source], input, input.limit || 10);
   await provider.verifySnapshot();
-  if (input.snapshotId && provider.prepared) await retainAnalysis(input.projectRoot, input.snapshotId, provider.prepared);
   const capabilities = (await provider.describe()).capabilities;
   const diagnostics = [...provider.prepared?.stage === "structure" ? [embeddingsPending()] : [], ...provider.preparation.diagnostics];
   const receipt = {
@@ -439,8 +437,6 @@ async function searchComponentIndexes(input, declaration, options) {
   const candidates = result.status === "degraded" ? await lexicalResults(selected.map((entry) => entry.source), input, limit, selected.map((entry) => entry.component)) : searched.results;
   const verified = result.status === "degraded" ? selected : included.filter((_, position) => searched.answers[position] !== null).map(({ index }) => selected[index]);
   await verifyComponents(verified, verifySource);
-  if (input.snapshotId && result.status === "ready" && selected.length === (await selectComponents(declaration, sources)).length)
-    await retainAnalysis(input.projectRoot, input.snapshotId, await baselineIndex(selected, preparations, result));
   const prepared = providers.map((provider) => provider.prepared);
   const pending = result.status === "degraded" ? [] : result.components.filter((state) => state.status === "included" && state.embeddings === "pending").map((state) => state.component);
   const diagnostics = missingFirst([...pending.length ? [embeddingsPending(pending)] : [], ...componentDiagnostics(result, preparations)]);

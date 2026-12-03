@@ -75,6 +75,7 @@ async function acquireFileLock(artifactPath, makeError, options) {
             continue;
           }
         }
+        if (options.yieldToHolder && typeof owner.token === "string" && live && !old) break;
       } catch (lockError) {
         if (lockError.code !== "ENOENT") {
           throw lockError;

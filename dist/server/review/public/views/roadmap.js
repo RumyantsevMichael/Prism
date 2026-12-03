@@ -16,7 +16,7 @@ function initiativeLink(id, title) {
 }
 const names = (ids, titles) => ids.map((id) => titles.get(id) ?? id).join(", ");
 function dependencyIcons(item, titles) {
-  const icon = (kind, ids, word) => ids.length ? `<prism-chip interactive class="roadmap-dep" data-related="${escapeHtml(ids.join(" "))}" label="${word} ${escapeHtml(names(ids, titles))}" tip="${word} ${escapeHtml(names(ids, titles))}"><prism-icon slot="start" name="${kind}" size="xs"></prism-icon>${ids.length}</prism-chip>` : "";
+  const icon = (kind, ids, word) => ids.length ? `<prism-chip interactive class="roadmap-dep" data-related="${escapeHtml(ids.join(" "))}" data-related-word="${word}" label="${word} ${escapeHtml(names(ids, titles))}"><prism-icon slot="start" name="${kind}" size="xs"></prism-icon>${ids.length}</prism-chip>` : "";
   const icons = icon("needs", item.requires, "Needs") + icon("unblocks", item.requiredBy, "Unblocks");
   return icons ? `<span class="roadmap-deps">${icons}</span>` : "";
 }
@@ -160,10 +160,55 @@ async function graph(container, data, ctx, titles, archive) {
   await renderGraph(viewport, { label: "Initiative dependencies", nodes, edges }, { onSelect: (id, options) => ctx.openArtifact(`initiative:${id}`, options), clusterLabels: new Map([...data.bands, "Superseded"].map((band) => [band, band])) });
   enablePanZoom(section, ctx.state.graph ??= {});
 }
-function bindDependencies(root) {
+function bindDependencies(root, items, ctx) {
   const boardRoot = root.querySelector(".roadmap-board");
   if (!boardRoot) return;
   let pinned = null;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  if (typeof document !== "undefined") for (const old of document.querySelectorAll("prism-hover-card.roadmap-related")) old.remove();
+  const hover = typeof document === "undefined" ? null : document.createElement("prism-hover-card");
+  let shownFor = null;
+  let leaving = null;
+  if (hover) {
+    hover.hidden = true;
+    hover.classList.add("roadmap-related");
+    document.body.append(hover);
+    hover.addEventListener("pointerenter", () => clearTimeout(leaving));
+    hover.addEventListener("pointerleave", () => hideSoon());
+    hover.addEventListener("click", (event) => {
+      if (event.target.closest?.("a[data-artifact]")) hideNow();
+    });
+  }
+  const showCard = (chip) => {
+    if (!hover) return;
+    clearTimeout(leaving);
+    if (shownFor === chip && !hover.hidden) return;
+    shownFor = chip;
+    const ids = (chip.dataset.related ?? "").split(" ").filter(Boolean);
+    const body = document.createElement("div");
+    body.className = "roadmap-related-body";
+    const word = chip.dataset.relatedWord ?? "";
+    body.innerHTML = `<p class="roadmap-related-head">${escapeHtml(word)} ${plural(ids.length, "initiative")}</p><div class="roadmap-related-list">${ids.map((id) => {
+      const item = byId.get(id);
+      return `<a class="roadmap-related-entry" href="./review?artifact=${encodeURIComponent(`initiative:${id}`)}" data-artifact="initiative:${escapeHtml(id)}"><span class="roadmap-related-title">${escapeHtml(item?.title ?? id)}</span>${item?.state ? stateBadge(item.state) : ""}</a>`;
+    }).join("")}</div><p class="roadmap-related-hint">Press ${escapeHtml(word)} to keep them marked on the board.</p>`;
+    hover.replaceContent(body);
+    bindLinks(hover, ctx);
+    hover.showAt(chip);
+  };
+  const hideNow = () => {
+    clearTimeout(leaving);
+    if (hover) hover.hidden = true;
+    shownFor = null;
+    mark(pinned);
+  };
+  const hideSoon = () => {
+    clearTimeout(leaving);
+    leaving = setTimeout(() => {
+      if (hover?.matches(":hover") || shownFor?.matches(":hover")) return;
+      hideNow();
+    }, 150);
+  };
   const mark = (chip) => {
     const related = new Set((chip?.dataset.related ?? "").split(" ").filter(Boolean));
     const from = chip?.closest("[data-initiative]")?.dataset.initiative ?? null;
@@ -177,9 +222,15 @@ function bindDependencies(root) {
   for (const chip of boardRoot.querySelectorAll(".roadmap-dep")) {
     const show = () => mark(chip);
     const hide = () => mark(pinned);
-    chip.addEventListener("pointerenter", show);
+    chip.addEventListener("pointerenter", () => {
+      show();
+      showCard(chip);
+    });
     chip.addEventListener("focusin", show);
-    chip.addEventListener("pointerleave", hide);
+    chip.addEventListener("pointerleave", () => {
+      if (!hover) return hide();
+      hideSoon();
+    });
     chip.addEventListener("focusout", hide);
     chip.setAttribute("pressed", "false");
     chip.addEventListener("click", () => {
@@ -268,7 +319,7 @@ async function render(container, entity, ctx) {
     if (ROADMAP_GROUPINGS.some(([name]) => name === event.detail?.value)) choose("roadmap.groupBy", event.detail.value);
   });
   container.querySelector("[data-roadmap-archive]").addEventListener("click", () => choose("roadmap.showArchived", !view.archive));
-  bindDependencies(container);
+  bindDependencies(container, data.items, ctx);
   applyWidths(container);
   bindLinks(container, ctx);
 }

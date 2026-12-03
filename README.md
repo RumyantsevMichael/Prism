@@ -16,7 +16,7 @@ For a change that fits in one session, plain Claude Code or Codex is faster and 
 - **Verified completion.** Prism runs your configured test command itself, after you allow it once, and a slice is done only on a fresh passing run.
 - **Review where it pays.** Design marks risky slices, such as security-heavy ones, for an independent review in a fresh context.
 - **Local semantic search.** A bundled index searches code and docs by meaning, on your machine, with nothing else to install.
-- **Review browser.** Roadmap board, slice graphs, rendered PlantUML diagrams, change maps, and review findings on `127.0.0.1`.
+- **Review browser.** Roadmap board, slice graphs, rendered PlantUML diagrams, verification runs, and review findings on `127.0.0.1`.
 - **Answer in the browser.** Questions for you wait on one Attention page, and in Claude Code the agent resumes when you answer.
 - **Durable records.** Requirements in EARS, decisions as ADRs, and acceptance behavior as Gherkin.
 - **Refactoring analysis.** Find duplicated logic, repeated values, diverged copies, and oversized classes and functions.
@@ -73,7 +73,7 @@ In Codex, pick the same skills from the skill picker or mention them in your req
 - [Shared records](docs/user-guide/shared-records.md): one record store for every worktree, clone, and machine, synced through Git, that also holds requirements, ADRs, and plans.
 - [Review browser](docs/user-guide/review-browser.md): navigation, search, answering questions, and several projects.
 - [Repository intelligence](docs/user-guide/repository-intelligence.md): search, analysis tools, providers, and fit checks.
-- [Artifact conservation](docs/user-guide/artifact-conservation.md): how review checks planned changes against the source.
+- [Slice reviews](docs/user-guide/artifact-conservation.md): how an independent review of a verified slice is recorded.
 - [Refactoring](docs/user-guide/refactoring.md) and [Decision history](docs/user-guide/decision-history.md).
 
 ## Update
@@ -85,7 +85,11 @@ In Codex, pick the same skills from the skill picker or mention them in your req
 
 In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
 
+The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code and Codex and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as the [review browser guide](docs/user-guide/review-browser.md#harnesses-in-settings) describes.
+A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
+
 Both commands install the latest release, and an update moves you only when a new release is published.
+Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/bin/prism" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as the [review browser guide](docs/user-guide/review-browser.md) describes.
 Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 Before 1.0, a minor release can include a breaking migration, and [Upgrading to managed records](docs/user-guide/upgrading-to-managed-records.md) covers the one in 0.10.0.
 

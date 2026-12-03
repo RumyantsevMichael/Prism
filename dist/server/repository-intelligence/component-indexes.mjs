@@ -197,22 +197,8 @@ async function selectedComponents(projectRoot, declaration, paths, expectedSnaps
   if (expectedSnapshot && expectedSnapshot !== snapshot) throw semanticError("stale_snapshot", "The expected repository snapshot has changed. Repeat the reuse search.");
   return { root, sources, selected, siblings, read, snapshot };
 }
-async function baselineIndex(selected, preparations, result) {
-  const included = result.components.flatMap((state, index2) => state.status === "included" ? [{ component: state.component, prepared: preparations[index2].prepared }] : []);
-  const union = unionIndex(included, result.snapshot, result.indexRevision), index = union.index;
-  const uncovered = {};
-  for (const [position, state] of result.components.entries()) if (state.status !== "included") for (const file of (await selected[position].source.snapshot()).files) uncovered[file.file] = false;
-  return { ...union, index: {
-    ...index,
-    fileCoverage: { ...index.fileCoverage, ...uncovered },
-    ...index.syntaxCoverage ? { syntaxCoverage: { ...index.syntaxCoverage, ...uncovered } } : {},
-    structureComplete: index.structureComplete && !Object.keys(uncovered).length,
-    diagnostics: [...result.diagnostics, ...index.diagnostics]
-  } };
-}
 export {
   answeringPreparation,
-  baselineIndex,
   baselineSources,
   componentDiagnostics,
   componentResult,

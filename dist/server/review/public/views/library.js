@@ -14,7 +14,10 @@ const statusWord = (entry) => String(entry.status ?? "").trim().split(/\s+/)[0] 
 const statusRank = (word) => word === NO_STATUS ? Infinity : STATUS_ORDER.indexOf(word) === -1 ? STATUS_ORDER.length : STATUS_ORDER.indexOf(word);
 function scopeChip(path, ctx, scope) {
   const label = scope ?? ctx.scopeLabel?.(path);
-  return label && !ctx.groupedByScope ? `<prism-chip data-scope-label>${escapeHtml(label)}</prism-chip>` : "";
+  if (!label || ctx.groupedByScope) return "";
+  const [repository, component] = String(label).split("/");
+  const tip = label === "workspace" ? "Workspace: every repository" : component ? `Component ${component} of ${repository}` : `Repository ${repository}`;
+  return `<prism-chip data-scope-label tip="${escapeHtml(tip)}"><prism-icon slot="start" name="${component ? "component" : "store"}" size="xs"></prism-icon>${escapeHtml(label)}</prism-chip>`;
 }
 const scopeSource = (label) => label === "workspace" ? "every repository" : label.includes("/") ? `component of ${label.split("/")[0]}` : "repository";
 const byScopeLabel = (left, right) => left === "workspace" ? -1 : right === "workspace" ? 1 : left.localeCompare(right);
@@ -23,7 +26,9 @@ const groupHead = (name, count, source = "") => `<div class="prism-lib-group"><h
 const cell = (html, className = "") => `<span class="prism-lib-cell${className ? ` ${className}` : ""}">${html}</span>`;
 const quiet = (text) => cell(escapeHtml(text), "muted");
 function titleCell(path, ctx, title, icon, detail = "", scope = null, format = null) {
-  return `<span class="prism-lib-title"><prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${artifactLink(path, ctx, title)}${scopeChip(path, ctx, scope)}${detail ? `<span class="prism-lib-cell is-detail">${escapeHtml(detail)}</span>` : ""}</span>${formatBadge(format)}</span>`;
+  const link = artifactLink(path, ctx, title);
+  const scoped = scopeChip(path, ctx, scope);
+  return `<span class="prism-lib-title"><prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${scoped ? `<span class="prism-lib-title-line">${link}${scoped}</span>` : link}${detail ? `<span class="prism-lib-cell is-detail">${escapeHtml(detail)}</span>` : ""}</span>${formatBadge(format)}</span>`;
 }
 function linkChip(ref, ctx, label, meta = "") {
   const chip = artifactChip(ref, ctx, label);

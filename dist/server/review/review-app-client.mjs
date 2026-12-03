@@ -1,12 +1,17 @@
 // Generated from src/server/review/review-app-client.mts by scripts/native-build/compile.mjs.
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import http from "node:http";
-import { homedir } from "node:os";
-import { pluginPath, pluginVersion as installedVersion } from "../plugin-root.mjs";
-import { REVIEW_APP_PROTOCOL, appAlive, lockPath, olderVersion, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
+import { EventEmitter } from "node:events";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { pluginPath } from "../plugin-root.mjs";
+import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { handedOffEntry } from "./successor.mjs";
+import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
 const REQUEST_TIMEOUT_MS = 2e3;
 const BUSY_TIMEOUT_MS = 30 * 1e3;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
@@ -18,7 +23,7 @@ const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 function failure(message, reachable, fields = {}) {
   return Object.assign(new Error(message), { reachable, ...fields });
 }
-function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS } = {}) {
+function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIMEOUT_MS, { alive = null, busyMs = BUSY_TIMEOUT_MS, limit = RESPONSE_LIMIT } = {}) {
   return new Promise((settle, fail) => {
     let deadline = null, done = false;
     const resolve = (value) => {
@@ -45,7 +50,7 @@ function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIME
       let size = 0;
       response.on("data", (chunk) => {
         size += chunk.length;
-        if (size > RESPONSE_LIMIT) abandon("The review app answer is too large.");
+        if (size > limit) abandon("The review app answer is too large.");
         else chunks.push(chunk);
       });
       response.on("end", () => {
@@ -77,27 +82,176 @@ function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIME
       Promise.resolve(alive()).catch(() => false).then((running) => {
         if (done) return;
         if (!running) abandon("The review app did not answer, and it is no longer running.");
-        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round((timeoutMs + busyMs) / 1e3)} seconds.`, { busy: true }), Math.max(0, busyMs));
+        else deadline = setTimeout(() => abandon(`The review app is running but did not answer within ${Math.round(((timeoutMs ?? 0) + busyMs) / 1e3)} seconds.`, { busy: true }), Math.max(0, busyMs));
       });
     };
-    deadline = setTimeout(late, Math.max(0, timeoutMs));
+    if (timeoutMs !== null) deadline = setTimeout(late, Math.max(0, timeoutMs));
     request.once("error", (error) => reject(Object.assign(error, { reachable: false })));
     request.end(text || void 0);
   });
 }
-function launchReviewApp({ directory }) {
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_COMMAND)$/i;
+const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
+function agentHostSettings(env = process.env) {
+  return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));
+}
+function appEnvironment(directory, base = process.env) {
+  const environment = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (value === void 0 || NOT_PASSED.test(name) || CREDENTIAL_VARIABLE.test(name)) continue;
+    if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
+  }
+  environment.PRISM_REVIEW_APP_DIR = directory;
+  return environment;
+}
+const PID_POLL_MS = 50;
+const PID_WAIT_MS = 10 * 1e3;
+const STALE_LAUNCH_MS = 24 * 60 * 60 * 1e3;
+function removeStaleLaunchFiles() {
   try {
-    const child = spawn(process.execPath, [pluginPath("dist", "server", "review-app.mjs")], {
+    const now = Date.now();
+    for (const name of readdirSync(tmpdir())) {
+      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit)?$/.test(name)) continue;
+      const file = path.join(tmpdir(), name);
+      try {
+        if (now - statSync(file).mtimeMs > STALE_LAUNCH_MS) rmSync(file, { force: true });
+      } catch {
+      }
+    }
+  } catch {
+  }
+}
+const EXIT_POLL_MS = 500;
+function launchWithoutHandles(entry, env, direct) {
+  const app = new EventEmitter();
+  app.pid = void 0;
+  app.exitCode = null;
+  app.signalCode = null;
+  let exited = false;
+  const timers = [];
+  const exit = (code, signal) => {
+    if (exited) return;
+    exited = true;
+    for (const timer of timers) clearInterval(timer);
+    app.exitCode = code;
+    app.signalCode = signal;
+    app.emit("exit", code, signal);
+  };
+  app.kill = (signal = "SIGTERM") => {
+    if (app.pid === void 0 || exited) return false;
+    try {
+      process.kill(app.pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  app.unref = () => {
+  };
+  const fallBack = () => {
+    if (exited) return;
+    let child;
+    try {
+      child = direct();
+    } catch {
+      exit(1, null);
+      return;
+    }
+    app.pid = child.pid;
+    child.once("exit", (code, signal) => exit(code, signal));
+    child.once("error", () => exit(1, null));
+  };
+  removeStaleLaunchFiles();
+  const pidFile = path.join(tmpdir(), `prism-launch-${randomUUID()}.pid`);
+  const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
+  let starter;
+  try {
+    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("bin", "start-hidden.js")], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...process.env, PRISM_REVIEW_APP_DIR: directory }
+      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${pluginPath("dist", "server", "review", "start-detached.mjs")}" "${entry}" "${pidFile}"` }
     });
-    child.on("error", () => {
-    });
-    child.unref();
-    return child;
+  } catch {
+    fallBack();
+    return app;
+  }
+  let failed = false;
+  starter.once("error", () => {
+    failed = true;
+  });
+  starter.once("close", (code) => {
+    if (failed || code !== 0) {
+      fallBack();
+      return;
+    }
+    const waitUntil = Date.now() + PID_WAIT_MS;
+    const read = setInterval(() => {
+      let pid = NaN;
+      try {
+        pid = Number(readFileSync(pidFile, "utf8"));
+      } catch {
+      }
+      if (!(Number.isSafeInteger(pid) && pid > 0) && (existsSync(`${pidFile}.exit`) || Date.now() > waitUntil)) {
+        clearInterval(read);
+        for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+        fallBack();
+        return;
+      }
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        clearInterval(read);
+        app.pid = pid;
+        let missing = 0;
+        const ended = setInterval(() => {
+          let result = null;
+          try {
+            result = parseStoreJson(readFileSync(`${pidFile}.exit`, "utf8"));
+          } catch {
+          }
+          if (result) {
+            for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+            exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
+            return;
+          }
+          let running = true;
+          try {
+            process.kill(pid, 0);
+          } catch {
+            running = false;
+          }
+          missing = running ? 0 : missing + 1;
+          if (missing >= 2) {
+            rmSync(pidFile, { force: true });
+            exit(null, null);
+          }
+        }, EXIT_POLL_MS);
+        ended.unref();
+        timers.push(ended);
+      }
+    }, PID_POLL_MS);
+    read.unref();
+    timers.push(read);
+  });
+  starter.unref();
+  return app;
+}
+function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }) {
+  try {
+    const direct = () => {
+      const child = spawn(process.execPath, [entry], {
+        cwd: homedir(),
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: appEnvironment(directory)
+      });
+      child.on("error", () => {
+      });
+      child.unref();
+      return child;
+    };
+    return process.platform === "win32" ? launchWithoutHandles(entry, appEnvironment(directory), direct) : direct();
   } catch {
     return null;
   }
@@ -113,7 +267,7 @@ async function lockCleared(directory, deadline) {
   }
   return false;
 }
-function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, pluginVersion = installedVersion(), evidenceDirectory, intelligenceDirectory, recordStoreDirectory } = {}) {
+function createReviewAppClient({ directory = reviewAppDirectory(), launch = launchReviewApp, startTimeoutMs = START_TIMEOUT_MS, busyTimeoutMs = BUSY_TIMEOUT_MS, reconnectGraceMs = RECONNECT_GRACE_MS, evidenceDirectory, intelligenceDirectory, recordStoreDirectory } = {}) {
   const storage = Object.fromEntries(Object.entries({ evidenceDirectory, intelligenceDirectory, recordStoreDirectory }).filter(([, value]) => value !== void 0));
   let current = null;
   let connecting = null;
@@ -126,7 +280,8 @@ function createReviewAppClient({ directory = reviewAppDirectory(), launch = laun
     try {
       const health = await controlRequest(candidate, "GET", "/control/health", void 0, remaining(deadline), patient ? { alive: alive(candidate), busyMs: busyTimeoutMs } : {});
       if (!Number.isSafeInteger(health.protocol)) return null;
-      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null };
+      const startedBy = typeof health.startedBy === "string" ? health.startedBy : typeof candidate.startedBy === "string" ? candidate.startedBy : null;
+      return { ...candidate, protocol: health.protocol, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null, startedBy };
     } catch {
       return null;
     }
@@ -137,7 +292,8 @@ function createReviewAppClient({ directory = reviewAppDirectory(), launch = laun
     const deadline = Date.now() + startTimeoutMs;
     const discovery = await readDiscovery(directory);
     const found = await proven(discovery, deadline, { patient: true });
-    if (found && found.protocol >= REVIEW_APP_PROTOCOL && !olderVersion(found.pluginVersion, pluginVersion)) return found;
+    if (found && found.protocol >= REVIEW_APP_PROTOCOL) return found;
+    if (found?.startedBy === "desktop") throw failure("The review app that the desktop app started is of an older protocol.", false);
     if (!found && await appAlive(directory, discovery)) throw failure("The review app is running but too busy to answer.", false, { busy: true });
     if (found) {
       replaced = true;
@@ -176,7 +332,15 @@ function createReviewAppClient({ directory = reviewAppDirectory(), launch = laun
     }
   }
   async function renew(projectRoot) {
-    return call("PUT", `/control/projects/${leases.get(projectRoot).id}`, { projectRoot, ...storage });
+    const lease = leases.get(projectRoot);
+    const sent = call("PUT", `/control/projects/${lease.id}`, { projectRoot, ...storage });
+    lease.sent = sent.catch(() => {
+    });
+    return sent;
+  }
+  async function releaseLease(lease) {
+    await lease.sent;
+    if (current) await controlRequest(current, "DELETE", `/control/projects/${lease.id}`);
   }
   async function register(projectRoot) {
     if (leases.has(projectRoot)) return renew(projectRoot);
@@ -200,7 +364,7 @@ function createReviewAppClient({ directory = reviewAppDirectory(), launch = laun
     if (!lease) return;
     leases.delete(projectRoot);
     clearInterval(lease.timer);
-    if (current) void controlRequest(current, "DELETE", `/control/projects/${lease.id}`).catch(() => {
+    void releaseLease(lease).catch(() => {
     });
   }
   function present(projectRoot, { tabs, group, by, open }) {
@@ -221,12 +385,19 @@ function createReviewAppClient({ directory = reviewAppDirectory(), launch = laun
     const released = [...leases.values()];
     leases.clear();
     for (const lease of released) clearInterval(lease.timer);
-    if (!current) return;
-    await Promise.allSettled(released.map((lease) => controlRequest(current, "DELETE", `/control/projects/${lease.id}`)));
+    await Promise.allSettled(released.map(releaseLease));
   }
-  return { directory, register, release, present, presentRoot, openAtStart, start, close };
+  function launchRun(projectRoot, run, settings = {}) {
+    return call("POST", "/control/runs", { projectRoot, run, settings });
+  }
+  return { directory, register, release, present, presentRoot, openAtStart, start, close, launchRun };
 }
 export {
+  AGENT_HOST_SETTINGS,
+  agentHostSettings,
+  appEnvironment,
+  controlRequest,
   createReviewAppClient,
-  launchReviewApp
+  launchReviewApp,
+  lockCleared
 };

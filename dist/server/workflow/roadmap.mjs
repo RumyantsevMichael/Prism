@@ -11,7 +11,7 @@ import { fitScopes, normalizeRequirementReference, readInitiative, scopeDependen
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { closeShipGate, readCoordinationState } from "./state.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
-import { resolveArtifactPath } from "../conservation/change-map.mjs";
+import { resolveProjectFile } from "./project-file-path.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { revisionMismatch } from "./revision.mjs";
 import { objectsAt } from "./git-objects.mjs";
@@ -92,8 +92,8 @@ async function resolveRoadmap(projectRoot, createParent = false) {
   if (!paths) throw fail("invalid_config", "The workflow config disables the roadmap path.");
   const record = await locateRecord(projectRoot, { kind: "roadmap" });
   const inStore = await inArtifactStore(projectRoot, paths.projection);
-  const projection = inStore ? { deltaPath: paths.projection } : await resolveArtifactPath(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
-  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.deltaPath, inStore, recordName: path.posix.basename(paths.record) };
+  const projection = inStore ? { relative: paths.projection } : await resolveProjectFile(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
+  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.relative, inStore, recordName: path.posix.basename(paths.record) };
 }
 async function heldRequirements(projectRoot) {
   const loaded = await resolveRoadmap(projectRoot).then(loadRoadmap).catch(() => null);
@@ -195,12 +195,12 @@ function mergeRoadmapRecord(versions) {
       else if (Object.hasOwn(scalars, key)) merged[key] = scalars[key];
     }
     const errors = validateRoadmap(merged);
-    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}`, invalid: true };
     const contents = serializeRoadmap(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB.", invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The roadmap record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The roadmap record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 async function loadRoadmap(resolved) {

@@ -12,7 +12,7 @@ import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
 import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
@@ -22,6 +22,8 @@ import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
 import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
+import { createHarnesses } from "./views/harnesses.js";
+import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
@@ -402,11 +404,12 @@ function showHistory() {
 }
 const WRITE_SESSION_KEY = "prism-write-session";
 const RUN_OPTIONS_DEADLINE_MS = 75e3;
+let keptWriteSession = null;
 function writeSession() {
   try {
-    return sessionStorage.getItem(WRITE_SESSION_KEY);
+    return sessionStorage.getItem(WRITE_SESSION_KEY) ?? keptWriteSession;
   } catch {
-    return null;
+    return keptWriteSession;
   }
 }
 function endWriteSession() {
@@ -476,8 +479,15 @@ async function takeWriteGrant() {
   try {
     const response = await appFetch("./api/write-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant }) });
     const answer = await response.json().catch(() => ({}));
-    if (response.ok && typeof answer.token === "string") sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
-    else noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
+    if (response.ok && typeof answer.token === "string") {
+      keptWriteSession = answer.token;
+      try {
+        sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
+      } catch {
+      }
+    } else {
+      noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
+    }
   } catch {
     noteReadOnlyReason("unanswered");
   }
@@ -1158,6 +1168,43 @@ function showCodingAgents(shown) {
   void codingAgents.refresh();
   return ready;
 }
+let harnessesShown = null;
+const harnesses = createHarnesses({
+  root: document.getElementById("settings-harnesses-list"),
+  request: (route, options) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  shown: () => {
+    if (harnessesShown) queueMicrotask(harnessesShown);
+  },
+  onListing: (listing, { first }) => {
+    if (first) showUpdateToast(listing);
+  }
+});
+function showHarnesses(shown) {
+  harnessesShown = shown;
+  const ready = harnesses.ready();
+  void harnesses.refresh();
+  return ready;
+}
+const UPDATE_TOAST_KEY = "prism.review.update-toast";
+let updateToastShown = null;
+function showUpdateToast(listing) {
+  if (listing?.offer !== true || listing.updatedFrom === null || listing.updatedFrom === void 0 || typeof listing.release !== "string") return;
+  if (updateToastShown === listing.release) return;
+  try {
+    if (localStorage.getItem(UPDATE_TOAST_KEY) === listing.release) return;
+  } catch {
+  }
+  updateToastShown = listing.release;
+  try {
+    localStorage.setItem(UPDATE_TOAST_KEY, listing.release);
+  } catch {
+  }
+  toast.show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
+}
+let showSettingsSection = () => {
+};
 function startSettings() {
   const sections = document.getElementById("settings-sections");
   let current = "appearance";
@@ -1168,9 +1215,17 @@ function startSettings() {
       if (current === "prism-runs") showSection("prism-runs");
     }) : name === "agents" ? chosen ? showCodingAgents(() => {
       if (current === "agents") showSection("agents");
-    }) : codingAgents?.ready() ?? false : true;
+    }) : codingAgents?.ready() ?? false : name === "harnesses" ? chosen ? showHarnesses(() => {
+      if (current === "harnesses") showSection("harnesses");
+    }) : harnesses.ready() : name === "about" ? chosen ? showReleases(() => {
+      if (current === "about") showSection("about");
+    }) : releasesRead : true;
     for (const section2 of settingsDialog.querySelectorAll(".settings-section")) section2.hidden = section2.dataset.section !== name || !ready;
     for (const item of sections.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
+  };
+  showSettingsSection = (name) => {
+    if (current === name) current = "";
+    showSection(name);
   };
   const panes = settingsDialog.querySelector(".settings");
   const back = document.getElementById("settings-back");
@@ -1185,7 +1240,8 @@ function startSettings() {
     panes.dataset.pane = "list";
     sections.querySelector("prism-tree-item[selected]")?.focus();
   });
-  document.getElementById("settings-button").addEventListener("click", () => openSettings());
+  document.getElementById("settings-button").addEventListener("click", () => openSettings(firstAdvised()));
+  startSettingsAdvice({ dialog: settingsDialog, button: document.getElementById("settings-button"), toast: (message, options) => showToast(message, options) });
   const root = document.documentElement;
   const theme = document.getElementById("settings-theme");
   const density = document.getElementById("settings-density");
@@ -1233,7 +1289,7 @@ function startSettings() {
     openCatalog();
   });
 }
-function openSettings() {
+function openSettings(section2 = null) {
   const store = document.getElementById("store-status");
   document.getElementById("settings-store-name").textContent = store.hidden ? "No record store" : store.getAttribute("data-name") || "Record store";
   document.getElementById("settings-store-state").textContent = store.hidden ? "This workspace keeps no records yet." : (store.getAttribute("tip") ?? "").split("\n")[0];
@@ -1241,10 +1297,24 @@ function openSettings() {
   document.getElementById("settings-quiet-row").hidden = !codeRepositories.length;
   document.getElementById("settings-quiet-days").value = String(preference("code.quietDays"));
   if (settingsDialog.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
-  settingsDialog.querySelector(".settings").dataset.pane = "list";
+  if (settingsDialog.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {
+  });
+  if (settingsDialog.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section2) void harnesses.refresh();
+  if (section2) showSettingsSection(section2);
+  showNotifySetting();
+  settingsDialog.querySelector(".settings").dataset.pane = section2 ? "section" : "list";
   settingsDialog.show();
   showPersonalAccess();
   loadPersonalSettings();
+}
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row").hidden = permission === null;
+  const slot = document.getElementById("settings-notify");
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
 }
 function showPersonalAccess() {
   const writable = Boolean(writeSession());
@@ -1312,12 +1382,45 @@ async function savePersonalSetting(name, value) {
 function openCatalog() {
   window.open(new URL("./kit/catalog", location.href).href, "_blank", "noopener");
 }
+const STARTERS = { plugin: "Started by a Prism plugin", desktop: "Started by the Prism desktop app" };
+let releasesRead = false;
+let releaseReads = 0;
+function showReleases(shown) {
+  const read = ++releaseReads;
+  void fetchJson(`${appRoot}api/releases`).then((answer) => {
+    if (read === releaseReads) drawReleases(answer);
+  }, () => {
+  }).finally(() => {
+    if (read !== releaseReads) return;
+    releasesRead = true;
+    shown();
+  });
+  return releasesRead;
+}
+function drawReleases(answer) {
+  if (typeof answer?.release === "string") showAboutVersion(answer.release);
+  const starter = document.getElementById("about-starter");
+  starter.textContent = STARTERS[answer?.startedBy] ?? "";
+  starter.hidden = !starter.textContent;
+  const holder = document.getElementById("about-releases");
+  const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
+  holder.hidden = sessions.length === 0;
+  holder.innerHTML = sessions.length === 0 ? "" : `<h4 id="about-releases-heading" class="about-releases-heading">Sessions on another release</h4><div class="prism-rows" role="list" aria-labelledby="about-releases-heading">${sessions.map(releaseSessionHtml).join("")}</div>`;
+}
+function releaseSessionHtml(session) {
+  const client = typeof session?.client?.name === "string" ? [session.client.name, session.client.version].filter((part) => typeof part === "string" && part).join(" ") : "Unknown client";
+  const folder = typeof session?.projectDir === "string" && session.projectDir ? `<span class="about-release-folder">${escapeHtml(session.projectDir)}</span>` : `<span class="settings-hint">No project</span>`;
+  return `<prism-row icon="agent" tone="warning" wrap stack>${escapeHtml(client)}
+    <span slot="detail">${folder}<span>${escapeHtml(session?.alignment ?? "")}</span></span>
+    <prism-badge slot="kind" tone="warning">Plugin release ${escapeHtml(session?.release ?? "")}</prism-badge>
+  </prism-row>`;
+}
 function showAboutVersion(version) {
   const shown = document.getElementById("about-version");
   if (shown) shown.textContent = typeof version === "string" && version ? version : "not known";
 }
-function showToast(message, { tone = "neutral" } = {}) {
-  toast.show?.(message, { tone });
+function showToast(message, { tone = "neutral", action = void 0 } = {}) {
+  toast.show?.(message, { tone, action });
 }
 function setDiagramScale(section2, scale) {
   const svg = section2.querySelector("svg");
@@ -1358,7 +1461,9 @@ function configureDiagram(section2, source) {
       const sourcePanel = section2.querySelector(".diagram-source");
       sourcePanel.hidden = !sourcePanel.hidden;
       control.setAttribute("aria-expanded", String(!sourcePanel.hidden));
-      control.textContent = sourcePanel.hidden ? "Show source" : "Hide source";
+      const word = sourcePanel.hidden ? "Show source" : "Hide source";
+      control.setAttribute("label", word);
+      control.setAttribute("tip", word);
     } else if (action === "copy") {
       try {
         await navigator.clipboard.writeText(source);
@@ -1452,11 +1557,11 @@ function diagramCard(diagram, { compact = false } = {}) {
   }
   section2.innerHTML = `
     <div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">\u2212</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="copy" tip="Copy PlantUML source">Copy</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="copy" label="Copy" tip="Copy PlantUML source"><prism-icon name="copy" size="sm" aria-hidden="true"></prism-icon></prism-button>
     </div>
     <prism-canvas class="diagram-output" pannable><prism-spinner label="Rendering diagram"></prism-spinner></prism-canvas>
     <div class="diagram-source" hidden><prism-code language="plantuml"><pre><code>${highlight(diagram.source, "plantuml")}</code></pre></prism-code></div>`;
@@ -2867,9 +2972,7 @@ function codeCloneRead(data) {
   return { ...data, path: data.ref, file: data.path, kind: "source", diagrams: [] };
 }
 const KIND_LABELS = {
-  "change-map": "Change map",
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 function viewState(path) {
@@ -3002,7 +3105,7 @@ function paletteEntries() {
 }
 let recordStoreStatus = null;
 function renderStoreSync(data) {
-  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync);
+  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync, data.storeFormat);
 }
 startSettings();
 watchDiagramTheme();
@@ -3052,10 +3155,14 @@ const sidebarResizer = document.getElementById("sidebar-resizer");
 function setSidebarWidth(width, { remember = false } = {}) {
   if (Number.isFinite(width)) shell.style.setProperty("--sidebar-width", `${width}px`);
   else shell.style.removeProperty("--sidebar-width");
-  const shown = sidebar.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle(sidebar).marginInlineEnd || "0") : width;
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+function sidebarGap() {
+  return parseFloat(getComputedStyle(sidebar).marginInlineEnd || "0");
 }
 sidebarResizer.addEventListener("prism-resize", (event) => setSidebarWidth(event.detail.width, { remember: event.detail.done }));
 sidebarResizer.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -3124,6 +3231,7 @@ async function initialize() {
   await takeWriteGrant();
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
+  void harnesses.refresh();
   const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
   offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
@@ -3290,6 +3398,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref, anchor) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref, anchor) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -3299,7 +3411,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   panelPreview = createLinkPreview({
     root: sidePanel.body,
@@ -3310,7 +3423,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");
@@ -3413,7 +3527,7 @@ async function initialize() {
     } else if (event.key === "," && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       if (settingsDialog.isOpen) settingsDialog.close();
-      else openSettings();
+      else openSettings(firstAdvised());
     } else if (event.key === "[" && !typing && !overlayOpen() && wideWindow.matches && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSidebarCollapsed(!shell.classList.contains("sidebar-collapsed"));

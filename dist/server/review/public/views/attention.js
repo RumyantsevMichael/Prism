@@ -3,7 +3,6 @@ import { artifactChip, artifactLink, badge, bindLinks, chip, emptyState, escapeH
 import { recordKind, recordLabel } from "./entities.js";
 import { claimAttributes } from "./claims.js";
 import { isExpired } from "./claim-index.js";
-import { notifyControl } from "./attention-signal.js";
 import { currentPhase } from "./slice.js";
 import { timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
@@ -170,7 +169,6 @@ function inspectLabel(artifact, ctx) {
   const record = artifact.record ?? null;
   const count = (value, word) => plural(Number.isInteger(value) ? value : 0, word);
   if (record?.kind === "design") return { label: `Design \xB7 ${count(record.clauses, "clause")} \xB7 ${count(record.frozenTests, "frozen test")}` };
-  if (record?.kind === "change-map") return { label: `Change map \xB7 ${count(record.plannedChanges, "planned change")}` };
   if (record?.kind === "review-ledger") return { label: `Review ledger \xB7 ${count(record.openFindings, "open finding")}` };
   if (record?.kind === "decision") return { label: [record.title, "Decision", record.status].filter(Boolean).join(" \xB7 ") };
   if (record?.kind === "requirements") return { label: `${record.title} \xB7 Requirements` };
@@ -180,8 +178,8 @@ function inspectLabel(artifact, ctx) {
   if (named.code) return { label: artifact.path, code: true };
   return { label: named.label === named.kind ? named.kind : `${named.label} \xB7 ${named.kind}` };
 }
-const DOCUMENT_ICONS = { design: "document", "change-map": "grid", "review-ledger": "flask", decision: "scale", requirements: "document" };
-const DOCUMENT_ORDER = { design: 0, "change-map": 1, "review-ledger": 2, decision: 3, requirements: 4 };
+const DOCUMENT_ICONS = { design: "document", "review-ledger": "flask", decision: "scale", requirements: "document" };
+const DOCUMENT_ORDER = { design: 0, "review-ledger": 1, decision: 2, requirements: 3 };
 const SHOWN_DOCUMENTS = 5;
 function documentRow(artifact, ctx) {
   const { label, code } = inspectLabel(artifact, ctx);
@@ -976,7 +974,6 @@ function render(container, entity, ctx) {
         ${closed.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier questions \xB7 ${closed.length}`)}"${closed.some((entry) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier questions" data-inbox>${closed.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
         ${group("history", "History", history)}
         <div class="attention-list-foot">
-          ${notifyControl(typeof Notification === "undefined" ? null : Notification.permission)}
           <p class="attention-footnote muted">The orchestrator records a question here while it waits on you during an orchestrated run. Direct skill runs, such as ideate or roadmap, still ask only in the conversation.</p>
         </div>
       </div>
@@ -1026,9 +1023,6 @@ function render(container, entity, ctx) {
   bindDocuments(container, ctx);
   const questions = new Map([...gates, ...data.shippedGates ?? [], ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
-  container.querySelector("[data-notify]")?.addEventListener("click", () => {
-    void Notification.requestPermission().finally(() => ctx.rerender());
-  });
   return ctx.redrawing ? void 0 : Promise.all(actionLists.map((list) => list.loaded));
 }
 export {

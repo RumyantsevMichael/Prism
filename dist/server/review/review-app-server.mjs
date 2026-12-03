@@ -1,12 +1,13 @@
 // Generated from src/server/review/review-app-server.mts by scripts/native-build/compile.mjs.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { realpathSync } from "node:fs";
 import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { ConservationStore, conservationStore } from "../conservation/conservation-store.mjs";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
-import { markManagedStore } from "../workflow/record-store-sync.mjs";
+import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
 import { remoteLabel } from "../workflow/remote-url.mjs";
 import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
@@ -45,6 +46,18 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
+import { createPersonalSessions } from "./personal-sessions.mjs";
+import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { releaseKey } from "../installed-releases.mjs";
+import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
+import { markArrived, readArrival, writeMoveRecord } from "./release-move.mjs";
+import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
+import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
+import { checkSuccessor, successorRefusal } from "./successor.mjs";
+import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from "./harness-plugins.mjs";
+import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
+import { confirmHarnessChange, harnessChangeText } from "../session/launch-confirmation.mjs";
+import { LaunchError } from "../session/launch-records.mjs";
 const LEASE_MS = 3 * 60 * 1e3;
 const IDLE_MS = 30 * 60 * 1e3;
 const SWEEP_MS = 30 * 1e3;
@@ -52,7 +65,9 @@ const NONCE_MS = 2 * 60 * 1e3;
 const LOCK_RENEW_MS = 5 * 1e3;
 const LOCK_STALE_MS = APP_LOCK_STALE_MS;
 const LOCK_TIMEOUT_MS = 1e3;
+const SYNC_END_MS = 10 * 1e3;
 const OPEN_LEASE_MS = 10 * 1e3;
+const ANSWER_FLUSH_MS = 2e3;
 const STORAGE_DIRECTORY_LIMIT = 4;
 const STORAGE_FIELDS = [["evidenceDirectory", "evidenceDirectories"], ["intelligenceDirectory", "intelligenceDirectories"], ["recordStoreDirectory", "recordStoreDirectories"]];
 const NOTICE_MS = 60 * 1e3;
@@ -85,7 +100,7 @@ function holdLock(directory, stopped, onRenew) {
     released = withFileLock(lockBase(directory), () => {
       resolve();
       return stopped;
-    }, void 0, { renew: true, abandonWhenUnrenewed: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
+    }, void 0, { renew: true, abandonWhenUnrenewed: true, yieldToHolder: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
     released.catch(reject);
   });
   return { held, released: () => released.catch(() => {
@@ -94,7 +109,7 @@ function holdLock(directory, stopped, onRenew) {
 function startReviewApp(options) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
-async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
+async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
   await prepareDirectory(directory);
   let releaseLock;
   const stopped = new Promise((resolve) => {
@@ -111,6 +126,26 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
   });
   await lock.held;
+  let root = null;
+  try {
+    root = realpathSync.native(PLUGIN_ROOT);
+  } catch {
+  }
+  const arrival = typeof pluginVersion === "string" ? await readArrival(directory, pluginVersion).catch((error) => {
+    log.warn("server_move_unread", errorFields(error));
+    return { moved: null, notMoved: null };
+  }) : { moved: null, notMoved: null };
+  const skip = /* @__PURE__ */ new Set();
+  let startNote = null;
+  if (arrival.moved && root !== null) {
+    const { from } = arrival.moved, folder = root;
+    startNote = { text: (plugin) => serverMovedNotice({ from, to: pluginVersion, plugin, folder }), otherReleaseOnly: true };
+  } else if (arrival.notMoved) {
+    skip.add(releaseKey({ folder: arrival.notMoved.folder, release: arrival.notMoved.to }));
+    const text = serverNotMovedNotice({ release: arrival.notMoved.to, reason: arrival.notMoved.reason ?? "it did not start", answering: String(pluginVersion) });
+    startNote = { text: () => text, otherReleaseOnly: false };
+  }
+  let move = null;
   const previous = await readDiscovery(directory);
   const controlToken = newCredential();
   const instance = randomBytes(8).toString("hex");
@@ -136,6 +171,31 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     for (const view of workspaces.values()) view.review.reportViewers();
   } });
   const viewerPrefix = () => `/session/${viewerToken}`;
+  const sessionLease = (session) => `session:${session}`;
+  const sessions = createPersonalSessions({
+    directory,
+    release: pluginVersion,
+    protocol: REVIEW_APP_PROTOCOL,
+    startedBy,
+    root,
+    skip,
+    startNote,
+    // A move stops this server as a restart does, with the newer release's folder as the successor that the handoff names.
+    onMove: (target) => void close({ handoff: true, successor: target.folder, move: target }),
+    onLive: (session, projectDir, expiresAt, open) => {
+      void projectFor(projectDir).then(async (project) => {
+        if (!open()) return;
+        project.leases.set(sessionLease(session), expiresAt);
+        await placeProject(project).catch(() => null);
+        await touch(project);
+      }).catch(() => {
+      });
+    },
+    onEnded: (session) => {
+      for (const project of projects.values()) project.leases.delete(sessionLease(session));
+      void rememberProjects();
+    }
+  });
   function viewerCount() {
     let count = 0;
     for (const view of workspaces.values()) count += view.review.viewerCount();
@@ -161,7 +221,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   function savedProjects() {
     const ordered = byRecency();
     const reported = (field) => Object.fromEntries(ordered.filter((project) => project[field].length).map((project) => [project.root, project[field]]));
-    return { roots: ordered.map(({ root }) => root), directories: { evidence: reported("evidenceDirectories"), intelligence: reported("intelligenceDirectories"), records: reported("recordStoreDirectories") } };
+    return { roots: ordered.map(({ root: root2 }) => root2), directories: { evidence: reported("evidenceDirectories"), intelligence: reported("intelligenceDirectories"), records: reported("recordStoreDirectories") } };
   }
   async function rememberProjects() {
     const now = Date.now();
@@ -259,7 +319,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     const store = await recordStoreOf(view.root).catch(() => null);
     return store?.external && store.sync ? store.base : null;
   }
-  function makeView({ id, kind, identity, urls, root }) {
+  function makeView({ id, kind, identity, urls, root: root2 }) {
     const view = { id, kind, identity, urls, usedAt: addedUsage.get(id) ?? 0, review: null, watch: null, storeRoot: null, get root() {
       return this.review.projectRoot;
     } };
@@ -267,7 +327,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       await code.fetchAll(view.id);
     } });
     view.review = createProjectReview({
-      projectRoot: root,
+      projectRoot: root2,
       baseUrl: `http://127.0.0.1:${port}${viewerPrefix()}/w/${view.id}`,
       instance,
       appVersion: pluginVersion,
@@ -316,21 +376,21 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
   async function prepareStoreRoot(view) {
     if (view.storeRoot) return view.storeRoot;
-    const root = path.join(directory, STORE_ROOTS, view.id);
-    await mkdir(root, { recursive: true, mode: 448 });
+    const root2 = path.join(directory, STORE_ROOTS, view.id);
+    await mkdir(root2, { recursive: true, mode: 448 });
     const base = await storeFolder(view.identity);
     const network = !view.identity.startsWith("file:");
     if (network) markManagedStore(base);
-    await useStoreWithoutCheckout(root, { base, label: remoteLabel(view.urls[0]) ?? view.identity, sync: network });
-    view.storeRoot = await realpath(root);
+    await useStoreWithoutCheckout(root2, { base, label: remoteLabel(view.urls[0]) ?? view.identity, sync: network });
+    view.storeRoot = await realpath(root2);
     return view.storeRoot;
   }
   async function addedView(entry) {
     let view = workspaces.get(entry.id);
     if (!view) {
-      const root = await prepareStoreRoot({ id: entry.id, identity: entry.identity, urls: storeAddresses(entry.urls), storeRoot: null });
-      view = workspaces.get(entry.id) ?? makeView({ id: entry.id, kind: "store", identity: entry.identity, urls: storeAddresses(entry.urls), root });
-      view.storeRoot ??= root;
+      const root2 = await prepareStoreRoot({ id: entry.id, identity: entry.identity, urls: storeAddresses(entry.urls), storeRoot: null });
+      view = workspaces.get(entry.id) ?? makeView({ id: entry.id, kind: "store", identity: entry.identity, urls: storeAddresses(entry.urls), root: root2 });
+      view.storeRoot ??= root2;
     }
     if (!view.storeRoot) await prepareStoreRoot(view);
     if (!membersOf(view).length) view.review.useCheckout(view.storeRoot);
@@ -339,12 +399,12 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   async function forgetAddedView(id) {
     const view = workspaces.get(id);
     if (!view) return;
-    const root = view.storeRoot;
+    const root2 = view.storeRoot;
     view.storeRoot = null;
     if (!membersOf(view).length) dropView(view);
-    if (root) {
-      await forgetStoreWithoutCheckout(root);
-      await rm(root, { recursive: true, force: true }).catch(() => {
+    if (root2) {
+      await forgetStoreWithoutCheckout(root2);
+      await rm(root2, { recursive: true, force: true }).catch(() => {
       });
     }
   }
@@ -375,7 +435,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         identity: view.identity,
         urls: view.urls,
         root: view.root,
-        members: members.map(({ root, repository }) => ({ root, repository })),
+        members: members.map(({ root: root2, repository }) => ({ root: root2, repository })),
         live: members.some((project) => live(project, now)),
         lastSeen: Math.max(view.usedAt, ...members.map((project) => project.lastSeen)),
         added: Boolean(entry)
@@ -398,9 +458,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     const registered = [...projects.values()].filter((project) => project.workspaceId === id).map((project) => project.root);
     const folder = await storeFolder(identity);
     const listed = (await listMachineCheckouts().catch(() => [])).filter((entry) => entry.store === folder).map((entry) => entry.path);
-    return Promise.all([.../* @__PURE__ */ new Set([...registered, ...listed])].map(async (root) => {
-      const found = await checkoutWorkspace(root).catch(() => null);
-      return { path: root, url: found?.identity === identity ? found.url : null };
+    return Promise.all([.../* @__PURE__ */ new Set([...registered, ...listed])].map(async (root2) => {
+      const found = await checkoutWorkspace(root2).catch(() => null);
+      return { path: root2, url: found?.identity === identity ? found.url : null };
     }));
   }
   async function keptStores() {
@@ -420,6 +480,89 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       return true;
     }
     return false;
+  }
+  const serverRelease = () => String(pluginVersion ?? "unknown");
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  let harnessChange = false;
+  async function harnessListing() {
+    const release = serverRelease();
+    const setup = await settledHarnessSetup(directory);
+    const entries = await listHarnesses({ release, directory, env: harnessEnv(), installed: setup.installed });
+    const offer = setup.dismissed !== release && entries.some((entry) => entry.state === "other-release" && entry.change !== null);
+    return { entries, answer: { release, updatedFrom: setup.updatedFrom, offer, harnesses: entries.map(shownHarness) } };
+  }
+  async function listHarnessPlugins(request, response) {
+    await readBody(request);
+    if (!writeSessions?.valid(request.headers["x-prism-write"])) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    sendJson(response, 200, (await harnessListing()).answer);
+  }
+  async function harnessBody(request, response, valid, shape) {
+    if (refuseChange(request, response)) return null;
+    let body;
+    try {
+      body = await readJson(request);
+    } catch {
+      body = void 0;
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !valid(body)) {
+      sendJson(response, 400, { code: "invalid_request", message: shape });
+      return null;
+    }
+    if (body.release !== serverRelease()) {
+      sendJson(response, 409, { code: "release_changed", message: `This Prism runs release ${serverRelease()}, not release ${body.release}; read the harnesses again.` });
+      return null;
+    }
+    return body;
+  }
+  async function alignHarnessPlugins(request, response) {
+    const body = await harnessBody(request, response, (value) => Array.isArray(value.harnesses) && value.harnesses.length > 0 && value.harnesses.every((id) => typeof id === "string") && typeof value.release === "string", "The request must be a JSON object of harnesses, a list of harness ids, and release.");
+    if (!body) return;
+    const ids = [...new Set(body.harnesses)];
+    const unknown = ids.find((id) => !harnessOf(id));
+    if (unknown !== void 0) {
+      sendJson(response, 400, { code: "unknown_harness", message: `Prism knows no harness ${unknown}.` });
+      return;
+    }
+    const { entries } = await harnessListing();
+    const chosen = ids.map((id) => entries.find((entry) => entry.id === id));
+    const unchanged = chosen.find((entry) => entry.change === null);
+    if (unchanged) {
+      sendJson(response, 409, { code: "harness_unchanged", message: `Prism offers no change for ${unchanged.name} now.` });
+      return;
+    }
+    if (harnessChange) {
+      sendJson(response, 409, { code: "harness_change_running", message: "Prism is already changing a harness; wait until that change ends." });
+      return;
+    }
+    harnessChange = true;
+    try {
+      const release = serverRelease();
+      try {
+        await confirmHarnessChange({ text: harnessChangeText({ release, harnesses: chosen.map(({ id, name, folder, change }) => ({ id, name, folder, commands: change.commands })) }), env: harnessEnv() });
+      } catch (error) {
+        if (!(error instanceof LaunchError)) throw error;
+        sendJson(response, 409, { code: error.code, message: error.message });
+        return;
+      }
+      const outcomes = await alignHarnesses({ entries: chosen, release, directory, env: harnessEnv() });
+      const after = await listHarnesses({ release, directory, env: harnessEnv() });
+      const results = outcomes.map((outcome) => resultOf(outcome, after.find((entry) => entry.id === outcome.id), release));
+      for (const result of results) {
+        if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id).folder, release).catch(() => null);
+      }
+      sendJson(response, 200, { results, listing: (await harnessListing()).answer });
+    } finally {
+      harnessChange = false;
+    }
+  }
+  async function dismissHarnessOffer(request, response) {
+    const body = await harnessBody(request, response, (value) => typeof value.release === "string", "The request must be a JSON object of release.");
+    if (!body) return;
+    await recordDismissed(directory, body.release);
+    sendJson(response, 200, { offer: false });
   }
   async function addWorkspace(request, response) {
     if (refuseChange(request, response)) return;
@@ -526,16 +669,16 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (typeof projectRoot !== "string" || !path.isAbsolute(projectRoot)) {
       throw statusError(400, "The projectRoot must be an absolute path.");
     }
-    const root = await realpath(projectRoot).catch(() => {
+    const root2 = await realpath(projectRoot).catch(() => {
       throw statusError(400, "The projectRoot does not exist.");
     });
-    if (!(await stat(root)).isDirectory()) {
+    if (!(await stat(root2)).isDirectory()) {
       throw statusError(400, "The projectRoot must be a directory.");
     }
-    const id = projectId(root);
+    const id = projectId(root2);
     let project = projects.get(id);
     if (!project) {
-      project = { id, root, leases: /* @__PURE__ */ new Map(), lastSeen: ++sequence, workspaceId: null, repository: null, evidenceDirectories: [], intelligenceDirectories: [], recordStoreDirectories: [] };
+      project = { id, root: root2, leases: /* @__PURE__ */ new Map(), lastSeen: ++sequence, workspaceId: null, repository: null, evidenceDirectories: [], intelligenceDirectories: [], recordStoreDirectories: [] };
       project.summary = projectSummary(project);
       projects.set(id, project);
       if (persist) await rememberProjects();
@@ -560,9 +703,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     else if (!watched) pendingNotices.set(view.id, { notice, expiresAt: now + noticeMs });
     return open;
   }
-  async function gateCount(root) {
-    if (!await stat(root).then((info) => info.isDirectory(), () => false)) return null;
-    return loadAttention(root).then((attention) => attention.gateCount, () => null);
+  async function gateCount(root2) {
+    if (!await stat(root2).then((info) => info.isDirectory(), () => false)) return null;
+    return loadAttention(root2).then((attention) => attention.gateCount, () => null);
   }
   function projectSummary(project) {
     return {
@@ -639,7 +782,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   async function controlAnswer(request, route, text) {
     const lease = /^\/control\/projects\/([A-Za-z0-9_-]{1,64})$/.exec(route)?.[1];
     if (route === "/control/health" && request.method === "GET") {
-      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, pid: process.pid };
+      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, startedBy, pid: process.pid };
     }
     if (route === "/control/projects" && request.method === "GET") {
       return { projects: [...projects.values()].map((project) => ({ id: project.id, projectRoot: project.root, live: live(project) })) };
@@ -689,13 +832,35 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
       return { url: review.reviewUrl([]), open: false, session: await review.currentSession() };
     }
+    const session = await sessions.answer(request.method, route, new URL(request.url, "http://127.0.0.1").searchParams, () => parseBody(text));
+    if (session !== void 0) return session;
+    if (route === "/control/runs" && request.method === "POST") {
+      const body = parseBody(text);
+      if (typeof body.projectRoot !== "string" || !path.isAbsolute(body.projectRoot)) throw statusError(400, "The projectRoot must be an absolute path.");
+      const settings = body.settings ?? {};
+      if (settings === null || typeof settings !== "object" || Array.isArray(settings) || Object.entries(settings).some(([name, value]) => !AGENT_HOST_SETTINGS.includes(name) || typeof value !== "string")) {
+        throw statusError(400, `The settings must be an object of strings named among ${AGENT_HOST_SETTINGS.join(", ")}.`);
+      }
+      const root2 = await realpath(body.projectRoot).catch(() => {
+        throw statusError(400, "The projectRoot does not exist.");
+      });
+      if (!await readRun(root2, body.run)) throw statusError(404, `No format migration run ${String(body.run)} exists in ${root2}.`);
+      const env = { ...process.env };
+      for (const name of AGENT_HOST_SETTINGS) delete env[name];
+      void launchMigrationRun(root2, body.run, { env: { ...env, ...settings } }).catch((error) => log.warn("run_launch_failed", errorFields(error)));
+      return {};
+    }
     if (route === "/control/shutdown" && request.method === "POST") {
-      const handoff = parseBody(text).handoff === true;
-      setImmediate(() => void close({ handoff }));
+      const body = parseBody(text);
+      const checked = body.successor === void 0 ? null : checkSuccessor(body.successor);
+      if (checked?.reason !== void 0) throw statusError(400, successorRefusal(checked.reason));
+      const successor = body.successor === void 0 ? null : path.resolve(body.successor);
+      setImmediate(() => void close({ handoff: body.handoff === true || successor !== null, successor }));
       return {};
     }
     throw statusError(404, "Not found");
   }
+  const controlAnswers = /* @__PURE__ */ new Set();
   async function handleControl(request, response, route) {
     const text = await readBody(request);
     const nonce = request.headers.origin === void 0 ? verifyRequest(controlToken, request.headers["x-prism-control"], request.method, request.url, text) : null;
@@ -705,9 +870,23 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
     let status = 200;
     let body;
+    let answered = () => {
+    };
+    const answering = new Promise((resolve) => {
+      answered = resolve;
+    });
+    controlAnswers.add(answering);
+    response.once("close", () => {
+      controlAnswers.delete(answering);
+      answered();
+    });
     try {
       body = JSON.stringify(await controlAnswer(request, route, text));
     } catch (error) {
+      if (error.broken) {
+        response.destroy();
+        return;
+      }
       status = error.status ?? 400;
       body = JSON.stringify({ message: error.message });
     }
@@ -810,6 +989,22 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         await exchangeWriteGrant(request, response, writeSessions);
         return;
       }
+      if (route === "/api/harnesses" && request.method === "GET") {
+        await listHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/align" && request.method === "POST") {
+        await alignHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/dismiss" && request.method === "POST") {
+        await dismissHarnessOffer(request, response);
+        return;
+      }
+      if (route === "/api/releases" && request.method === "GET") {
+        send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
+        return;
+      }
       if (route === "/api/index" && request.method === "GET") {
         send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");
         return;
@@ -868,13 +1063,13 @@ Connection: close\r
   const restoredEvidence = await readProjectDirectories(directory, "evidence");
   const restoredIntelligence = await readProjectDirectories(directory, "intelligence");
   const restoredRecords = await readProjectDirectories(directory, "records");
-  for (const [index, root] of restored.entries()) {
-    const project = await projectFor(root, { persist: false }).catch(() => null);
+  for (const [index, root2] of restored.entries()) {
+    const project = await projectFor(root2, { persist: false }).catch(() => null);
     if (project) {
       project.lastSeen = restored.length - index;
-      project.evidenceDirectories = restoredEvidence[root] ?? [];
-      project.intelligenceDirectories = restoredIntelligence[root] ?? [];
-      project.recordStoreDirectories = restoredRecords[root] ?? [];
+      project.evidenceDirectories = restoredEvidence[root2] ?? [];
+      project.intelligenceDirectories = restoredIntelligence[root2] ?? [];
+      project.recordStoreDirectories = restoredRecords[root2] ?? [];
       useReportedStores(project);
       await placeProject(project).catch(() => null);
     }
@@ -884,8 +1079,10 @@ Connection: close\r
   sequence = restored.length;
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);
-  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  if (typeof pluginVersion === "string") await noteStart(directory, pluginVersion).catch((error) => log.warn("harness_setup_unwritten", errorFields(error)));
+  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedBy, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   await writeDiscovery(directory, published);
+  if (arrival.moved) await markArrived(directory, arrival.moved).catch((error) => log.warn("server_move_unrecorded", errorFields(error)));
   async function republish() {
     if (closing || !published) return;
     const current = await readDiscovery(directory);
@@ -897,14 +1094,17 @@ Connection: close\r
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);
     const now = Date.now();
-    const busy = viewerCount() > 0 || [...projects.values()].some((project) => live(project, now));
+    const busy = viewerCount() > 0 || sessions.count() > 0 || [...projects.values()].some((project) => live(project, now));
     if (busy) idleSince = now;
     else if (now - idleSince >= idleMs) void close({ handoff: false });
   }, SWEEP_MS);
   sweep.unref();
-  close = ({ handoff = false } = {}) => {
+  close = ({ handoff = false, successor = null, move: target = null } = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
+      log.info("review_app_stopping", { handoff, successor: successor !== null });
+      await sessions.close();
+      await Promise.race([Promise.allSettled([...controlAnswers]), new Promise((resolve) => setTimeout(resolve, ANSWER_FLUSH_MS))]);
       const fetches = [];
       for (const view of workspaces.values()) {
         fetches.push(view.watch.stop());
@@ -915,8 +1115,15 @@ Connection: close\r
       await new Promise((resolve) => server.close(() => resolve()));
       await Promise.all(fetches);
       await code.close();
+      await recordSyncsEnded(SYNC_END_MS);
       if (ownsLock) {
-        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: (/* @__PURE__ */ new Date()).toISOString() }).catch(() => {
+        if (target && typeof pluginVersion === "string" && root !== null) {
+          const record = { from: pluginVersion, to: target.release, folder: target.folder, at: (/* @__PURE__ */ new Date()).toISOString(), arrived: false, reason: null };
+          await writeMoveRecord(directory, record).then(() => {
+            move = record;
+          }, (error) => log.warn("server_move_unrecorded", errorFields(error)));
+        }
+        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: (/* @__PURE__ */ new Date()).toISOString(), ...successor ? { successor } : {} }).catch(() => {
         });
         else await removeDiscovery(directory, controlToken).catch(() => {
         });
@@ -926,7 +1133,7 @@ Connection: close\r
     })();
     return closing;
   };
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close };
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }
 export {
   startReviewApp

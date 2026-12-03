@@ -12,8 +12,6 @@ const PREFERENCES = Object.freeze({
   "roadmap.showArchived": Object.freeze({ kind: "boolean", default: false }),
   "roadmap.collapsedLanes": Object.freeze({ kind: "set", default: Object.freeze([]) }),
   "initiative.view": Object.freeze({ kind: "enum", values: Object.freeze(["board", "list", "graph"]), default: "board" }),
-  "changeMap.view": Object.freeze({ kind: "enum", values: Object.freeze(["list", "graph"]), default: "list" }),
-  "changeMap.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["action", "file"]), default: "action" }),
   // A library grouped by scope in a workspace whose records lie in one scope groups as its first other choice does.
   "library.requirements.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["scope", "status", "area", "initiative", "none"]), default: "scope" }),
   "library.decisions.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["scope", "area", "status", "initiative", "none"]), default: "scope" }),
@@ -21,7 +19,9 @@ const PREFERENCES = Object.freeze({
   "library.glossary.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["scope", "none"]), default: "scope" }),
   // The Code place hides a line of work with no commit for more than this many whole days, until the person shows the quiet branches.
   "code.quietDays": Object.freeze({ kind: "integer", min: 1, max: 365, default: 30 }),
-  "code.showQuiet": Object.freeze({ kind: "boolean", default: false })
+  "code.showQuiet": Object.freeze({ kind: "boolean", default: false }),
+  // The width of the Code place's file tree, which its edge sets.
+  "codeFiles.width": Object.freeze({ kind: "integer", min: 200, max: 1200, default: null })
 });
 const DEFAULT_PREFERENCES = Object.freeze(Object.fromEntries(Object.entries(PREFERENCES).map(([key, entry]) => [key, entry.default])));
 function preferenceProblem(key, value) {

@@ -5,7 +5,7 @@ import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
+import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, storeWritesRefused, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
 import { isLive, parseClaim } from "./slice-claims.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
@@ -191,6 +191,7 @@ async function readRoadmapBytes(projectRoot) {
 }
 async function recordShipDocuments(projectRoot, initiative) {
   try {
+    if (await storeWritesRefused(projectRoot)) return null;
     const before = await readRoadmapBytes(projectRoot);
     if (!before) return null;
     const revision = sha256(before);

@@ -259,6 +259,7 @@ async function createCodeClones({ directory, onTipsMoved = () => {
   const folderOf = (entry) => path.join(codeDirectory, entry.clone);
   const defaultFiles = /* @__PURE__ */ new Map();
   const branchReaders = /* @__PURE__ */ new Map();
+  const askedOwners = /* @__PURE__ */ new Map();
   const fileReads = /* @__PURE__ */ new Map();
   const attempts = /* @__PURE__ */ new WeakMap();
   const demanded = /* @__PURE__ */ new WeakMap();
@@ -323,11 +324,13 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     const clone = entry.clone;
     fetching.set(clone, (fetching.get(clone) ?? 0) + 1);
     let moved = false;
+    let after = "";
     const run = serial(entry.clone, async () => {
       const cloned = await exists(folderOf(entry));
       const before = await tipsOf(folderOf(entry));
       const outcome = cloned ? await fetchInto(entry) : await cloneInto(entry);
-      moved = await tipsOf(folderOf(entry)) !== before;
+      after = await tipsOf(folderOf(entry));
+      moved = after !== before;
       if (!entries.includes(entry)) return moved;
       if (outcome.ok) Object.assign(entry, { state: "on", message: null, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() });
       else Object.assign(entry, { state: "unreachable", message: cloned ? `Prism could not fetch the code of ${entry.repository}, so it shows what it fetched last: ${outcome.message}` : `Prism could not clone the code of ${entry.repository} and tries again at the next fetch: ${outcome.message}` });
@@ -339,6 +342,10 @@ async function createCodeClones({ directory, onTipsMoved = () => {
       if (fetching.get(clone) === 1) fetching.delete(clone);
       else fetching.set(clone, fetching.get(clone) - 1);
       if (!moved) return;
+      const folder = folderOf(entry);
+      const reader = branchReaders.get(folder);
+      const owned = askedOwners.get(folder);
+      if (!closed && after && !fetching.has(clone) && reader && owned) reader.answer(after, owned);
       for (const workspace of new Set(entries.filter((item) => item.clone === clone).map((item) => item.workspace))) {
         try {
           onTipsMoved(workspace);
@@ -362,6 +369,7 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     heldCommits.delete(folderOf(entry));
     keptRefs.delete(folderOf(entry));
     branchReaders.delete(folderOf(entry));
+    askedOwners.delete(folderOf(entry));
     fileReads.delete(folderOf(entry));
   }
   async function stateOf(entry) {
@@ -469,9 +477,11 @@ async function createCodeClones({ directory, onTipsMoved = () => {
      * so an answer follows a push that the remote holds, a slow remote holds a request no longer than that, and an answer for the tips that the clone holds is never withheld;
      * a fetch already under way, such as the one an open page's fetch timer started, is not followed by another, and its end tells the workspace when it moved the tips;
      * while any fetch runs on, it answers only an answer already read and starts no read, since the fetch may be moving the tips one branch at a time.
-     * With waitMs, a read that this call leaves preparing is awaited up to waitMs from the end of that wait, so a small repository answers at once rather than on a later request.
+     * With waitMs, a read that this call leaves preparing is awaited until waitMs from the call's start, so a small repository answers at once rather than on a later request,
+     * and the fetch's wait counts toward it, so a request is held no longer than the longer of the two waits rather than their sum, which could outlast the page's own deadline.
      */
     async branches(workspace, repository, owned = [], { freshMs = null, waitMs = 0 } = {}) {
+      const began = Date.now();
       const entry = entryOf(workspace, repository);
       if (!entry) return null;
       const folder = folderOf(entry);
@@ -498,12 +508,16 @@ async function createCodeClones({ directory, onTipsMoved = () => {
       const tipsKey = tipsKeyOf(head.ok ? head.text.trim() : "", branches);
       if (!branchReaders.has(folder)) branchReaders.set(folder, createBranchReader(branchGit(folder)));
       const reader = branchReaders.get(folder);
+      const names = [...owned];
+      askedOwners.set(folder, names);
+      owned = names;
       if (fetching.has(entry.clone)) return reader.ready(tipsKey, owned) ?? { state: "preparing" };
       let model = reader.answer(tipsKey, owned);
-      if (model === void 0 && waitMs > 0) {
+      const left = began + waitMs - Date.now();
+      if (model === void 0 && left > 0) {
         let timer;
         const waited = new Promise((resolve) => {
-          timer = setTimeout(resolve, waitMs);
+          timer = setTimeout(resolve, left);
         });
         await Promise.race([reader.idle(), waited]);
         clearTimeout(timer);

@@ -4,7 +4,7 @@ class PrismScrollMap extends Base {
   static tag = "prism-scroll-map";
   static observedAttributes = ["total", "targets"];
   static catalog = {
-    purpose: "A strip beside a scroller's scrollbar that marks where its added, removed, or conflicting rows are and shows the part in view; a click on a mark scrolls to its rows.",
+    purpose: "A strip that stands in for a scroller's scrollbar: it marks where the added, removed, or conflicting rows are, its thumb shows the part in view and drags, and a click on a mark scrolls to its rows.",
     options: [
       { name: "total", values: ["number"], default: "1", description: "How many rows the scroller holds, which the marks' places count against." },
       { name: "targets", values: ["selector"], default: ".prism-code-row", description: "The scroller's rows that a mark's data-row counts, in document order." },
@@ -21,6 +21,33 @@ class PrismScrollMap extends Base {
       if (!mark || mark.parentElement !== this || mark === this.view) return;
       this.reveal(Number(mark.dataset.row) || 0);
     });
+    this.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !this.scroller) return;
+      const scroller = this.scroller;
+      const strip = this.getBoundingClientRect();
+      const scale = (scroller.scrollHeight || 1) / (strip.height || 1);
+      if (event.target === this) {
+        const box = this.view.getBoundingClientRect();
+        scroller.scrollTop = (event.clientY - strip.top - box.height / 2) * scale;
+      } else if (event.target !== this.view) return;
+      event.preventDefault();
+      const startY = event.clientY;
+      const startTop = scroller.scrollTop;
+      this.setPointerCapture?.(event.pointerId);
+      this.setAttribute("dragging", "");
+      const move = (moved) => {
+        scroller.scrollTop = startTop + (moved.clientY - startY) * scale;
+      };
+      const end = () => {
+        this.removeAttribute("dragging");
+        this.removeEventListener("pointermove", move);
+        this.removeEventListener("pointerup", end);
+        this.removeEventListener("pointercancel", end);
+      };
+      this.addEventListener("pointermove", move);
+      this.addEventListener("pointerup", end);
+      this.addEventListener("pointercancel", end);
+    });
   }
   connectedCallback() {
     setAttribute(this, "aria-hidden", "true");
@@ -33,6 +60,7 @@ class PrismScrollMap extends Base {
   }
   disconnectedCallback() {
     this.scroller?.removeEventListener("scroll", this.onScroll);
+    this.scroller?.removeAttribute?.("data-prism-scroll-map");
     this.scroller = null;
     this.resize?.disconnect();
     this.marks$?.disconnect();
@@ -77,6 +105,7 @@ class PrismScrollMap extends Base {
     if (!this.scroller) {
       this.scroller = scrollerOf(this);
       this.scroller?.addEventListener("scroll", this.onScroll, { passive: true });
+      if (this.scroller && this.scroller !== this.ownerDocument.scrollingElement) this.scroller.setAttribute("data-prism-scroll-map", "");
       this.resize ??= new ResizeObserver(() => this.schedule());
       if (this.scroller) this.resize.observe(this.scroller);
       if (this.parentElement) this.resize.observe(this.parentElement);
@@ -88,6 +117,7 @@ class PrismScrollMap extends Base {
     const height = scroller.scrollHeight || 1;
     this.view.style.setProperty("top", `${scroller.scrollTop / height * 100}%`);
     this.view.style.setProperty("height", `${Math.min(1, scroller.clientHeight / height) * 100}%`);
+    this.view.hidden = scroller.scrollHeight <= scroller.clientHeight + 1;
   }
   /** Scrolls the scroller so that its row of that index starts at the strip's top, below what stays stuck above the strip. */
   reveal(index) {

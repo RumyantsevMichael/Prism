@@ -1,0 +1,1421 @@
+// Generated from src/server/mcp-server.mts by scripts/native-build/compile.mjs.
+import { randomBytes } from "node:crypto";
+import { jsonLine, readJsonLines } from "./json-lines.mjs";
+import { pluginURL } from "./plugin-root.mjs";
+import { tools } from "./mcp-tools.mjs";
+import { mcpIo } from "./mcp-io.mjs";
+import { personalContext } from "./machine-environment.mjs";
+import { errorFields, log, startProcessLog } from "./log.mjs";
+import { assertInput } from "./workflow/artifact-schema.mjs";
+import { CONSERVATION_TOOLS, callConservationTool } from "./conservation/conservation-tools.mjs";
+import { conservationStore } from "./conservation/conservation-store.mjs";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import path from "node:path";
+import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
+import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
+import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
+import { launchHost } from "./session/launched-sessions.mjs";
+import { readAgentModel } from "./session/agent-models.mjs";
+import { planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
+import {
+  listRepositoryIntelligenceProviders,
+  RepositoryIntelligenceSelectionError,
+  withNativeSemanticCapabilities,
+  withRepositoryIntelligence
+} from "./repository-intelligence/repository-intelligence-providers.mjs";
+import {
+  createActiveSessionCapacityRequest,
+  evaluateActiveRepositoryFit,
+  evaluateRepositoryFit,
+  resolveActiveSessionCapacity,
+  resolveSessionCapacity
+} from "./session/session-capacity.mjs";
+import { summarizeSessionConsumption } from "./session/session-trace-store.mjs";
+import { readInitiativeRecordRunTotals, readReviewRunTotals } from "./session/run-totals.mjs";
+import { appendDecision, readDecisionHistory, setDecisionRecording } from "./workflow/decision-history.mjs";
+import { listArtifacts } from "./review/review-server.mjs";
+import { createReviewServerPool } from "./review/review-server-pool.mjs";
+import { opensAtStart } from "./review/open-at-start.mjs";
+import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
+import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
+import { agentHostSettings } from "./review/review-app-client.mjs";
+import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
+import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
+import { InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
+import { RoadmapError, getRoadmap, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
+import { artifactAtLocation, getArtifact, updateArtifact } from "./workflow/store-artifacts.mjs";
+import { WorkItemError, getWorkItem, updateWorkItem } from "./workflow/work-items.mjs";
+import { savedComment } from "./workflow/artifact-comments.mjs";
+import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
+import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
+import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
+import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
+import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs, recordSyncsEnded } from "./workflow/record-store-sync.mjs";
+import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
+import { managedStoresDirectory } from "./workflow/remote-url.mjs";
+import { updateDesignView } from "./workflow/design-view.mjs";
+import { ArtifactCheckError, checkArtifacts } from "./workflow/artifact-check.mjs";
+import { reportFormatFinding } from "./workflow/format-findings.mjs";
+import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
+import { proposeMigration } from "./workflow/format-migrations.mjs";
+import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
+import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
+import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
+import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
+import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
+import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
+import { acpLaunch, acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
+import { getSkill, SkillFileError } from "./workflow/skill-files.mjs";
+import { HOSTS } from "./session/launch-hosts.mjs";
+import { environmentSessionLink } from "./session/session-links.mjs";
+import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
+import { withGateAsker } from "./workflow/gate-askers.mjs";
+import { RUN_KINDS } from "./session/run-options.mjs";
+import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
+import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
+if (!process.env.PRISM_LAUNCH && acpLaunch()) process.env.PRISM_LAUNCH = acpLaunch();
+const reviewServers = createReviewServerPool(reviewAppDisabled() ? {} : { app: { directory: reviewAppDirectory(), evidenceDirectory: conservationStore.directory, intelligenceDirectory: nativeSemanticRuntime.directory, recordStoreDirectory: managedStoresDirectory() } });
+const pluginManifest = JSON.parse(await readFile(pluginURL(".codex-plugin/plugin.json"), "utf8"));
+startProcessLog("mcp", { version: pluginManifest.version, cwd: process.cwd() }, { mirror: true });
+setRunLauncher(personalContext && !reviewAppDisabled() ? ({ projectRoot, run }) => reviewServers.launchRun(projectRoot, run.id, agentHostSettings()) : launchRunSession);
+function decisionDataDirectory(argumentsValue) {
+  const configured = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA;
+  if (configured && argumentsValue.dataDirectory && path.resolve(argumentsValue.dataDirectory) !== path.resolve(configured)) {
+    throw new Error("The dataDirectory argument does not match the host plugin data directory.");
+  }
+  return argumentsValue.dataDirectory || configured;
+}
+async function recordAutomaticDecision(input2) {
+  try {
+    return await appendDecision(input2);
+  } catch {
+    return { status: "unavailable", reasonCode: "decision_store_unavailable" };
+  }
+}
+function estimateReasons(plan) {
+  if (plan.tokenEstimate?.expected !== null) return [];
+  const result2 = [];
+  const diagnostics = plan.diagnostics || {};
+  if (diagnostics.noAnchors) result2.push("no_anchors");
+  if (diagnostics.unresolvedRequired?.length) result2.push("unresolved_required");
+  if (diagnostics.unresolvedConcepts?.length) result2.push("unresolved_concepts");
+  for (const [name, enabled] of Object.entries(plan.provider?.capabilities || {})) {
+    if (["lexicalSearch", "semanticSearch", "symbolGraph", "verifiedSource"].includes(name) && enabled !== true) {
+      result2.push(`${name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)}_unavailable`);
+    }
+  }
+  if (!diagnostics.estimateEligible && result2.length === 0) result2.push("provider_estimate_ineligible");
+  return result2;
+}
+function contextDecision(plan, requestedProvider, exclusions = []) {
+  const ranges = [plan.mustRead || [], plan.likelyRead || [], plan.possibleRead || []];
+  const verifiedTokens = plan.observedSource?.approximateTokens ?? ranges.flat().reduce((sum, item) => sum + (item.rangeComplete && Number.isSafeInteger(item.sourceTokens) ? item.sourceTokens : 0), 0);
+  return {
+    kind: "context_plan",
+    outcome: "SUCCESS",
+    requestedProvider,
+    selectedProvider: plan.provider?.selection?.selected || "native",
+    reasonCodes: [
+      ...estimateReasons(plan),
+      ...exclusions.map((item) => `${item.provider}_${item.reasonCode}`.replace(/[^a-z0-9_-]/g, "_"))
+    ],
+    counts: { must: ranges[0].length, likely: ranges[1].length, possible: ranges[2].length, verifiedTokens },
+    estimate: { lower: plan.tokenEstimate?.lower ?? null, expected: plan.tokenEstimate?.expected ?? null, upper: plan.tokenEstimate?.upper ?? null }
+  };
+}
+function taskId(metadata = {}) {
+  return metadata["x-codex-turn-metadata"]?.thread_id ?? metadata.threadId ?? "mcp-process";
+}
+const namedRoots = /* @__PURE__ */ new Set();
+const projectRootRefusal = (message) => Object.assign(new Error(message), { refusal: true });
+async function requestedProjectRoot(argumentsValue) {
+  const hostProjectRoot = process.env.CLAUDE_PROJECT_DIR;
+  const hasSuppliedProjectRoot = Object.hasOwn(argumentsValue, "projectRoot");
+  if (hasSuppliedProjectRoot && (typeof argumentsValue.projectRoot !== "string" || !path.isAbsolute(argumentsValue.projectRoot))) {
+    throw projectRootRefusal("The projectRoot argument must be an absolute path.");
+  }
+  const projectRoot = hasSuppliedProjectRoot ? argumentsValue.projectRoot : hostProjectRoot;
+  if (!projectRoot) {
+    throw projectRootRefusal("The projectRoot argument is required when the host does not provide a project root.");
+  }
+  if (!path.isAbsolute(projectRoot)) {
+    throw projectRootRefusal("The projectRoot argument must be an absolute path.");
+  }
+  const resolvedRoot = await realpath(projectRoot);
+  if (MIGRATION_PROJECT !== null) {
+    if (resolvedRoot !== await realpath(MIGRATION_PROJECT)) throw projectRootRefusal(`The projectRoot argument ${resolvedRoot} is not the project of this format migration run's session.`);
+    nameToolCallRoot(resolvedRoot);
+    return resolvedRoot;
+  }
+  if (hostProjectRoot && hasSuppliedProjectRoot) {
+    const hostRoot = await realpath(hostProjectRoot);
+    const relative = path.relative(hostRoot, resolvedRoot);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw projectRootRefusal(`The projectRoot argument ${resolvedRoot} is not the folder where the session started, or a folder below it. Pass ${hostRoot} or a checkout below it.`);
+    }
+  }
+  nameToolCallRoot(resolvedRoot);
+  if (hostProjectRoot) outsideToolCall(() => reviewServers.register(resolvedRoot));
+  else if (!namedRoots.has(resolvedRoot)) {
+    namedRoots.add(resolvedRoot);
+    void outsideToolCall(() => opensAtStart(resolvedRoot).then((open) => reviewServers.register(resolvedRoot, { open }), () => reviewServers.register(resolvedRoot)));
+  }
+  void outsideToolCall(() => startBackgroundPreparation(resolvedRoot));
+  return resolvedRoot;
+}
+async function server(argumentsValue, metadata) {
+  const id = taskId(metadata);
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  return reviewServers.get(projectRoot, id);
+}
+const isRefusal = (error) => error?.refusal === true || typeof error?.code === "string" && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(error.code);
+function withNotesInStructure(value) {
+  const structured = value?.structuredContent;
+  if (!structured || typeof structured !== "object" || Array.isArray(structured) || !Array.isArray(value.content) || value.content.length < 2) return value;
+  const notes = value.content.slice(1).filter((item) => item?.type === "text" && typeof item.text === "string" && item.text).map((item) => item.text);
+  if (!notes.length) return value;
+  return { ...value, structuredContent: { ...structured, notes: [...Array.isArray(structured.notes) ? structured.notes : [], ...notes] } };
+}
+function result(id, value) {
+  return new Promise((resolve) => {
+    try {
+      mcpIo().write(jsonLine({ jsonrpc: "2.0", id, result: withNotesInStructure(value) }), (error) => resolve(!error));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+function requestedTabs(argumentsValue) {
+  const hasArtifact = Object.hasOwn(argumentsValue, "artifact");
+  const hasArtifacts = Object.hasOwn(argumentsValue, "artifacts");
+  if (hasArtifact && hasArtifacts) {
+    throw new Error("Use either artifact or artifacts, not both.");
+  }
+  if (hasArtifacts) {
+    return argumentsValue.artifacts;
+  }
+  return hasArtifact ? argumentsValue.artifact : void 0;
+}
+async function requestedGroup(argumentsValue, projectRoot) {
+  if (!Object.hasOwn(argumentsValue, "group")) return {};
+  if (argumentsValue.group === null || argumentsValue.group === void 0) return { group: argumentsValue.group };
+  const holder = claimHolder();
+  const model = callIsMainAgent() ? await readAgentModel(holder).catch(() => null) : null;
+  const host = harnessLabel(await callHarness(projectRoot, null));
+  return { group: argumentsValue.group, by: { holder, ...host ? { host } : {}, ...model ? { model } : {} } };
+}
+async function callFacts(meta) {
+  const claudeCode = await toolUseRecorded(meta).catch(() => false) ? "claude-code" : null;
+  const session = callSessionId(meta);
+  const codex = session && await codexSessionSeen(holderOf(session)).catch(() => false) ? "codex" : null;
+  return { harness: async (root, initiative) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
+}
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+function reviewContent(url, review) {
+  const fallback = review.privateServer?.();
+  return fallback ? `Human review URL: ${url}
+This session serves the project from its own review server, because the shared review app could not be reached: ${fallback.reason} Another session may show the same project at a different URL, so tell the user that this link belongs to this session.` : `Human review URL: ${url}`;
+}
+function stateContent(result2) {
+  const validity = result2.valid ? "valid" : "invalid";
+  const revision = result2.revision ?? "none";
+  const opened = `${result2.openedGates?.length ? `
+Opened user gates: ${result2.openedGates.map((gate) => gate.id).join(", ")}` : ""}${result2.supersededGates?.length ? `
+Answered correctness gates superseded and closed: ${result2.supersededGates.join(", ")}` : ""}`;
+  const answered = (result2.state?.pending ?? []).filter((gate) => gate?.answer);
+  const gates = `${opened}${answered.length ? `
+User gates answered in the review browser: ${answered.map((gate) => gate.id).join(", ")}` : ""}`;
+  return `Coordination state ${validity}: ${result2.initiative}
+Revision: ${revision}${gates}`;
+}
+async function historyMarksContent(projectRoot, history) {
+  return history?.marked?.length ? [{ type: "text", text: await historyMarksText(projectRoot, history.initiative, history.marked) }] : [];
+}
+async function shippedHistoryContent(projectRoot, history) {
+  return history ? [{ type: "text", text: history.message }, ...await historyMarksContent(projectRoot, history)] : [];
+}
+function contextPlanContent(plan) {
+  return [
+    `Repository context plan for commit ${plan.commit}.`,
+    `Must read: ${plan.mustRead.length}.`,
+    `Likely read: ${plan.likelyRead.length}.`,
+    `Possible read: ${plan.possibleRead.length}.`,
+    `Token estimate: ${plan.tokenEstimate.lower} / ${plan.tokenEstimate.expected} / ${plan.tokenEstimate.upper}.`,
+    `Observed verified source: ${plan.observedSource?.approximateTokens ?? 0} approximate tokens across ${plan.observedSource?.verifiedRangeCount ?? 0} ranges.`
+  ].join("\n");
+}
+function repositoryFitContent(result2) {
+  if (result2.status === "UNSUPPORTED") {
+    return `Repository fit: UNSUPPORTED.
+Reason: ${result2.reason}${result2.reasonCode ? `
+Reason code: ${result2.reasonCode}.` : ""}`;
+  }
+  return [
+    `Repository fit: ${result2.fit}.`,
+    `Repository read budget: ${result2.repositoryReadBudgetTokens}.`,
+    `Compaction threshold: ${result2.capacity.compactionThresholdTokens}.`,
+    `Capacity profile: ${result2.profileId ?? "explicit-input"}.`
+  ].join("\n");
+}
+function sessionCapacityContent(result2) {
+  if (result2.status === "UNSUPPORTED") {
+    return `Session capacity: UNSUPPORTED.
+Reason: ${result2.reason}${result2.reasonCode ? `
+Reason code: ${result2.reasonCode}.` : ""}`;
+  }
+  return [
+    "Session capacity: SUPPORTED.",
+    `Context window: ${result2.capacity.contextWindowTokens}.`,
+    `Compaction threshold: ${result2.capacity.compactionThresholdTokens}.`,
+    `Capacity profile: ${result2.profileId ?? "explicit-input"}.`
+  ].join("\n");
+}
+function providerListContent(providers) {
+  return providers.map(({ id, status, diagnosticCode }) => `${id}: ${status}${diagnosticCode ? ` (${diagnosticCode})` : ""}`).join("\n");
+}
+function sessionConsumptionContent(summary) {
+  if (summary.status === "UNSUPPORTED") {
+    return `Session consumption: UNSUPPORTED.
+Reason: ${summary.reason}${summary.reasonCode ? `
+Reason code: ${summary.reasonCode}.` : ""}`;
+  }
+  return [
+    "Session consumption: SUPPORTED.",
+    `Coverage: ${summary.coverage}.`,
+    `Pre-edit window: ${summary.preEdit.window}.`,
+    `Rendered tokens: ${summary.preEdit.renderedTokens ?? "unavailable"}.`,
+    `Source reads: ${summary.preEdit.sourceReadCount}.`,
+    `Compactions before first edit: ${summary.compaction.countBeforeFirstEdit}.`,
+    ...runMeasuresContent(summary.runMeasures)
+  ].join("\n");
+}
+function privateServerContent(review) {
+  const fallback = review.privateServer?.();
+  return fallback ? { privateServer: fallback } : {};
+}
+function runMeasureText({ value, coverage }) {
+  return value === null ? coverage : `${value} (${coverage})`;
+}
+function attributedTargetText({ initiative, slice, kind, wave, designRun }) {
+  if (kind === "wave") return `${initiative}/${slice} wave ${wave}`;
+  if (kind === "design-run") return `${initiative}/${slice} design run ${designRun}`;
+  return `${initiative}/${slice}`;
+}
+function attributedMeasuresText(measures) {
+  return `wall ms ${runMeasureText(measures.wallTimeMs)}, active ms ${runMeasureText(measures.activeTimeMs)}, input ${runMeasureText(measures.inputTokens)}, cache-write ${runMeasureText(measures.cacheWriteTokens)}, cache-read ${runMeasureText(measures.cacheReadTokens)}, output ${runMeasureText(measures.outputTokens)}, tool calls ${runMeasureText(measures.toolCalls)}`;
+}
+function runTotalsText(totals) {
+  return `runs ${runMeasureText(totals.runs)}, wall ms ${runMeasureText(totals.wallTimeMs)}, elapsed active ms ${runMeasureText(totals.elapsedActiveTimeMs)}, summed active ms ${runMeasureText(totals.summedActiveTimeMs)}, input ${runMeasureText(totals.inputTokens)}, cache-write ${runMeasureText(totals.cacheWriteTokens)}, cache-read ${runMeasureText(totals.cacheReadTokens)}, output ${runMeasureText(totals.outputTokens)}, tool calls ${runMeasureText(totals.toolCalls)}`;
+}
+function runMeasuresContent(runMeasures) {
+  if (!runMeasures) return [];
+  const attribution = runMeasures.attribution;
+  return [
+    `Run statistics collection: ${runMeasures.collection}.`,
+    ...runMeasures.executions.map((row) => `Run measures ${row.execution}${row.host ? ` ${row.host}` : ""}: wall ms ${runMeasureText(row.wallTimeMs)}, active ms ${runMeasureText(row.activeTimeMs)} (idle over ${runMeasures.idleThresholdMs} ms excluded), input ${runMeasureText(row.inputTokens)}, cache-write ${runMeasureText(row.cacheWriteTokens)}, cache-read ${runMeasureText(row.cacheReadTokens)}, output ${runMeasureText(row.outputTokens)}, tool calls ${runMeasureText(row.toolCalls)}${row.ended ? ", ended" : ""}${row.belowSession ? `, below session ${row.belowSession}` : ""}.`),
+    ...attribution ? [
+      ...attribution.targets.map((entry) => `Attributed to ${attributedTargetText(entry.target)} as ${entry.role} (${entry.attribution}): ${attributedMeasuresText(entry)}.`),
+      `Unattributed: ${attributedMeasuresText(attribution.unattributed)}.`
+    ] : [],
+    ...runMeasures.recorded ? [`Recorded run totals: ${runTotalsText(runMeasures.recorded)}.`] : [],
+    ...(runMeasures.inProgress?.targets ?? []).map((entry) => `In progress for ${attributedTargetText(entry.target)} as ${entry.role} (${entry.attribution}), not yet recorded: ${attributedMeasuresText(entry)}.`)
+  ];
+}
+function reviewSessionContent(review) {
+  return review.getSession();
+}
+function assertExactToolArguments(value, allowed, required, name) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${name} must be an object.`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${name} contains an unknown property: ${key}.`);
+    }
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) {
+      throw new Error(`${name}.${key} is required.`);
+    }
+  }
+}
+function activeCapacityRequest(argumentsValue, projectRoot) {
+  return createActiveSessionCapacityRequest(argumentsValue.session, {
+    dataDirectory: process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA,
+    projectRoot
+  });
+}
+function failure(id, code, message, data) {
+  const response = { jsonrpc: "2.0", id, error: { code, message } };
+  if (data !== void 0) {
+    response.error.data = data;
+  }
+  mcpIo().write(jsonLine(response));
+}
+function stateErrorData(error) {
+  if (error?.name === "StoreFormatError") return storeFormatErrorData(error);
+  if (error?.name === "RecordStoreError" && REPOSITORY_REFUSALS.includes(error.code)) {
+    return { code: error.code, proposed: error.proposed ?? null };
+  }
+  if (error?.code === "artifact_folder_invalid" && ["RecordStoreError", "ArtifactError"].includes(error?.name)) {
+    return { code: error.code, key: error.key, folder: error.folder, ...error.component === void 0 ? {} : { component: error.component } };
+  }
+  if (error?.name === "ArtifactError") {
+    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]])) };
+  }
+  if (error instanceof WorkItemError) {
+    return { code: error.code, ...Object.fromEntries(["errors", "currentRevision", "item", "decision", "unmet", "stage", "proposal", "questions", "missing"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+  }
+  if (error instanceof RepositoryIntelligenceSelectionError) {
+    return { code: error.code, provider: error.provider, recoverable: error.recoverable };
+  }
+  if (error instanceof PersonalSettingsError) {
+    return { code: error.code, ...error.setting === void 0 ? {} : { setting: error.setting } };
+  }
+  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
+    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+  }
+  if (error?.name !== "CoordinationStateError") {
+    if (["validation_failed", "invalid_path", "lock_timeout", "stale_snapshot", "preparation_failed", "unsupported_runtime", "corrupt_asset", "resource_limit", "incomplete_structure", "evidence_missing", "gate_blocked", "revision_conflict", "deferral_refused"].includes(error.code)) return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "expectedSnapshot", "currentSnapshot", "evidenceId"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) && !(error.code === "deferral_refused" && key === "problems") ? error[key].slice(0, 100) : error[key]])) };
+    return void 0;
+  }
+  const data = { code: error.code };
+  for (const key of ["errors", "warnings", "current", "validation"]) {
+    if (error[key] !== void 0) {
+      data[key] = error[key];
+    }
+  }
+  return data;
+}
+const LISTED_PROBLEMS = 20;
+function errorMessage(error, data) {
+  const stated = (item) => error.message.includes(typeof item === "string" ? item : item.message || "\0");
+  const items = [...Array.isArray(data?.problems) ? data.problems : [], ...Array.isArray(data?.errors) ? data.errors : []].filter((item) => !stated(item));
+  if (!items.length) return error.message;
+  const line = (item) => typeof item === "string" ? item : [item.code, item.id || item.file || item.path || item.field, item.message].filter(Boolean).join(": ") || JSON.stringify(item);
+  const listed = items.slice(0, LISTED_PROBLEMS).map((item) => `- ${line(item)}`);
+  if (items.length > LISTED_PROBLEMS) listed.push(`- ${items.length - LISTED_PROBLEMS} more problems are in the error data.`);
+  return `${error.message}
+${listed.join("\n")}`;
+}
+const stateTools = /* @__PURE__ */ new Set(["get_coordination_state", "validate_coordination_state", "update_coordination_state", "checkpoint_pause"]);
+const BACKGROUND_WAIT_CLIENTS = /claude/i;
+const FIRST_BACKGROUND_VERSION = [2, 1, 212];
+const DEFAULT_BACKGROUND_MS = 12e4;
+const pendingWaits = /* @__PURE__ */ new Map();
+const endingWaits = /* @__PURE__ */ new Set();
+const DEFERRED_HOLD_MS = Number(process.env.PRISM_DEFERRED_HOLD_MS) || HOLD_LEASE_MS;
+const deferredHolds = /* @__PURE__ */ new Set();
+function keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId, agent }) {
+  let renewing = false;
+  const timer = setInterval(async () => {
+    if (renewing) return;
+    renewing = true;
+    try {
+      if (await waitRequestPending({ sessionId, agent, waitId })) await endGateWait({ projectRoot, initiative, session, waitId, hold: Date.now() + DEFERRED_HOLD_MS });
+      else stopDeferredHold(timer);
+    } catch {
+    } finally {
+      renewing = false;
+    }
+  }, Math.max(50, Math.floor(DEFERRED_HOLD_MS / 3)));
+  timer.unref();
+  deferredHolds.add(timer);
+}
+function stopDeferredHold(timer) {
+  clearInterval(timer);
+  deferredHolds.delete(timer);
+}
+let clientName = null;
+let clientVersion = null;
+let clientHarness = null;
+function olderThan(version, minimum) {
+  const parts = String(version ?? "").split(/[.-]/).slice(0, 3).map(Number);
+  if (parts.length < 3 || parts.some((part) => !Number.isInteger(part))) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (parts[index] !== minimum[index]) return parts[index] < minimum[index];
+  }
+  return false;
+}
+function waitUnsupportedReason() {
+  if (!BACKGROUND_WAIT_CLIENTS.test(clientName ?? "")) return `The host ${clientName ?? "(unnamed)"} does not move long tool calls to the background.`;
+  if (olderThan(clientVersion, FIRST_BACKGROUND_VERSION)) return `Claude Code ${clientVersion} predates background tool calls (2.1.212).`;
+  const handoff = Number(process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS ?? DEFAULT_BACKGROUND_MS);
+  if (["1", "true"].includes(String(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toLowerCase()) || handoff === 0) return "Background tool calls are disabled in this Claude Code session.";
+  const own = Number(process.env.PRISM_TOOL_TIMEOUT_MS);
+  const [variable, timeout] = Number.isFinite(own) && own >= 1e3 ? ["The prism-review server timeout", own] : ["MCP_TOOL_TIMEOUT", Number(process.env.MCP_TOOL_TIMEOUT)];
+  if (Number.isFinite(timeout) && timeout > 0 && timeout <= handoff) return `${variable} (${timeout} ms) ends the call before Claude Code moves it to the background (${handoff} ms).`;
+  return null;
+}
+function progress(progressToken, value, message) {
+  mcpIo().write(jsonLine({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress: value, message } }));
+}
+async function noteApprovalDelivery(name, projectRoot, value) {
+  try {
+    if (name === "update_artifact") await recordAskedGates(projectRoot, (value.artifacts ?? []).map((entry) => entry.gate).filter((gate) => typeof gate === "string"), { session: claimHolder() });
+    else if (typeof value.latestAnswer?.gate === "string") await forgetAskedGates(projectRoot, [value.latestAnswer.gate]);
+  } catch {
+  }
+}
+async function callGateWait(argumentsValue, metadata, requestId) {
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  if (Object.hasOwn(argumentsValue, "migration")) throw new Error("wait_for_user_gate takes no migration: a format migration belongs to a migration run, which Prism applies itself or asks the person about once.");
+  const gateIds = argumentsValue.gateIds ?? (argumentsValue.gateId === void 0 ? void 0 : [argumentsValue.gateId]);
+  if (!Array.isArray(gateIds) || !gateIds.length) {
+    throw new Error("Pass the recorded gate ids in gateIds.");
+  }
+  const source = typeof argumentsValue.artifact === "string" && argumentsValue.artifact ? { artifact: argumentsValue.artifact, ...argumentsValue.scope === void 0 ? {} : { scope: argumentsValue.scope } } : { initiative: argumentsValue.initiative };
+  if (source.artifact === void 0 && (typeof source.initiative !== "string" || !source.initiative)) {
+    throw new Error("Pass initiative, the initiative whose coordination state holds the gates, or artifact, the requirement or ADR whose approval gates to wait on.");
+  }
+  let value;
+  const unsupported = waitUnsupportedReason();
+  const hookSession = callSessionId(metadata);
+  const initiative = source.initiative;
+  const notices = typeof initiative === "string" ? {} : null;
+  const start = notices && !(unsupported && !hookSession) ? await startGateWait({ projectRoot, initiative, agent: currentCallAgent() }).catch(() => ({ coordinates: false, known: null })) : { coordinates: false, known: null };
+  const coordinates = start.coordinates;
+  const knownEntries = Array.isArray(start.known) ? start.known : void 0;
+  if (unsupported && hookSession) {
+    const waitId = randomBytes(16).toString("hex");
+    const session = claimHolder();
+    const held = notices && { ...notices, session, waitId, hold: Date.now() + DEFERRED_HOLD_MS };
+    value = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 1e-4, settleMs: 0, knownEntries, notices: held, watchChanges: coordinates, holdAskers: false });
+    if (value.status === "timeout") {
+      const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
+      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...held ? { waitId } : {} });
+      if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {
+      });
+      if (held) keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId: hookSession, agent: currentCallAgent() });
+      value = { status: "deferred", gateIds: value.gateIds, client: clientName, maxWaitMinutes };
+    }
+  } else if (unsupported) {
+    const peeked = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 1e-4, settleMs: 0, knownEntries: void 0, signal: void 0, onProgress: void 0, holdAskers: false }).catch(() => null);
+    value = peeked?.status === "answered" ? peeked : await peekWithdrawn({ projectRoot, ...source, gateIds }) ?? { status: "unsupported_host", gateIds, client: clientName, reason: unsupported };
+  } else {
+    const controller = new AbortController();
+    if (requestId !== void 0) pendingWaits.set(requestId, controller);
+    const progressToken = metadata?.progressToken;
+    try {
+      const running = waitForUserGates({
+        projectRoot,
+        ...source,
+        gateIds,
+        maxWaitMinutes: argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES,
+        signal: controller.signal,
+        knownEntries,
+        notices,
+        watchChanges: coordinates,
+        heartbeatMs: Number(process.env.PRISM_GATE_WAIT_HEARTBEAT_MS) || 6e4,
+        settleMs: process.env.PRISM_GATE_WAIT_SETTLE_MS === void 0 ? void 0 : Number(process.env.PRISM_GATE_WAIT_SETTLE_MS),
+        onProgress: progressToken === void 0 ? void 0 : (seconds) => progress(progressToken, seconds, "Waiting for the user's answer in the review browser")
+      });
+      endingWaits.add(running);
+      try {
+        value = await running;
+      } finally {
+        endingWaits.delete(running);
+      }
+    } finally {
+      pendingWaits.delete(requestId);
+    }
+  }
+  const list = value.gateIds.join(", ");
+  const text = {
+    changed: () => changedText(value),
+    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
+    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
+    withdrawn: () => withdrawnText(value),
+    timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
+    unknown_gate: () => `No pending user gate has any of the ids ${list}.`,
+    deferred: () => `This host cannot wait during a tool call, so Prism waits after this turn ends: end your turn now, and the session continues with the answer when the user answers user gates ${list} in the review browser within ${value.maxWaitMinutes} minutes. If it does not continue, the user's next message delivers any browser answer.`,
+    unsupported_host: () => `The wait returned at once because it cannot run in the background here: ${value.reason} The user's next message delivers any browser answer.`,
+    cancelled: () => `The wait for user gates ${list} was cancelled.`
+  }[value.status]();
+  return { content: [{ type: "text", text }], structuredContent: value };
+}
+const repositoryTools = /* @__PURE__ */ new Set([...NATIVE_INTELLIGENCE_TOOLS.map((tool) => tool.name), "list_repository_intelligence_providers", "plan_repository_context", "resolve_session_capacity", "evaluate_repository_fit", "summarize_session_consumption", "set_workflow_recording", "read_workflow_decisions", "record_workflow_decision"]);
+async function withRecordStore(projectRoot, value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const recordStore = await recordStoreSummary(projectRoot).catch(() => null);
+  return recordStore ? { ...value, recordStore } : value;
+}
+function gateAsker(metadata) {
+  const host = clientHost();
+  const label = HOSTS.find((entry) => entry.host === host)?.label ?? clientHarness;
+  const sessionId = host === "claude-code" ? process.env.CLAUDE_CODE_SESSION_ID?.trim() || null : host === "codex" ? callSessionId(metadata) : null;
+  const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+  return { harness: label, host, sessionId, cloud: environmentSessionLink(), launch };
+}
+function clientHost() {
+  const name = (clientName ?? "").toLowerCase();
+  const found = HOSTS.find(({ label }) => name.includes(label.split(" ")[0].toLowerCase()));
+  return found?.host ?? null;
+}
+const CHILD_AGENT_KINDS = RUN_KINDS.filter(({ purpose }) => purpose === "agents").map(({ kind }) => kind);
+const passedName = (value) => typeof value === "string" ? value : null;
+function childAgents(read) {
+  const host = clientHost();
+  const models = effectiveSettings(read?.valid ? read.state : null).models;
+  const entry = host && models && typeof models === "object" && !Array.isArray(models) ? models[host] ?? {} : {};
+  const kinds = Object.fromEntries(CHILD_AGENT_KINDS.map((kind) => {
+    const choice = entry && typeof entry[kind] === "object" && entry[kind] !== null && !Object.hasOwn(entry[kind], "earlier") ? entry[kind] : {};
+    return [kind, { model: passedName(choice.model), effort: passedName(choice.effort) }];
+  }));
+  return { host, kinds };
+}
+async function callStateTool(name, argumentsValue) {
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  const input2 = { ...argumentsValue, projectRoot };
+  let resultValue;
+  if (name === "get_coordination_state") {
+    resultValue = await readCoordinationState(input2);
+    resultValue = { ...resultValue, childAgents: childAgents(resultValue) };
+    const history = await shippedHistory(projectRoot, argumentsValue.initiative);
+    if (history) resultValue = { ...resultValue, shippedHistory: history };
+  } else if (name === "validate_coordination_state") {
+    resultValue = await validateCoordinationState(input2);
+  } else if (name === "update_coordination_state") {
+    resultValue = await updateCoordinationState(input2);
+    const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
+    await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
+  } else if (name === "checkpoint_pause") {
+    resultValue = await checkpointPause(input2);
+    const dataDirectory = decisionDataDirectory(argumentsValue);
+    if (dataDirectory) {
+      const recording = await recordAutomaticDecision({
+        projectRoot,
+        dataDirectory,
+        correlationKey: argumentsValue.correlationKey,
+        decision: {
+          kind: "pause",
+          outcome: "PAUSED",
+          evidencePaths: [resultValue.recoveryPath],
+          stateRevision: resultValue.revision,
+          recoveryDigest: resultValue.recoveryDigest,
+          activeSlices: [argumentsValue.activeSlice]
+        }
+      });
+      resultValue = { ...resultValue, decisionRecording: recording };
+    }
+  } else {
+    throw new Error(`Unknown state tool: ${name}`);
+  }
+  if (name === "get_coordination_state" || name === "update_coordination_state") resultValue = await withRecordStore(projectRoot, resultValue);
+  if (name !== "get_coordination_state" && resultValue?.state?.closed) {
+    const { closed, ...state } = resultValue.state;
+    resultValue = { ...resultValue, state };
+  }
+  if (name === "update_coordination_state" && resultValue?.state) {
+    const { history, personSettings, ...state } = resultValue.state;
+    const pending = Array.isArray(state.pending) ? state.pending.map((gate) => {
+      if (!gate || typeof gate !== "object") return gate;
+      const { context, artifacts, ...brief } = gate;
+      return brief;
+    }) : state.pending;
+    resultValue = { ...resultValue, state: { ...state, ...pending === void 0 ? {} : { pending } } };
+  }
+  const content = [{ type: "text", text: stateContent(resultValue) }, ...await shippedHistoryContent(projectRoot, resultValue?.shippedHistory)];
+  if (Array.isArray(resultValue?.keptSettings) && resultValue.keptSettings.length) content.push({ type: "text", text: keptSettingsText(resultValue.keptSettings) });
+  return { content, structuredContent: resultValue };
+}
+async function callRepositoryTool(name, argumentsValue) {
+  if (Array.isArray(argumentsValue?.filters?.paths)) argumentsValue = { ...argumentsValue, filters: { ...argumentsValue.filters, paths: argumentsValue.filters.paths.map((value) => typeof value === "string" && value.length > 1 ? value.replace(/\/+$/, "") : value) } };
+  if (NATIVE_INTELLIGENCE_TOOLS.some((tool) => tool.name === name)) {
+    const schema = NATIVE_INTELLIGENCE_TOOLS.find((tool) => tool.name === name).inputSchema;
+    assertInput(schema, argumentsValue);
+    try {
+      assertExactToolArguments(argumentsValue, Object.keys(schema.properties), schema.required, `${name} arguments`);
+    } catch (error) {
+      error.code = "validation_failed";
+      throw error;
+    }
+    const projectRoot = await requestedProjectRoot(argumentsValue).catch((error) => {
+      error.code = "invalid_path";
+      throw error;
+    });
+    let value = name === "search_repository_concepts" ? await searchRepositoryConcepts({ ...argumentsValue, projectRoot }) : name === "find_shared_dependencies" ? await findSharedDependencies({ ...argumentsValue, projectRoot }) : name === "report_module_interfaces" ? await reportModuleInterfaces({ ...argumentsValue, projectRoot }) : name === "find_shared_literals" ? await findSharedLiterals({ ...argumentsValue, projectRoot }) : name === "report_cohesion_clusters" ? await reportCohesionClusters({ ...argumentsValue, projectRoot }) : name === "find_same_name_units" ? await findSameNameUnits({ ...argumentsValue, projectRoot }) : name === "report_complex_units" ? await reportComplexUnits({ ...argumentsValue, projectRoot }) : await nativeSemanticRuntime.status(projectRoot, argumentsValue.waitMs);
+    if (!["search_repository_concepts", "find_shared_dependencies", "report_module_interfaces", "find_shared_literals", "report_cohesion_clusters", "find_same_name_units", "report_complex_units"].includes(name)) {
+      const diagnostics = value.diagnostics || [], offset = argumentsValue.offset || 0, limit = argumentsValue.limit || 20;
+      value = { ...value, diagnostics: diagnostics.slice(offset, offset + limit), totalDiagnostics: diagnostics.length, nextOffset: offset + limit < diagnostics.length ? offset + limit : null };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "set_workflow_recording") {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "dataDirectory", "enabled"], ["projectRoot", "dataDirectory", "enabled"], "set_workflow_recording arguments");
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const result2 = await setDecisionRecording({ projectRoot, dataDirectory: decisionDataDirectory(argumentsValue), enabled: argumentsValue.enabled });
+    return { content: [{ type: "text", text: JSON.stringify(result2) }], structuredContent: result2 };
+  }
+  if (name === "read_workflow_decisions") {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "dataDirectory", "correlationKey", "initiative", "recoveryPaths"], ["projectRoot", "dataDirectory"], "read_workflow_decisions arguments");
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const result2 = await readDecisionHistory({ projectRoot, dataDirectory: decisionDataDirectory(argumentsValue), correlationKey: argumentsValue.correlationKey, initiative: argumentsValue.initiative, recoveryPaths: argumentsValue.recoveryPaths });
+    return { content: [{ type: "text", text: JSON.stringify(result2) }], structuredContent: result2 };
+  }
+  if (name === "record_workflow_decision") {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "dataDirectory", "correlationKey", "decision"], ["projectRoot", "dataDirectory", "decision"], "record_workflow_decision arguments");
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const result2 = await appendDecision({ projectRoot, dataDirectory: decisionDataDirectory(argumentsValue), correlationKey: argumentsValue.correlationKey, decision: argumentsValue.decision, source: "agent_checkpoint" });
+    return { content: [{ type: "text", text: JSON.stringify(result2) }], structuredContent: result2 };
+  }
+  if (name === "summarize_session_consumption") {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "correlationKey", "dataDirectory"], ["projectRoot", "correlationKey", "dataDirectory"], "summarize_session_consumption arguments");
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const summary = await summarizeSessionConsumption({
+      dataDirectory: argumentsValue.dataDirectory || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA,
+      correlationKey: argumentsValue.correlationKey,
+      projectRoot
+    });
+    return { content: [{ type: "text", text: sessionConsumptionContent(summary) }], structuredContent: summary };
+  }
+  if (name === "resolve_session_capacity") {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "session"], ["session"], "resolve_session_capacity arguments");
+    let capacity;
+    if (argumentsValue.session?.mode === "active") {
+      const projectRoot = await requestedProjectRoot(argumentsValue);
+      capacity = await resolveActiveSessionCapacity(activeCapacityRequest(argumentsValue, projectRoot));
+    } else {
+      capacity = resolveSessionCapacity(argumentsValue.session);
+    }
+    return { content: [{ type: "text", text: sessionCapacityContent(capacity) }], structuredContent: capacity };
+  }
+  if (name === "evaluate_repository_fit") {
+    assertExactToolArguments(
+      argumentsValue,
+      ["projectRoot", "session", "costs", "tokenEstimate"],
+      ["session", "costs", "tokenEstimate"],
+      "evaluate_repository_fit arguments"
+    );
+    let fit;
+    if (argumentsValue.session?.mode === "active") {
+      const projectRoot = await requestedProjectRoot(argumentsValue);
+      fit = await evaluateActiveRepositoryFit({
+        costs: argumentsValue.costs,
+        tokenEstimate: argumentsValue.tokenEstimate
+      }, activeCapacityRequest(argumentsValue, projectRoot));
+    } else {
+      fit = evaluateRepositoryFit({
+        session: argumentsValue.session,
+        costs: argumentsValue.costs,
+        tokenEstimate: argumentsValue.tokenEstimate
+      });
+    }
+    const dataDirectory = argumentsValue.session?.dataDirectory || decisionDataDirectory(argumentsValue);
+    if (dataDirectory) {
+      const recording = await recordAutomaticDecision({
+        projectRoot: await requestedProjectRoot(argumentsValue),
+        dataDirectory,
+        correlationKey: argumentsValue.session?.correlationKey,
+        decision: { kind: "repository_fit", outcome: fit.fit || "UNSUPPORTED", reasonCodes: fit.reasonCode ? [String(fit.reasonCode).toLowerCase().replace(/[^a-z0-9_-]/g, "_")] : [], estimate: argumentsValue.tokenEstimate }
+      });
+      if (recording.status === "unavailable") fit = { ...fit, decisionRecording: recording };
+    }
+    return { content: [{ type: "text", text: repositoryFitContent(fit) }], structuredContent: fit };
+  }
+  if (name === "list_repository_intelligence_providers") {
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const native = await nativeSemanticRuntime.status(projectRoot), diagnostics = native.diagnostics || [];
+    const providers = withNativeSemanticCapabilities(await listRepositoryIntelligenceProviders(projectRoot), native);
+    return {
+      content: [{ type: "text", text: providerListContent(providers) }],
+      structuredContent: { providers, native: { ...native, diagnostics: diagnostics.slice(0, 20), totalDiagnostics: diagnostics.length } }
+    };
+  }
+  if (name === "plan_repository_context") {
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    let native;
+    if (["auto", "native"].includes(argumentsValue.provider || "auto")) {
+      native = await prepareNativeProvider(projectRoot, { expectedSnapshot: argumentsValue.expectedSnapshot });
+      if (native.preparation.status === "preparing") {
+        const value = { ...native.preparation, prepared: void 0 };
+        return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+      }
+    }
+    let plan;
+    const exclusions = [];
+    try {
+      plan = await withRepositoryIntelligence(projectRoot, (provider) => planRepositoryContext({
+        task: argumentsValue.task,
+        hints: argumentsValue.hints,
+        provider,
+        limits: {
+          budget: argumentsValue.budget,
+          searchHits: argumentsValue.searchHits,
+          graphNodes: argumentsValue.graphNodes
+        }
+      }), { selection: argumentsValue.provider || "auto", ...native ? { openNative: async () => native.provider } : {}, onExclusion: (item) => exclusions.push(item) });
+    } catch (error) {
+      const dataDirectory2 = decisionDataDirectory(argumentsValue);
+      if (dataDirectory2) await recordAutomaticDecision({
+        projectRoot,
+        dataDirectory: dataDirectory2,
+        correlationKey: argumentsValue.correlationKey,
+        decision: { kind: "context_plan", outcome: "FAILURE", requestedProvider: argumentsValue.provider || "auto", reasonCodes: [String(error.code || "planning_failed").toLowerCase().replace(/[^a-z0-9_-]/g, "_")] }
+      });
+      throw error;
+    }
+    const dataDirectory = decisionDataDirectory(argumentsValue);
+    if (dataDirectory) {
+      const recording = await recordAutomaticDecision({
+        projectRoot,
+        dataDirectory,
+        correlationKey: argumentsValue.correlationKey,
+        decision: contextDecision(plan, argumentsValue.provider || "auto", exclusions)
+      });
+      if (recording.status === "unavailable") plan = { ...plan, decisionRecording: recording };
+    }
+    return { content: [{ type: "text", text: contextPlanContent(plan) }], structuredContent: plan };
+  }
+  throw new Error(`Unknown repository-intelligence tool: ${name}`);
+}
+const VERIFY_EARLY_RETURN_MS = 45e3;
+async function callVerifySlice(argumentsValue, metadata, requestId) {
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  const controller = new AbortController();
+  if (requestId !== void 0) pendingWaits.set(requestId, controller);
+  const progressToken = metadata?.progressToken;
+  try {
+    const value = await verifySlice({
+      ...argumentsValue,
+      projectRoot,
+      signal: controller.signal,
+      maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
+      onProgress: progressToken === void 0 ? void 0 : (seconds) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
+    });
+    const brief = verificationBrief(value);
+    const { outputTail, ...summary } = brief;
+    const text = [brief.message ?? `Verification ${brief.status}.`, JSON.stringify(summary), outputTail ? `Output tail:
+${outputTail}` : ""].filter(Boolean).join("\n");
+    return { content: [{ type: "text", text }], structuredContent: brief };
+  } finally {
+    pendingWaits.delete(requestId);
+  }
+}
+async function callCheckArtifacts(argumentsValue) {
+  assertExactToolArguments(argumentsValue, ["projectRoot", "paths", "type"], [], "check_artifacts arguments");
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  try {
+    const value = await checkArtifacts({ projectRoot, paths: argumentsValue.paths, type: argumentsValue.type });
+    const broken = value.artifacts.filter((artifact) => !artifact.conforms).length;
+    const summary = `Checked ${plural(value.artifacts.length, "artifact")}: ${broken} ${broken === 1 ? "breaks its format" : "break their formats"}.`;
+    return { content: [{ type: "text", text: `${summary}
+${JSON.stringify(value)}` }], structuredContent: value };
+  } catch (error) {
+    if (!(error instanceof ArtifactCheckError)) throw error;
+    const details = Object.fromEntries(["path", "scopes", "store", "components", "component"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]]));
+    const value = { code: error.code, message: error.message, ...details };
+    return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
+  }
+}
+async function callReportFormatFinding(argumentsValue) {
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  try {
+    assertExactToolArguments(argumentsValue, ["projectRoot", "artifact", "message", "line"], ["artifact", "message"], "report_format_finding arguments");
+  } catch (error) {
+    const value = { code: "invalid_input", message: error.message };
+    return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
+  }
+  try {
+    const value = await reportFormatFinding({ projectRoot, artifact: argumentsValue.artifact, message: argumentsValue.message, line: argumentsValue.line });
+    const { finding } = value;
+    const where = finding.scope === null ? finding.path : `${finding.path} in scope ${finding.scope.label}`;
+    return { content: [{ type: "text", text: `Recorded ${finding.rule} on ${where}: check_artifacts lists it until the artifact changes.
+${JSON.stringify(value)}` }], structuredContent: value };
+  } catch (error) {
+    if (!(error instanceof ArtifactCheckError)) throw error;
+    const details = Object.fromEntries(["path", "scopes", "store", "components", "component"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]]));
+    const value = { code: error.code, message: error.message, ...details };
+    return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
+  }
+}
+async function callMigrationTool(name, argumentsValue) {
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  try {
+    const input2 = { ...argumentsValue, projectRoot };
+    const value = name === "propose_migration" ? await proposeMigration(input2) : name === "get_migration_run" ? await getMigrationRun(input2) : name === "finish_migration_run" ? await finishMigrationRun(input2) : await failMigrationRun(input2);
+    const text = name === "propose_migration" ? `Proposed format migration ${value.migration.id} in run ${value.migration.run}: once every artifact of the run's set has a proposal, call finish_migration_run.
+${JSON.stringify(value)}` : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its question in the review app." : "."}
+${JSON.stringify(value)}` : JSON.stringify(value);
+    return { content: [{ type: "text", text }], structuredContent: value };
+  } catch (error) {
+    if (error?.name !== "FormatMigrationError") throw error;
+    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]]));
+    const value = { code: error.code, message: error.message, ...details };
+    return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
+  }
+}
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+async function savedArtifactLine(item, argumentsValue) {
+  return `- ${await savedArtifactWhere(item.store, item.location, argumentsValue)} (this machine's version: ${item.savedAs})`;
+}
+async function savedArtifactWhere(store, location, argumentsValue) {
+  const projectRoot = await requestedProjectRoot(argumentsValue ?? {}).catch(() => null);
+  const named = projectRoot ? await artifactAtLocation(projectRoot, store, location).catch(() => null) : null;
+  return named?.path ? `${named.path} in scope ${named.scope.label}` : `artifacts/${location} in the record store at ${store}${named ? `, scope ${named.scope.label}` : ""}`;
+}
+async function undoneMoveLine(item, argumentsValue) {
+  const projectRoot = await requestedProjectRoot(argumentsValue ?? {}).catch(() => null);
+  const movedTo = projectRoot ? await artifactAtLocation(projectRoot, item.store, item.movedTo).catch(() => null) : null;
+  return `- ${await savedArtifactWhere(item.store, item.undoneMove, argumentsValue)}, which this machine moved to scope ${movedTo?.scope.label ?? `artifacts/${item.movedTo}`}`;
+}
+const holdsArtifact = (storeBase, location) => lstat(path.join(storeBase, "artifacts", ...location.split("/"))).then((stats) => stats.isFile(), () => false);
+async function savedDerivedLine(item, argumentsValue, where = null, copy = "saved copy") {
+  const line = await savedArtifactWhere(item.store, where ?? item.statusOf ?? item.commentOn, argumentsValue);
+  if (item.statusOf) return `${line}, its status record (${copy}: ${item.savedAs})`;
+  const comment = await savedComment(item.savedAs, item.commentOn).catch(() => null);
+  const said = comment ? `, a comment on line ${comment.line}: ${JSON.stringify(comment.text)}` : ", a file in its comment folder that is no comment of the form Prism writes, so its bytes are not shown";
+  return `${line}${said} (${copy}: ${item.savedAs})`;
+}
+const SAVED_NOTE_MAX = 32 * 1024;
+const SAVED_FOLDER = `${path.sep}.prism-sync${path.sep}conflicts${path.sep}`;
+async function savedFilesNote(sections) {
+  if (!sections.length) return [];
+  const bytes = (line) => Buffer.byteLength(line, "utf8") + 1;
+  const folders = [...new Set(sections.flatMap((section) => section.items).map((item) => {
+    if (!item.savedAs) return item.folder;
+    const at = item.savedAs.lastIndexOf(SAVED_FOLDER);
+    return at < 0 ? path.dirname(item.savedAs) : item.savedAs.slice(0, at + SAVED_FOLDER.length - 1);
+  }))];
+  const where = folders.length === 1 ? `the store's sync folder ${folders[0]} holds` : `the stores' sync folders ${folders.join(", ")} hold`;
+  const closing2 = (count) => `Prism left ${count} more saved ${count === 1 ? "file" : "files"} out of this note to keep it short; ${where} every saved copy.`;
+  let budget = SAVED_NOTE_MAX - bytes(closing2(Number.MAX_SAFE_INTEGER)) - sections.reduce((sum, section) => sum + bytes(section.header), 0);
+  const lines = [];
+  let omitted = 0;
+  for (const section of sections) {
+    lines.push(section.header);
+    for (const [index, item] of section.items.entries()) {
+      if (omitted) {
+        omitted += section.items.length - index;
+        break;
+      }
+      const entry = await section.line(item);
+      if (bytes(entry) > budget) {
+        omitted += section.items.length - index;
+        break;
+      }
+      lines.push(entry);
+      budget -= bytes(entry);
+    }
+  }
+  if (omitted) lines.push(closing2(omitted));
+  return lines;
+}
+const ARTIFACT_MOVE_NOTE_MAX = 32 * 1024;
+function artifactMoveNote(move) {
+  const store = shownPath(move.store);
+  if (move.unlisted) return `Git could not list this checkout's files, so Prism moved none of the files under its artifact paths into the record store at ${store}; they stay in the checkout until a later first access in a checkout that Git lists.`;
+  if (move.operation) {
+    const named = `${/^[aeiou]/.test(move.operation) ? "an" : "a"} ${shownPath(move.operation)}`;
+    if (move.finishing) return `Git has ${named} in progress in this checkout, so the checkout's descriptive files that Prism already copied into the record store at ${store} wait until it is finished or aborted: the operation's next commit would take every staged change, so Prism removed none of them from the checkout, and the first later tool call of this checkout that finds no operation in progress removes them and reports the whole move.`;
+    return `Git has ${named} in progress in this checkout, so the checkout's descriptive files wait until it is finished or aborted before they move into the record store at ${store}: the work tree holds bytes that no commit holds yet and the operation's next commit would take every staged change, so Prism moved, removed, and recorded nothing, the files stay in the checkout, and each later tool call of this checkout looks again.`;
+  }
+  if (move.deferred) return `This checkout's descriptive files wait for a pull from the record store's remote before they move into the record store at ${store}: the store's sync could not complete the pull (sync state ${move.deferred.state}), so Prism moved, removed, and recorded nothing, the files stay in the checkout, and a later tool call of this checkout tries again.`;
+  const them = (count) => count === 1 ? "it" : "them";
+  const sections = [];
+  if (move.kept.length) sections.push({ header: `Prism kept ${plural(move.kept.length, "tracked file")} under the artifact paths in the checkout, where ${move.kept.length === 1 ? "it stays" : "they stay"} until a person settles ${move.kept.length === 1 ? "it" : "each"}:`, entries: move.kept.map((item) => `- ${shownPath(item.path)} (${item.reason}): ${keptExplanation(item)}.`) });
+  const passed = move.passed ?? [];
+  if (passed.length) sections.push({ header: `Git's index does not let Prism take ${plural(passed.length, "tracked file")} under the artifact paths, so ${passed.length === 1 ? "it stays" : "they stay"} in the checkout; a later session's move decides each once Git sees its changes again:`, entries: passed.map((item) => `- ${shownPath(item.path)} (${item.reason}): ${keptExplanation(item)}.`) });
+  if (move.untracked.length) sections.push({ header: `${plural(move.untracked.length, "file")} under the artifact paths ${move.untracked.length === 1 ? "is" : "are"} not tracked by Git, so ${move.untracked.length === 1 ? "it stays" : "they stay"} in the checkout and no ledger names ${them(move.untracked.length)}; a person commits such a file for a later first access to move it, or writes it into the store with update_artifact:`, entries: move.untracked.map((file) => `- ${shownPath(file)} (untracked)`) });
+  if (move.moved.length) sections.push({ header: `Prism moved ${plural(move.moved.length, "descriptive file")} of this checkout into the record store at ${store}, scope ${shownPath(move.repository)}, and removed ${them(move.moved.length)} from the checkout; read and change ${them(move.moved.length)} with get_artifact and update_artifact by the same paths, and commit the removal on its own, apart from the task's changes.`, entries: move.moved.map((item) => `- ${shownPath(item.from)} -> ${shownPath(`artifacts/${item.to}`)}`) });
+  const earlier = move.earlier ?? [];
+  if (earlier.length) sections.push({ header: `Prism moved ${plural(earlier.length, "descriptive file")} of this checkout into the record store at ${store}, scope ${shownPath(move.repository)}, earlier and removed ${them(earlier.length)} from the checkout, and Git's index still lists ${them(earlier.length)}; read and change ${them(earlier.length)} with get_artifact and update_artifact by the same paths, and commit the removal on its own, apart from the task's changes, since each later session reports ${them(earlier.length)} again until a person stages or commits the removal.`, entries: earlier.map((item) => `- ${shownPath(item.from)} -> ${shownPath(`artifacts/${item.to}`)}`) });
+  const fixed = move.ignored ? [`${plural(move.ignored, "ignored file")} under the artifact paths ${move.ignored === 1 ? "stays" : "stay"} in the checkout: Git ignores ${them(move.ignored)}, so Prism neither moves nor names ${them(move.ignored)}.`] : [];
+  if (move.references.length) {
+    const total = move.references.length + move.moreReferences;
+    const entries = move.references.map((item) => `- ${shownPath(item.file)}:${item.lines.join(",")}${item.more ? ` and ${item.more} more ${item.more === 1 ? "line" : "lines"}` : ""}`);
+    if (move.moreReferences) entries.push(`- and ${plural(move.moreReferences, "more file")}`);
+    sections.push({ header: `${plural(total, "tracked file")} in the checkout still ${total === 1 ? "names" : "name"} the former path of a file moved now or earlier, or a configured folder that lost files, by line; the configured paths stay the artifacts' addresses, so update only text that tells readers to open these files in the checkout:`, entries });
+  }
+  if (!sections.length && !fixed.length) return null;
+  const ledgers = (Array.isArray(move.ledger) ? move.ledger : move.ledger ? [move.ledger] : []).map((name) => shownPath(`${ARTIFACT_MIGRATIONS}/${name}`));
+  const ledger = ledgers.length === 1 ? ` and the ledger ${ledgers[0]} in the record store at ${store} lists every move and kept file` : ledgers.length ? ` and the ledger files ${ledgers.slice(0, -1).join(", ")} and ${ledgers.at(-1)} in the record store at ${store} together list every move and kept file` : "";
+  const closing2 = (count) => `Prism left ${count} more ${count === 1 ? "entry" : "entries"} out of this report to keep it short${ledger}.`;
+  const bytes = (line) => Buffer.byteLength(line, "utf8") + 1;
+  let budget = ARTIFACT_MOVE_NOTE_MAX - bytes(closing2(Number.MAX_SAFE_INTEGER)) - [...fixed, ...sections.map((section) => section.header)].reduce((sum, line) => sum + bytes(line), 0);
+  const lines = [...fixed];
+  let omitted = 0;
+  for (const section of sections) {
+    lines.push(section.header);
+    for (const [index, entry] of section.entries.entries()) {
+      if (omitted || bytes(entry) > budget) {
+        omitted += section.entries.length - index;
+        break;
+      }
+      lines.push(entry);
+      budget -= bytes(entry);
+    }
+  }
+  if (omitted) lines.push(closing2(omitted));
+  return lines.join("\n");
+}
+async function withRecordNotes(value, argumentsValue, call, proceed = () => true) {
+  const none = { value, written: async () => {
+  }, unwritten: () => {
+  } };
+  if (!Array.isArray(value?.content)) return none;
+  const taken = await takeSavedConflicts().catch(() => []);
+  const overBound = taken.filter((item) => item.overBound);
+  const saved = taken.filter((item) => item.record && !item.overBound);
+  const removals = taken.filter((item) => item.undoneRemoval);
+  const fileRemovals = taken.filter((item) => item.undoneFile);
+  const recordRemovals = taken.filter((item) => item.undoneRecord);
+  const moves = taken.filter((item) => item.undoneMove);
+  const tooLong = taken.filter((item) => item.tooLongAt && !item.overBound);
+  const theirs = taken.filter((item) => item.theirs && !item.tooLongAt);
+  const artifacts = taken.filter((item) => item.location && !item.theirs && !item.tooLongAt && !item.overBound);
+  const files = taken.filter((item) => item.file && !item.bothChanged && !item.overBound);
+  const bothChanged = taken.filter((item) => item.file && item.bothChanged);
+  const surplus = taken.filter((item) => item.commentOn && item.surplus && !item.theirs && !item.tooLongAt);
+  const derived = [];
+  for (const item of taken.filter((item2) => (item2.statusOf || item2.commentOn) && !item2.theirs && !item2.surplus && !item2.tooLongAt && !item2.overBound)) derived.push({ item, kept: Boolean(item.statusOf) && await holdsArtifact(item.store, item.statusOf) });
+  const sections = [];
+  if (removals.length) {
+    sections.push({ header: `Store sync undid this machine's removal of ${plural(removals.length, "artifact")}, because another machine edited ${removals.length === 1 ? "its" : "their"} text, as approving a file does, before this machine's removal reached the store; the store holds ${removals.length === 1 ? "it" : "them"} again with the other machine's changes. Read each one again with get_artifact and remove it again with update_artifact if the removal still matters.`, items: removals, line: async (item) => `- ${await savedArtifactWhere(item.store, item.undoneRemoval, argumentsValue)}` });
+  }
+  if (fileRemovals.length) {
+    const them = fileRemovals.length === 1 ? "it" : "them";
+    sections.push({ header: `Store sync undid this machine's removal of ${plural(fileRemovals.length, "store file")} at the store's root, such as its README, because another machine changed ${them} before this machine's removal reached the store; the store holds ${them} again with the other machine's version. Remove ${them} from the store again if the removal still matters.`, items: fileRemovals, line: async (item) => `- ${item.undoneFile} in the record store at ${item.store}` });
+  }
+  if (recordRemovals.length) {
+    const them = recordRemovals.length === 1 ? "it" : "them";
+    sections.push({ header: `Store sync undid this machine's removal of ${plural(recordRemovals.length, "record")}, because another machine changed ${them} before this machine's removal reached the store; the store holds ${them} again with the other machine's version. Read each record again, and redo the removal if it still matters.`, items: recordRemovals, line: async (item) => `- ${item.undoneRecord} in the record store at ${item.store}` });
+  }
+  if (moves.length) {
+    sections.push({ header: `Store sync undid this machine's move of ${plural(moves.length, "artifact")} to another scope, because another machine moved ${moves.length === 1 ? "it" : "them"} elsewhere, or kept its own file at the path this machine moved ${moves.length === 1 ? "it" : "them"} to, before this machine's move reached the store; the store keeps each in the first scope named below, with this machine's other changes to it. Read each one again with get_artifact and move it again with move_scope if the move still matters.`, items: moves, line: (item) => undoneMoveLine(item, argumentsValue) });
+  }
+  if (theirs.length) {
+    sections.push({ header: `Store sync saved ${plural(theirs.length, "change")} that another machine made to an artifact that this machine had removed, which left the file's text as it was, such as a comment or an approval asked; this machine's removal stands, so the store holds no such artifact, or holds the file that this machine wrote or moved to its path, and saved ${theirs.length === 1 ? "that change" : "those changes"} beside the store. Tell the person, and redo what still matters on an artifact the store holds.`, items: theirs, line: async (item) => `- ${item.location ? await savedArtifactWhere(item.store, item.location, argumentsValue) + ` (the other machine's version: ${item.savedAs})` : await savedDerivedLine(item, argumentsValue)}` });
+  }
+  if (tooLong.length) {
+    const one = tooLong.length === 1;
+    const line = async (item) => {
+      const whose = item.theirs ? "the other machine's version" : "this machine's version";
+      if (item.location) return `- ${await savedArtifactWhere(item.store, item.tooLongAt, argumentsValue)} (${whose}: ${item.savedAs})`;
+      return `- ${await savedDerivedLine(item, argumentsValue, item.tooLongAt, whose)}`;
+    };
+    sections.push({ header: `Store sync saved ${plural(tooLong.length, "file")}, such as a comment or a status record, that one machine changed on an artifact while the other machine moved the artifact, because ${one ? "its path" : "their paths"} at the artifact's new location would hold a name of more than ${STORE_NAME_BYTES_MAX} bytes or more than ${STORE_PATH_BYTES_MAX} bytes in all, too long for a store to share; the store keeps the artifact at the new location named below without ${one ? "that file" : "those files"}, and saved ${one ? "it" : "them"} beside the store. Tell the person, and redo what still matters on the artifact there, after moving it to a shorter location if the change needs a file of its own.`, items: tooLong, line });
+  }
+  if (saved.length) {
+    sections.push({ header: `Store sync found ${plural(saved.length, "record")} that someone else changed before this machine's change was pushed; the store kept their version and saved this machine's version. Read each record again and redo the change through Prism's tools if it still matters.`, items: saved, line: async (item) => `- ${item.record} (this machine's version: ${item.savedAs})` });
+  }
+  if (artifacts.length) {
+    sections.push({ header: `Store sync found ${plural(artifacts.length, "artifact")} that this machine changed while another machine changed the same lines, or removed the file and wrote or moved another one to its path; the store kept the other machine's version and saved this machine's version. Read each artifact again with get_artifact and redo the change with update_artifact if it still matters.`, items: artifacts, line: (item) => savedArtifactLine(item, argumentsValue) });
+  }
+  if (overBound.length) {
+    const one = overBound.length === 1;
+    const line = async (item) => {
+      const copy = `this machine's copy: ${item.savedAs}`;
+      if (item.location) return `- ${await savedArtifactWhere(item.store, item.location, argumentsValue)} (${copy})`;
+      if (item.statusOf) return `- ${await savedArtifactWhere(item.store, item.statusOf, argumentsValue)}, its status record (${copy})`;
+      if (item.commentOn) return `- ${await savedArtifactWhere(item.store, item.commentOn, argumentsValue)}, a file in its comment folder (${copy})`;
+      return item.record ? `- ${item.record} (${copy})` : `- ${item.file} in the record store at ${item.store} (${copy})`;
+    };
+    sections.push({ header: `Store sync saved ${plural(overBound.length, "file")} of this machine's that ${one ? "was" : "were"} above the bound that a store file of ${one ? "its" : "their"} kind may hold, so this machine's sync held ${one ? "it" : "them"} back from the store, and that another machine then changed or removed; the store keeps the other machine's version, and this machine's copy is saved at the path named below. Tell the person, and redo what still matters in fewer bytes than that bound.`, items: overBound, line });
+  }
+  const records = derived.filter((entry) => entry.kept).map((entry) => entry.item);
+  if (records.length) {
+    sections.push({ header: `Store sync found ${plural(records.length, "status record")} of an artifact that this machine changed while another machine changed the same record, or removed the artifact and wrote or moved another one to its path; the store kept the other machine's record and saved this machine's. Read each artifact again with get_artifact, and ask its approval again with ask_approval if this machine's answer still matters for the file the store now holds.`, items: records, line: async (item) => `- ${await savedDerivedLine(item, argumentsValue)}` });
+  }
+  if (surplus.length) {
+    sections.push({ header: `Store sync saved ${plural(surplus.length, "comment")} that this machine made on a file that already holds the ${COMMENTS_PER_ARTIFACT_MAX} comments that a file may hold, because other machines' comments on it reached the store first; the store keeps the file and those comments, and saved ${surplus.length === 1 ? "this comment" : "these comments"} beside the store, where no page shows ${surplus.length === 1 ? "it" : "them"}. Tell the person what ${surplus.length === 1 ? "it says" : "they say"}, since the file takes no further comment.`, items: surplus, line: async (item) => `- ${await savedDerivedLine(item, argumentsValue)}` });
+  }
+  const stranded = derived.filter((entry) => !entry.kept).map((entry) => entry.item);
+  if (stranded.length) {
+    const counted = [[stranded.filter((item) => item.statusOf).length, "status record"], [stranded.filter((item) => item.commentOn).length, "comment"]].filter(([count]) => count).map(([count, noun]) => plural(count, noun)).join(" and ");
+    sections.push({ header: `Store sync took ${counted} out of the store because the store no longer holds the artifact ${stranded.length === 1 ? "it was" : "they were"} made on, as when one machine changed an artifact while another removed it, also when that machine then wrote another file at its path, and saved ${stranded.length === 1 ? "it" : "them"} beside the store. Tell the person, and redo what still matters on an artifact the store holds.`, items: stranded, line: async (item) => `- ${await savedDerivedLine(item, argumentsValue)}` });
+  }
+  if (bothChanged.length) {
+    const them = bothChanged.length === 1 ? "that file" : "those files";
+    sections.push({ header: `Store sync found ${plural(bothChanged.length, "store file")} at the store's root, such as its README, that this machine changed while another machine also changed ${them}; the store keeps the other machine's version, and this machine's copy is saved at the path named below. Fix the file from the saved copy if the change still matters.`, items: bothChanged, line: async (item) => `- ${item.file} in the record store at ${item.store} (this machine's copy: ${item.savedAs})` });
+  }
+  if (files.length) {
+    sections.push({ header: `Store sync took the upstream's version of ${plural(files.length, "store file")} whose local version this machine's sync had withheld, because another machine could not take it; the store kept the upstream's version and saved this machine's version. Fix the file from the saved copy if the change still matters.`, items: files, line: async (item) => `- ${item.file} in the record store at ${item.store} (this machine's version: ${item.savedAs})` });
+  }
+  const conflictLines = await savedFilesNote(sections);
+  await finishUnfinishedMoves(call.roots, { proceed, writes: call.writes }).catch(() => {
+  });
+  const reports = await takeMigrationReports(call.roots);
+  if (!reports.length && !taken.length) return none;
+  const lines = [];
+  const moveNotes = [];
+  for (const report of reports) {
+    if (report.artifacts) {
+      const note = artifactMoveNote(report.artifacts);
+      if (note) moveNotes.push(note);
+      continue;
+    }
+    const into = report.store ? `the record store at ${report.store}` : ".prism";
+    const kept = report.store ? "the record store" : ".prism";
+    if (report.moved.length) {
+      const removal = report.store ? "commit their removal from the project" : "commit these moves";
+      lines.push(`Prism moved ${plural(report.moved.length, "record file")} into ${into}; ${removal} on its own, apart from the task's changes.`, ...report.moved.map((move) => move.from === move.to ? `- ${move.from}` : `- ${move.from} -> ${move.to}`));
+    }
+    if (report.conflicts.length) lines.push(`${report.conflicts.length} old files were kept because ${kept} already holds a different record: ${report.conflicts.map((move) => move.from).join(", ")}.`);
+  }
+  lines.push(...conflictLines);
+  return {
+    value: { ...value, content: [...value.content, ...lines.length ? [{ type: "text", text: lines.join("\n") }] : [], ...moveNotes.map((text) => ({ type: "text", text }))] },
+    written: () => confirmSavedConflicts(taken).catch(() => {
+    }),
+    unwritten: () => {
+      restoreMigrationReports(reports);
+      releaseSavedConflicts(taken);
+    }
+  };
+}
+const coordinatingCall = (name, argumentsValue) => name === "update_initiative" && Array.isArray(argumentsValue?.operations) && argumentsValue.operations.some((operation) => operation?.op === "claim" || operation?.op === "set_status" && operation.status === "in-progress");
+async function withPersonChanges(name, argumentsValue, value) {
+  if (typeof argumentsValue?.initiative !== "string" || !Array.isArray(value?.content) || value.structuredContent?.status === "cancelled") return value;
+  let changes;
+  try {
+    changes = await takePersonChanges({ projectRoot: await requestedProjectRoot(argumentsValue), initiative: argumentsValue.initiative, agent: currentCallAgent(), coordinates: coordinatingCall(name, argumentsValue) });
+  } catch {
+    return value;
+  }
+  if (!changes.length) return value;
+  return { ...value, content: [...value.content, { type: "text", text: personChangesText(changes) }], structuredContent: { ...value.structuredContent, personChanges: changes } };
+}
+const SLICE_WORK_TOOLS = /* @__PURE__ */ new Set(["verify_slice", "update_review", "update_design_view"]);
+async function requireCallClaims(name, argumentsValue) {
+  if (typeof argumentsValue?.initiative !== "string") return;
+  if (name === "update_initiative") {
+    const projectRoot2 = await requestedProjectRoot(argumentsValue);
+    const record = await readInitiative(projectRoot2, argumentsValue.initiative).then(({ loaded }) => loaded?.record, () => null);
+    const work = initiativeWork(argumentsValue.operations, record);
+    await requireClaimedWork({ projectRoot: projectRoot2, initiative: argumentsValue.initiative, tool: name, work, claimedHere: claimedByUpdate(argumentsValue.operations) });
+    return;
+  }
+  if (!SLICE_WORK_TOOLS.has(name) || typeof argumentsValue.slice !== "string") return;
+  if (name === "verify_slice" && argumentsValue.dependents === true) return;
+  const projectRoot = await requestedProjectRoot(argumentsValue);
+  await requireClaimedWork({ projectRoot, initiative: argumentsValue.initiative, tool: name, work: [{ slug: argumentsValue.slice, own: true }] });
+}
+const STORE_WRITE_TOOLS = /* @__PURE__ */ new Set([
+  "update_initiative",
+  "update_roadmap",
+  "update_artifact",
+  "update_coordination_state",
+  "checkpoint_pause",
+  "update_review",
+  "update_design_view",
+  "record_workflow_decision",
+  "verify_slice",
+  "report_format_finding",
+  "propose_migration",
+  "finish_migration_run",
+  "fail_migration_run"
+]);
+async function refuseStoreWriteTool(name, argumentsValue) {
+  if (!STORE_WRITE_TOOLS.has(name) || argumentsValue === null || typeof argumentsValue !== "object") return;
+  let projectRoot;
+  try {
+    projectRoot = await requestedProjectRoot(argumentsValue);
+  } catch {
+    return;
+  }
+  await refuseStoreWrites(projectRoot);
+}
+const namedFormatRefusals = /* @__PURE__ */ new Set();
+async function withStoreFormatNote(argumentsValue, value) {
+  if (!Array.isArray(value?.content) || value.structuredContent?.status === "cancelled" || argumentsValue === null || typeof argumentsValue !== "object") return value;
+  let check;
+  try {
+    check = await storeFormatOf(await requestedProjectRoot(argumentsValue));
+  } catch {
+    return value;
+  }
+  if (!check?.refused) return value;
+  const key = JSON.stringify([check.base, check.storeFormat, check.release]);
+  if (namedFormatRefusals.has(key)) return value;
+  namedFormatRefusals.add(key);
+  return { ...value, content: [...value.content, { type: "text", text: storeFormatMessage(check) }] };
+}
+const namedHeldIn = /* @__PURE__ */ new Set();
+function heldInText({ release, applied, saved }) {
+  return [
+    `${applied} local ${applied === 1 ? "change" : "changes"} that Prism ${release} kept while the store needed a newer Prism reached the store.`,
+    ...saved.map((entry) => `${entry.path} was saved as ${entry.savedAs}, because ${entry.reason}.`)
+  ].join(" ");
+}
+async function withHeldInNote(argumentsValue, value) {
+  if (!Array.isArray(value?.content) || value.structuredContent?.status === "cancelled" || argumentsValue === null || typeof argumentsValue !== "object") return value;
+  let held;
+  try {
+    held = await heldInOf(await requestedProjectRoot(argumentsValue));
+  } catch {
+    return value;
+  }
+  if (!held) return value;
+  const key = JSON.stringify([held.base, held.at]);
+  if (namedHeldIn.has(key)) return value;
+  namedHeldIn.add(key);
+  await markHeldInNamed(held.base, held.at).catch(() => {
+  });
+  return { ...value, content: [...value.content, { type: "text", text: heldInText(held) }] };
+}
+const MIGRATION_SCOPE = migrationScopeOf(process.env);
+const MIGRATION_PROJECT = migrationScopeOf(process.env) === null ? null : migrationProjectOf(process.env);
+const SCOPE_REFUSAL = Symbol("scope refusal");
+const scopeAnswer = (refused) => ({ content: [{ type: "text", text: refused.message }], structuredContent: refused, isError: true });
+async function scopedArguments(argumentsValue) {
+  if (MIGRATION_SCOPE === null) return argumentsValue;
+  const given = argumentsValue && typeof argumentsValue === "object" ? argumentsValue : {};
+  const scoped = await scopedProjectRoot(MIGRATION_SCOPE, MIGRATION_PROJECT, given, () => requestedProjectRoot(given));
+  return scoped.refusal ? { ...given, [SCOPE_REFUSAL]: scoped.refusal } : { ...given, projectRoot: scoped.root };
+}
+async function callPersonalSettingsTool(name, argumentsValue) {
+  try {
+    assertExactToolArguments(argumentsValue, name === "get_personal_settings" ? ["projectRoot"] : ["settings"], name === "get_personal_settings" ? [] : ["settings"], `${name} arguments`);
+  } catch (error) {
+    error.code = "validation_failed";
+    throw error;
+  }
+  if (name === "update_personal_settings") return updatePersonalSettings(argumentsValue.settings);
+  if (!Object.hasOwn(argumentsValue, "projectRoot")) return readPersonalSettings();
+  if (typeof argumentsValue.projectRoot !== "string" || !path.isAbsolute(argumentsValue.projectRoot)) throw projectRootRefusal("The projectRoot argument must be an absolute path.");
+  const projectRoot = await realpath(argumentsValue.projectRoot).catch(() => {
+    throw projectRootRefusal("The projectRoot argument must name an existing folder.");
+  });
+  return readPersonalSettings({ projectRoot });
+}
+const REGISTRATION_POLL_MS = 250;
+async function callToolSettled(name, argumentsValue, metadata, requestId) {
+  const deadline = Date.now() + gitTimeoutMs();
+  for (; ; ) {
+    try {
+      return await callTool(name, argumentsValue, metadata, requestId);
+    } catch (error) {
+      if (error?.code !== "repository_unconfirmed" || error?.pending !== true || closing || cancelledCalls.has(requestId) || Date.now() + REGISTRATION_POLL_MS > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, REGISTRATION_POLL_MS));
+    }
+  }
+}
+async function callTool(name, argumentsValue = {}, metadata, requestId) {
+  if (MIGRATION_SCOPE !== null) {
+    if (argumentsValue?.[SCOPE_REFUSAL]) return scopeAnswer(argumentsValue[SCOPE_REFUSAL]);
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const refused = await scopeRefusal(MIGRATION_SCOPE, name, argumentsValue, projectRoot);
+    if (refused) return scopeAnswer(refused);
+    if (name === "get_artifact") {
+      const served = await scopedCheckoutArtifact(MIGRATION_SCOPE, argumentsValue, projectRoot);
+      if (served?.refusal) return scopeAnswer(served.refusal);
+      if (served?.artifact) return { content: [{ type: "text", text: JSON.stringify(served.artifact) }], structuredContent: served.artifact };
+    }
+  }
+  await refuseStoreWriteTool(name, argumentsValue);
+  await requireCallClaims(name, argumentsValue);
+  if (name === "wait_for_user_gate") {
+    return callGateWait(argumentsValue, metadata, requestId);
+  }
+  if (name === "verify_slice") {
+    return callVerifySlice(argumentsValue, metadata, requestId);
+  }
+  if (name === "get_skill") {
+    try {
+      const value = await getSkill(argumentsValue ?? {});
+      return { content: [{ type: "text", text: value.text }], structuredContent: value };
+    } catch (error) {
+      if (!(error instanceof SkillFileError)) throw error;
+      return { content: [{ type: "text", text: error.message }], structuredContent: { ...error.data, message: error.message }, isError: true };
+    }
+  }
+  if (CONSERVATION_TOOLS.some((tool) => tool.name === name)) {
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    let value = await callConservationTool(name, { ...argumentsValue, projectRoot });
+    if (name === "get_review") value = { ...value, runTotals: await readReviewRunTotals(projectRoot, argumentsValue) };
+    const history = name === "get_review" && typeof argumentsValue.initiative === "string" ? await shippedHistory(projectRoot, argumentsValue.initiative) : null;
+    if (history) value = { ...value, shippedHistory: history };
+    return { content: [{ type: "text", text: JSON.stringify(value) }, ...await historyMarksContent(projectRoot, history)], structuredContent: value };
+  }
+  if (name === "update_design_view") {
+    const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (stateTools.has(name)) {
+    return callStateTool(name, argumentsValue);
+  }
+  if (["get_roadmap", "update_roadmap", "get_initiative", "update_initiative"].includes(name)) {
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const input2 = { ...argumentsValue, projectRoot };
+    let value;
+    try {
+      value = name === "get_roadmap" ? await getRoadmap(input2) : name === "update_roadmap" ? roadmapAcknowledgement(await updateRoadmap(input2), input2.operations) : name === "get_initiative" ? await getInitiative(input2) : initiativeAcknowledgement(await updateInitiative(input2), input2.operations);
+    } catch (error) {
+      if (!(error instanceof ArtifactCitationError)) throw error;
+      return { content: [{ type: "text", text: error.message }], structuredContent: { code: error.code, message: error.message, artifacts: error.artifacts }, isError: true };
+    }
+    if (name === "get_initiative") value = { ...value, runTotals: await readInitiativeRecordRunTotals(projectRoot, value.initiative, value) };
+    value = await withRecordStore(projectRoot, value);
+    const marks = name === "get_initiative" ? await historyMarksContent(projectRoot, value.shippedHistory) : name === "get_roadmap" ? await Promise.all((value.markedHistory ?? []).map(async (item) => ({ type: "text", text: await historyMarksText(projectRoot, item.initiative, item.marked) }))) : [];
+    return { content: [{ type: "text", text: JSON.stringify(value) }, ...marks], structuredContent: value };
+  }
+  if (name === "get_work_item" || name === "update_work_item") {
+    const input2 = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    let value;
+    try {
+      value = name === "get_work_item" ? await getWorkItem(input2) : await updateWorkItem(input2);
+    } catch (error) {
+      if (!(error instanceof ArtifactCitationError)) throw error;
+      return { content: [{ type: "text", text: error.message }], structuredContent: { code: error.code, message: error.message, artifacts: error.artifacts }, isError: true };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "get_artifact" || name === "update_artifact") {
+    const input2 = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = name === "get_artifact" ? await getArtifact(input2) : await updateArtifact(input2);
+    await noteApprovalDelivery(name, input2.projectRoot, value);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (repositoryTools.has(name)) {
+    return callRepositoryTool(name, argumentsValue);
+  }
+  if (name === "check_artifacts") {
+    return callCheckArtifacts(argumentsValue);
+  }
+  if (name === "report_format_finding") {
+    return callReportFormatFinding(argumentsValue);
+  }
+  if (["propose_migration", "get_migration_run", "finish_migration_run", "fail_migration_run"].includes(name)) {
+    return callMigrationTool(name, argumentsValue);
+  }
+  if (name === "get_personal_settings" || name === "update_personal_settings") {
+    const value = await callPersonalSettingsTool(name, argumentsValue);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  const review = await server(argumentsValue, metadata);
+  if (name === "get_review_url") {
+    const tabs = requestedTabs(argumentsValue);
+    if (tabs !== void 0) {
+      await review.setOpenTabs(tabs);
+    }
+    const url = await review.reviewUrl(tabs);
+    return { content: [{ type: "text", text: reviewContent(url, review) }], structuredContent: { url, ...await reviewSessionContent(review), ...privateServerContent(review) } };
+  }
+  if (name === "present_review") {
+    const opened = await review.open(requestedTabs(argumentsValue), await requestedGroup(argumentsValue, review.projectRoot));
+    return { content: [{ type: "text", text: `${reviewContent(opened.url, review)}${opened.openFailed ? `
+${OPEN_FAILED_TEXT}` : ""}` }], structuredContent: { ...opened, ...await reviewSessionContent(review), ...privateServerContent(review) } };
+  }
+  if (name === "list_reviewable_artifacts") {
+    const artifacts = await listArtifacts(review.projectRoot);
+    return { content: [{ type: "text", text: artifacts.join("\n") || "No reviewable artifacts found." }], structuredContent: { artifacts } };
+  }
+  throw new Error(`Unknown tool: ${name}`);
+}
+if (MIGRATION_SCOPE !== null) {
+} else if (process.env.CLAUDE_PROJECT_DIR) {
+  void realpath(process.env.CLAUDE_PROJECT_DIR).then(async (root) => {
+    void startBackgroundPreparation(root);
+    void recordStoreOf(root).catch(() => {
+    });
+    reviewServers.register(root, { open: await opensAtStart(root) });
+  }, () => {
+  });
+} else if (process.env.PRISM_OPTIONS_READ !== "1" && !process.env.PRISM_LAUNCH && !acpToken()) {
+  reviewServers.startApp();
+}
+const callsInProgress = /* @__PURE__ */ new Set();
+const cancelledCalls = /* @__PURE__ */ new Set();
+const callNames = /* @__PURE__ */ new Map();
+const input = readJsonLines(mcpIo().input);
+input.on("line", async (line) => {
+  if (!line.trim()) {
+    return;
+  }
+  let request;
+  try {
+    request = JSON.parse(line);
+    if (request.method === "initialize") {
+      clientName = typeof request.params?.clientInfo?.name === "string" ? request.params.clientInfo.name : null;
+      clientVersion = typeof request.params?.clientInfo?.version === "string" ? request.params.clientInfo.version : null;
+      clientHarness = harnessName(request.params?.clientInfo);
+      configureClaims({ client: clientOwnName(request.params?.clientInfo) });
+      result(request.id, {
+        protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "prism-review", version: pluginManifest.version }
+      });
+    } else if (request.method === "tools/list") {
+      const listed = scopedTools(tools, MIGRATION_SCOPE);
+      if (await result(request.id, { tools: listed })) markToolsListed(process.env, process.argv, listed.map((tool) => tool.name));
+    } else if (request.method === "tools/call") {
+      callsInProgress.add(request.id);
+      const meta = request.params?._meta;
+      const { name } = request.params ?? {};
+      const argumentsValue = await scopedArguments(request.params?.arguments);
+      callNames.set(request.id, name);
+      const started = performance.now(), done = log.doing(`call:${request.id}`, String(name));
+      const call = toolCallContext();
+      const value = await withToolCall(call, () => withGateAsker(gateAsker(meta), () => withCallSession(meta, async () => {
+        const agent = await callAgent(meta).catch(() => void 0);
+        const role = await callAgentRole(meta).catch(() => "unknown");
+        const facts = await callFacts(meta);
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))));
+      }))).finally(done);
+      log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...value?.isError ? { isError: true } : {} });
+      if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
+      if (closing) {
+        await result(request.id, value);
+        return;
+      }
+      const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
+      if (cancelledCalls.has(request.id)) {
+        noted.unwritten();
+        return;
+      }
+      if (await result(request.id, noted.value) && !closing) await noted.written();
+      else noted.unwritten();
+    } else if (request.method === "notifications/cancelled") {
+      const id = request.params?.requestId;
+      if (callsInProgress.has(id)) cancelledCalls.add(id);
+      pendingWaits.get(id)?.abort();
+    } else if (request.id !== void 0) {
+      failure(request.id, -32601, `Method not found: ${request.method}`);
+    }
+  } catch (error) {
+    const tool = callNames.has(request?.id) ? { tool: callNames.get(request.id) } : {};
+    if (isRefusal(error)) log.info("request_refused", { method: request?.method, ...tool, ...typeof error.code === "string" ? { code: error.code } : {}, error: error.message });
+    else log.warn("request_failed", { method: request?.method, ...tool, ...errorFields(error) });
+    if (request?.id !== void 0 && !cancelledCalls.has(request.id)) {
+      const data = stateErrorData(error);
+      failure(request.id, -32603, errorMessage(error, data), data);
+    }
+  } finally {
+    if (request?.method === "tools/call") {
+      callsInProgress.delete(request.id);
+      cancelledCalls.delete(request.id);
+      callNames.delete(request.id);
+    }
+  }
+});
+configureRecordSync({ watchPending: true, log });
+const CLOSE_GRACE_MS = 5e3;
+let closing = false;
+async function stop(reason) {
+  if (closing) return;
+  closing = true;
+  handOffRecordSyncs();
+  log.info("process_stopping", { reason });
+  unmarkToolsListed();
+  const deadline = setTimeout(() => process.exit(0), CLOSE_GRACE_MS);
+  deadline.unref();
+  try {
+    for (const controller of pendingWaits.values()) controller.abort();
+    cancelVerifications();
+    stopClaimRenewals();
+    for (const timer of [...deferredHolds]) stopDeferredHold(timer);
+    await Promise.all([nativeSemanticRuntime.close(), reviewServers.close(), Promise.allSettled([...endingWaits])]);
+    handOffRecordSyncs();
+    await recordSyncsEnded(CLOSE_GRACE_MS);
+  } finally {
+    await log.flush();
+    process.exit(0);
+  }
+}
+input.on("close", () => void stop("input closed"));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => void stop(signal));

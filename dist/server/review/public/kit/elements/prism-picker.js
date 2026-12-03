@@ -19,6 +19,8 @@ class PrismPicker extends Base {
       { name: "busy", values: ["boolean"], default: "false", description: "The picker reads its options: the button shows a spinner and its display, is exposed as aria-busy, and opens nothing." },
       { name: "disabled", values: ["boolean"], default: "false", description: "The button takes no input and opens nothing." },
       { name: "prism-list-item", values: ["children"], default: "", description: "The options; a disabled one shows but cannot be chosen." },
+      { name: "prism-menu-group", values: ["children"], default: "", description: "A named group of options under its heading; a group whose options the filter hides all hides with them." },
+      { name: 'slot="tools"', values: ["children"], default: "", description: "Controls beside the filter that change how the options show, such as a Group by choice; using them keeps the popover open." },
       { name: 'slot="extra"', values: ["children"], default: "", description: "Controls below the options, such as an effort; with them the popover stays open after a choice." },
       { name: 'slot="empty"', values: ["children"], default: "", description: "What the popover shows when no option is listed or none matches the filter; without it the popover says Nothing matches." }
     ],
@@ -71,9 +73,13 @@ class PrismPicker extends Base {
     this.nothing.textContent = NOTHING;
     this.emptyElement.append(this.nothing);
     this.extraElement = make(this, "div", "prism-picker-extra");
-    this.panel.append(this.field, this.listbox, this.emptyElement, this.extraElement);
+    this.barElement = make(this, "div", "prism-picker-bar");
+    this.toolsElement = make(this, "div", "prism-picker-tools");
+    this.barElement.append(this.field, this.toolsElement);
+    this.panel.append(this.barElement, this.listbox, this.emptyElement, this.extraElement);
+    this.toolsElement.addEventListener("change", (event) => event.stopPropagation());
     this.holder = make(this, "div", "prism-picker-holder");
-    this.regions = { default: this.holder, extra: this.extraElement, empty: this.emptyElement };
+    this.regions = { default: this.holder, extra: this.extraElement, empty: this.emptyElement, tools: this.toolsElement };
     const own = [this.labelElement, this.button, this.hintElement, this.errorElement, this.panel];
     this.append(...own);
     this.children$ = distribute(this, this.regions, own);
@@ -100,6 +106,7 @@ class PrismPicker extends Base {
     this.watch.observe(this.listbox, { childList: true });
     this.watch.observe(this.extraElement, { childList: true });
     this.watch.observe(this.emptyElement, { childList: true });
+    this.watch.observe(this.toolsElement, { childList: true });
   }
   /** The option elements, in order, whether or not the filter shows them. */
   get items() {
@@ -156,6 +163,11 @@ class PrismPicker extends Base {
       if (item.hidden === match) item.hidden = !match;
       if (match) shown += 1;
     }
+    for (const group of (this.regions.default ?? this.listbox).querySelectorAll("prism-menu-group")) {
+      const empty = ![...group.querySelectorAll("prism-list-item")].some((item) => !item.hidden);
+      if (group.hidden !== empty) group.hidden = empty;
+    }
+    this.toolsElement.hidden = !this.toolsElement.children.length;
     const authored = [...this.emptyElement.children].some((node) => node !== this.nothing);
     this.nothing.hidden = authored;
     this.emptyElement.hidden = shown > 0;

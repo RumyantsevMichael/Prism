@@ -10,6 +10,7 @@ import { acpConversation } from "./host-adapters/acp.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { lastMessageOf } from "./run-result.mjs";
 import { shownForm } from "./permission-requests.mjs";
+import { GIT_SETTING, STORE_GIT_VARIABLE } from "../machine-environment.mjs";
 const HOSTS = Object.freeze([
   Object.freeze({
     host: "claude-code",
@@ -340,6 +341,7 @@ function resumeCommandOf(host, hostSessionId, env = process.env, { access: acces
 function strippedEnvironment(env) {
   const result = { ...env };
   for (const name of [...STRIPPED_VARIABLES, MIGRATION_SCOPE_VARIABLE, MIGRATION_PROJECT_VARIABLE]) delete result[name];
+  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === STORE_GIT_VARIABLE) delete result[name];
   return result;
 }
 function hostEnvironment(env, launchId, migrationRun = null, project = null, acp = null) {

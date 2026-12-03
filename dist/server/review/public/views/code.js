@@ -1,12 +1,15 @@
 // Generated from src/server/review/public/views/code.ts by scripts/native-build/compile.mjs.
 import { highlightLines, languageOf } from "./highlight.js";
 import { emptyState, escapeHtml } from "./util.js";
+import { COMPONENT_ICON, componentTip } from "./components.js";
+import { onPreferencesChange, preference, setPreference } from "../kit/preferences.js";
 const RETRY_MS = 1e3;
 const memory = {
   files: /* @__PURE__ */ new Map(),
   expanded: /* @__PURE__ */ new Set(),
   closed: /* @__PURE__ */ new Set(),
   versions: /* @__PURE__ */ new Map(),
+  grouping: "prefix",
   screen: "tree"
 };
 let page = null;
@@ -56,15 +59,15 @@ function narrowingTitle(ref, ctx) {
 }
 const icon = (name, slot = "start", size = "sm") => `<prism-icon slot="${slot}" name="${name}" size="${size}" aria-hidden="true"></prism-icon>`;
 const flag = (text, tone = "is-warning") => `<span slot="end" class="prism-tree-flag ${tone}">${escapeHtml(text)}</span>`;
-const avatar = (person, slot = "") => `<prism-avatar${slot ? ` slot="${slot}"` : ""} kind="${person.kind === "agent" ? "agent" : "person"}" name="${escapeHtml(person.name)}" size="sm"></prism-avatar>`;
+const avatar = (person, slot = "", named = !slot) => `<prism-avatar${slot ? ` slot="${slot}"` : ""} kind="${person.kind === "agent" ? "agent" : "person"}" name="${escapeHtml(person.name)}"${named ? ` tip="${escapeHtml(person.kind === "agent" ? `${person.name} (agent) has work in progress here` : `${person.name} has work in progress here`)}"` : ""}></prism-avatar>`;
 const marks = (people) => people?.length ? `<span slot="end" class="code-place-people">${people.map((person) => avatar(person)).join("")}</span>` : "";
 const quietNote = (text, retry, tone = "info") => `<prism-inline-note tone="${tone}" slot="end" class="code-place-note">${icon("info", "start", "xs")}<span>${escapeHtml(text)}</span><prism-button size="sm" variant="ghost" data-code-retry="${escapeHtml(retry)}">Try again</prism-button></prism-inline-note>`;
-function badges(components) {
+function badges(components, repository = null) {
   return (components ?? []).map((component) => {
     const some = component.declaredOn?.length ? component.declaredOn : null;
     const count = some ? `<span slot="meta">${some.length === 1 ? "1 branch" : `${some.length} branches`}</span>` : "";
-    const tip = some ? ` tip="${escapeHtml(`Declared only on ${some.join(", ")}`)}"` : "";
-    return `<prism-chip slot="end" tone="neutral"${tip}>${icon("layers", "start", "xs")}${escapeHtml(component.name)}${count ? ` ${count}` : ""}</prism-chip>`;
+    const tip = [componentTip(component.name, repository), some ? `declared only on ${some.join(", ")}` : ""].filter(Boolean).join(", ");
+    return `<prism-chip slot="end" tone="neutral" tip="${escapeHtml(tip)}">${COMPONENT_ICON}${escapeHtml(component.name)}${count ? ` ${count}` : ""}</prism-chip>`;
   }).join("");
 }
 const badgeTips = (components) => (components ?? []).filter((component) => component.declaredOn?.length).map((component) => `${component.name} is declared only on ${component.declaredOn.join(", ")}`);
@@ -235,7 +238,7 @@ function treeHtml(current) {
     const tips = badgeTips(entry.components);
     const tip = tips.length ? ` tip="${escapeHtml([nameOf(entry.path), ...tips].join(" \xB7 "))}"` : "";
     const children = failed(listing) ? "" : open ? items(entry.path, depth + 1) : `<prism-tree-item label="Loading\u2026" value="" data-code-placeholder></prism-tree-item>`;
-    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-folder="${escapeHtml(entry.path)}"${open ? " expanded" : ""}${tip}>${icon("tree")}${badges(entry.components)}${open ? "" : marks(entry.people)}${note}${children}</prism-tree-item>`;
+    return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-folder="${escapeHtml(entry.path)}"${open ? " expanded" : ""}${tip}>${icon("folder")}${badges(entry.components, repositoryOf(entry.path))}${open ? "" : marks(entry.people)}${note}${children}</prism-tree-item>`;
   };
   const fileHtml2 = (entry) => {
     const change = entry.change;
@@ -257,7 +260,7 @@ function treeHtml(current) {
     if (entry.error) end = quietNote(`Prism could not read ${name} just now.`, `repository:${name}`);
     else if (entry.state === "off") end = `${flag("Off", "is-muted")}${writable ? `<prism-button slot="end" size="sm" variant="ghost" data-code-on="${escapeHtml(name)}">Turn code content on</prism-button>` : ""}`;
     else {
-      end = badges(entry.components);
+      end = badges(entry.components, name);
       if (entry.state === "unreachable") {
         end += flag("Unreachable");
         tip = [name, "Unreachable", entry.message].filter(Boolean).join(" \xB7 ");
@@ -270,26 +273,43 @@ function treeHtml(current) {
     if (!tip && tips.length) tip = [name, ...tips].join(" \xB7 ");
     return `<prism-tree-item label="${escapeHtml(name)}" value="${escapeHtml(name)}" data-code-repository="${escapeHtml(name)}"${children && open ? " expanded" : ""}${tip ? ` tip="${escapeHtml(tip)}"` : ""}>${icon("code")}${end}${children}</prism-tree-item>`;
   }).join("");
-  const tree = `<prism-tree label="Files of every repository" data-code-tree folders>${rows}</prism-tree>`;
+  const tree = `<prism-tree label="Files of every repository" data-code-tree folders sticky>${rows}</prism-tree>`;
   return rows ? tree : `${tree}<p class="code-place-none">No file that this work changes is on a pushed branch yet. All files shows every file.</p>`;
 }
 const versionLabel = (version) => version.base ? version.branch : version.owners?.[0]?.title ?? lineName(version.branches[0]);
 const ranges = (list) => list.map(([from, to]) => `${from}\u2013${to}`).join(", ");
-function chipsHtml(versions, open) {
-  const chips = [
-    ...versions.bases.map((base) => {
-      const id = `base:${base.branch}`;
-      return `<prism-chip interactive pressed="${open.id === id}" data-code-version="${escapeHtml(id)}" tip="${escapeHtml(`The file on ${base.branch}`)}">${icon("check", "start", "xs")}${escapeHtml(base.branch)} <span slot="meta">base</span></prism-chip>`;
-    }),
-    ...versions.versions.map((version) => {
-      const who = version.owners?.length ? { kind: "agent", name: version.owners[0].agent } : version.people?.[0] ?? null;
-      const delta = version.added === null || version.added === void 0 ? "" : `<prism-line-delta added="${version.added}" removed="${version.removed}"></prism-line-delta>`;
-      const meta = [delta, version.verified ? "verified" : ""].filter(Boolean).join(" \xB7 ");
-      const tip = [...version.branches.map((line) => `${lineName(line)}, ${line.base ? `from ${line.base}` : "sharing no history with another branch"}`), who?.name, version.blob === null ? "Removes the file" : null].filter(Boolean).join(" \xB7 ");
-      return `<prism-chip interactive pressed="${open.id === version.id}" data-code-version="${escapeHtml(version.id)}" tip="${escapeHtml(tip)}">${who ? avatar(who, "start") : ""}${escapeHtml(versionLabel(version))}${meta ? ` <span slot="meta">${meta}</span>` : ""}</prism-chip>`;
-    })
-  ];
-  return `<div class="code-place-versions" role="group" aria-label="Versions of this file">${chips.join("")}</div>`;
+const GROUPINGS = [["prefix", "Prefix"], ["work", "Work item"]];
+const groupOf = (version, grouping) => {
+  if (grouping === "work") return version.owners?.[0]?.initiativeTitle ?? "No work item";
+  const branch = version.branches?.[0]?.branch ?? "";
+  return branch.includes("/") ? `${branch.slice(0, branch.indexOf("/"))}/` : "Other branches";
+};
+function versionOption(version) {
+  const who = version.owners?.length ? { kind: "agent", name: version.owners[0].agent } : version.people?.[0] ?? null;
+  const delta = version.added === null || version.added === void 0 ? "" : `<prism-line-delta added="${version.added}" removed="${version.removed}"></prism-line-delta>`;
+  const meta = [delta, version.verified ? "verified" : ""].filter(Boolean).join(" \xB7 ");
+  const detail = [...version.branches.map((line) => `${lineName(line)}, ${line.base ? `from ${line.base}` : "sharing no history with another branch"}`), who?.name, version.blob === null ? "Removes the file" : null].filter(Boolean).join(" \xB7 ");
+  return `<prism-list-item value="${escapeHtml(version.id)}">${who ? avatar(who, "icon", false) : icon("branch", "icon")}${escapeHtml(versionLabel(version))}${meta ? `<span slot="meta">${meta}</span>` : ""}<span slot="detail">${escapeHtml(detail)}</span></prism-list-item>`;
+}
+function versionOptionsHtml(versions, grouping) {
+  const bases = versions.bases.map((base) => `<prism-list-item value="${escapeHtml(`base:${base.branch}`)}">${icon("branch", "icon")}${escapeHtml(base.branch)}<span slot="meta">base</span><span slot="detail">${escapeHtml(`The file on ${base.branch}`)}</span></prism-list-item>`).join("");
+  const groups = /* @__PURE__ */ new Map();
+  for (const version of versions.versions) {
+    const name = groupOf(version, grouping);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(version);
+  }
+  const grouped = [...groups].map(([name, list]) => `<prism-menu-group label="${escapeHtml(`${name} \xB7 ${list.length}`)}">${list.map(versionOption).join("")}</prism-menu-group>`).join("");
+  return `${bases ? `<prism-menu-group label="Base">${bases}</prism-menu-group>` : ""}${grouped}`;
+}
+function versionsHtml(versions, open, path) {
+  const grouping = memory.grouping;
+  const chosen = open.base ? versions.bases.find((base) => `base:${base.branch}` === open.id) ?? versions.bases[0] : versions.versions.find((version) => version.id === open.id);
+  const display = !chosen ? "Choose a version" : open.base ? chosen.branch : versionLabel(chosen);
+  const count = versions.bases.length + versions.versions.length;
+  const delta = !open.base && chosen && chosen.added !== null && chosen.added !== void 0 ? `+${chosen.added} \u2212${chosen.removed} \xB7 ` : open.base ? "base \xB7 " : "";
+  const tools = `<span slot="tools" class="code-place-grouping"><span class="code-place-grouping-label" aria-hidden="true">Group by</span><prism-segmented label="Group by" value="${grouping}" data-code-version-group>${GROUPINGS.map(([value, label]) => `<span value="${value}">${label}</span>`).join("")}</prism-segmented></span>`;
+  return `<div class="code-place-versions" role="group" aria-label="Versions of this file"><prism-picker class="code-place-version-picker" heading="${escapeHtml(`Versions of ${nameOf(path)}`)}" filter-label="Filter versions" value="${escapeHtml(open.id ?? "")}" display="${escapeHtml(display)}" detail="${escapeHtml(`${delta}${count} ${count === 1 ? "version" : "versions"}`)}">${tools}${versionOptionsHtml(versions, grouping)}</prism-picker></div>`;
 }
 const notShown = (entry, otherwise) => emptyState(entry.json?.code === "file_not_shown" ? "This file is not shown" : "Not shown", entry.json?.message ?? otherwise);
 const NARROW = "(max-width: 720px)";
@@ -369,12 +389,12 @@ function shownVersions(current) {
 }
 function fileHtml(current) {
   const back = `<div class="code-place-back"><prism-button size="sm" variant="ghost" data-code-back><prism-icon name="back" size="xs" aria-hidden="true"></prism-icon><span>Files</span></prism-button></div>`;
-  if (!current.file) return `${back}${emptyState("Choose a file", "Pick a file in the tree to see its base and the versions that work in progress holds.")}`;
+  if (!current.file) return `${back}<div class="code-place-message">${emptyState("Choose a file", "Pick a file in the tree to see its base and the versions that work in progress holds.")}</div>`;
   const { path } = current.file;
   const entry = shownVersions(current);
   const versions = answered(entry);
-  const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components).replaceAll(' slot="end"', "") : ""}</div>`;
-  const head = (inside = "") => `<div class="code-place-head">${title}${inside}</div>`;
+  const title = `<div class="code-place-title"><span class="code-place-name">${escapeHtml(nameOf(path))}</span>${versions ? badges(versions.components, current.file.repository).replaceAll(' slot="end"', "") : ""}</div>`;
+  const head = (picker = "", inside = "") => `<div class="code-place-head"><div class="code-place-head-row">${title}${picker}</div>${inside}</div>`;
   let body;
   if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
   else if (failed(entry)) body = `${head()}${message(quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', ""))}`;
@@ -385,7 +405,7 @@ function fileHtml(current) {
     const notes = notesOf(versions, open);
     const diff = versions.diff;
     const content = !diff ? message(notShown(entry, "The review app could not read this version of the file.")) : diff.error ? message(emptyState(diff.error.code === "file_not_shown" ? "This file is not shown" : "Not shown", diff.error.message ?? "The review app could not read this version of the file.")) : codeRowsHtml(diff, diff.rows, path, { difference: !open.base, own: notes.own });
-    body = narrow() ? `${head(chipsHtml(versions, open))}${notes.html}${content}` : `${head(`${chipsHtml(versions, open)}${notes.html}`)}${content}`;
+    body = narrow() ? `${head(versionsHtml(versions, open, path))}${notes.html}${content}` : `${head(versionsHtml(versions, open, path), notes.html)}${content}`;
   }
   return `${back}${body}`;
 }
@@ -402,8 +422,9 @@ function draw(current) {
   const files = `<div class="code-place-tools">${unknown}${scope}<prism-segmented label="Files" value="${choice}" data-code-files><prism-option value="all">All files</prism-option><prism-option value="touched">Touched</prism-option></prism-segmented></div>${treeHtml(current)}`;
   let place = container.querySelector(":scope > .code-place");
   if (!place) {
-    container.innerHTML = `<div class="code-place"><div class="code-place-files"></div><section class="code-place-file" aria-label="Open file" aria-live="polite"></section></div>`;
+    container.innerHTML = `<div class="code-place"><div class="code-place-files" id="code-place-files"></div><prism-resizer class="code-place-resizer" for="code-place-files" label="Resize the file tree" min="${FILES_MIN}"></prism-resizer><section class="code-place-file" aria-label="Open file" aria-live="polite"></section></div>`;
     place = container.querySelector(":scope > .code-place");
+    bindTreeWidth(place);
     current.drawnFiles = null;
     current.drawnFile = null;
   }
@@ -431,6 +452,38 @@ ${current.file ? answered(shownVersions(current))?.diff?.version ?? "" : ""}`;
   pane.innerHTML = html;
   pane.scrollTop = top;
   followHead(pane);
+}
+const FILES_MIN = 200;
+function bindTreeWidth(place) {
+  const resizer = place.querySelector(":scope > .code-place-resizer");
+  const apply = (width) => {
+    if (!Number.isFinite(width)) {
+      place.style.removeProperty("--code-files-width");
+      resizer.removeAttribute("value");
+      return null;
+    }
+    const limit = Math.max(FILES_MIN, Math.round(place.getBoundingClientRect().width / 2));
+    const shown = Math.min(Math.max(width, FILES_MIN), limit);
+    place.style.setProperty("--code-files-width", `${shown}px`);
+    resizer.setAttribute("value", String(shown));
+    resizer.setAttribute("max", String(limit));
+    return shown;
+  };
+  apply(preference("codeFiles.width"));
+  const stop = onPreferencesChange((keys) => {
+    if (!place.isConnected) stop();
+    else if (keys.includes("codeFiles.width") && !resizer.hasAttribute("dragging")) apply(preference("codeFiles.width"));
+  });
+  resizer.addEventListener("prism-resize", (event) => {
+    const shown = apply(event.detail.width);
+    if (event.detail.done) void setPreference("codeFiles.width", shown).catch(() => {
+    });
+  });
+  resizer.addEventListener("prism-resize-reset", () => {
+    apply(null);
+    void setPreference("codeFiles.width", null).catch(() => {
+    });
+  });
 }
 const heads = /* @__PURE__ */ new WeakMap();
 function followHead(pane) {
@@ -467,7 +520,7 @@ function bind(current) {
   }
   container.addEventListener("click", (event) => {
     keep = Boolean(event.ctrlKey || event.metaKey);
-    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back], [data-code-version]");
+    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back]");
     if (!target || !page) return;
     if (target.dataset.codeRetry !== void 0) {
       event.preventDefault();
@@ -491,10 +544,19 @@ function bind(current) {
     } else if (target.dataset.codeBack !== void 0) {
       memory.screen = "tree";
       draw(page);
-    } else if (target.dataset.codeVersion !== void 0) {
-      memory.versions.set(`${page.file.repository}:${page.file.path}`, target.dataset.codeVersion);
-      void sync(page);
     }
+  }, { capture: true });
+  container.addEventListener("change", (event) => {
+    if (!page?.file || !event.target.matches?.(".code-place-version-picker")) return;
+    memory.versions.set(`${page.file.repository}:${page.file.path}`, event.detail?.value ?? event.target.value);
+    void sync(page);
+  });
+  container.addEventListener("change", (event) => {
+    if (!page?.file || !event.target.matches?.("[data-code-version-group]")) return;
+    memory.grouping = event.detail?.value ?? event.target.value;
+    const versions = answered(shownVersions(page));
+    const list = event.target.closest("prism-picker")?.querySelector(".prism-picker-options");
+    if (versions && list) list.innerHTML = versionOptionsHtml(versions, memory.grouping);
   }, { capture: true });
   globalThis.matchMedia?.(NARROW).addEventListener?.("change", () => {
     if (page && page.container === container) draw(page);

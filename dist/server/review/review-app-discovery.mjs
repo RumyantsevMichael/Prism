@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
-const REVIEW_APP_PROTOCOL = 1;
+const REVIEW_APP_PROTOCOL = 2;
 const DISCOVERY_FILE = "review-app.json";
 const PROJECTS_FILE = "review-app-projects.json";
 const PORT_FILE = "review-app-port.json";
