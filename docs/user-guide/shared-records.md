@@ -62,7 +62,9 @@ A comment that you left before notes existed reads as an open note at the block 
 An agent writes notes with the `update_notes` tool by the file's path: `write` adds a note on the block that holds a line of the current version, about given words in that block's shown text when it names them, `reply` answers a note, `edit` changes the agent's own note or reply and keeps the earlier text, and `set_state` marks a note `addressed` or `open` again.
 One call takes up to 20 operations and checks them all before it stores anything, so a refused call stores nothing.
 It refuses a version that is no longer current with `stale_version`, a line that holds no block with `block_not_found`, words that the block does not show with `words_not_found`, a second open note of the same agent session on one block with `note_open_on_block`, which asks it to reply instead, an edit of someone else's text with `not_author`, a mention of a work item the roadmap does not hold with `mention_unknown`, and an agent's mention of a session with `agent_mention_session`.
-A text holds 1 to 4000 characters and a note's words 1 to 1000, a file takes at most 1000 notes and a note at most 1000 changes, past which a change is refused with `note_limit`, and nothing removes a note, a reply, or an earlier text.
+A text holds 1 to 4000 characters and a note's words 1 to 1000.
+The mentions of one note, reply, or edit, written one after another as their `@item:<id>` and `@session:<id>` tokens, take at most 4000 characters, so at most 571 mentions, past which the change is refused with `text_invalid`, and a note file that a store sync brings with more is left out of every read.
+A file takes at most 1000 notes and a note at most 1000 changes, past which a change is refused with `note_limit`, and nothing removes a note, a reply, or an earlier text.
 A file's notes move with it to another scope and are removed with it.
 
 ### Statuses change only at gates

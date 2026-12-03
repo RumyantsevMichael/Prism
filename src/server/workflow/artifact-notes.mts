@@ -20,6 +20,12 @@ import type { Block, BlockKind, Placement, WrittenBlock, Words } from "../review
 /** The most characters a note's or reply's text holds, and the most characters of words that a note is about. */
 export const NOTE_TEXT_MAX = 4000;
 export const NOTE_WORDS_MAX = 1000;
+/** The most characters that the mentions of a note, reply, or edit take written one after another as their tokens @item:<id> and @session:<id>, duplicates included: what a text could hold. */
+export const MENTION_TOKENS_MAX = NOTE_TEXT_MAX;
+/** The most mentions that bound allows, since the shortest token, @item: and a one-character id, takes 7 characters. */
+export const MENTIONS_MAX = Math.floor(MENTION_TOKENS_MAX / "@item:x".length);
+/** The most characters of a mention's id. */
+export const MENTION_ID_MAX = 200;
 /** The most notes one read returns. */
 export const NOTE_PAGE = 20;
 /** The most bytes of a block's text that a read returns; a larger block comes with text and shown null, so a read's blocks and notes grow with its page and never with the file. */
@@ -77,8 +83,15 @@ function storedAuthor(author: any) {
 /** Whether two authors are the same one: a person by Git user name and host, an agent by its session. */
 export const sameAuthor = (left: any, right: any) => left?.type === right?.type && (left.type === "person" ? left.name === right.name && left.host === right.host : left.session === right.session);
 
-const storedMention = (mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, 200);
-const storedMentions = (mentions: any) => Array.isArray(mentions) && mentions.every(storedMention)
+const storedMention = (mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, MENTION_ID_MAX);
+/** Whether mentions of the form Prism writes take at most MENTION_TOKENS_MAX characters as their tokens, counted without building them. */
+const mentionsFit = (mentions: any[]) => {
+  if (mentions.length > MENTIONS_MAX) return false;
+  let length = 0;
+  for (const mention of mentions) length += 2 + mention.kind.length + mention.id.length;
+  return length <= MENTION_TOKENS_MAX;
+};
+const storedMentions = (mentions: any) => Array.isArray(mentions) && mentions.length <= MENTIONS_MAX && mentions.every(storedMention) && mentionsFit(mentions)
   && new Set(mentions.map((mention: any) => `${mention.kind}:${mention.id}`)).size === mentions.length;
 const storedBlock = (block: any) => hasKeys(block, ["index", "kind", "text", "shown"]) && Number.isSafeInteger(block.index) && block.index >= 0
   && BLOCK_KINDS.includes(block.kind) && typeof block.text === "string" && typeof block.shown === "string";
@@ -263,7 +276,7 @@ async function keptChange(target: string, name: string) {
   const bytes = await readNoteFile(target);
   const change = bytes ? keptForm(storedChange(name, bytes)) : null;
   // A file that changed size while it was read is a file being replaced, which a later read takes as it then is.
-  if (bytes?.length === info.size) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) : info.size);
+  if (bytes?.length === info.size) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) + 64 * change.mentions.length + Buffer.byteLength(JSON.stringify(change.mentions)) : info.size);
   return change;
 }
 
@@ -571,8 +584,11 @@ function checkShape(operations: any) {
     if (Object.hasOwn(operation, "occurrence") && (!Number.isSafeInteger(operation.occurrence) || operation.occurrence < 1)) throw invalid(index, "needs occurrence, a whole number from 1");
     for (const key of ["text", "words", "note", "reply"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
     if (Object.hasOwn(operation, "state") && !STATES.has(operation.state)) throw invalid(index, "needs state open or addressed");
-    if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, 200)))) {
+    if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, MENTION_ID_MAX)))) {
       throw invalid(index, 'needs mentions as a list of { kind: "item" | "session", id }');
+    }
+    if (Object.hasOwn(operation, "mentions") && !mentionsFit(operation.mentions)) {
+      throw fail("text_invalid", `The mentions of operation ${index + 1}, written one after another as their tokens @item:<id> and @session:<id> with duplicates, take more than the ${MENTION_TOKENS_MAX} characters a text holds, at most ${MENTIONS_MAX} mentions; nothing was stored.`);
     }
   });
 }
