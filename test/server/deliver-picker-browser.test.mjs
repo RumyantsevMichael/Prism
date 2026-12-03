@@ -7,7 +7,8 @@ import { repainted, settled } from "./fixtures/wait.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // The card's Goes to picker keeps the person's place and never claims the answer is only recorded while a target can take it:
-// focus comes back to the picker's button after a pick, and a pick that a later listing makes unavailable falls back to the preset.
+// focus comes back to the picker's button after a pick, an open menu stays open while a listing refresh changes only a last-seen time,
+// and a pick that a later listing makes unavailable falls back to the preset.
 
 const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const SHEET = ".attention-sheet:not([hidden])";
@@ -101,5 +102,31 @@ test("a picked Goes to target that goes offline falls back to the preset, and Se
   assert.ok(continuation, "the answer was recorded and continues by the preset");
   assert.doesNotMatch(await sheet.innerText(), /Goes to: /, "the server did not refuse a stale target");
   assert.deepEqual(s.runs(), [], "no new session started on studio");
+  assert.deepEqual(page.errors, []);
+});
+
+test("an open Goes to menu stays open on the same item while a listing refresh changes only a last-seen time", { skip, timeout: 90000 }, async (t) => {
+  const { s, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await sheet.locator(".gate-deliver prism-menu-picker prism-button").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("prism-menu[open]").waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const before = await focused(page);
+  assert.match(before.text, /studio/, `the keyboard reached studio: ${JSON.stringify(before)}`);
+  // studio's heartbeat moves its last-seen time and nothing else, and the next listing carries it.
+  await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 5 });
+  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
+  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
+  await listed;
+  await repainted(page);
+  assert.equal(await page.locator("prism-menu[open]").count(), 1, "the menu is still open");
+  assert.deepEqual(await focused(page), before, "focus stays on the same item");
+  await page.keyboard.press("Escape");
+  await settled(() => sheet.locator(".gate-deliver prism-menu-item").filter({ hasText: "studio" }).innerText(), (text) => /seen 5 min ago/.test(text));
+  const after = await focused(page);
+  assert.deepEqual([after.tag, after.inPicker], ["prism-button", true], `the redraw after the menu closes keeps focus on the picker's button: ${JSON.stringify(after)}`);
   assert.deepEqual(page.errors, []);
 });

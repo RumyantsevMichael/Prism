@@ -582,6 +582,23 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     if (element) place.replaceWith(element);
   }
 
+  // A redraw would close a menu the person has open in the list, such as the Goes to picker's, so it waits until that menu closes.
+  let waitingMenu: any = null;
+  function deferWhileOpen() {
+    const menu = root.querySelector("prism-menu[open]");
+    if (!menu) return false;
+    if (waitingMenu === menu) return true;
+    waitingMenu = menu;
+    const watch = new MutationObserver(() => {
+      if (menu.hasAttribute("open") && menu.isConnected) return;
+      watch.disconnect();
+      waitingMenu = null;
+      if (root.isConnected) render();
+    });
+    watch.observe(menu, { attributes: true, attributeFilter: ["open"] });
+    return true;
+  }
+
   // A re-render keeps the focused control and the cursor in a text field, so a refresh never takes the person's place.
   function render() {
     const next = html();
@@ -589,6 +606,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
       syncRunChoices();
       return;
     }
+    if (deferWhileOpen()) return;
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     const inRun = focused && [...runChoices.values()].some((controller) => controller.section.contains(focused)) ? focused : null;
     // A control that was disabled while its change was sent keeps its claim on focus until it is enabled again, unless focus moved elsewhere.
