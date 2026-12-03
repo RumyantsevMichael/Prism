@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { DURATIONS, durationsFile, parseShard, shardedFiles, shardFiles, testFiles, TIMING_FILES } from "./test-shard.mjs";
+import { collectDurations, DURATIONS, durationsFile, durationTable, parseShard, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -71,4 +72,39 @@ test("a system balances by its own durations table when there is one, and by the
   assert.equal(durationsFile("win32", root), path.join("test/server", "durations.win32.json"));
   assert.equal(durationsFile("linux", root), DURATIONS);
   assert.equal(durationsFile("darwin", root), DURATIONS);
+});
+
+function folder(t) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "prism-test-shard-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test("a recorded table rounds each file's seconds up to one at least and skips lines it cannot read", () => {
+  const lines = ['{"file":"b.test.mjs","seconds":12.6}', "not json", '{"file":"a.test.mjs","seconds":0.2}', '{"seconds":3}', ""];
+  assert.deepEqual(durationTable(lines), { "a.test.mjs": 1, "b.test.mjs": 13 });
+});
+
+test("collecting a run's shard files gives one table per system", (t) => {
+  const recorded = folder(t);
+  mkdirSync(path.join(recorded, "test-durations-linux-1"));
+  mkdirSync(path.join(recorded, "test-durations-win32-1"));
+  writeFileSync(path.join(recorded, "test-durations-linux-1", "durations-linux-1.jsonl"), '{"file":"a.test.mjs","seconds":4}\n');
+  writeFileSync(path.join(recorded, "durations-linux-2.jsonl"), '{"file":"b.test.mjs","seconds":9}\n');
+  writeFileSync(path.join(recorded, "test-durations-win32-1", "durations-win32-1.jsonl"), '{"file":"a.test.mjs","seconds":30}\n');
+  writeFileSync(path.join(recorded, "notes.txt"), "not a table");
+  assert.deepEqual(collectDurations(recorded), { linux: { "a.test.mjs": 4, "b.test.mjs": 9 }, win32: { "a.test.mjs": 30 } });
+});
+
+test("a recent table replaces the committed durations it names and keeps the others", (t) => {
+  const root = folder(t);
+  mkdirSync(path.join(root, "test/server"), { recursive: true });
+  writeFileSync(path.join(root, "test/server/durations.json"), JSON.stringify({ "a.test.mjs": 5, "b.test.mjs": 7 }));
+  mkdirSync(path.join(root, "recent"));
+  writeFileSync(path.join(root, "recent/durations.linux.json"), JSON.stringify({ "b.test.mjs": 70, "c.test.mjs": 3, "d.test.mjs": -1 }));
+  assert.deepEqual(readDurations(root, "recent", "linux"), { "a.test.mjs": 5, "b.test.mjs": 70, "c.test.mjs": 3 });
+  assert.deepEqual(readDurations(root, undefined, "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "without a recent table the committed one decides");
+  assert.deepEqual(readDurations(root, "missing", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a recent folder without this system's table changes nothing");
+  writeFileSync(path.join(root, "recent/durations.linux.json"), "{ broken");
+  assert.deepEqual(readDurations(root, "recent", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a table that cannot be read changes nothing");
 });
