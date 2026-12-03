@@ -92,6 +92,13 @@ function pickerOf({ label = "Model", heading = "Model of the review", value = "l
   return `<prism-picker ${attributes}>${options}${extra}</prism-picker>`;
 }
 
+// A menu picker of where an answer goes, in two named groups, with an offline computer that cannot be chosen.
+const TARGET_GROUPS = `<prism-menu-group label="The session that asked"><prism-menu-item type="radio" value="wake" data-display="Claude Code · cloud">Claude Code in prism/main<span slot="detail">Cloud session · wakes it now</span></prism-menu-item></prism-menu-group><prism-menu-group label="A new orchestration session"><prism-menu-item type="radio" value="here" data-display="New session · this computer">On this computer · laptop<span slot="detail">Starts Claude Code with the initiative's models</span></prism-menu-item><prism-menu-item type="radio" value="studio" data-display="New session · studio">On studio<span slot="detail">Online · seen 2 minutes ago</span></prism-menu-item><prism-menu-item type="radio" value="mini" disabled>On mini<span slot="detail">Offline since 08:12</span></prism-menu-item></prism-menu-group>`;
+function menuPickerOf({ label = "Goes to", heading = "Your answer goes to", value = "wake", placeholder = "", groups = TARGET_GROUPS, disabled = false, live = true } = {}) {
+  const icon = `<prism-avatar slot="icon" kind="agent" size="sm" name="Claude Code"${live ? " live" : ""}></prism-avatar>`;
+  return `<prism-menu-picker label="${html(label)}" heading="${html(heading)}"${value ? ` value="${html(value)}"` : ""}${placeholder ? ` placeholder="${html(placeholder)}"` : ""}${disabled ? " disabled" : ""}>${icon}${groups}</prism-menu-picker>`;
+}
+
 // A kit button that shows a message in the page's toast.
 function toastButton(caption: any, message: any, tone: any) {
   return `<prism-button data-toast="${html(message)}" data-tone="${tone}">${html(caption)}</prism-button>`;
@@ -486,6 +493,14 @@ const SPECIMENS: Record<string, any> = {
     disabled: pickerOf({ disabled: true, hint: "Any available host chooses its model itself." }),
     "long-text": pickerOf({ label: LONG, heading: LONG, display: LONG, detail: LONG, hint: LONG, options: `<prism-list-item value="long">${LONG}<span slot="detail">${LONG}</span></prism-list-item>`, value: "long" }),
     "unbroken-name": pickerOf({ label: UNBROKEN, heading: UNBROKEN, display: UNBROKEN, detail: "High effort", options: `<prism-list-item value="u">${UNBROKEN}<span slot="detail">${UNBROKEN}</span></prism-list-item>`, value: "u" })
+  },
+  "prism-menu-picker": {
+    default: menuPickerOf(),
+    open: `<p class="catalog-quiet">Click the button to open the menu.</p>${menuPickerOf({ value: "studio" })}`,
+    unavailable: menuPickerOf({ value: "", placeholder: "Only recorded", disabled: true, live: false, groups: `<prism-menu-group label="The session that asked"><prism-menu-item type="radio" value="wake" disabled>Claude Code in prism/main<span slot="detail">No computer that can send a wake is online.</span></prism-menu-item></prism-menu-group>` }),
+    disabled: menuPickerOf({ disabled: true }),
+    "long-text": menuPickerOf({ label: LONG, heading: LONG, value: "long", groups: `<prism-menu-group label="${LONG}"><prism-menu-item type="radio" value="long" data-display="${LONG}">${LONG}<span slot="detail">${LONG}</span></prism-menu-item></prism-menu-group>` }),
+    "unbroken-name": menuPickerOf({ label: UNBROKEN, heading: UNBROKEN, value: "u", groups: `<prism-menu-group label="${UNBROKEN}"><prism-menu-item type="radio" value="u">${UNBROKEN}<span slot="detail">${UNBROKEN}</span></prism-menu-item></prism-menu-group>` })
   },
   "prism-disclosure": {
     closed: `<prism-disclosure summary="Earlier runs"><p>Three runs.</p></prism-disclosure>`,
