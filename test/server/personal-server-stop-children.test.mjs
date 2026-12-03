@@ -127,8 +127,11 @@ test("a start that lost to a running server never takes the lock that server's s
   });
   const discovery = await settled(() => readDiscovery(folder.directory), (value) => starts.includes(value?.pid));
   assert.ok(starts.includes(discovery?.pid), "one start serves");
+  // The other start leaves once it finds the lock held. It is waited for before the stop, since a start that a loaded runner has not yet
+  // brought to the lock is a later start, which rightly takes the lock that the stop releases.
+  await gone(starts.find((pid) => pid !== discovery.pid));
   assert.equal((await control(discovery, "/control/shutdown", { method: "POST", body: { handoff: false } })).status, 200);
-  for (const pid of starts) await gone(pid);
+  await gone(discovery.pid);
   await pause(1500, "a start that lost would take the released lock within its one-second wait, so nothing must start in that time");
   assert.equal(await readDiscovery(folder.directory), null, "no server took over after the stop");
 });
