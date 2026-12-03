@@ -4,7 +4,7 @@ import { claimAttributes } from "./claims.js";
 import { isExpired } from "./claim-index.js";
 import { notifyControl } from "./attention-signal.js";
 import { currentPhase } from "./slice.js";
-import { timeLeft } from "../kit/claim-time.js";
+import { agoText, sinceText, timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
 import { POINT_KINDS, rerunRun, scopeWords, whereChip } from "./format-migration.js";
 import { createActionList } from "./actions.js";
@@ -58,7 +58,7 @@ function choiceLabel(item: any, choice: any) {
 
 const NO_RESULT_PLACEHOLDER = "Answer the run's question, or say what it should do next";
 
-// The words of a gate's answer for the person's draft: the note's label and placeholder, the submit label, and what is missing.
+// The words of a gate's answer for the person's draft: the note's label and placeholder and the submit label; the form shows no hint of what is missing.
 // Whether the answer can be sent comes from the gate.answer listing, which the shared action renderer applies; ready here says the same for the words.
 // Nothing is guessed from the note: a review gate needs an explicit choice, and the note is kept whatever the person picks.
 export function answerState(item: any, draft: any = {}) {
@@ -68,29 +68,23 @@ export function answerState(item: any, draft: any = {}) {
   const optional = { noteRequired: false, noteLabel: "Note", notePlaceholder: "Anything the agent should know" };
   if (REVIEW_KINDS.has(item.kind)) {
     if (choice === "request-changes") {
-      return { choice, ready: hasNote, noteRequired: true, noteLabel: "What should change", notePlaceholder: "Describe what to change; the agent revises from this note", submitLabel: "Request changes", hint: hasNote ? "" : "Write what should change to send this." };
+      return { choice, ready: hasNote, noteRequired: true, noteLabel: "What should change", notePlaceholder: "Describe what to change; the agent revises from this note", submitLabel: "Request changes" };
     }
-    if (choice === "approve") return { choice, ready: true, ...optional, submitLabel: "Approve", hint: "" };
-    return { choice, ready: false, ...optional, notePlaceholder: "Anything the agent should know; required if you request changes", submitLabel: "Send answer", hint: hasNote ? "Pick Approve or Request changes to send your note." : "Pick Approve or Request changes." };
+    if (choice === "approve") return { choice, ready: true, ...optional, submitLabel: "Approve" };
+    return { choice, ready: false, ...optional, notePlaceholder: "Anything the agent should know; required if you request changes", submitLabel: "Send answer" };
   }
-  if (item.kind === "assistance" && item.launch) return { choice, ready: true, ...optional, noteLabel: "Your answer", notePlaceholder: NO_RESULT_PLACEHOLDER, submitLabel: "Answer and resume", hint: "" };
-  if (item.kind === "assistance") return { choice, ready: true, ...optional, submitLabel: "Mark as done", hint: "" };
+  if (item.kind === "assistance" && item.launch) return { choice, ready: true, ...optional, noteLabel: "Your answer", notePlaceholder: NO_RESULT_PLACEHOLDER, submitLabel: "Answer and resume" };
+  if (item.kind === "assistance") return { choice, ready: true, ...optional, submitLabel: "Mark as done" };
   if (options.length) {
-    return { choice, ready: Boolean(choice) || hasNote, ...optional, notePlaceholder: "Add a note, or answer in your own words without picking an option", submitLabel: "Send answer", hint: choice || hasNote ? "" : "Pick an option or write your answer." };
+    return { choice, ready: Boolean(choice) || hasNote, ...optional, notePlaceholder: "Add a note, or answer in your own words without picking an option", submitLabel: "Send answer" };
   }
-  return { choice, ready: hasNote, noteRequired: true, noteLabel: "Your answer", notePlaceholder: "Answer in your own words", submitLabel: "Send answer", hint: hasNote ? "" : "Write your answer to send it." };
+  return { choice, ready: hasNote, noteRequired: true, noteLabel: "Your answer", notePlaceholder: "Answer in your own words", submitLabel: "Send answer" };
 }
 
 // The note's label carries whether it is needed, as "Note for the agent · optional" does.
 function noteLabel(state: any) {
   const label = state.noteLabel === "Note" ? "Note for the agent" : state.noteLabel;
   return `${label} · ${state.noteRequired ? "required" : "optional"}`;
-}
-
-// The line beside Send: once the listing's rules let the answer go, who resumes with it, and otherwise what is missing.
-function readyText(item: any, words: any, ready: boolean, fallback: string) {
-  if (!ready) return words.hint || fallback;
-  return liveHolder(item) ? `Ready to send. ${item.claim.label} resumes shortly after.` : "Ready to send.";
 }
 
 function when(time: any, className = "attention-time") {
@@ -228,11 +222,44 @@ function gateHolder(item: any) {
   return `<p class="gate-holder"><prism-claim variant="avatar"${claimAttributes(claim)}></prism-claim><span><strong>${escapeHtml(claim.label)}</strong> holds this slice for ${claim.activity === "design" ? "design" : "implementation"}${left}.</span></p>`;
 }
 
-// The asker beside Send, since the answer goes to the session that asked.
-function sendTo(item: any) {
-  const asker = item.asker;
-  if (!asker?.known) return "";
-  return `<prism-avatar class="gate-send-to" kind="agent" size="sm" name="${escapeHtml(askerName(asker))}" tip="${escapeHtml(`Your answer goes to ${askerName(asker)}`)}"${asker.state === "waiting" ? " live" : ""}></prism-avatar>`;
+// Where an answer goes, as the Deliver group's Goes to picker lists it: the session that asked, then a new orchestration session on a computer,
+// each target with its label and a detail under it, which for a new session on another computer says when that computer was last seen,
+// and the agent's avatar in the button.
+const TARGET_GROUPS = [["asker", "The session that asked"], ["new-session", "A new orchestration session"]];
+
+function targetDetail(option: any) {
+  if (option.kind === "new-session" && option.seenAt && option.machine && !option.machine.thisMachine) {
+    return option.online ? `Online · seen ${agoText(option.seenAt)}` : `Offline ${sinceText(option.seenAt)}`;
+  }
+  return option.reason ?? option.detail ?? "";
+}
+
+function targetIcon(option: any) {
+  const name = option?.display ?? "Where the answer goes";
+  return `<prism-avatar slot="icon" kind="agent" size="sm" name="${escapeHtml(name)}"${option?.online ? " live" : ""}></prism-avatar>`;
+}
+
+// The Goes to line's words where the answer offers no target: a teammate's question, the session that waits or is open, or the launched session.
+function deliverText(item: any) {
+  if (item.deliver && item.deliver.own === false) return item.deliver.note ?? "";
+  if (item.launch || item.asker?.launched) return "The launched session that asked";
+  return item.asker?.known ? askerName(item.asker) : "";
+}
+
+/** The Deliver group of a gate's answer or Continue: Goes to as a picker of its targets, or plain words, with the submit button at its end. */
+export function deliverOptions(item: any, { plain = true }: { plain?: boolean } = {}) {
+  return {
+    field: "goesTo",
+    title: "Deliver",
+    className: "gate-deliver",
+    label: "Goes to",
+    heading: "Your answer goes to",
+    groups: TARGET_GROUPS,
+    empty: "Only recorded",
+    detail: targetDetail,
+    icon: targetIcon,
+    plain: () => (plain ? deliverText(item) : "")
+  };
 }
 
 // The situation the agent wrote for a person who has not followed the run, rendered as Markdown where the page can.
@@ -336,20 +363,20 @@ function answerSlot(item: any) {
 const ARCHIVE_SESSION = (launch: any) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
 
 /** The form options of a gate's answer for the shared action renderer: its cards, its words, and Archive session after a no-result gate's submit. */
-export function answerFormOptions(item: any) {
+export function answerFormOptions(item: any, { beside = null }: { beside?: (() => any) | null } = {}) {
   return {
     heading: "Your answer",
-    // Where the answer goes is its Goes to preset until the card draws its own picker for it.
-    hidden: ["goesTo"],
+    // The answer ends in its Deliver group: where it goes, then Withdraw beside its submit button, with no hint line.
+    hint: false,
+    deliver: deliverOptions(item),
+    beside,
     tone: (option: any) => option.value === "request-changes" ? "danger" : null,
-    leading: () => item.launch ? "" : sendTo(item),
     trailing: () => item.launch ? ARCHIVE_SESSION(item.launch) : "",
     wording: (_action: any, form: any) => {
       const words = answerState(item, { choice: form.input.choice ?? null, note: form.input.note ?? "" });
       return {
         field: { note: { label: noteLabel(words), placeholder: words.notePlaceholder } },
         submit: { label: words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
-        hint: readyText(item, words, form.ready, form.hint),
         ready: form.ready
       };
     }
@@ -522,14 +549,17 @@ function gateContinue(item: any) {
 // A wake may take its 120 seconds, so a continuation's apply gets that time and a little more.
 const CONTINUE_DEADLINE_MS = 150000;
 
-/** The form options of Withdraw for the shared action renderer: what it does beside its button. */
+/** The form options of Withdraw for the shared action renderer: a borderless button that says what it does only in its tooltip. */
 export const withdrawFormOptions = {
-  wording: (action: any, form: any) => ({ submit: { label: action.label, variant: "ghost" }, hint: form.ready ? action.effect : form.hint, ready: false })
+  hint: false,
+  wording: (action: any) => ({ submit: { label: action.label, variant: "ghost", tip: action.effect }, ready: false })
 };
 
-/** The form options of Continue for the shared action renderer: one button, Continue or Try again, beside what it does. */
+/** The form options of Continue for the shared action renderer: a Deliver group with Goes to and one button, Continue, Send, or Try again, which says what it does in its tooltip. */
 export const continueFormOptions = {
-  wording: (action: any) => ({ submit: { label: action.label, variant: "primary" }, hint: action.effect, ready: true })
+  hint: false,
+  deliver: deliverOptions(null, { plain: false }),
+  wording: (action: any) => ({ submit: { label: action.label, variant: "primary", tip: action.effect }, ready: true })
 };
 
 // A closed question shows the browser answer, the person's withdrawal, or the reason the agent gave when it resolved the question without one.
@@ -563,6 +593,8 @@ function mountAnswers(container: any, ctx: any, gates: any) {
     const item = gates.find((gate: any) => gate.id === slot.dataset.gate && answerTarget(gate) === slot.dataset.answerTarget);
     if (!item) continue;
     const target = slot.dataset.answerTarget;
+    // Withdraw is its own list's form, which the answer's Deliver group places beside its submit button on each draw.
+    const withdraw = slot.closest(".gate-answer")?.querySelector(".gate-withdraw[data-withdraw-target]") ?? null;
     lists.push(createActionList({
       root: slot,
       targets: [target],
@@ -572,7 +604,7 @@ function mountAnswers(container: any, ctx: any, gates: any) {
       groups: ["Question"],
       actions: ["gate.answer"],
       emptyText: "This question takes no answer here.",
-      form: answerFormOptions(item),
+      form: answerFormOptions(item, { beside: withdraw ? () => withdraw : null }),
       onApplied: (_action: any, _input: any, result: any) => {
         ctx.showToast(item.launch ? "Answer recorded. The launched session resumes with it." : result?.continuation ? `Answer recorded. ${continuedToast(result.continuation)}` : "Answer recorded. An agent that is waiting resumes on its own; any other agent sees it with your next message.");
         ctx.rerender();
@@ -620,6 +652,10 @@ function mountGateActions(container: any, ctx: any) {
     mount(slot, slot.dataset.withdrawTarget, "gate.withdraw", {
       api: ctx.actionApi,
       form: withdrawFormOptions,
+      // Withdraw shows only while it is available, beside the answer's submit button.
+      onRender: () => {
+        slot.hidden = !slot.querySelector("[data-action-key] [data-apply]");
+      },
       onApplied: () => {
         ctx.showToast("Question withdrawn. No session starts, and a session that comes back to it learns that it was withdrawn.");
         ctx.rerender();

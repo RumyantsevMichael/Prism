@@ -190,7 +190,12 @@ Approving writes that status into the file's `Status:` line, and for `Approved` 
 A decision takes one of its options, a note in your own words, or both.
 To answer in your own words after choosing an option, choose that option again, or press **Clear choice** beside **Your answer**.
 An action request needs only Mark as done, with an optional note.
-The button that sends your answer stays disabled until the answer is complete, and the text beside it says what is missing.
+The answer ends in a **Deliver** group: a **Goes to** line that says where your answer goes, and then, together at the group's right end, **Withdraw** where the question can be withdrawn and the button that sends your answer.
+The button that sends your answer stays disabled until the answer is complete, and the card shows no hint beside it.
+**Goes to** is a picker whose button shows the chosen target, such as `Claude Code · cloud` or `New session · studio`, and opens a menu headed **Your answer goes to**, with the targets in two groups, **The session that asked** and **A new orchestration session**.
+Under each target the menu says what it does, such as `Cloud session · wakes it now`, or for another of your computers `Online · seen <time> ago` or `Offline since <time>`, and a target that is unavailable is greyed out and cannot be chosen.
+Where the answer offers no target, the **Goes to** line is plain text: the note for a teammate's question, `<harness> on <machine>` for a session that waits or is open, and `The launched session that asked` for a session that Prism launched.
+When no target is available, the picker is disabled and shows `Only recorded`.
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
 Choose "Notify me about new questions" on Attention to also get a desktop notification when a question arrives while the page is in the background.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
@@ -220,7 +225,7 @@ Prism tells whether a Claude Code session is open from `claude agents --json`, r
 Only the machine that asked can tell, because the session's id stays in that machine's review app folder and never reaches the shared records.
 A wait holds its questions for 15 minutes and renews the hold every 5 minutes, so a wait that stopped without ending, such as one whose computer crashed, stops counting as waiting within 15 minutes.
 For a session that is open but not waiting, the card says `Prism cannot reach this session, because no wait holds the question. Send any message in that <harness> session, and it reads the answer.`
-A question that no session will read, because its asking session is not running or Prism cannot tell, has **Withdraw** under that line.
+A question that no session will read, because its asking session is not running or Prism cannot tell, has **Withdraw** in its **Deliver** group, a borderless button just before the button that sends your answer, which says what it does in its tooltip.
 Withdraw closes the question without an answer and removes it from Attention, records who withdrew it and when, and starts no session.
 It is unavailable while a session waits on the question, while the asking session is open, and once the question has an answer.
 Withdrawing a requirement's or ADR's approval leaves the file's recorded status and accepted version as they were.
@@ -279,6 +284,7 @@ An answer recorded without a target, as by an agent or by an earlier release, is
 
 **Continue** lists **Goes to** too, preset to the answer's target while that target is available, else to the first target that is.
 It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
+The card of an answered question shows it in the same **Deliver** group, with the **Goes to** picker and that button at the group's right end, so the card of an answer that waits for another computer shows that wait, the picker preset to its target, and **Send**.
 A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
 **Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
 
