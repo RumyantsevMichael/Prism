@@ -382,6 +382,59 @@ export async function writeRegistration(base: string, name: string, change: (reg
   });
 }
 
+/** Whether a sync's outcome leaves the store holding what its remote holds, or only locally because nothing else shares its remote. */
+export const syncConfirms = (status: any) => CONFIRMING.has(status?.state);
+
+/**
+ * Register a new repository in the synced store at base as a checkout's new registration is registered: under the registration lock, decide takes every registration
+ * as read now and answers the registration to write or throws a refusal; the registration is marked pending before it is written, so every other check waits on it,
+ * and is then confirmed with the store's remote by a sync of its own and decided again under the lock against what the store then holds.
+ * A sync that cannot confirm withdraws the registration and refuses with unconfirmed(status); a registration that another machine's won, or that decide now refuses, is withdrawn and refused.
+ * Answers the registration written.
+ */
+export async function registerConfirmed(base: string, name: string, decide: (registrations: any[]) => any, fail: any, unconfirmed: (status: any) => Error) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  const written = await withRegistrationLock(base, fail, async () => {
+    const contents = await decide(await readRegistrations(base, fail));
+    const mark = await markPending(base, name);
+    try { await writeAtomically(registrationFile(base, name), serialize(contents)); }
+    catch (error) { await mark.release(); throw error; }
+    return { contents, mark };
+  });
+  const { contents, mark } = written;
+  const withdrawn = async () => {
+    await withRegistrationLock(base, fail, () => withdraw(base, name, contents)).catch(() => withdraw(base, name, contents)).catch(() => {});
+    scheduleRecordSync(base);
+  };
+  try {
+    let status;
+    try { status = await syncRecordStoreNow(base); }
+    catch (error) { status = { state: "sync_failed", message: error?.message }; }
+    if (!syncConfirms(status)) {
+      await withdrawn();
+      throw unconfirmed(status);
+    }
+    // Another machine's registration that won the race replaced this one, or a registration that arrived with the sync refuses it now.
+    let refusal: any = null;
+    await withRegistrationLock(base, fail, async () => {
+      const registrations = await readRegistrations(base, fail);
+      const own = registrations.find((item: any) => item.name === name);
+      if (!own || own.unreadable || JSON.stringify(own.document) !== JSON.stringify(contents)) {
+        refusal = fail("repository_exists", `Another computer registered a repository named ${name} in this workspace meanwhile. Choose another name.`, { field: "name" });
+        return;
+      }
+      try { await decide(registrations.filter((item: any) => item.name !== name)); }
+      catch (error) {
+        refusal = error;
+        await withdraw(base, name, contents);
+        scheduleRecordSync(base);
+      }
+    });
+    if (refusal) throw refusal;
+    return contents;
+  } finally { await mark.release(); }
+}
+
 /** Every registration of the store at base as read now, in name order: { name, remotes, root, document, unreadable }. */
 export const readStoreRegistrations = (base: string, fail: any) => readRegistrations(base, fail);
 

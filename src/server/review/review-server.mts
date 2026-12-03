@@ -887,7 +887,8 @@ const ACTION_STATUS: Record<string, any> = {
   repository_registered: 409,
   clone_failed: 409,
   repository_in_use: 409,
-  repository_unknown: 404
+  repository_unknown: 404,
+  store_unreachable: 409
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
 // A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns, and a push refusal the count and the newest of the commits Prism did not make.

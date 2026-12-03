@@ -2,7 +2,7 @@ import { listInitiatives, recordStoreOf } from "../workflow/record-store.mjs";
 import { readInitiative } from "../workflow/initiative.mjs";
 import { syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
 import { addressWithoutCredentials, withoutCredentials } from "../workflow/remote-url.mjs";
-import { portableRepositoryName, readStoreRegistrations, REPOSITORY_NAME_RULE, sameRemote, writeRegistration } from "../workflow/repository-names.mjs";
+import { portableRepositoryName, readStoreRegistrations, registerConfirmed, REPOSITORY_NAME_RULE, sameRemote, syncConfirms, writeRegistration } from "../workflow/repository-names.mjs";
 import { readRoadmapRecord } from "../workflow/roadmap.mjs";
 import { defaultTip } from "../workflow/settings-clone.mjs";
 import { projectRecordOf, repositoryEntry, type WorkspaceSettingsAccess } from "./workspace-settings.mjs";
@@ -70,6 +70,9 @@ async function storeBase(projectRoot: string) {
 // A sync of the store that never fails the action: the store's own sync tries again later.
 const syncQuietly = (base: string) => syncRecordStoreNow(base).catch(() => null);
 
+// Why a sync could not reach the store's remote, without credentials, for a refusal that changed nothing.
+const syncReason = (status: any) => withoutCredentials(String(status?.message ?? status?.state ?? "the sync failed").replace(/\s+/g, " ").trim().slice(0, 300));
+
 /**
  * Check an add of address as name before any Git command: refused with address_invalid, name_invalid, repository_exists, or repository_registered,
  * each with field. Answers the address as given and the name.
@@ -98,16 +101,17 @@ export async function addRepository({ projectRoot, access, address, name, fail }
     // The store is brought up to date first, so a teammate's registration of the same name or address since the check refuses this one.
     await syncQuietly(base);
     const root = await rootOf(access, name);
-    await writeRegistration(base, name, (registrations) => {
+    // The registration is confirmed with the store's remote as a checkout's new registration is, so a teammate's registration that wins the race refuses this add,
+    // and a store whose remote cannot be reached keeps no registration that only this computer holds.
+    await registerConfirmed(base, name, (registrations) => {
       refuseAdd(registrations, address, name, fail);
       return { schemaVersion: 1, name, remotes: [address], root, registeredAt: new Date().toISOString() };
-    }, fail);
+    }, fail, (status) => fail("store_unreachable", `Prism could not share ${name} with this workspace's record store (${syncReason(status)}), so it did not add it. Try again once the store can be reached.`, { reason: syncReason(status) }));
   } finally {
     await cloned.settle();
     // The registrations are followed now, so a refused add's clone goes and an added one stays as a registered repository's.
     await access.follow().catch(() => null);
   }
-  await syncQuietly(base);
   const { record } = await projectRecordOf(projectRoot);
   return repositoryEntry(access, name, (await access.follow()).get(name) ?? [address], record);
 }
@@ -119,24 +123,20 @@ export async function initiativesHolding(projectRoot: string, name: string) {
   const holding: string[] = [];
   for (const initiative of await listInitiatives(projectRoot)) {
     if (shipped.has(initiative)) continue;
-    const record = await readInitiative(projectRoot, initiative).then(({ loaded }) => loaded?.record ?? null, () => null);
-    const slices = Object.values(record?.slices ?? {}) as any[];
+    // A record that cannot be read may hold a slice in the repository, so it counts as holding one.
+    const loaded = await readInitiative(projectRoot, initiative).then(({ loaded }) => loaded, () => null);
+    if (!loaded || (loaded.exists && (!loaded.record || typeof loaded.record !== "object" || (loaded.record.slices !== undefined && (typeof loaded.record.slices !== "object" || loaded.record.slices === null))))) {
+      holding.push(initiative);
+      continue;
+    }
+    const slices = Object.values(loaded.record?.slices ?? {}) as any[];
     if (slices.some((slice) => typeof slice?.component === "string" && slice.component.startsWith(`${name}/`))) holding.push(initiative);
   }
   return holding.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-/**
- * Check a removal of name after bringing the store up to date: refused with repository_unknown when no registration without removedAt holds the name,
- * and with repository_in_use and initiatives while an unshipped initiative's slice records a component of it.
- */
-export async function checkRemove({ projectRoot, name, fail }: { projectRoot: string; name: string; fail: Fail }) {
-  const base = await storeBase(projectRoot);
-  await syncQuietly(base);
-  const registrations = await readStoreRegistrations(base, fail);
-  if (!registrations.some((registration) => registration.name === name && !registration.unreadable && !removed(registration))) {
-    throw fail("repository_unknown", `This workspace has no repository named ${name}.`, { field: "name" });
-  }
+// The refusal of a removal while unshipped initiatives hold slices in the repository.
+async function refuseInUse(projectRoot: string, name: string, fail: Fail) {
   const initiatives = await initiativesHolding(projectRoot, name);
   if (initiatives.length) {
     const which = initiatives.length === 1 ? "which is not shipped yet" : "which are not shipped yet";
@@ -144,12 +144,30 @@ export async function checkRemove({ projectRoot, name, fail }: { projectRoot: st
   }
 }
 
+/**
+ * Check a removal of name after bringing the store up to date: refused with store_unreachable when the store's remote cannot be reached, since a teammate's slice
+ * in the repository may be there alone, with repository_unknown when no registration without removedAt holds the name,
+ * and with repository_in_use and initiatives while an unshipped initiative's slice records a component of it or its record cannot be read.
+ */
+export async function checkRemove({ projectRoot, name, fail }: { projectRoot: string; name: string; fail: Fail }) {
+  const base = await storeBase(projectRoot);
+  const status = await syncRecordStoreNow(base).catch((error) => ({ state: "sync_failed", message: error?.message }));
+  if (!syncConfirms(status)) throw fail("store_unreachable", `Prism could not bring this workspace's record store up to date (${syncReason(status)}), so it cannot tell whether work in ${name} is still open, and ${name} stays. Try again once the store can be reached.`, { reason: syncReason(status) });
+  const registrations = await readStoreRegistrations(base, fail);
+  if (!registrations.some((registration) => registration.name === name && !registration.unreadable && !removed(registration))) {
+    throw fail("repository_unknown", `This workspace has no repository named ${name}.`, { field: "name" });
+  }
+  await refuseInUse(projectRoot, name, fail);
+}
+
 /** End a checked repository's registration: add removedAt and keep every other field, sync the store, and follow the registrations, which deletes Prism's clone. */
 export async function removeRepository({ projectRoot, access, name, fail }: { projectRoot: string; access: WorkspaceSettingsAccess; name: string; fail: Fail }) {
   const base = await storeBase(projectRoot);
-  const written = await writeRegistration(base, name, (registrations) => {
+  const written = await writeRegistration(base, name, async (registrations) => {
     const registration = registrations.find((item) => item.name === name);
     if (!registration || registration.unreadable || removed(registration)) throw fail("repository_unknown", `This workspace has no repository named ${name}.`, { field: "name" });
+    // The work items are read again while the lock is held, so a slice recorded since the check keeps the repository too.
+    await refuseInUse(projectRoot, name, fail);
     return { ...registration.document, removedAt: new Date().toISOString() };
   }, fail);
   await access.follow().catch(() => null);

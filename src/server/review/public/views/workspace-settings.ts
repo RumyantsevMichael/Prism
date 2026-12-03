@@ -771,7 +771,12 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       const answer = await applyInput("repository.add", { address: value(address), name: value(name) });
       busy = false;
       status.textContent = "";
-      if (finished || disposed) return;
+      if (disposed) return;
+      // A dialog closed while its add ran still shows the add's outcome: the repository joins the window, or the refusal shows as a toast.
+      if (finished && (answer.status !== 200 || !answer.json?.repository)) {
+        toast(answer.json?.message ?? "The review app refused the repository.");
+        return;
+      }
       if (answer.status !== 200 || !answer.json?.repository) {
         const field = answer.json?.field === "address" || answer.json?.field === "name" ? answer.json.field : null;
         mark(field, answer.json?.message ?? "The review app refused the repository.");
@@ -781,14 +786,15 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
         return;
       }
       const repository = answer.json.repository;
+      const closedMeanwhile = finished;
       finished = true;
-      dialog.close();
+      if (!closedMeanwhile) dialog.close();
       removeProblem = null;
       repositoriesChanged([...repositories().filter((item) => item.name !== repository.name), repository]);
       if (repository.format === "none") changed(repositoryKey(repository.name, "create"), true);
       toast(repository.format === "none" ? `Added ${repository.name}. Save to add its settings file.` : `Added ${repository.name}.`);
       const control = body.querySelector<HTMLElement>(`[data-remove="${CSS.escape(repository.name)}"]`);
-      if (control) focusInside(control);
+      if (control && !closedMeanwhile) focusInside(control);
     });
 
     cancel.addEventListener("click", () => dialog.close());
