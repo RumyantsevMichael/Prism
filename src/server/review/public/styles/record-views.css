@@ -367,6 +367,12 @@
   font-size: var(--prism-font-size-xs);
 }
 
+/* An agent session's second line in the mention picker wraps, so its state stays readable in a narrow composer. */
+.note-session-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .note-composer-error {
   margin: 0;
   color: var(--prism-color-danger);

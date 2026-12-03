@@ -1054,7 +1054,7 @@ class Controller {
         sessionKind.append(make("prism-list-item", { value: session.id },
           make("prism-icon", { slot: "icon", name: "agent", size: "sm", "aria-hidden": "true" }),
           this.sessionName(session),
-          make("span", { slot: "detail" }, this.sessionDetail(session))));
+          make("span", { slot: "detail", class: "note-session-detail" }, this.sessionDetail(session))));
       }
     };
     listSessions(knownSessions);
