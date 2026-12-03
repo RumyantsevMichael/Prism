@@ -72,3 +72,30 @@ test("people's note changes under many newer agent changes are listed within a f
   assert.equal(noteActions(again.result).length, PEOPLE);
   assert.ok(again.opened.length <= PEOPLE, `a read after the files are known opens at most the ${PEOPLE} changes it lists: ${again.opened.length}`);
 });
+
+test("a person's note change that one read failed to open is listed by the reads after it", { timeout: 120000 }, async (context) => {
+  const place = await workspace(context);
+  const api = await checkout(place, "api");
+  git(api, "config", "user.name", "Ada Reviewer");
+  const prism = await server(context, place, api);
+  ok(await prism.call("update_artifact", { operations: [{ op: "write", path: `docs/${LOCATION}`, content: requirementFile("F0"), expectedVersion: null }] }));
+  const folder = path.join(place.store, "artifact-notes", ...LOCATION.split("/"), noteId(1));
+  await mkdir(folder, { recursive: true });
+  const at = timeOf(0);
+  await writeFile(path.join(folder, nameOf(at, 1)), JSON.stringify(stateChange(person, at)) + "\n");
+  // Past the window in which a just-written file is never taken by its stamp, so a wrongly recorded failure would be trusted.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const original = fs.open;
+  fs.open = (target, ...rest) => {
+    if (!String(target).includes(`${path.sep}artifact-notes${path.sep}`)) return original(target, ...rest);
+    const error = new Error("EMFILE: too many open files");
+    error.code = "EMFILE";
+    return Promise.reject(error);
+  };
+  syncBuiltinESMExports();
+  try { await appliedArtifactActions(api, { latest: LATEST }); }
+  finally { fs.open = original; syncBuiltinESMExports(); }
+  const listed = [];
+  for (let read = 0; read < 3; read += 1) listed.push(noteActions(await appliedArtifactActions(api, { latest: LATEST })).length);
+  assert.deepEqual(listed, [1, 1, 1], `each later read lists the person's change: ${listed}`);
+});

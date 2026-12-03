@@ -268,16 +268,22 @@ function keptForm(change: any) {
 
 /** The change a regular note file holds as a read keeps it, or null: parsed once per path and size, with the file's lstat when the caller took it. */
 async function keptChange(target: string, name: string, stat: any = null) {
+  return (await keptChangeRead(target, name, stat)).change;
+}
+
+/** keptChange's change, with whether it came from the file's whole bytes, read now or before, rather than from a failed or interrupted read that a later call may repeat. */
+async function keptChangeRead(target: string, name: string, stat: any = null) {
   const info = stat ?? await lstat(target).catch(() => null);
-  if (!info?.isFile() || Number(info.size) > NOTE_FILE_MAX) return null;
+  if (!info?.isFile() || Number(info.size) > NOTE_FILE_MAX) return { change: null, read: false };
   const key = `${target}\0${info.size}`;
   const known = changes.get(key);
-  if (known !== undefined) return known;
+  if (known !== undefined) return { change: known, read: true };
   const bytes = await readNoteFile(target);
   const change = bytes ? keptForm(storedChange(name, bytes)) : null;
   // A file that changed size while it was read is a file being replaced, which a later read takes as it then is.
-  if (bytes?.length === Number(info.size)) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) + 64 * change.mentions.length + Buffer.byteLength(JSON.stringify(change.mentions)) : Number(info.size));
-  return change;
+  const read = bytes?.length === Number(info.size);
+  if (read) changes.set(key, change, change?.kind === "note" ? 1024 + Buffer.byteLength(change.text) + 64 * change.mentions.length + Buffer.byteLength(JSON.stringify(change.mentions)) : Number(info.size));
+  return { change, read };
 }
 
 // The whole block that a note's first file holds, read again when a read returns it or places the note on text changed since; small blocks are kept a while.
@@ -667,10 +673,11 @@ export async function personNoteChanges<T extends { scope: any; address: any }>(
       reads -= 1;
       const info = await lstat(candidate.target, { bigint: true }).catch(() => null);
       if (!info?.isFile()) continue;
-      const change = await keptChange(candidate.target, candidate.name, info);
+      const { change, read } = await keptChangeRead(candidate.target, candidate.name, info);
       const author = change?.kind === "state" ? change.by : change?.author;
       known = { stamp: stampOf(info), racy: racyAt(info, now), checked: now, person: author?.type === "person", at: change?.at ?? null };
-      candidate.listing.files.set(candidate.name, known);
+      // A file that could not be opened or read whole is not recorded, so a later call reads it again.
+      if (read) candidate.listing.files.set(candidate.name, known);
     }
     if (!known.person || aheadOfClock(known.at, now)) continue;
     // A listed change is taken from the file as it is now, which the kept change gives without a read while the file's size is unchanged.
