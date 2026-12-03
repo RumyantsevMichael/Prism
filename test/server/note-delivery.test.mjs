@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { answerGate, browserRequest, checkout, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, actionOf, apply, askerFixture, askerServer, listing, result } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, actionOf, apply, askerFixture, askerServer, get, listing, result } from "./fixtures/gate-askers.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
 // Contract clauses 61 to 68, with clause 54, of the notes on documents design: a reply to an agent's note and a mention reach the sessions they point at, once, and the page shows whether they arrived.
@@ -170,15 +170,17 @@ test("clause 68: a teammate's reply that a store sync brings starts nothing on t
   const written = result(await agent.call("update_artifact", { operations: [{ op: "write", path: PLAN, content: DOC, expectedVersion: null }] })).artifacts[0];
   const id = result(await agent.call("update_notes", { path: PLAN, operations: [{ op: "write", version: written.version, line: 3, text: "Late by how much?" }] })).results[0].note;
   const review = await s.page();
-  // A teammate's reply arrives as a file in the note's folder, as a store sync brings it, written in the exact form Prism writes.
-  const { readdir, readFile, writeFile } = await import("node:fs/promises");
+  // A teammate's reply to the agent's note arrives as a file in the note's folder, as a store sync brings it, written in the exact form Prism writes for a reply.
+  const { writeFile } = await import("node:fs/promises");
   const folder = path.join(store, "artifact-notes", ...LOCATION.split("/"), id);
-  const [first] = await readdir(folder);
-  const note = JSON.parse(await readFile(path.join(folder, first), "utf8"));
   const at = new Date().toISOString();
-  const replyFile = { kind: "reply", location: note.location, reply: "r-00000000000000aa", text: "From a teammate.", author: { type: "person", name: "Grace Teammate", host: "elsewhere" }, mentions: [], at };
+  const replyFile = { kind: "reply", reply: "r-00000000000000aa", text: "From a teammate.", author: { type: "person", name: "Grace Teammate", host: "elsewhere" }, mentions: [], at };
   await writeFile(path.join(folder, `${at.replace(/[:.]/g, "-")}-000000aa.json`), `${JSON.stringify(replyFile)}\n`);
-  assert.ok(review.base);
+  // This machine's review page reads the reply, so its absence of a start is the page declining to continue a teammate's reply, not a file it never read.
+  const page = await get(review.base, `api/artifact?path=${encodeURIComponent(PLAN)}`, review.headers);
+  assert.equal(page.status, 200, page.text);
+  const read = page.json.artifact.notes.find((item) => item.id === id);
+  assert.deepEqual(read.replies.map((reply) => [reply.id, reply.text]), [["r-00000000000000aa", "From a teammate."]], "the synced reply is a stored reply that this machine reads");
   await pause(2000, "a teammate's reply must start nothing");
   assert.deepEqual(s.starts(), []);
   assert.deepEqual(s.wakes(), []);
