@@ -123,6 +123,8 @@ jobs:
           node scripts/release-package.mjs build "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "v$VERSION" "$RUNNER_TEMP/natives"
           node scripts/release-package.mjs serve "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "prism--v$VERSION" "$RUNNER_TEMP/served" > "$RUNNER_TEMP/served.env"
           . "$RUNNER_TEMP/served.env"
+          # The check after the merge runs from a checkout with no built runtime, so this one removes it and calls only what the hosts installed.
+          rm -rf dist
           GIT_CONFIG_GLOBAL="$gitconfig" node scripts/host-smoke.mjs --marketplace "$catalog" claude codex
 
   readiness:
