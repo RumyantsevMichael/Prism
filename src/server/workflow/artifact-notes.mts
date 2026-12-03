@@ -574,6 +574,42 @@ export async function noteOf(seen: any, scope: any, address: any, artifact: Arti
   return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
 }
 
+const mentionsItem = (mentions: any, item: string) => Array.isArray(mentions) && mentions.some((mention: any) => mention?.kind === "item" && mention.id === item);
+
+/**
+ * Every open note of an artifact whose mentions name a work item, as get_artifact returns it on the version that read gives, oldest first, or [] when the artifact or its notes hold none.
+ * Only a note or edit file can name a mention, so an artifact none of whose kept change files names the item is passed over without reading the artifact or placing its notes.
+ */
+export async function notesMentioning(seen: any, scope: any, address: any, read: () => Promise<Artifact | null>, item: string) {
+  const folders = await noteFolders(seen, scope, address);
+  if (!folders.some((folder) => folder.files.some((file) => mentionsItem(file.change?.mentions, item)))) return [];
+  const artifact = await read();
+  if (!artifact) return [];
+  const { notes } = await readModel(seen, scope, address, artifact);
+  const found = [];
+  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry));
+  return found;
+}
+
+/**
+ * What people wrote in the notes of an artifact after a time, or ever when since is null: each note and reply by a person, as
+ * { id, line, text, author, at, note, reply }, with line the start line of the note's placement on the artifact's version or null, note the note's id, and reply the reply's id or null.
+ * A comment carried over from before notes is left out, since the artifact's comments already hold it, while a person's reply to one is kept.
+ */
+export async function personNotesSince(seen: any, scope: any, address: any, artifact: Artifact, since: string | null) {
+  const { notes } = await readModel(seen, scope, address, artifact);
+  const after = (at: string) => since === null || at > since;
+  const found = [];
+  for (const { note } of notes) {
+    const line = note.placement.line ?? null;
+    if (note.carriedOver === null && note.author?.type === "person" && after(note.at)) found.push({ id: note.id, line, text: note.text, author: note.author, at: note.at, note: note.id, reply: null });
+    for (const reply of note.replies) {
+      if (reply.author?.type === "person" && after(reply.at)) found.push({ id: reply.id, line, text: reply.text, author: reply.author, at: reply.at, note: note.id, reply: reply.id });
+    }
+  }
+  return found;
+}
+
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
   write: { required: ["version", "line", "text"], optional: ["words", "occurrence", "mentions"] },
   reply: { required: ["note", "text"], optional: ["mentions"] },

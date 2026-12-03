@@ -104,7 +104,8 @@ Prism keeps only the link of an input, never a copy of what it names.
 The requirement files an item cites stay on its roadmap entry, so the roadmap still names them, and one file or ADR can serve any number of items.
 A shaping record is a shared record like the roadmap, so every checkout of a store reads the same one, and each change is checked against the revision the agent last read, so a change someone made in the meantime refuses the whole update with `revision_conflict`.
 An entry stays emerging while it cites no Approved requirement file, or while it has a shaping record and is not marked ready, and `get_roadmap` shows such an entry without an initiative record as `emerging` rather than `envisioned`.
-You add to an item by commenting in the review browser on a requirement file or ADR it cites: the agent's next read of each item that cites the file returns the comments made since the item's record last changed.
+You add to an item by writing notes and replies in the review browser on a requirement file or ADR it cites: the agent's next read of each item that cites the file returns the notes, replies, and earlier comments that people wrote since the item's record last changed.
+A note anywhere in the store that mentions a work item reaches that item too: every read of the item returns each open note that mentions it, with the file it is on, until someone marks the note addressed.
 
 Shaping asks you about an item in rounds of up to five questions.
 Each question appears in Attention as its own question with the agent's recommended answer, what the answer settles, and whether the item can become ready without it.

@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { applyNoteOperations, listNotes, noteOf, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { applyNoteOperations, listNotes, noteOf, notesMentioning, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -2178,6 +2178,49 @@ export async function storeArtifactComments(projectRoot: string, file: string, l
     }
     return comments;
   });
+}
+
+/**
+ * Every note and reply that people wrote on the store artifact at a project-relative path in the seen scope with a label after a time, or ever when since is null,
+ * as personNotesSince returns them on the artifact's current version, or [] when no seen scope has the label, the path names no artifact, or the artifact is no text Prism reads.
+ */
+export async function storeArtifactPersonNotes(projectRoot: string, file: string, label: string, since: string | null) {
+  return refusing(async () => {
+    const { kinds } = await configuration(projectRoot);
+    const normalized = normalizeArtifactPath(file);
+    const address = normalized ? artifactAddress(kinds, normalized) : null;
+    if (!address || address.rest === "") return [];
+    const seen = await seenScopes(projectRoot);
+    const scope = labeledScope(seen, label);
+    if (!scope) return [];
+    const artifact = await currentArtifact(seen, scope, address, normalized!);
+    return artifact ? personNotesSince(seen, scope, address, artifact, since) : [];
+  });
+}
+
+/**
+ * Every open note on a store artifact of the seen scopes whose mentions name a work item, as { artifact: { path, scope }, note } with the note as get_artifact returns it, oldest first.
+ */
+export async function storeNotesMentioning(projectRoot: string, item: string) {
+  return refusing(async () => {
+    await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const found = [];
+    for (const entry of await holdings(seen, "", null)) {
+      const address = artifactAddress(seen.kinds, entry.path);
+      const notes = await notesMentioning(seen, entry.scope, address, () => currentArtifact(seen, entry.scope, address, entry.path), item);
+      for (const note of notes) found.push({ artifact: { path: entry.path, scope: entry.scope }, note });
+    }
+    return found.sort((left, right) => left.note.at < right.note.at ? -1 : left.note.at > right.note.at ? 1 : left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0);
+  });
+}
+
+// The current version of a stored artifact as notes read it, or null when the scope holds no file there or one that a read refuses as too large or not text.
+async function currentArtifact(seen: any, scope: any, address: any, name: string) {
+  const { record } = await storedArtifactIn(seen, scope, address);
+  if (!record || record.bytes === null) return null;
+  try { return { name, content: decoder.decode(record.bytes), version: record.version }; }
+  catch { return null; }
 }
 
 /**
