@@ -755,7 +755,11 @@ function bindPermissions(container: any, ctx: any) {
 }
 
 // A change's action reads by its own name: the last part of its id in words, such as "Security review" for initiative.securityReview.
+// A note action names what it did to the note, since its last word alone, such as write, would not say it.
+const NOTE_LABELS: Record<string, string> = { "note.write": "Note", "note.reply": "Note reply", "note.edit": "Note edit", "note.address": "Note addressed", "note.reopen": "Note reopened" };
+
 function changeLabel(action: any) {
+  if (Object.hasOwn(NOTE_LABELS, action)) return NOTE_LABELS[action];
   const words = String!(action ?? "").split(".").pop()!.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return words ? `${words[0].toUpperCase()}${words.slice(1)}` : "Change";
 }
@@ -786,8 +790,17 @@ function changeWhere(entry: any, ctx: any) {
 }
 
 const isObject = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
-// The characters of a comment that Recent changes shows.
+// The characters of a comment or a note that Recent changes shows.
 const COMMENT_SHOWN = 280;
+const shortText = (text: string) => escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}…` : text);
+// What a note action changed, named as a comment was: the block or words a note is on, and the start of a note's, reply's, or edit's text.
+const NOTE_ACTIONS: Record<string, (after: any) => string> = {
+  "note.write": (after) => `${after.words && typeof after.words.text === "string" ? `On “${shortText(after.words.text)}”` : `Block ${escapeHtml(String(after.block ?? ""))}`}: ${shortText(String(after.text ?? ""))}`,
+  "note.reply": (after) => `Reply: ${shortText(String(after.text ?? ""))}`,
+  "note.edit": (after) => `Edited to: ${shortText(String(after.text ?? ""))}`,
+  "note.address": () => "Marked addressed",
+  "note.reopen": () => "Reopened"
+};
 
 function changeStep(before: any, after: any) {
   return `<span class="recent-change-before">${escapeHtml(before)}</span> <span aria-hidden="true">→</span><span class="sr-only">to</span> <span class="recent-change-after">${escapeHtml(after)}</span>`;
@@ -796,11 +809,12 @@ function changeStep(before: any, after: any) {
 // Two object values, such as model names, show only the parts that changed, so a long value does not hide what differs.
 function changeValues(entry: any) {
   if (entry.action === "gate.answer") return escapeHtml(changeValue(entry.after));
-  // A comment changes no value, so it shows the line it names and the start of its text, which the file's page shows whole.
+  // A comment from before notes changes no value, so it shows the line it names and the start of its text, which the file's page shows whole.
   if (entry.action === "artifact.comment" && isObject(entry.after)) {
-    const text = String(entry.after.text ?? "");
-    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}…` : text)}</span>`;
+    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${shortText(String(entry.after.text ?? ""))}</span>`;
   }
+  // A note action changes no value either, so it shows what it wrote, which the file's page shows whole.
+  if (Object.hasOwn(NOTE_ACTIONS, entry.action) && isObject(entry.after)) return `<span class="recent-change-part">${NOTE_ACTIONS[entry.action](entry.after)}</span>`;
   if (isObject(entry.before) && isObject(entry.after)) {
     const keys = [...new Set([...Object.keys(entry.before), ...Object.keys(entry.after)])].filter((key) => JSON.stringify(entry.before[key] ?? null) !== JSON.stringify(entry.after[key] ?? null));
     if (keys.length) return keys.map((key) => `<span class="recent-change-part">${escapeHtml(key)}: ${changeStep(changeValue(entry.before[key]), changeValue(entry.after[key]))}</span>`).join("; ");

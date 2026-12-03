@@ -568,18 +568,18 @@ async function readReviewed(projectRoot: string, file: any) {
   return { content: await readFile(absolutePath, "utf8"), modifiedAt: (await stat(absolutePath)).mtimeMs, absolutePath };
 }
 
-// What the review view shows of a store artifact beside its content: its scope, version, the version a person last accepted with its text, whether it changed since, and its comments.
-// The comments come one page at a time, from the 1-based commentOffset, with their total and the offset of the next page.
+// What the review view shows of a store artifact beside its content: its scope, version, the version a person last accepted with its text, whether it changed since, its comments, its notes, and its blocks.
+// The comments and the notes each come one page at a time, from the 1-based commentOffset and noteOffset, with their total and the offset of the next page, and the blocks are every block of the version, whole.
 async function reviewedStoreArtifact(projectRoot: string, file: string, options: any) {
   const stored = await reviewStoreArtifact(projectRoot, file, options);
   if (stored === null) throw Object.assign(new Error(`${file} is not in the record store.`), { code: "ENOENT" });
-  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = stored;
-  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } };
+  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
+  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } };
 }
 
-export async function loadArtifact(projectRoot: string, artifactPath: string, { commentOffset = 1 }: any = {}) {
+export async function loadArtifact(projectRoot: string, artifactPath: string, { commentOffset = 1, noteOffset = 1 }: any = {}) {
   if (await inArtifactStore(projectRoot, artifactPath)) {
-    const { content, modifiedAt, artifact } = await reviewedStoreArtifact(projectRoot, artifactPath, { commentOffset });
+    const { content, modifiedAt, artifact } = await reviewedStoreArtifact(projectRoot, artifactPath, { commentOffset, noteOffset });
     if (path.extname(artifactPath).toLowerCase() === ".json") return { path: artifactPath, content, diagrams: [], modifiedAt, artifact, ...(await loadJsonArtifact(projectRoot, artifactPath, content)) };
     return { path: artifactPath, content, diagrams: await linkedDiagrams(projectRoot, artifactPath, content), modifiedAt, artifact };
   }
@@ -786,9 +786,8 @@ export async function readBody(request: any) {
 }
 
 // A refusal of the action registry answers with its status and a JSON body of its code, message, and the fields that refusal carries.
-// An approval of an artifact that changed since it was asked, or that would leave it breaking its format, of an id that more than one pending gate holds, an approval or comment by a checkout whose Git names no user,
-// or a comment on a file that already holds the comments a file may hold, conflicts with the store as it is,
-// and a store that cannot be used answers an approval or comment target with its own refusal as unavailable, as an artifact read does.
+// An approval of an artifact that changed since it was asked, or that would leave it breaking its format, of an id that more than one pending gate holds, an approval or note by a checkout whose Git names no user,
+// conflicts with the store as it is, and a store that cannot be used answers an approval, artifact, or note target with its own refusal as unavailable, as an artifact read does.
 const ACTION_STATUS: Record<string, any> = {
   unknown_target: 404,
   unknown_action: 404,
@@ -800,6 +799,16 @@ const ACTION_STATUS: Record<string, any> = {
   artifact_nonconforming: 409,
   author_unknown: 409,
   comment_limit: 409,
+  // A note's block, words, text, or mentions that the artifact or the roadmap does not take are the person's input to fix;
+  // an edit of another author's text, or a note past an artifact's or a note's limit, conflicts with the store as it is.
+  block_not_found: 400,
+  words_not_found: 400,
+  text_invalid: 400,
+  mention_unknown: 400,
+  not_author: 409,
+  note_limit: 409,
+  note_open_on_block: 409,
+  agent_mention_session: 409,
   already_answered: 409,
   // A format migration run's answer and rerun are refused by the run's state.
   run_not_asking: 409,
@@ -1638,11 +1647,11 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   }
 
   // A workspace page's read of a store artifact by its ref, answered as a checkout's artifact read is, with its location, scope, links, and the count of links that resolve to nothing.
-  async function serveStoreArtifact(response: any, ref: any, commentOffset: any) {
+  async function serveStoreArtifact(response: any, ref: any, commentOffset: any, noteOffset: any) {
     const location = ref.startsWith(STORE_REF) ? ref.slice(STORE_REF.length) : null;
     let read = null;
     try {
-      read = location ? await reviewStoreArtifactAt(projectRoot, location, { commentOffset }) : null;
+      read = location ? await reviewStoreArtifactAt(projectRoot, location, { commentOffset, noteOffset }) : null;
     } catch (error) {
       if (recordsUnavailable(error) || error?.code === "store_unavailable") {
         send(response, 503, await artifactStoreRefusal(projectRoot) ?? withoutCredentials(error.message));
@@ -1659,9 +1668,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const content = read.bytes.toString("utf8");
     // Only a Markdown artifact's text is rendered with links, as the page renders it.
     const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate: any) => held.has(candidate) }) : [];
-    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = read;
+    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
     const below = location.slice(scopePrefix(scope).length);
-    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, target: `artifact:${scope.label}:${below}` };
+    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
     const answer: any = { ref, path: ref, location, scope, content, modifiedAt: read.modifiedAt, artifact, links, unresolvedLinks: links.filter((link) => link.resolved === false).length };
     if (path.posix.extname(location).toLowerCase() === ".json") Object.assign(answer, { diagrams: [] }, await loadJsonArtifact(projectRoot, location, content));
     else answer.diagrams = await storeDiagrams(location, content, links, held);
@@ -2014,11 +2023,11 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
         // A wake changes what the page shows even when its history entry could not be recorded.
         if (result.applied || result.wake !== undefined) forgetWorkspace();
-        // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or comment's artifact stays in the event alone.
+        // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or note's artifact stays in the event alone.
         sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
-          // An approval or a comment belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
+          // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
           const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
           if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {});
           else notify("action", event);
@@ -2086,6 +2095,12 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         send(response, 400, "commentOffset names the 1-based position of the first comment to read, a whole number of at least 1 in ASCII digits.");
         return;
       }
+      // Its notes come one page at a time the same way from noteOffset.
+      const noteOffset = url.searchParams.has("noteOffset") ? url.searchParams.get("noteOffset") : "1";
+      if (!/^[0-9]+$/.test(noteOffset) || !Number.isSafeInteger(Number(noteOffset)) || Number(noteOffset) < 1) {
+        send(response, 400, "noteOffset names the 1-based position of the first note to read, a whole number of at least 1 in ASCII digits.");
+        return;
+      }
       // A workspace's page reads a store artifact by its ref, store:<location>, which it also passes as the path of the page that shows it.
       // A code file that a store artifact links to is read the same way by its ref, code:<repository>:<path>.
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
@@ -2097,7 +2112,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");
         else if (code) await serveCodeFile(response, ref, code);
-        else await serveStoreArtifact(response, ref, Number(commentOffset));
+        else await serveStoreArtifact(response, ref, Number(commentOffset), Number(noteOffset));
         return;
       }
       // Only listed documents and filtered source files are served, never an arbitrary project path such as .env.
@@ -2118,7 +2133,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       }
       let loaded;
       try {
-        loaded = await loadArtifact(projectRoot, artifactPath, { commentOffset: Number(commentOffset) });
+        loaded = await loadArtifact(projectRoot, artifactPath, { commentOffset: Number(commentOffset), noteOffset: Number(noteOffset) });
       } catch (error) {
         if (recordsUnavailable(error)) {
           send(response, 503, await artifactStoreRefusal(projectRoot) ?? withoutCredentials(error.message));

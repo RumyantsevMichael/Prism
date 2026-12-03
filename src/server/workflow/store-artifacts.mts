@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { applyNoteOperations, listNotes, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { applyNoteOperations, listNotes, noteOf, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -1458,7 +1458,7 @@ export async function readStoreArtifact(projectRoot: string, file: string) {
  * and comments one page of the artifact's comments, oldest first, from the 1-based commentOffset, with their total and the offset of the next page, as get_artifact returns them.
  * Two seen scopes that hold the path are refused with artifact_ambiguous, as a read without scope is.
  */
-export async function reviewStoreArtifact(projectRoot: string, file: string, { commentOffset = 1 } = {}) {
+export async function reviewStoreArtifact(projectRoot: string, file: string, { commentOffset = 1, noteOffset = 1 } = {}) {
   return refusing(async () => {
     const { file: normalized, address } = await ownArtifact(projectRoot, file);
     const seen = await seenScopes(projectRoot);
@@ -1476,9 +1476,19 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       changed: acceptedVersion !== record.version,
       // The format migration run that recorded the accepted version, so the page says that Prism migrated the file.
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
-      ...(await listComments(seen, scope, address, commentOffset))
+      ...(await listComments(seen, scope, address, commentOffset)),
+      ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
   });
+}
+
+/**
+ * The notes and blocks that the review app shows of the version it reads whole: a page of notes from noteOffset as get_artifact returns them, and every block of the version,
+ * each block and each note's written block with its text and shown whatever its size, so the page shows the text a changed or gone note was written on.
+ */
+async function reviewedNotes(seen: any, scope: any, address: any, name: string, record: any, noteOffset: number) {
+  const content = Buffer.from(contentOf(name, record)).toString("utf8");
+  return listNotes(seen, scope, address, { name, content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true });
 }
 
 // The scope that a scope label names among the scopes a checkout sees, or null.
@@ -1518,7 +1528,7 @@ async function atLocation(seen: any, location: any) {
  * { location, path, scope, kind, bytes, version, modifiedAt, accepted, changed, comments, totalComments, nextCommentOffset } as reviewStoreArtifact gives it,
  * with path the checkout's path of the artifact or null.
  */
-export async function reviewStoreArtifactAt(projectRoot: string, location: any, { commentOffset = 1 } = {}) {
+export async function reviewStoreArtifactAt(projectRoot: string, location: any, { commentOffset = 1, noteOffset = 1 } = {}) {
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     const held = await atLocation(seen, location);
@@ -1534,7 +1544,8 @@ export async function reviewStoreArtifactAt(projectRoot: string, location: any, 
       accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
       changed: acceptedVersion !== record.version,
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
-      ...(await listComments(seen, scope, address, commentOffset))
+      ...(await listComments(seen, scope, address, commentOffset)),
+      ...(await reviewedNotes(seen, scope, address, file ?? location, record, noteOffset))
     };
   });
 }
@@ -1608,6 +1619,48 @@ export async function commentOnArtifact(projectRoot: string, { path: file, locat
       if (!held) throw notFound(normalized);
       if (held.record.version !== expected) throw fail("version_conflict", `${normalized} changed since the page read it.`, { version: held.record.version });
       return addComment(seen, scope, address, { version: expected, line, text, author, entry });
+    });
+  });
+}
+
+/**
+ * The note that the review app's note target names, note:<scope label>:<location below the scope's folder>#<note id>, as { path, location, scope, kind, version, note, revision },
+ * with note as get_artifact returns it and revision the name of its newest change file; null when no scope with that label holds the artifact or the artifact holds no such note.
+ */
+export async function storeNoteTarget(projectRoot: string, label: string, below: string, id: string) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
+    const location = seen && belowScope(seen, label, below);
+    const held = location && await atLocation(seen, location);
+    if (!held || held.scope.label !== label) return null;
+    const name = checkoutPath(seen.kinds, held.address) ?? location;
+    const artifact = { name, content: Buffer.from(contentOf(name, held.record)).toString("utf8"), version: held.record.version };
+    const found = await noteOf(seen, held.scope, held.address, artifact, id);
+    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version, ...found } : null;
+  });
+}
+
+/**
+ * Apply one person's note change from the review app to the artifact at a location below artifacts/ under the store's artifact lock, as update_notes applies an agent's, as author:
+ * a place operation against version, refused with version_conflict and data.version when the artifact is another version now,
+ * or a reply, edit, or set_state against revision, the newest change file of its note that the page read, refused with note_changed and data.revision when the note changed since.
+ * Returns { results, notes } as update_notes does.
+ */
+export async function applyPersonNote(projectRoot: string, { location, label, version = null, revision = null, operation, author, itemExists }: { location: string; label: string; version?: string | null; revision?: string | null; operation: any; author: any; itemExists: (id: string) => Promise<boolean> }) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot);
+    return withArtifactStoreLock(seen, async () => {
+      const held = await atLocation(seen, location);
+      if (!held || held.scope.label !== label) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
+      const name = checkoutPath(seen.kinds, held.address) ?? location;
+      const artifact = { name, content: decode(contentOf(name, held.record), name), version: held.record.version };
+      if (version !== null && held.record.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: held.record.version });
+      if (operation.note !== undefined) {
+        const current = await noteOf(seen, held.scope, held.address, artifact, operation.note);
+        if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
+        if (current.revision !== revision) throw fail("note_changed", `The note ${operation.note} changed since the page read it.`, { revision: current.revision });
+      }
+      return applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
     });
   });
 }

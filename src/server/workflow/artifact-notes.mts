@@ -339,11 +339,12 @@ async function notePlacement(model: any, blocks: Block[], artifact: Artifact): P
 const boundedBlock = (block: WrittenBlock) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX ? { index: block.index, kind: block.kind, text: null, shown: null } : block;
 
 // The block a note was written on as a read returns it: a carried-over comment's from the version that the history holds, a note's from its first file when it holds at most BLOCK_TEXT_MAX bytes.
-async function returnedBlock(model: any) {
-  if (model.carriedOver) return model.block === null ? null : boundedBlock(model.block);
+// With whole, as the review app reads it, the block comes whole whatever its size.
+async function returnedBlock(model: any, whole = false) {
+  if (model.carriedOver) return model.block === null ? null : whole ? model.block : boundedBlock(model.block);
   const ref = model.block as WrittenRef;
   const unread = { index: ref.index, kind: ref.kind, text: null, shown: null };
-  if (ref.bytes > BLOCK_TEXT_MAX) return unread;
+  if (ref.bytes > BLOCK_TEXT_MAX && !whole) return unread;
   const block = await writtenBlockAt(model.firstTarget, model.firstFile, ref.hash);
   return block ? { index: block.index, kind: block.kind, text: block.text, shown: block.shown } : unread;
 }
@@ -540,8 +541,8 @@ function buildNote(model: any, placement: Placement) {
   return { note, model, author: model.author, files: model.files.length, replies: new Map([...replies].map(([id, reply]) => [id, reply.author])) };
 }
 
-/** A note as a read returns it, with the block it was written on bounded as blocks are. */
-const returnedNote = async (entry: { note: any; model: any }) => ({ ...entry.note, block: await returnedBlock(entry.model) });
+/** A note as a read returns it, with the block it was written on bounded as blocks are, or whole for the review app. */
+const returnedNote = async (entry: { note: any; model: any }, whole = false) => ({ ...entry.note, block: await returnedBlock(entry.model, whole) });
 
 
 /**
@@ -549,16 +550,28 @@ const returnedNote = async (entry: { note: any; model: any }) => ({ ...entry.not
  * { notes, totalNotes, nextNoteOffset, blocks }, with at most NOTE_PAGE notes from the 1-based offset, oldest first,
  * and in index order each whole block that overlaps the read's lines from first to last, numbered as in the whole version, its text and shown null when its text holds more than BLOCK_TEXT_MAX bytes.
  */
-export async function listNotes(seen: any, scope: any, address: any, artifact: Artifact, offset = 1, lines: { first: number; last: number }) {
+export async function listNotes(seen: any, scope: any, address: any, artifact: Artifact, offset = 1, lines: { first: number; last: number }, { whole = false }: { whole?: boolean } = {}) {
   const { blocks, notes } = await readModel(seen, scope, address, artifact);
   const start = Math.min(offset, notes.length + 1) - 1;
   const page = notes.slice(start, start + NOTE_PAGE);
   const next = start + page.length;
+  // The review app reads the whole version and shows every block and the block each note was written on whatever its size, so whole returns them unbounded.
   const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last)
-    .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX ? { ...block, text: null, shown: null } : block);
+    .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX && !whole ? { ...block, text: null, shown: null } : block);
   const returned = [];
-  for (const entry of page) returned.push(await returnedNote(entry));
+  for (const entry of page) returned.push(await returnedNote(entry, whole));
   return { notes: returned, totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
+}
+
+/**
+ * One note of an artifact as the review app's note target reads it: { note, revision }, with note as get_artifact returns it and revision the name of its newest change file,
+ * or the note's id while its folder holds none, as a carried-over comment's may; null when the artifact holds no note of that id.
+ */
+export async function noteOf(seen: any, scope: any, address: any, artifact: Artifact, id: string) {
+  const { notes } = await readModel(seen, scope, address, artifact);
+  const entry = notes.find((item) => item.note.id === id);
+  if (!entry) return null;
+  return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
 }
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
@@ -568,21 +581,30 @@ const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
   set_state: { required: ["note", "state"], optional: [] }
 };
 
+// A person's note from the review app names its block by index and its words by where they start in that block's shown text, as the page selected them;
+// only the review app's actions write it, so update_notes never takes it.
+const PLACE = { required: ["version", "block", "text"], optional: ["words", "mentions"] };
+
 const invalid = (index: number, why: string) => fail("invalid_input", `Operation ${index + 1} of update_notes ${why}; nothing was stored.`);
 
 // The shape of each operation, checked before any of them is looked at against the artifact.
-function checkShape(operations: any) {
+function checkShape(operations: any, places: boolean) {
   if (!Array.isArray(operations) || operations.length < 1 || operations.length > 20) throw fail("invalid_input", "update_notes takes operations, 1 to 20 of write, reply, edit, and set_state; nothing was stored.");
   operations.forEach((operation: any, index: number) => {
     if (!isRecord(operation) || typeof operation.op !== "string") throw invalid(index, "is no object with an op");
-    const form = OPERATIONS[operation.op];
+    const form = places && operation.op === "place" ? PLACE : Object.hasOwn(OPERATIONS, operation.op) ? OPERATIONS[operation.op] : undefined;
     if (!form) throw invalid(index, `has op ${JSON.stringify(operation.op)}, which is none of write, reply, edit, and set_state, and no operation removes a note, reply, or earlier text`);
     for (const key of Object.keys(operation)) if (key !== "op" && !form.required.includes(key) && !form.optional.includes(key)) throw invalid(index, `has the field ${key}, which ${operation.op} does not take`);
     for (const key of form.required) if (!Object.hasOwn(operation, key)) throw invalid(index, `needs ${key}`);
     if (Object.hasOwn(operation, "version") && typeof operation.version !== "string") throw invalid(index, "needs version, the version that the last get_artifact returned");
     if (Object.hasOwn(operation, "line") && (!Number.isSafeInteger(operation.line) || operation.line < 1)) throw invalid(index, "needs line, a 1-based line number");
     if (Object.hasOwn(operation, "occurrence") && (!Number.isSafeInteger(operation.occurrence) || operation.occurrence < 1)) throw invalid(index, "needs occurrence, a whole number from 1");
-    for (const key of ["text", "words", "note", "reply"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
+    if (operation.op === "place") {
+      if (!Number.isSafeInteger(operation.block) || operation.block < 0) throw invalid(index, "needs block, a block's 0-based index");
+      const words = operation.words ?? null;
+      if (words !== null && !(hasKeys(words, ["text", "start"]) && typeof words.text === "string" && Number.isSafeInteger(words.start) && words.start >= 0)) throw invalid(index, "needs words as { text, start } or null");
+    }
+    for (const key of operation.op === "place" ? ["text"] : ["text", "words", "note", "reply"]) if (Object.hasOwn(operation, key) && typeof operation[key] !== "string") throw invalid(index, `needs ${key} as text`);
     if (Object.hasOwn(operation, "state") && !STATES.has(operation.state)) throw invalid(index, "needs state open or addressed");
     if (Object.hasOwn(operation, "mentions") && (!Array.isArray(operation.mentions) || !operation.mentions.every((mention: any) => hasKeys(mention, ["kind", "id"]) && (mention.kind === "item" || mention.kind === "session") && textOf(mention.id, 1, MENTION_ID_MAX)))) {
       throw invalid(index, 'needs mentions as a list of { kind: "item" | "session", id }');
@@ -617,8 +639,8 @@ async function checkMentions(mentions: any[] | undefined, author: any, itemExist
  * so a refused call stores nothing. author is the caller's author record, and itemExists tells whether the roadmap holds an entry.
  * Returns { results, notes }: for each operation { note, reply? } with the ids it touched, and each touched note as get_artifact returns it.
  */
-export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists }: { author: any; itemExists: (id: string) => Promise<boolean> }) {
-  checkShape(operations);
+export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean }) {
+  checkShape(operations, places);
   const model = await readModel(seen, scope, address, artifact);
   const byId = new Map(model.notes.map((entry) => [entry.note.id, { ...entry, open: entry.note.state === "open", index: entry.note.placement.status === "gone" ? null : entry.note.placement.index }]));
   let total = model.notes.length;
@@ -637,13 +659,28 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     if (note) note.files += 1;
   };
   for (const operation of operations) {
-    if (operation.op === "write") {
+    if (operation.op === "write" || operation.op === "place") {
       if (operation.version !== artifact.version) throw fail("stale_version", `${artifact.name} is at another version now; read it again with get_artifact and write the note on its current version; nothing was stored.`, { version: artifact.version });
-      const block = blockAtLine(model.blocks, operation.line);
-      if (!block) throw fail("block_not_found", `Line ${operation.line} of ${artifact.name} ${operation.line > lineCount(artifact.content) ? "lies past its end" : "holds no block"}; name a line of the block the note is about; nothing was stored.`);
+      const placed = operation.op === "place";
+      const block = placed ? model.blocks.find((candidate) => candidate.index === operation.block) : blockAtLine(model.blocks, operation.line);
+      if (!block) {
+        throw fail("block_not_found", placed
+          ? `${artifact.name} has no block ${operation.block} on this version; choose a block that the page shows; nothing was stored.`
+          : `Line ${operation.line} of ${artifact.name} ${operation.line > lineCount(artifact.content) ? "lies past its end" : "holds no block"}; name a line of the block the note is about; nothing was stored.`);
+      }
       checkText(operation.text);
       let words: Words | null = null;
-      if (operation.words !== undefined) {
+      if (placed && (operation.words ?? null) !== null) {
+        // The page selected the words, so they stand where it says or the note is refused, never moved to another occurrence.
+        const { text, start } = operation.words;
+        if (!textOf(text, 1, NOTE_WORDS_MAX) || text.trim() === "") throw fail("text_invalid", `A note's words hold 1 to ${NOTE_WORDS_MAX} characters and not only whitespace; nothing was stored.`);
+        if (block.kind === "file" || block.shown.slice(start, start + text.length) !== text) {
+          throw fail("words_not_found", block.kind === "file"
+            ? `A note on ${artifact.name} is about the whole file, so it takes no words; write it without words; nothing was stored.`
+            : `Block ${block.index} does not show ${JSON.stringify(text)} at ${start}; select the words again as the block's shown text gives them; nothing was stored.`);
+        }
+        words = { text, start };
+      } else if (!placed && operation.words !== undefined) {
         if (!textOf(operation.words, 1, NOTE_WORDS_MAX) || operation.words.trim() === "") throw fail("text_invalid", `A note's words hold 1 to ${NOTE_WORDS_MAX} characters and not only whitespace; nothing was stored.`);
         const occurrence = operation.occurrence ?? 1;
         const found = block.kind === "file" ? { start: null, found: 0 } : wordStart(block.shown, operation.words, occurrence);

@@ -18,7 +18,8 @@ import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPerson
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { NOTE_ID } from "./artifact-paths.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
@@ -101,6 +102,9 @@ export function parseTarget(reference: any): any {
   if (match && APPROVAL_ID.test(match[1])) return { kind: "approval", reference, gate: match[1] };
   match = /^artifact:([^:]+):([^:]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1])) return { kind: "artifact", reference, scope: match[1], path: match[2] };
+  // A note is named by its artifact's scope label, the artifact's location below that scope's folder, and its id, none of which holds a "#".
+  match = /^note:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3])) return { kind: "note", reference, scope: match[1], location: match[2], note: match[3] };
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -200,6 +204,15 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     const artifact = await seenArtifact(projectRoot, parsed);
     if (!artifact) throw unknownTarget(parsed.reference);
     return { ...parsed, artifact };
+  }
+  if (parsed.kind === "note") {
+    // A note lives beside its artifact in the store; the person who lists its actions is who the applying checkout's Git names, on this host.
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    if (!found) throw unknownTarget(parsed.reference);
+    const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
+    return { ...parsed, artifact: found, noteRecord: found.note, person };
   }
   if (parsed.kind === "approval") {
     // An approval gate lives in its artifact's status record in the store, so an answered or replaced one is no target.
@@ -636,30 +649,136 @@ const APPROVAL_WITHDRAW = {
   change: undefined
 };
 
-// A comment names a line by its number, so it is refused unless it is decimal digits naming a whole number of at least 1.
-function commentLine(value: any) {
-  const line = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
-  if (!Number.isSafeInteger(line) || line < 1) throw invalid("line", "Decimal digits naming a whole number of at least 1.", "Line must be a whole number of at least 1.");
-  return line;
+// ---- Notes ----
+
+// A person's note records the host name of the machine beside the Git user name.
+const personHost = () => os.hostname().slice(0, 255);
+// The characters that a JSON input of words or mentions may take: words of at most 1000 characters, and mentions whose tokens take at most 4000, each with its JSON around it.
+const WORDS_INPUT_LIMIT = 8192;
+const MENTIONS_INPUT_LIMIT = 32768;
+const REPLY_INPUT_LIMIT = 64;
+
+// A block is named by its index, so it is refused unless it is decimal digits naming a whole number.
+function blockIndex(value: any) {
+  const index = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
+  if (!Number.isSafeInteger(index)) throw invalid("block", "Decimal digits naming a block's 0-based index.", "Block must be a whole number of at least 0.");
+  return index;
 }
 
-// A comment on a store artifact is made against the version the page shows, so a page that read an older version is refused as stale.
-const ARTIFACT_COMMENT = {
-  id: "artifact.comment",
+// Words are a JSON { text, start } on the block's shown text, or empty for a note on the whole block.
+function wordsInput(value: any) {
+  if (value === null) return null;
+  let parsed;
+  try { parsed = JSON.parse(value); } catch { parsed = undefined; }
+  if (parsed === null) return null;
+  if (!isRecord(parsed) || Object.keys(parsed).length !== 2 || typeof parsed.text !== "string" || !Number.isSafeInteger(parsed.start) || parsed.start < 0) {
+    throw invalid("words", "A JSON { text, start } with start a whole number, or empty for the whole block.", "Words must be the selected text and where it starts in the block.");
+  }
+  return { text: parsed.text, start: parsed.start };
+}
+
+// Mentions are a JSON array of { kind, id }, with kind item or session, or empty for none.
+function mentionsInput(value: any) {
+  if (value === null) return [];
+  let parsed;
+  try { parsed = JSON.parse(value); } catch { parsed = undefined; }
+  const accepted = 'A JSON array of { "kind": "item" or "session", "id" }, or empty for none.';
+  if (!Array.isArray(parsed) || !parsed.every((item: any) => isRecord(item) && Object.keys(item).length === 2 && (item.kind === "item" || item.kind === "session") && typeof item.id === "string")) {
+    throw invalid("mentions", accepted, "Mentions must be a list of work items and sessions.");
+  }
+  return parsed.map((item: any) => ({ kind: item.kind, id: item.id }));
+}
+
+const mentionsField = () => text("mentions", "Mentions", MENTIONS_INPUT_LIMIT);
+const noteTextField = (label: string) => text("text", label, NOTE_LIMIT, { required: true, multiline: true });
+// Whether the person who lists a note's actions wrote an author record: the same Git user name and host name.
+const isPerson = (author: any, person: any) => author?.type === "person" && person.name !== null && author.name === person.name && author.host === person.host;
+
+// A note is written on the version the page shows, so a page that read an older version is refused as stale.
+const NOTE_WRITE = {
+  id: "note.write",
   kinds: ["artifact"],
-  label: "Comment",
-  group: "Review",
-  effect: "Adds your comment on that line for everyone whose checkout sees this file; the file itself does not change.",
+  label: "Add note",
+  group: "Notes",
+  effect: "Adds your note on that block, or on the words you selected in it, for everyone whose checkout sees this file; the file itself does not change.",
   target: (context: any) => context.reference,
-  fields: () => [text("line", "Line", LINE_LIMIT, { required: true }), text("text", "Comment", NOTE_LIMIT, { required: true, multiline: true })],
+  fields: () => [text("block", "Block", LINE_LIMIT, { required: true }), text("words", "Words", WORDS_INPUT_LIMIT), noteTextField("Note"), mentionsField()],
   value: () => null,
   context: () => null,
   recommended: () => null,
   confirm: () => null,
   revision: (context: any) => context.artifact.version,
   unavailable: () => null,
-  after: (values: any, context: any) => ({ version: context.artifact.version, line: commentLine(values.line), text: values.text })
+  after: (values: any, context: any) => ({ version: context.artifact.version, block: blockIndex(values.block), words: wordsInput(values.words), text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any) => ({ op: "place", version: after.version, block: after.block, words: after.words, text: after.text, mentions: after.mentions })
 };
+
+// Every change to a note is made against the newest change file of the note that the page read, so a page that missed a reply, an edit, or a state change is refused as stale.
+const noteAction = (definition: any) => ({
+  kinds: ["note"],
+  group: "Notes",
+  target: (context: any) => context.reference,
+  fields: () => [],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => context.artifact.revision,
+  unavailable: () => null,
+  ...definition
+});
+
+const NOTE_REPLY = noteAction({
+  id: "note.reply",
+  label: "Reply",
+  effect: "Adds your reply to the note's thread for everyone whose checkout sees this file.",
+  fields: () => [noteTextField("Reply"), mentionsField()],
+  after: (values: any) => ({ text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any, context: any) => ({ op: "reply", note: context.note, text: after.text, mentions: after.mentions })
+});
+
+// Only the author edits a text, so the action is available to whoever wrote the note or one of its replies, and the store refuses an edit of another author's text.
+const NOTE_EDIT = noteAction({
+  id: "note.edit",
+  label: "Edit",
+  effect: "Changes the text of your note or reply and keeps the earlier text, which everyone can still read.",
+  fields: () => [text("reply", "Reply", REPLY_INPUT_LIMIT), noteTextField("Text"), mentionsField()],
+  unavailable: (context: any) => isPerson(context.noteRecord.author, context.person) || context.noteRecord.replies.some((reply: any) => isPerson(reply.author, context.person)) ? null : "Only the author of a note or reply edits its text.",
+  after: (values: any) => ({ reply: values.reply, text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any, context: any) => ({ op: "edit", note: context.note, ...(after.reply === null ? {} : { reply: after.reply }), text: after.text, mentions: after.mentions })
+});
+
+const NOTE_ADDRESS = noteAction({
+  id: "note.address",
+  label: "Mark addressed",
+  effect: "Marks the note addressed for everyone; it stays readable and can be reopened.",
+  unavailable: (context: any) => context.noteRecord.state === "open" ? null : "The note is already addressed.",
+  after: () => ({ state: "addressed" }),
+  operation: (_after: any, context: any) => ({ op: "set_state", note: context.note, state: "addressed" })
+});
+
+const NOTE_REOPEN = noteAction({
+  id: "note.reopen",
+  label: "Reopen",
+  effect: "Opens the addressed note again for everyone.",
+  unavailable: (context: any) => context.noteRecord.state === "addressed" ? null : "The note is open.",
+  after: () => ({ state: "open" }),
+  operation: (_after: any, context: any) => ({ op: "set_state", note: context.note, state: "open" })
+});
+
+// Whether the roadmap holds an entry that a mention names, read once per applied action.
+function roadmapHolds(projectRoot: string) {
+  let ids: Promise<Set<string>> | null = null;
+  return async (id: string) => {
+    ids ??= readRoadmap(projectRoot).then((read: any) => new Set<string>((read?.loaded?.record?.initiatives ?? []).map((item: any) => item.id)), () => new Set<string>());
+    return (await ids).has(id);
+  };
+}
+
+// The refusals of a note change: a malformed or misplaced note is the person's input to fix, a note another author wrote or a full artifact conflicts with the store,
+// and a change that lands after the page's read is stale.
+const NOTE_INPUT_REFUSALS = new Set(["block_not_found", "words_not_found", "text_invalid", "mention_unknown", "invalid_input"]);
+const NOTE_CONFLICTS = new Set(["not_author", "note_limit", "note_open_on_block", "agent_mention_session"]);
 
 const INDEX_REBUILD = {
   id: "index.rebuild",
@@ -1205,7 +1324,7 @@ const MACHINE_PRISM_RUNS = {
 };
 
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1360,7 +1479,7 @@ function sameValue(left: any, right: any): boolean {
 }
 
 // The author is what the applying checkout's Git configuration claims, with the checkout's label on this host; nothing checks it.
-// A comment on a store artifact is the store's change, so its author is what the Git configuration of the store's clone claims, or the checkout's where the clone names no user.
+// A note on a store artifact is the store's change, so its author is what the Git configuration of the store's clone claims, or the checkout's where the clone names no user.
 async function authorOf(projectRoot: string, { store = false }: any = {}) {
   const clone = store ? await recordStoreOf(projectRoot).then((found) => found.external ? found.base : null, () => null) : null;
   const read = async (where: any, key: any) => {
@@ -1394,7 +1513,7 @@ async function check(definition: any, context: any, { revision, input, confirmed
 
 /**
  * Applies one action to a target: { applied, actions }, where applied is the history entry or null for an unchanged value, and actions the target's listing after it;
- * an approval's or a comment's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a comment's result names its stored comment's id as comment.
+ * an approval's or a note's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a note action's result names the note it touched as note.
  */
 export async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
   const parsed = parseTarget(target);
@@ -1411,13 +1530,13 @@ export async function applyAction({ projectRoot, target, action, input, revision
     before: checked.current.value,
     after: checked.after,
     at: new Date().toISOString(),
-    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" }),
+    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" }),
     via: typeof via === "string" && via ? via : "review-app"
   });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
-  // The comment as stored, whose id names its own file, so the review app hands it to another checkout's tabs by reading that one file.
-  let stored = null;
+  // The ids that a note action touched, { note, reply? }.
+  let stored: any = null;
   if (parsed.kind === "approval") {
     // An ambiguous id is refused before any other check, whatever revision and input the request holds.
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
@@ -1445,19 +1564,25 @@ export async function applyAction({ projectRoot, target, action, input, revision
       if (error?.code === "artifact_nonconforming") throw fail("artifact_nonconforming", error.message, { reason: error.message, artifacts: error.artifacts });
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
-  } else if (parsed.kind === "artifact") {
+  } else if (parsed.kind === "artifact" || parsed.kind === "note") {
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
-    // A comment records who wrote it, so a checkout whose Git names no user is refused rather than storing an anonymous one.
-    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the comment cannot record who wrote it; set one with git config user.name and comment again.");
-    // The store write repeats the artifact and version checks under the artifact lock, so a change that lands after the read above is refused as stale.
+    // A note records who wrote it, so a checkout whose Git names no user is refused rather than storing an anonymous one.
+    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the note cannot record who wrote it; set one with git config user.name and write again.");
     const { artifact } = read;
-    stored = await commentOnArtifact(projectRoot, { path: artifact.path, location: artifact.location ?? null, label: artifact.scope.label, version: checked!.after.version, line: checked!.after.line, text: checked!.after.text, author: { name: applied.by.name, host: os.hostname().slice(0, 255) }, entry: applied }).catch((error) => {
-      if (error?.code === "artifact_not_found") throw unknownTarget(target);
-      if (error?.code === "comment_limit") throw fail("comment_limit", error.message);
-      if (error?.code === "version_conflict") throw fail("stale_revision", "The file changed since the page read it.", { current: view(definition, { ...read, artifact: { ...artifact, version: error.version ?? null } }) });
+    const author = { type: "person", name: applied.by.name, host: personHost() };
+    // The store write repeats the artifact's version or the note's newest change under the artifact lock, so a change that lands after the read above is refused as stale.
+    const written = await applyPersonNote(projectRoot, {
+      location: artifact.location, label: artifact.scope.label, version: parsed.kind === "artifact" ? checked!.after.version : null, revision: parsed.kind === "note" ? artifact.revision : null,
+      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot)
+    }).catch((error) => {
+      if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
+      if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
+      if (NOTE_INPUT_REFUSALS.has(error?.code)) throw fail(error.code, error.message, { field: null });
+      if (NOTE_CONFLICTS.has(error?.code)) throw fail(error.code, error.message, { reason: error.message });
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
+    stored = written.results[0];
   } else if (parsed.kind === "migration-run") {
     // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw.
     const reason = definition.unavailable(read);
@@ -1530,8 +1655,11 @@ export async function applyAction({ projectRoot, target, action, input, revision
   }
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
   if (parsed.kind === "approval") return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope } };
-  // A comment leaves its artifact unchanged, so the target lists its action again, and the result names the artifact it commented on.
-  if (parsed.kind === "artifact") return { applied, actions: [view(definition, read)], artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, comment: stored.id };
+  // A note leaves its artifact unchanged, so the target lists its actions again, and the result names the artifact and the note it wrote.
+  if (parsed.kind === "artifact" || parsed.kind === "note") {
+    const actions = parsed.kind === "artifact" ? [view(definition, read)] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions, artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, note: stored.note };
+  }
   // A withdrawn gate leaves the pending gates, so its target has no actions left.
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
   const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
