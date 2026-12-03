@@ -171,3 +171,28 @@ test("1000 notes with 1000-character words on an 8 MiB block of one repeated cha
   // Of two appearances as near as each other, the earlier one is kept.
   assert.deepEqual(placeWords({ text: "ab", start: 2 }, { ...block, shown: "abxxab" }), { status: "kept", start: 0 });
 });
+
+test("100 notes whose words are 999 'a' and a 'b' place on an 8 MiB block of 'a' ending in 'b' in well under a second, at, after, and before their written start", () => {
+  const shown = `${"a".repeat(8 * 1024 * 1024)}b`;
+  const block = { index: 0, kind: "paragraph", startLine: 1, endLine: 1, text: shown, shown };
+  const text = `${"a".repeat(999)}b`;
+  const sits = shown.length - text.length;
+  const place = (start) => timed(() => Array.from({ length: 100 }, () => placeWords({ text, start }, block)));
+  for (const [start, why] of [[sits, "at their written start"], [0, "far after their written start"], [shown.length, "far before their written start"], [sits - 4 * 1024 * 1024, "4 MiB after their written start"]]) {
+    const placed = place(start);
+    assert.deepEqual(placed.result[0], { status: "kept", start: sits }, why);
+    assert.ok(placed.ms < 500, `100 notes ${why} placed in ${placed.ms} ms`);
+  }
+  // Words that the block no longer holds, written at a start far into it, are gone in time linear in the block.
+  const gone = timed(() => Array.from({ length: 100 }, () => placeWords({ text: `b${text.slice(1)}`, start: 4 * 1024 * 1024 }, block)));
+  assert.deepEqual(gone.result[0], { status: "gone", start: null });
+  assert.ok(gone.ms < 500, `100 notes whose words are gone placed in ${gone.ms} ms`);
+  // An appearance before the written start is found however far back it sits, and the nearer of two is kept.
+  const before = `${"a".repeat(1000)}xyz${"a".repeat(4 * 1024 * 1024)}`;
+  const back = timed(() => Array.from({ length: 100 }, () => placeWords({ text: "xyz", start: before.length - 1 }, { ...block, shown: before })));
+  assert.deepEqual(back.result[0], { status: "kept", start: 1000 });
+  assert.ok(back.ms < 500, `100 notes whose words sit 4 MiB before their written start placed in ${back.ms} ms`);
+  assert.deepEqual(placeWords({ text: "xy", start: 4 }, { ...block, shown: "xyaaaaaaaxy" }), { status: "kept", start: 0 });
+  assert.deepEqual(placeWords({ text: "xy", start: 5 }, { ...block, shown: "xyaaaaaaaxy" }), { status: "kept", start: 9 });
+  assert.deepEqual(placeWords({ text: "aa", start: 4 }, { ...block, shown: "aaxaaxaa" }), { status: "kept", start: 3 });
+});

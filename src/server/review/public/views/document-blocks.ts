@@ -222,15 +222,97 @@ export function wordStart(shown: string, text: string, occurrence = 1) {
 
 /**
  * Where a note's words show in a block: kept at the appearance whose start is nearest the written start, the earlier of two as near, or gone when the block's shown text no longer holds them; null for a note about its whole block.
- * The nearest appearance is the first at or after the written start or the last before it, so two searches find it however many appearances the text holds.
+ * The nearest appearance is the first at or after the written start or the last before it, so two searches find it however many appearances the text holds:
+ * words still at their written start take one comparison, and the last appearance before it is found by forward searches of bounded windows, never by lastIndexOf, whose scan costs the block's length times the words' length.
  */
 export function placeWords(words: Words | null, block: Block): WordsPlacement | null {
   if (words === null) return null;
   const shown = block.shown;
   const from = Math.min(Math.max(words.start, 0), shown.length);
-  const after = shown.indexOf(words.text, from);
-  const before = from > 0 ? shown.lastIndexOf(words.text, from - 1) : -1;
+  if (shown.startsWith(words.text, from)) return { status: "kept", start: from };
+  const after = firstStart(shown, words.text, from, shown.length);
+  // An appearance before the start is nearer only when it starts within as many characters of it as the next one does after it, or tied with it.
+  const before = lastStartBefore(shown, words.text, from, after === -1 ? from : after - from);
   if (after === -1 && before === -1) return { status: "gone", start: null };
   const start = before === -1 ? after : after === -1 ? before : from - before <= after - from ? before : after;
   return { status: "kept", start };
+}
+
+/** Whether text appears in shown starting at or after lo and before end. */
+const appearsIn = (shown: string, text: string, lo: number, end: number) => firstStart(shown, text, lo, end) !== -1;
+
+/**
+ * The first start at or after from and before end at which text appears in shown, or -1, searching only the characters such an appearance can cover.
+ * It first looks for the character that text holds fewest times, one character at a time being the fastest search there is, and compares text only where that character sits,
+ * so words whose own characters fill the block, such as many 'a' and one 'b' in a block of 'a', cost one search of a character rather than a comparison at every start;
+ * once those comparisons cost more than a few times the characters they passed, the block holds that character too often to help, and a matcher that reads each character once searches the rest,
+ * since the engine's own search of a long repetitive text can compare at every start.
+ */
+function firstStart(shown: string, text: string, from: number, end: number) {
+  const last = Math.min(end, shown.length - text.length + 1);
+  if (from >= last) return -1;
+  const [anchor, offset] = rarest(text);
+  // The characters an appearance that starts before last can cover, so no search reads past them.
+  const region = shown.slice(0, last - 1 + text.length);
+  let compared = 0;
+  for (let at = region.indexOf(anchor, from + offset); at !== -1; at = region.indexOf(anchor, at + 1)) {
+    const start = at - offset;
+    if (shown.startsWith(text, start)) return start;
+    compared += text.length;
+    if (compared > 4 * (at - from) + 4 * text.length) return linearStart(region, text, start + 1);
+  }
+  return -1;
+}
+
+/** The first start at or after from at which text appears in shown, or -1, by Knuth, Morris, and Pratt's matcher, which reads each character of shown once. */
+function linearStart(shown: string, text: string, from: number) {
+  const fallback = new Int32Array(text.length);
+  for (let index = 1, matched = 0; index < text.length; index += 1) {
+    while (matched > 0 && text.charCodeAt(index) !== text.charCodeAt(matched)) matched = fallback[matched - 1];
+    if (text.charCodeAt(index) === text.charCodeAt(matched)) matched += 1;
+    fallback[index] = matched;
+  }
+  for (let index = from, matched = 0; index < shown.length; index += 1) {
+    const code = shown.charCodeAt(index);
+    while (matched > 0 && code !== text.charCodeAt(matched)) matched = fallback[matched - 1];
+    if (code === text.charCodeAt(matched)) matched += 1;
+    if (matched === text.length) return index - text.length + 1;
+  }
+  return -1;
+}
+
+/** The character that text holds fewest times, the first of them on a tie, with its first place in text. */
+function rarest(text: string): [string, number] {
+  const counts = new Map<string, number>();
+  for (const character of text) counts.set(character, (counts.get(character) ?? 0) + 1);
+  let best = "", count = Infinity;
+  for (const [character, times] of counts) if (times < count) { best = character; count = times; }
+  return [best, text.indexOf(best)];
+}
+
+/**
+ * The start of the last appearance of text in shown that starts before end and at most reach characters before it, or -1.
+ * Windows that double back from end, each searching only the starts the one before did not, find the nearest window that holds an appearance,
+ * and halving that window, searching only the half that may still hold the last one, finds it: each step is one forward search, and the searches together cover about twice the distance from end to that appearance.
+ */
+function lastStartBefore(shown: string, text: string, end: number, reach: number) {
+  const floor = Math.max(0, end - reach);
+  if (end <= floor) return -1;
+  // No appearance starts in [limit, end).
+  let limit = end;
+  let width = Math.max(text.length, 64);
+  let lo = Math.max(floor, end - width);
+  while (!appearsIn(shown, text, lo, limit)) {
+    if (lo === floor) return -1;
+    limit = lo;
+    width *= 2;
+    lo = Math.max(floor, end - width);
+  }
+  // An appearance starts in [low, limit): halve that range until it holds one start, the last appearance's.
+  let low = lo;
+  while (limit - low > 1) {
+    const middle = low + Math.floor((limit - low) / 2);
+    if (appearsIn(shown, text, middle, limit)) low = middle; else limit = middle;
+  }
+  return low;
 }
