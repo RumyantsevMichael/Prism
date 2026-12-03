@@ -14,6 +14,13 @@ export const READ_ONLY_REASONS: Record<string, string> = {
   unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
   ended: "Its write session ended, because the review app restarted."
 };
+// Whether a pointer is pressed on the page, which a list's held redraw waits out so the press still makes its click on the control it began on.
+let pressed = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => { pressed += 1; }, true);
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => { pressed = Math.max(0, pressed - 1); }, true);
+}
+const pointerPressed = () => pressed > 0;
 let readOnlyReason = "link";
 let readOnlyListener: ((text: string) => void) | null = null;
 
@@ -583,20 +590,42 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   }
 
   // A redraw would close a menu the person has open in the list, such as the Goes to picker's, so it waits until that menu closes.
+  // A press outside the menu closes it on pointerdown, so the redraw waits until that press has made its click, which would otherwise land on a replaced control.
   let waitingMenu: any = null;
+  let held = false;
   function deferWhileOpen() {
     const menu = root.querySelector("prism-menu[open]");
-    if (!menu) return false;
+    if (!menu) return held;
+    held = true;
     if (waitingMenu === menu) return true;
     waitingMenu = menu;
+    const redraw = () => {
+      held = false;
+      if (root.isConnected) render();
+    };
     const watch = new MutationObserver(() => {
       if (menu.hasAttribute("open") && menu.isConnected) return;
       watch.disconnect();
       waitingMenu = null;
-      if (root.isConnected) render();
+      if (!pointerPressed()) { redraw(); return; }
+      const after = () => {
+        window.removeEventListener("pointerup", after, true);
+        window.removeEventListener("pointercancel", after, true);
+        setTimeout(redraw, 0);
+      };
+      window.addEventListener("pointerup", after, true);
+      window.addEventListener("pointercancel", after, true);
     });
     watch.observe(menu, { attributes: true, attributeFilter: ["open"] });
     return true;
+  }
+
+  // While a redraw waits, the drawn controls may show an action that was answered or withdrawn meanwhile, so a press on one draws the list as it is now instead.
+  function current(item: any) {
+    if (!item || !held || item.action.available) return item;
+    held = false;
+    render();
+    return null;
   }
 
   // A re-render keeps the focused control and the cursor in a text field, so a refresh never takes the person's place.
@@ -768,7 +797,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     if (event.target.closest?.("[data-run-choices]")) return;
     const button = event.target.closest("prism-button");
     if (!button || button.disabled || !root.contains(button)) return;
-    const item = locate(button);
+    const item = current(locate(button));
     if (!item) return;
     const values = { ...(item.entry.draft?.values ?? {}) };
     if (button.hasAttribute("data-option")) {
@@ -836,7 +865,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   // A choice of host waits in the draft like a pick, and a run action's own choice of host shows that host's choices.
   root.addEventListener("change", (event: any) => {
     const field = event.target.closest?.(":is(prism-field, prism-choice, prism-menu-picker)[data-select]");
-    const item = field && root.contains(field) ? locate(field) : null;
+    const item = current(field && root.contains(field) ? locate(field) : null);
     if (!item) return;
     item.entry.error = null;
     if (isRunAction(item.action)) {

@@ -8,7 +8,7 @@ import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // The card's Goes to picker keeps the person's place and never claims the answer is only recorded while a target can take it:
 // focus comes back to the picker's button after a pick, an open menu stays open while a listing refresh changes only a last-seen time,
-// and a pick that a later listing makes unavailable falls back to the preset.
+// a press on another control that closes such a menu still acts on that control, and a pick that a later listing makes unavailable falls back to the preset.
 
 const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const SHEET = ".attention-sheet:not([hidden])";
@@ -128,5 +128,58 @@ test("an open Goes to menu stays open on the same item while a listing refresh c
   await settled(() => sheet.locator(".gate-deliver prism-menu-item").filter({ hasText: "studio" }).innerText(), (text) => /seen 5 min ago/.test(text));
   const after = await focused(page);
   assert.deepEqual([after.tag, after.inPicker], ["prism-button", true], `the redraw after the menu closes keeps focus on the picker's button: ${JSON.stringify(after)}`);
+  assert.deepEqual(page.errors, []);
+});
+
+// Opens the Goes to menu with the mouse and lets a listing refresh move studio's last-seen time, which the open menu holds back from the card.
+async function heldRedraw(page, s, studio) {
+  await page.locator(`${SHEET} .gate-deliver prism-menu-picker prism-button`).click();
+  await page.locator("prism-menu[open]").waitFor();
+  await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 5 });
+  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
+  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
+  await listed;
+  await repainted(page);
+  assert.equal(await page.locator("prism-menu[open]").count(), 1, "the menu is still open");
+}
+
+test("one press on Send answer sends the answer when it closes a Goes to menu that held back a listing refresh", { skip, timeout: 90000 }, async (t) => {
+  const { s, id, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await sheet.locator("prism-choice-option").filter({ hasText: "Drop" }).click();
+  await heldRedraw(page, s, studio);
+  await sheet.locator(".gate-deliver prism-button").filter({ hasText: "Send answer" }).click();
+  const answered = await settled(async () => await card(review, id), (item) => Boolean(item?.answer));
+  assert.match(JSON.stringify(answered.answer), /drop/i, "the chosen answer was recorded");
+  assert.equal(await page.locator("prism-menu[open]").count(), 0, "the press closed the menu");
+  assert.deepEqual(page.errors, []);
+});
+
+test("one press on an answer option chooses it when it closes a Goes to menu that held back a listing refresh", { skip, timeout: 90000 }, async (t) => {
+  const { s, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await heldRedraw(page, s, studio);
+  // The open menu covers most of the options, so the press lands on the strip of Keep above it.
+  await sheet.locator("prism-choice-option").filter({ hasText: "Keep" }).click({ position: { x: 24, y: 3 } });
+  const checked = () => sheet.locator("prism-choice-option").filter({ hasText: "Keep" }).evaluate((option) => option.querySelector("input").checked);
+  assert.equal(await settled(checked, Boolean), true, "Keep is chosen");
+  await settled(() => sheet.locator(".gate-deliver prism-menu-item").filter({ hasText: "studio" }).innerText(), (text) => /seen 5 min ago/.test(text));
+  assert.equal(await checked(), true, "the redraw after the press keeps Keep chosen");
+  assert.deepEqual(page.errors, []);
+});
+
+test("one press on Withdraw withdraws the question when it closes a Goes to menu that held back a listing refresh", { skip, timeout: 90000 }, async (t) => {
+  const { s, id, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await heldRedraw(page, s, studio);
+  assert.ok(await card(review, id), "the question is open before the press");
+  const applied = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/api/actions"));
+  await sheet.locator(".gate-deliver prism-button").filter({ hasText: "Withdraw" }).click();
+  const request = (await applied).request().postDataJSON();
+  assert.equal(request.action, "gate.withdraw", "the press sent Withdraw");
+  assert.equal(await settled(() => card(review, id), (item) => item === undefined), undefined, "the withdrawn question left Attention");
   assert.deepEqual(page.errors, []);
 });
