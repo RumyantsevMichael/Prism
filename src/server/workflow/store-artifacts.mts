@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { applyNoteOperations, listNotes, noteOf, notesMentioning, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { applyNoteOperations, listNotes, noteChangeId, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -1660,9 +1660,43 @@ export async function applyPersonNote(projectRoot: string, { location, label, ve
         if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
         if (current.revision !== revision) throw fail("note_changed", `The note ${operation.note} changed since the page read it.`, { revision: current.revision });
       }
-      return applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
+      const { results, notes, changes } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
+      const [change] = changes!;
+      return { results, notes, applied: noteChangeEntry({ note: change.note, name: change.name, change: change.value }, { path: checkoutPath(seen.kinds, held.address), scope: held.scope, location }) };
     });
   });
+}
+
+const NOTE_CHANGE_ACTIONS: Record<string, (change: any) => string> = { note: () => "note.write", reply: () => "note.reply", edit: () => "note.edit", state: (change) => change.state === "addressed" ? "note.address" : "note.reopen" };
+// What each change kind changed, as the review app's note action records it as after.
+const NOTE_CHANGE_AFTER: Record<string, (change: any) => any> = {
+  note: (change) => ({ version: change.version, block: change.block.index, words: change.words, text: change.text, mentions: change.mentions }),
+  reply: (change) => ({ text: change.text, mentions: change.mentions }),
+  edit: (change) => ({ reply: change.reply, text: change.text, mentions: change.mentions }),
+  state: (change) => ({ state: change.state })
+};
+
+/**
+ * The review app's history entry of one person's change to a note, derived from the change's file alone, so the page that applied it, a reload, another checkout, and another machine after a store sync list the same entry:
+ * its id from the note and the file's name, its action from the change's kind, its target the artifact for a new note and the note for any other change, and by the person the file names, whose host stands where a checkout would.
+ * The artifact is { path, scope, location }, path being the checkout's path or null; the entry names it as { path, scope }.
+ */
+function noteChangeEntry({ note, name, change }: { note: string; name: string; change: any }, { path: file, scope, location }: { path: string | null; scope: any; location: string }) {
+  const folder = scopeFolder(scope);
+  const below = folder === "" ? location : location.slice(folder.length + 1);
+  const author = change.kind === "state" ? change.by : change.author;
+  return {
+    id: noteChangeId(note, name),
+    action: NOTE_CHANGE_ACTIONS[change.kind](change),
+    target: change.kind === "note" ? `artifact:${scope.label}:${file ?? below}` : `note:${scope.label}:${below}#${note}`,
+    before: null,
+    after: NOTE_CHANGE_AFTER[change.kind](change),
+    at: change.at,
+    by: { name: author.name, email: null, checkout: null, host: author.host },
+    via: "review-app",
+    initiative: null,
+    artifact: { path: file, scope }
+  };
 }
 
 /**
@@ -2052,7 +2086,7 @@ const appliedEntry = (item: any) => {
 
 /**
  * The review app's applied actions on the store artifacts the checkout sees: those that the status records of its requirements and ADRs keep, such as an approval's gate.answer,
- * and the comments, each read from its own file, each as its history entry with initiative null and artifact { path, scope }, since such an action belongs to no initiative;
+ * the comments, each read from its own file, and the people's note actions, each read from its note's change file, each as its history entry with initiative null and artifact { path, scope }, since such an action belongs to no initiative;
  * an entry is listed only in the form Prism writes and once its time is no more than a few minutes ahead of the clock, and an entry that two records keep is listed once.
  * latest, when given, reads of each artifact's comments only the newest that many by time and then entry id, which are all a list of the newest that many entries can show.
  * Every caller passes latest, since without it every comment of every artifact is read; one applied action is found with appliedArtifactAction instead.
@@ -2075,6 +2109,15 @@ export async function appliedArtifactActions(projectRoot: string, { latest = Inf
     // Only the comment folders of the artifacts that the checkout sees are read, so a folder at a location that holds no artifact costs nothing.
     const artifacts = (await holdings(seen, "", null)).map(({ path: file, scope }: { path: any; scope: any }) => ({ path: file, scope }));
     for (const comment of await appliedComments(seen, now, { latest, artifacts, resolve })) if (!listed.has(comment.id)) listed.set(comment.id, comment);
+    // A note action is read from the note's own change files, which hold who made it, when, and what.
+    const noted: { path: string | null; scope: any; address: any; location: string }[] = artifacts.flatMap((artifact: any) => {
+      const address = artifactAddress(seen.kinds, artifact.path);
+      return address === null ? [] : [{ ...artifact, address, location: artifactLocation(artifact.scope, address) }];
+    });
+    for (const found of await personNoteChanges(seen, noted, { latest, now })) {
+      const entry = noteChangeEntry(found, found.artifact);
+      if (!listed.has(entry.id)) listed.set(entry.id, entry);
+    }
     return [...listed.values()];
   });
 }

@@ -828,13 +828,14 @@ function authorText(by: any) {
   return by?.email && by.email !== name ? `${escapeHtml(name)} <span class="muted">(${escapeHtml(by.email)})</span>` : escapeHtml(name);
 }
 
+// A note action names the host its person wrote from where another change names its checkout, since a note's file records no checkout.
 export function changeHtml(entry: any, ctx: any) {
   const values = changeValues(entry);
   return `<li class="recent-change" data-change="${escapeHtml(entry.id)}">
     <div class="attention-head">${badge(changeLabel(entry.action))}<span class="attention-where">${changeWhere(entry, ctx)}</span>${when(entry.at)}</div>
     ${entry.question ? `<p class="recent-change-question">${escapeHtml(entry.question)}</p>` : ""}
     <p class="recent-change-values">${values}</p>
-    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> · <span>${escapeHtml(entry.by?.checkout ?? "an unknown checkout")}</span></p>
+    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> · <span>${escapeHtml(entry.by?.checkout ?? (entry.by?.host ? `host ${entry.by.host}` : "an unknown checkout"))}</span></p>
   </li>`;
 }
 

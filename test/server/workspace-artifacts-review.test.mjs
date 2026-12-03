@@ -149,8 +149,15 @@ function viewerEvents(context, url, name, count) {
 }
 
 const recentComments = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action === "artifact.comment");
+const recentNotes = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action.startsWith("note."));
+// A note's actions, listed and applied on the target note:<scope label>:<location below the scope's folder>#<note id>, against the revision its listing gives.
+const noteTarget = (id, file = FILE, scope = "workspace") => `note:${scope}:${file.replace(/^docs\//, "")}#${id}`;
+async function noteAction(review, id, action, input = {}) {
+  const listed = (await browserRequest(review, `/api/actions?target=${encodeURIComponent(noteTarget(id))}`)).body.actions.find((item) => item.id === action);
+  return browserRequest(review, "/api/actions/apply", { method: "POST", body: { action, target: noteTarget(id), input, revision: listed.revision } });
+}
 
-test("clause 40: every applied note reaches every connected tab as it is applied, and another checkout that sees the artifact reads it", async (context) => {
+test("clause 40: every applied note shows in Attention's recent changes of each checkout that sees the artifact, and reaches every connected tab as it is applied", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const scope = (await artifactView(review)).artifact.scope;
@@ -161,10 +168,34 @@ test("clause 40: every applied note reaches every connected tab as it is applied
   await new Promise((resolve) => setTimeout(resolve, 15));
   const second = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
-  const expected = [first, second].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
-  for (const events of await Promise.all(tabs)) assert.deepEqual(events, expected, "each connected tab receives each note as it is applied");
+  const expected = [second, first].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
+  assert.deepEqual(await recentNotes(review), expected, "the checkout lists both notes, newest first, read from their files");
+  for (const events of await Promise.all(tabs)) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each note as it is applied");
   const web = await checkout(place, "web");
-  assert.deepEqual((await artifactView(await reviewBrowser(context, web))).artifact.notes.map((item) => [item.text, item.author.name]), [["Which currency?", "Ada Reviewer"], ["Round totals?", "Ada Reviewer"]], "another checkout that sees the artifact reads both notes");
+  const webReview = await reviewBrowser(context, web);
+  assert.deepEqual(await recentNotes(webReview), expected, "another checkout that sees the artifact lists them too");
+  assert.deepEqual((await artifactView(webReview)).artifact.notes.map((item) => [item.text, item.author.name]), [["Which currency?", "Ada Reviewer"], ["Round totals?", "Ada Reviewer"]], "another checkout that sees the artifact reads both notes");
+});
+
+test("clause 40: a note's reply, edit, addressing, and reopening each show in Attention's recent changes of every checkout that sees the artifact, read from the note's files", async (context) => {
+  const { place, prism, review } = await project(context);
+  const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
+  const scope = (await artifactView(review)).artifact.scope;
+  const posted = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
+  assert.equal(posted.status, 200, JSON.stringify(posted.body));
+  const id = (await artifactView(review)).artifact.notes[0].id;
+  const applied = [posted];
+  for (const [action, input] of [["note.reply", { text: "Euros.", mentions: "[]" }], ["note.edit", { text: "Which currency, and why?", mentions: "[]" }], ["note.address", {}], ["note.reopen", {}]]) {
+    const response = await noteAction(review, id, action, input);
+    assert.equal(response.status, 200, `${action}: ${JSON.stringify(response.body)}`);
+    applied.push(response);
+  }
+  const expected = applied.reverse().map((response) => ({ ...response.body.applied, initiative: null, artifact: { path: FILE, scope } }));
+  assert.deepEqual(expected.map((entry) => [entry.action, entry.by.name, entry.after.text ?? entry.after.state]),
+    [["note.reopen", "Ada Reviewer", "open"], ["note.address", "Ada Reviewer", "addressed"], ["note.edit", "Ada Reviewer", "Which currency, and why?"], ["note.reply", "Ada Reviewer", "Euros."], ["note.write", "Ada Reviewer", "Which currency?"]]);
+  assert.deepEqual(expected.slice(0, 4).map((entry) => entry.target), Array(4).fill(noteTarget(id)), "a change of a note names the note");
+  assert.deepEqual(await recentNotes(review), expected, "the checkout lists every note action, newest first, after a fresh read");
+  assert.deepEqual(await recentNotes(await reviewBrowser(context, await checkout(place, "web"))), expected, "another checkout that sees the artifact lists them too");
 });
 
 test("clause 41: a note action is refused unless it is JSON from the page with its write session, names a seen artifact at its current version and one of its blocks, has text of 1 to 4000 characters, and Git names its author", async (context) => {

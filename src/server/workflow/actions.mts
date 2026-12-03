@@ -1584,6 +1584,9 @@ export async function applyAction({ projectRoot, target, action, input, revision
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
+    // The note action's history entry is the one that its change file gives every reader, so Recent changes lists it alike on this page, after a reload, and in every checkout that sees the artifact.
+    const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
+    applied = entry;
   } else if (parsed.kind === "migration-run") {
     // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw.
     const reason = definition.unavailable(read);

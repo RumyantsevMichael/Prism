@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, opendir } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
-import { commentFolderOf, storedTime } from "./artifact-comments.mjs";
+import { aheadOfClock, commentFolderOf, FUTURE_SLACK_MS, storedTime } from "./artifact-comments.mjs";
 import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, storePathFits } from "./artifact-paths.mjs";
 import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile, STORE_TREE_FILES_MAX } from "./record-store.mjs";
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
@@ -574,6 +574,39 @@ export async function noteOf(seen: any, scope: any, address: any, artifact: Arti
   return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
 }
 
+/** The id of the review app's history entry that one change file of a note stands for, the same on every machine that holds the file: from the note's id and the file's name, which never change. */
+export const noteChangeId = (note: string, name: string) => createHash("sha256").update(`${note}/${name}`).digest("hex").slice(0, 32);
+
+/**
+ * The changes that people made from the review app to the notes of artifacts, given as [{ scope, address, ... }], newest first by file name, which is time order:
+ * each as { artifact, note, name, change }, with artifact the given entry and change as a read keeps it, its first change's block as { index, kind, hash, bytes }.
+ * A change by an agent, one dated more than a few minutes after the clock, and a file that holds no change are left out.
+ * latest, when given, stops at that many, and since each file's time is its name's, only the newest names are read; each read file is kept by its path and size, so a later read costs a listing of the folders.
+ */
+export async function personNoteChanges<T extends { scope: any; address: any }>(seen: any, artifacts: T[], { latest = Infinity, now = Date.now() }: { latest?: number; now?: number } = {}) {
+  const candidates: { artifact: T; note: string; name: string; target: string }[] = [];
+  // A name dated past the clock's slack sorts after every name that may be listed, so it is never read.
+  const ahead = `${nameTime(new Date(now + FUTURE_SLACK_MS).toISOString())}~`;
+  for (const artifact of artifacts) {
+    const target = await resolvedFolder(seen, artifact.scope, artifact.address);
+    if (!target) continue;
+    for (const entry of keptFolders(await folderEntries(target))) {
+      const folder = path.join(target, entry.name);
+      for (const file of keptFiles(await folderEntries(folder))) if (file.name < ahead) candidates.push({ artifact, note: entry.name, name: file.name, target: path.join(folder, file.name) });
+    }
+  }
+  candidates.sort((left, right) => left.name < right.name ? 1 : left.name > right.name ? -1 : 0);
+  const found = [];
+  for (const candidate of candidates) {
+    if (found.length >= latest) break;
+    const change = await keptChange(candidate.target, candidate.name);
+    const author = change?.kind === "state" ? change.by : change?.author;
+    if (author?.type !== "person" || aheadOfClock(change.at, now)) continue;
+    found.push({ artifact: candidate.artifact, note: candidate.note, name: candidate.name, change });
+  }
+  return found;
+}
+
 const mentionsItem = (mentions: any, item: string) => Array.isArray(mentions) && mentions.some((mention: any) => mention?.kind === "item" && mention.id === item);
 
 /**
@@ -780,5 +813,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   const after = await readModel(seen, scope, address, artifact);
   const notes = [];
   for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
+  // The review app names each change it applied by its file, so its history entry is the one every reader derives from that file.
+  if (places) return { results, notes, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
 }
