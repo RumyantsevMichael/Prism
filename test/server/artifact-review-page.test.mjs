@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { browserRequest, checkout, closeServers, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { checkout, closeServers, eventually, git, isolateGit, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { commentOnArtifact } from "../../dist/server/workflow/store-artifacts.mjs";
 import { launch, settle, skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted, pause, settled } from "./fixtures/wait.mjs";
 import { defer } from "./fixtures/teardown.mjs";
 
-// The Review card of a store artifact keeps the person's place while the page redraws it: the numbered lines' own scroll and an unsent comment, also when the file moves to another scope.
+// The Review card of a store artifact keeps the person's place while the page redraws it: the numbered lines' own scroll and an unsent note, also when the file moves to another scope.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -51,10 +53,20 @@ async function writableTab(context, review, width) {
   return page;
 }
 
+// A comment from before notes, stored as the review app's former comment action stored it, since the review app now writes notes while the card still lists comments.
+// Each comment takes a later time than the one before, so the comments list in the order they are made.
+let lastAt = 0;
+async function comment(review, version, line, text) {
+  lastAt = Math.max(Date.now(), lastAt + 1);
+  const at = new Date(lastAt).toISOString();
+  const entry = { id: randomBytes(16).toString("hex"), action: "artifact.comment", target: `artifact:workspace:${FILE}`, before: null, after: { version, line, text }, at, by: { name: "Ada Reviewer", email: null, checkout: "acme/api" }, via: "review-app" };
+  await commentOnArtifact(review.projectRoot, { path: FILE, label: "workspace", version, line, text, author: { name: "Ada Reviewer", host: os.hostname() }, entry });
+}
+
 const scopeShown = (page, label) => page.waitForFunction((label) => [...document.querySelectorAll(".artifact-review prism-chip")].some((chip) => chip.textContent.trim() === label), label, { timeout: 15000 });
 
 for (const width of [390, 1440]) {
-  test(`at ${width} px an unsent comment, its focus, and its cursor follow the file to another scope, and sending it comments there`, { skip: noBrowser, timeout: 120000 }, async (context) => {
+  test(`at ${width} px an unsent note, its focus, and its cursor follow the file to another scope, and sending it writes the note there`, { skip: noBrowser, timeout: 120000 }, async (context) => {
     const { prism, review } = await project(context);
     const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
     const page = await writableTab(context, review, width);
@@ -62,7 +74,7 @@ for (const width of [390, 1440]) {
       const text = document.querySelector("[data-comment-form] textarea");
       return { line: document.querySelector("[data-comment-form] input")?.value, text: text?.value, focused: document.activeElement === text, cursor: [text?.selectionStart, text?.selectionEnd] };
     });
-    await page.locator("[data-comment-form] input").fill("3");
+    await page.locator("[data-comment-form] input").first().fill("3");
     await page.locator("[data-comment-form] textarea").fill("Which currency do totals use?");
     await page.evaluate(() => { const text = document.querySelector("[data-comment-form] textarea"); text.focus(); text.setSelectionRange(5, 5); });
     const typed = await form();
@@ -70,14 +82,13 @@ for (const width of [390, 1440]) {
     ok(await prism.call("update_artifact", { operations: [{ op: "move_scope", path: FILE, expectedVersion: written.version, scope: "repository" }] }));
     await scopeShown(page, "api");
     await pause(1500, "a redraw that must not drop the draft leaves nothing to wait for, so the test gives the moved page time to redraw");
-    assert.deepEqual(await form(), typed, "the unsent comment stays in the form with its focus and cursor");
+    assert.deepEqual(await form(), typed, "the unsent note stays in the form with its focus and cursor");
     if (process.env.PRISM_SHOTS) await page.screenshot({ path: `${process.env.PRISM_SHOTS}/draft-moved-${width}.png`, fullPage: true });
 
     await page.locator("[data-comment-form] prism-button[data-apply]").click();
-    await page.waitForFunction(() => document.body.textContent.includes("1 comment"), null, { timeout: 15000 });
-    const read = ok(await prism.call("get_artifact", { path: FILE }));
+    const read = await eventually(async () => { const value = ok(await prism.call("get_artifact", { path: FILE })); return value.totalNotes ? value : null; }, 15000, "the note being stored");
     assert.equal(read.scope.label, "api");
-    assert.deepEqual(read.comments.map((item) => [item.line, item.text]), [[3, "Which currency do totals use?"]], "the comment is made on the file in its new scope");
+    assert.deepEqual(read.notes.map((item) => [item.block.index, item.text]), [[3, "Which currency do totals use?"]], "the note is written on the file in its new scope");
     assert.deepEqual(page.errors, []);
   });
 
@@ -98,8 +109,7 @@ for (const width of [390, 1440]) {
     const before = await settled(topLine, "L250");
     assert.equal(before, "L250");
 
-    const commented = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target: `artifact:workspace:${FILE}`, input: { line: "250", text: "Round this total?" }, revision: current.version } });
-    assert.equal(commented.status, 200, JSON.stringify(commented.body));
+    await comment(review, current.version, 250, "Round this total?");
     await page.waitForFunction(() => document.body.textContent.includes("Round this total?"), null, { timeout: 15000 });
     await repainted(page);
     assert.equal(await topLine(), before, "an arriving comment leaves the same line at the top of the list");
@@ -116,11 +126,8 @@ for (const width of [390, 1440]) {
   test(`at ${width} px the comment list is the file's first comments while comments arrive and go, and More comments keeps keyboard focus`, { skip: noBrowser, timeout: 240000 }, async (context) => {
     const { place, prism, review } = await project(context);
     const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-    const comment = async (text) => {
-      const sent = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target: `artifact:workspace:${FILE}`, input: { line: "3", text }, revision: written.version } });
-      assert.equal(sent.status, 200, JSON.stringify(sent.body));
-    };
-    for (let index = 1; index <= 41; index += 1) await comment(`Comment ${index}.`);
+    const commentOn = (text) => comment(review, written.version, 3, text);
+    for (let index = 1; index <= 41; index += 1) await commentOn(`Comment ${index}.`);
     const page = await writableTab(context, review, width);
     const card = () => page.evaluate(() => ({
       heading: document.querySelector("#artifact-comments-heading")?.textContent,
@@ -137,7 +144,7 @@ for (const width of [390, 1440]) {
     await until(() => document.querySelectorAll(".artifact-comment-text").length === 40, "a second read lists 40");
     assert.equal((await card()).focus, "More", "focus moves to the More comments button that follows the added comments");
 
-    await comment("Comment 42.");
+    await commentOn("Comment 42.");
     await until(() => document.querySelector("#artifact-comments-heading")?.textContent === "42 comments", "an arriving comment is counted");
     await repainted(page);
     assert.equal((await card()).focus, "More", "a redraw for an arriving comment keeps focus on More comments");
@@ -171,7 +178,7 @@ for (const width of [390, 1440]) {
 
     // Focus on a comment that More comments listed stays on that comment while the card redraws for another arriving comment, and never moves into the comment form.
     await page.locator('[data-comment-id]').filter({ hasText: "Comment 41." }).focus();
-    await comment("Comment 43.");
+    await commentOn("Comment 43.");
     await until(() => document.querySelector("#artifact-comments-heading")?.textContent === "43 comments", "another arriving comment is counted");
     await repainted(page);
     assert.equal((await card()).focus, "Comment 41.", "a redraw keeps focus on the comment it was on");
@@ -203,10 +210,7 @@ for (const width of [390, 1440]) {
   test(`at ${width} px a press of More comments whose read a poll's redraw overtakes moves focus to the first added comment, never to the page`, { skip: noBrowser, timeout: 180000 }, async (context) => {
     const { prism, review } = await project(context);
     const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-    for (let number = 1; number <= 25; number += 1) {
-      const posted = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target: `artifact:workspace:${FILE}`, input: { line: "3", text: `Comment ${number}.` }, revision: written.version } });
-      assert.equal(posted.status, 200, JSON.stringify(posted.body));
-    }
+    for (let number = 1; number <= 25; number += 1) await comment(review, written.version, 3, `Comment ${number}.`);
     const page = await writableTab(context, review, width);
     const focus = () => page.evaluate(() => {
       const active = document.activeElement;

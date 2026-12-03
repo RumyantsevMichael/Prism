@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { APPROVED_REQUIREMENT, DRAFT_ADR, DRAFT_REQUIREMENT, INPUT, addEntries, derivedEntry, itemDone, itemProject, itemUpdate, storeRead, workItem } from "./fixtures/work-items.mjs";
 import { answerGate, browserRequest } from "./fixtures/workspace-artifacts.mjs";
@@ -125,16 +129,17 @@ test("§15: research that could not reach outside sources is recorded as a gap, 
 });
 
 test("§12: an item returns every comment on its cited artifacts made since its record last changed, for each item that cites them", async (context) => {
-  const { call, review } = await itemProject(context);
+  const { place, call } = await itemProject(context);
   await itemDone(call, "sync", [{ op: "cite", adrs: [DRAFT_ADR] }]);
   await itemDone(call, "export", [{ op: "cite", adrs: [DRAFT_ADR] }]);
+  // The review app now writes notes, so a comment from before notes arrives as a store sync brings it from another machine.
   const comment = async (text) => {
     const artifact = await storeRead(call, DRAFT_ADR);
-    const target = `artifact:api:${DRAFT_ADR}`;
-    const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(target)}`);
-    const action = listed.body.actions.find((item) => item.id === "artifact.comment");
-    const applied = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target, input: { line: "1", text }, revision: action.revision ?? artifact.version } });
-    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    const at = new Date().toISOString();
+    const folder = path.join(place.store, "artifact-comments", ...artifact.location.split("/"));
+    await mkdir(folder, { recursive: true });
+    const value = { location: artifact.location, version: artifact.version, line: 1, text, author: { name: "Ada Reviewer", host: os.hostname() }, at, entry: randomBytes(16).toString("hex"), by: { name: "Ada Reviewer", email: null, checkout: "acme/api" }, via: "review-app" };
+    await writeFile(path.join(folder, `${at.replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`), `${JSON.stringify(value)}\n`);
   };
   await comment("Prefer polling.");
   for (const item of ["sync", "export"]) {

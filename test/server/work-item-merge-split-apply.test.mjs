@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DRAFT_ADR, INPUT, answer, itemDone, itemProject, itemUpdate, roadmapUpdate, storeRead, workItem } from "./fixtures/work-items.mjs";
-import { browserRequest } from "./fixtures/workspace-artifacts.mjs";
 
 // Applying a confirmed merge or split: what a split re-checks at the answer, the changedAt a merge keeps, and a failed write closing the proposal with the roadmap put back.
 
@@ -11,6 +12,15 @@ const ENTRIES = [
   { id: "sync", title: "Sync changes", intent: "Clients see changes.", band: "Next" },
   { id: "live", title: "Live updates", intent: "Screens update live.", band: "Next" }
 ];
+
+// A comment from before notes, as a store sync brings it from another machine: the review app now writes notes, and a work item still returns the comments made since its record changed.
+async function syncedComment(store, artifact, text) {
+  const at = new Date().toISOString();
+  const folder = path.join(store, "artifact-comments", ...artifact.location.split("/"));
+  await mkdir(folder, { recursive: true });
+  const value = { location: artifact.location, version: artifact.version, line: 1, text, author: { name: "Ada Reviewer", host: os.hostname() }, at, entry: randomBytes(16).toString("hex"), by: { name: "Ada Reviewer", email: null, checkout: "acme/api" }, via: "review-app" };
+  await writeFile(path.join(folder, `${at.replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`), `${JSON.stringify(value)}\n`);
+}
 
 const part = (id, extra = {}) => ({ id, title: id, intent: `${id}.`, inputs: [], questions: [], findings: [], gaps: [], requirements: [], adrs: [], ...extra });
 
@@ -39,14 +49,9 @@ test("a split whose entry gained a requirement reference through update_roadmap 
 });
 
 test("a merge keeps the earlier changedAt, so the survivor still lists a comment that the merged item listed", async (context) => {
-  const { call, review } = await itemProject(context, { entries: ENTRIES });
+  const { place, call, review } = await itemProject(context, { entries: ENTRIES });
   await itemDone(call, "live", [{ op: "cite", adrs: [DRAFT_ADR] }]);
-  const artifact = await storeRead(call, DRAFT_ADR);
-  const target = `artifact:api:${DRAFT_ADR}`;
-  const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(target)}`);
-  const action = listed.body.actions.find((item) => item.id === "artifact.comment");
-  const commented = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target, input: { line: "1", text: "Prefer polling." }, revision: action.revision ?? artifact.version } });
-  assert.equal(commented.status, 200, JSON.stringify(commented.body));
+  await syncedComment(place.store, await storeRead(call, DRAFT_ADR), "Prefer polling.");
   await itemDone(call, "sync", [{ op: "add_input", ...INPUT }]);
   const gate = (await itemDone(call, "sync", [{ op: "propose_merge", with: "live", recommended: "keep-this", reason: "One need." }])).openedGates[0].id;
   assert.deepEqual((await workItem(call, "live")).comments.map((entry) => entry.text), ["Prefer polling."]);

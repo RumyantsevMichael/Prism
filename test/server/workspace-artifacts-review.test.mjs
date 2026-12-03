@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
@@ -7,13 +8,16 @@ import path from "node:path";
 import test from "node:test";
 import { answerGate, artifactConfig, browserRequest, checkout, cloneOf, closeServers, commitFiles, eventually, git, isolateGit, notes, ok, READ_ONLY, refused, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { launch, openPage, skip as noBrowser } from "./fixtures/kit-browser.mjs";
+import { commentOnArtifact } from "../../dist/server/workflow/store-artifacts.mjs";
 
-// Contract clauses 39-42 of the workspace-artifacts design: people review artifact changes against the accepted version and comment through the store.
+// Contract clauses 39-42 of the workspace-artifacts design: people review artifact changes against the accepted version and write notes through the store,
+// and the comments people left before notes existed stay readable and move and go with their artifact.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
 const FILE = "docs/requirements/billing.md";
 const COMMENTS = (store) => path.join(store, "artifact-comments", "requirements", "billing.md");
+const NOTES = (store) => path.join(store, "artifact-notes", "requirements", "billing.md");
 
 async function project(context, { named = true } = {}) {
   const place = await workspace(context);
@@ -25,10 +29,26 @@ async function project(context, { named = true } = {}) {
 }
 
 const artifactView = async (review, file = FILE) => (await browserRequest(review, `/api/artifact?path=${encodeURIComponent(file)}`)).body;
-// A comment is the review app's artifact.comment action on the target artifact:<scope label>:<path>, applied against the version the page shows as its revision.
-const commentTarget = (file = FILE, scope = "workspace") => `artifact:${scope}:${file}`;
-const comment = (review, { path: file, scope, version: revision, line, text }, headers = {}) =>
-  browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target: commentTarget(file, scope), input: { line: String(line), text }, revision }, headers });
+// A note is the review app's note.write action on the target artifact:<scope label>:<path>, applied against the version the page shows as its revision.
+const artifactTarget = (file = FILE, scope = "workspace") => `artifact:${scope}:${file}`;
+const note = (review, { path: file, scope, version: revision, block, text }, headers = {}) =>
+  browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "note.write", target: artifactTarget(file, scope), input: { block: String(block), text, mentions: "[]" }, revision }, headers });
+const noteFolders = async (store) => (await readdir(NOTES(store)).catch(() => [])).filter((name) => name.startsWith("n-"));
+// A comment from before notes, stored as the review app's former comment action stored it on the checkout the review browser reads, with its history entry,
+// since the review app now writes notes while comments stay readable and move and go with their artifact; answers { status, body } as the action answered.
+// Each comment takes a later time than the one before, so the comments list in the order they are made.
+let lastAt = 0;
+async function comment(review, { path: file, scope, version: revision, line, text }) {
+  lastAt = Math.max(Date.now(), lastAt + 1);
+  const entry = { id: randomBytes(16).toString("hex"), action: "artifact.comment", target: artifactTarget(file, scope), before: null, after: { version: revision, line, text }, at: new Date(lastAt).toISOString(), by: { name: "Ada Reviewer", email: null, checkout: "acme/api" }, via: "review-app" };
+  try {
+    await commentOnArtifact(review.projectRoot, { path: file, label: scope, version: revision, line, text, author: { name: "Ada Reviewer", host: os.hostname() }, entry });
+    return { status: 200, body: { applied: entry } };
+  } catch (error) {
+    if (typeof error?.code !== "string") throw error;
+    return { status: null, body: { code: error.code, message: error.message } };
+  }
+}
 const commentFiles = async (store) => (await readdir(COMMENTS(store)).catch(() => [])).filter((name) => name.endsWith(".json"));
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const entryId = (number) => number.toString(16).padStart(32, "0");
@@ -70,39 +90,35 @@ test("clause 39: an artifact is shown against its accepted version, or as added 
   assert.notEqual(changed.artifact.version, approved.version);
 });
 
-test("clause 40: a comment is the review app's artifact.comment action, stored in the store, one file per comment, with its author, host, version, time, and history entry, and the old comment route is gone", async (context) => {
+test("clause 40: a note is the review app's note.write action, stored in the store, one folder per note, with its author, host, version, block, and time, and the old comment route is gone", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-  const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(commentTarget())}`);
+  const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(artifactTarget())}`);
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   const [action] = listed.body.actions;
-  assert.deepEqual([listed.body.actions.length, action.id, action.target, action.available, action.revision], [1, "artifact.comment", commentTarget(), true, written.version], "the revision is the artifact's current version");
-  const [line, text] = action.fields;
-  assert.deepEqual([line.name, line.kind, line.required], ["line", "text", true]);
-  assert.deepEqual([text.name, text.kind, text.required, text.maxLength], ["text", "text", true, 4000]);
+  assert.deepEqual([listed.body.actions.length, action.id, action.target, action.available, action.revision], [1, "note.write", artifactTarget(), true, written.version], "the revision is the artifact's current version");
+  assert.deepEqual(action.fields.map((item) => [item.name, item.kind, item.required]), [["block", "text", true], ["words", "text", false], ["text", "text", true], ["mentions", "text", false]]);
+  assert.equal(action.fields[2].maxLength, 4000);
 
-  const posted = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 12, text: "Which currency?" });
+  const posted = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
   assert.equal(posted.status, 200, JSON.stringify(posted.body));
   const entry = posted.body.applied;
-  assert.deepEqual([entry.action, entry.target, entry.before, entry.after, entry.via], ["artifact.comment", commentTarget(), null, { version: written.version, line: 12, text: "Which currency?" }, "review-app"]);
+  assert.deepEqual([entry.action, entry.target, entry.before, entry.after, entry.via], ["note.write", artifactTarget(), null, { version: written.version, block: 3, words: null, text: "Which currency?", mentions: [] }, "review-app"]);
   assert.equal(entry.by.name, "Ada Reviewer");
   assert.ok(Date.parse(entry.at) > Date.now() - 600000);
-  const files = await commentFiles(place.store);
-  assert.equal(files.length, 1);
-  const stored = JSON.parse(await readFile(path.join(COMMENTS(place.store), files[0]), "utf8"));
-  assert.equal(stored.text, "Which currency?");
-  assert.equal(stored.version, written.version);
-  assert.equal(stored.line, 12);
-  assert.equal(stored.location, "requirements/billing.md");
-  assert.deepEqual(stored.author, { name: "Ada Reviewer", host: os.hostname() });
-  assert.equal(stored.at, entry.at);
-  assert.equal(stored.entry, entry.id, "the comment's own file holds its history entry");
-  assert.equal((await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 1, text: "Second." })).status, 200);
-  assert.equal((await commentFiles(place.store)).length, 2, "each comment is a file of its own");
+  const folders = await noteFolders(place.store);
+  assert.equal(folders.length, 1);
+  const [file] = (await readdir(path.join(NOTES(place.store), folders[0]))).filter((name) => name.endsWith(".json"));
+  const stored = JSON.parse(await readFile(path.join(NOTES(place.store), folders[0], file), "utf8"));
+  assert.deepEqual([stored.kind, stored.text, stored.version, stored.block.index, stored.location], ["note", "Which currency?", written.version, 3, "requirements/billing.md"]);
+  assert.deepEqual(stored.author, { type: "person", name: "Ada Reviewer", host: os.hostname() });
+  assert.equal((await note(review, { path: FILE, scope: "workspace", version: written.version, block: 1, text: "Second." })).status, 200);
+  assert.equal((await noteFolders(place.store)).length, 2, "each note is a folder of its own");
   for (const old of [{ path: FILE, scope: "workspace", version: written.version, line: 1, text: "Old route." }, {}, "not json"]) {
     assert.equal((await browserRequest(review, "/api/artifact/comments", { method: "POST", body: old })).status, 404, `the old comment route is gone for ${JSON.stringify(old)}`);
   }
-  assert.equal((await commentFiles(place.store)).length, 2, "the old route stores nothing");
+  assert.equal((await noteFolders(place.store)).length, 2, "the old route stores nothing");
+  assert.deepEqual(await commentFiles(place.store), [], "nor does it store a comment");
 });
 
 // Reads named events from a viewer stream, as a connected tab receives them, until it has seen count of them.
@@ -134,47 +150,47 @@ function viewerEvents(context, url, name, count) {
 
 const recentComments = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action === "artifact.comment");
 
-test("clause 40: every applied comment shows in Attention's recent changes of each checkout that sees the artifact, and reaches every connected tab as it is applied", async (context) => {
+test("clause 40: every applied note reaches every connected tab as it is applied, and another checkout that sees the artifact reads it", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const scope = (await artifactView(review)).artifact.scope;
   const tabs = [viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)];
   await new Promise((resolve) => setTimeout(resolve, 200));
-  const first = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 3, text: "Which currency?" });
+  const first = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
   await new Promise((resolve) => setTimeout(resolve, 15));
-  const second = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 5, text: "Round totals?" });
+  const second = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
-  const expected = [second, first].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
-  assert.deepEqual(await recentComments(review), expected, "the checkout lists both comments, newest first, read from their files");
-  for (const events of await Promise.all(tabs)) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each comment as it is applied");
+  const expected = [first, second].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
+  for (const events of await Promise.all(tabs)) assert.deepEqual(events, expected, "each connected tab receives each note as it is applied");
   const web = await checkout(place, "web");
-  assert.deepEqual(await recentComments(await reviewBrowser(context, web)), expected, "another checkout that sees the artifact lists them too");
+  assert.deepEqual((await artifactView(await reviewBrowser(context, web))).artifact.notes.map((item) => [item.text, item.author.name]), [["Which currency?", "Ada Reviewer"], ["Round totals?", "Ada Reviewer"]], "another checkout that sees the artifact reads both notes");
 });
 
-test("clause 41: a comment action is refused unless it is JSON from the page with its write session, names a seen artifact at its current version, has a line and text of 1 to 4000 characters, and Git names its author", async (context) => {
+test("clause 41: a note action is refused unless it is JSON from the page with its write session, names a seen artifact at its current version and one of its blocks, has text of 1 to 4000 characters, and Git names its author", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-  const body = { path: FILE, scope: "workspace", version: written.version, line: 1, text: "Fine." };
+  const body = { path: FILE, scope: "workspace", version: written.version, block: 1, text: "Fine." };
   const refusal = async (response, status, code) => assert.deepEqual([response.status, response.body.code], [status, code], JSON.stringify(response.body));
-  await refusal(await comment(review, body, { "Content-Type": "text/plain" }), 403, "origin_refused");
-  await refusal(await comment(review, body, { Origin: "http://evil.example" }), 403, "origin_refused");
-  await refusal(await comment(review, body, READ_ONLY), 403, "write_forbidden");
-  await refusal(await comment(review, { ...body, path: "docs/requirements/missing.md" }), 404, "unknown_target");
-  await refusal(await comment(review, { ...body, path: "README.md" }), 404, "unknown_target");
-  await refusal(await comment(review, { ...body, scope: "api" }), 404, "unknown_target");
-  await refusal(await comment(review, { ...body, version: version("older bytes") }), 409, "stale_revision");
-  await refusal(await comment(review, { ...body, text: "   " }), 400, "invalid_input");
-  await refusal(await comment(review, { ...body, text: "x".repeat(4001) }), 400, "invalid_input");
-  for (const line of ["0", "-1", "1.5", "x", ""]) await refusal(await comment(review, { ...body, line }), 400, "invalid_input");
-  assert.deepEqual(await commentFiles(place.store), [], "a refused comment stores nothing");
-  assert.equal((await comment(review, { ...body, text: "x".repeat(4000) })).status, 200);
+  await refusal(await note(review, body, { "Content-Type": "text/plain" }), 403, "origin_refused");
+  await refusal(await note(review, body, { Origin: "http://evil.example" }), 403, "origin_refused");
+  await refusal(await note(review, body, READ_ONLY), 403, "write_forbidden");
+  await refusal(await note(review, { ...body, path: "docs/requirements/missing.md" }), 404, "unknown_target");
+  await refusal(await note(review, { ...body, path: "README.md" }), 404, "unknown_target");
+  await refusal(await note(review, { ...body, scope: "api" }), 404, "unknown_target");
+  await refusal(await note(review, { ...body, version: version("older bytes") }), 409, "stale_revision");
+  await refusal(await note(review, { ...body, text: "   " }), 400, "invalid_input");
+  await refusal(await note(review, { ...body, text: "x".repeat(4001) }), 400, "invalid_input");
+  for (const block of ["-1", "1.5", "x", ""]) await refusal(await note(review, { ...body, block }), 400, "invalid_input");
+  await refusal(await note(review, { ...body, block: 99 }), 400, "block_not_found");
+  assert.deepEqual(await noteFolders(place.store), [], "a refused note stores nothing");
+  assert.equal((await note(review, { ...body, text: "x".repeat(4000) })).status, 200);
 
   const anonymous = await project(context, { named: false });
   const other = await writeArtifact(anonymous.prism, FILE, requirementFile("Billing"));
-  const refusedComment = await comment(anonymous.review, { ...body, version: other.version });
-  assert.equal(refusedComment.status, 409);
-  assert.equal(refusedComment.body.code, "author_unknown");
+  const refusedNote = await note(anonymous.review, { ...body, version: other.version });
+  assert.equal(refusedNote.status, 409);
+  assert.equal(refusedNote.body.code, "author_unknown");
 });
 
 test("clause 42: every reader gets an artifact's comments oldest first, including those a sync brought from another machine", async (context) => {
@@ -191,43 +207,43 @@ test("clause 42: every reader gets an artifact's comments oldest first, includin
   assert.equal(read.comments[1].version, written.version);
 });
 
-test("clause 41: while the store is unavailable or the repository name is refused, the actions routes answer a comment target with 503 and the refusal of an artifact read", async (context) => {
+test("clause 41: while the store is unavailable or the repository name is refused, the actions routes answer an artifact target with 503 and the refusal of an artifact read", async (context) => {
   const place = await workspace(context);
   const api = await checkout(place, "api", { store: "../missing-store", paths: ["- Requirements: docs/requirements"] });
   git(api, "config", "user.name", "Ada Reviewer");
   const prism = await server(context, place, api);
   const read = refused(await prism.call("get_artifact", { path: FILE }), "store_unavailable");
   const review = await reviewBrowser(context, api);
-  const body = { path: FILE, scope: "workspace", version: version("any bytes"), line: 1, text: "Fine." };
-  const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(commentTarget())}`);
+  const body = { path: FILE, scope: "workspace", version: version("any bytes"), block: 1, text: "Fine." };
+  const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(artifactTarget())}`);
   assert.deepEqual([listed.status, listed.body.code], [503, "store_unavailable"], JSON.stringify(listed.body));
   assert.match(listed.body.message, /\.\.\/missing-store/, "the answer names the store as configured");
-  const posted = await comment(review, body);
+  const posted = await note(review, body);
   assert.deepEqual([posted.status, posted.body.code, posted.body.message], [503, "store_unavailable", read.message], JSON.stringify(posted.body));
-  assert.deepEqual([(await comment(review, body, { Origin: "http://evil.example" })).status, (await comment(review, body, READ_ONLY)).status], [403, 403], "the page checks come first");
+  assert.deepEqual([(await note(review, body, { Origin: "http://evil.example" })).status, (await note(review, body, READ_ONLY)).status], [403, 403], "the page checks come first");
 
   const web = await checkout(place, "web");
   await commitFiles(web, { ".prism/workflow.md": "## Paths\n- Requirements: docs/requirements\n\n## Workspace\n- Store: ../store\n" }, "name no repository");
   const code = (await (await server(context, place, web)).call("get_artifact", { path: FILE })).error?.data?.code;
   assert.equal(typeof code, "string", "get_artifact refuses in a checkout without a repository name");
   const webReview = await reviewBrowser(context, web);
-  assert.deepEqual([(await browserRequest(webReview, `/api/actions?target=${encodeURIComponent(commentTarget())}`)).status, (await comment(webReview, body)).body.code], [503, code]);
-  assert.deepEqual(await commentFiles(place.store), [], "a refused comment stores nothing");
+  assert.deepEqual([(await browserRequest(webReview, `/api/actions?target=${encodeURIComponent(artifactTarget())}`)).status, (await note(webReview, body)).body.code], [503, code]);
+  assert.deepEqual(await noteFolders(place.store), [], "a refused note stores nothing");
 });
 
-test("clause 41: a line with white space around its digits names that line, as the registry trims every text field, and any other character is refused", async (context) => {
+test("clause 41: a block with white space around its digits names that block, as the registry trims every text field, and any other character is refused", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const body = { path: FILE, scope: "workspace", version: written.version, text: "Fine." };
-  for (const line of ["1 2", "+3", "３", "3a", "0x3", "3.", "1e2"]) {
-    const response = await comment(review, { ...body, line });
-    assert.deepEqual([response.status, response.body.code], [400, "invalid_input"], `the line ${JSON.stringify(line)} is refused`);
+  for (const block of ["1 2", "+3", "３", "3a", "0x3", "3.", "1e2"]) {
+    const response = await note(review, { ...body, block });
+    assert.deepEqual([response.status, response.body.code], [400, "invalid_input"], `the block ${JSON.stringify(block)} is refused`);
   }
-  assert.deepEqual(await commentFiles(place.store), [], "a refused comment stores nothing");
-  const spaced = await comment(review, { ...body, line: " 3\t" });
+  assert.deepEqual(await noteFolders(place.store), [], "a refused note stores nothing");
+  const spaced = await note(review, { ...body, block: " 3\t" });
   assert.equal(spaced.status, 200, JSON.stringify(spaced.body));
-  assert.equal(spaced.body.applied.after.line, 3);
-  assert.equal(ok(await prism.call("get_artifact", { path: FILE })).comments[0].line, 3);
+  assert.equal(spaced.body.applied.after.block, 3);
+  assert.equal(ok(await prism.call("get_artifact", { path: FILE })).notes[0].block.index, 3);
 });
 
 test("clause 42: an artifact's comments move with it to another scope, and their recent changes name the scope it moved to", async (context) => {
@@ -896,7 +912,7 @@ async function fillComments(folder, first, last) {
   for (let number = first; number <= last; number += 1) await writeFile(path.join(folder, commentName(number)), commentLine(number));
 }
 
-test("clause 41: a comment on an artifact whose comment folder already holds 1000 entries is refused with 409 comment_limit and stores nothing", async (context) => {
+test("clause 41: a comment on an artifact whose comment folder already holds 1000 entries is refused with comment_limit and stores nothing", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   await fillComments(COMMENTS(place.store), 1, LIMIT - 1);
@@ -904,7 +920,6 @@ test("clause 41: a comment on an artifact whose comment folder already holds 100
   assert.equal(last.status, 200, JSON.stringify(last.body));
   assert.equal((await commentFiles(place.store)).length, LIMIT);
   const refusedComment = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 1, text: "One too many." });
-  assert.equal(refusedComment.status, 409, JSON.stringify(refusedComment.body));
   assert.equal(refusedComment.body.code, "comment_limit", JSON.stringify(refusedComment.body));
   assert.equal((await commentFiles(place.store)).length, LIMIT, "the refused comment stores nothing");
   const read = ok(await prism.call("get_artifact", { path: FILE }));

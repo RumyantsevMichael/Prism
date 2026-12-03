@@ -34,7 +34,7 @@ Two scopes can hold a file at the same path, such as `docs/ADRs/storage.md` in t
 ### How agents read and change them
 
 Agents read these files with the `get_artifact` tool and change them with `update_artifact`, by their path in the project, never by editing files in the checkout.
-Ask an agent for a change to one of them, or comment on it in the review browser, rather than editing the store's copy yourself.
+Ask an agent for a change to one of them, or write a note on it in the review browser, rather than editing the store's copy yourself.
 A read returns the file's text in pages of at most 2000 lines and 64 KiB, with its scope, its version, its comments from the review browser, its blocks and notes, whether it changed since a person last accepted it, and, for a requirement or ADR, its recorded status and your latest answer to its approval.
 Without a path, or with a folder, `get_artifact` lists the files that the checkout sees there.
 One update writes, edits, removes, or moves up to 50 files, each against the version that the agent last read, so a change that someone else made in the meantime refuses the whole update with `version_conflict` and changes nothing.
