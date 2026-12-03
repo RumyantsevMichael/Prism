@@ -9,9 +9,14 @@ import { controlRequest } from "./review/review-app-client.mjs";
 // Each hook command as the host runs it: a relay that sends its standard input to the person's personal server, which runs that hook of
 // its own release in this session's context, and writes what the server's hook wrote and exits as it exited. A hook that can neither
 // reach nor start the server within its time budget runs here, apart, with the apart folder as its state folder; only the session-start
-// facts hook says so, through apartLines. A hook that the personal server itself started, and PRISM_REVIEW_APP=off, run here as before.
+// facts hook says so, through apartLines. A session's start is when a server most often starts, beside the host and every other hook, so
+// a session-start hook waits longer for a start that is under way, and the plugin gives those hooks a host time limit that fits that wait.
+// A hook that the personal server itself started, and PRISM_REVIEW_APP=off, run here as before.
 
 const REACH_MS = 3000;
+// How long a session-start hook waits for a start under way: a busy Windows machine took about four seconds from a relay's start to a
+// listening server, and the hook still needs time to start Node and run, within the 15 seconds hooks.json gives each session-start hook.
+const STARTING_MS = 10 * 1000;
 const ANSWER_LIMIT = 64 * 1024 * 1024;
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this hook, so it cannot tell whether the hook finished.";
 
@@ -26,6 +31,15 @@ async function readInput() {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks).toString("utf8");
+}
+
+function eventOf(input: string) {
+  try {
+    const value = JSON.parse(input);
+    return typeof value?.hook_event_name === "string" ? value.hook_event_name : null;
+  } catch {
+    return null;
+  }
 }
 
 function hostSessionOf(input: string) {
@@ -57,7 +71,9 @@ export async function runHookCommand(hook: string, main: (input: NodeJS.Readable
   const input = await readInput();
   const directory = reviewAppDirectory();
   const problem = await folderProblem(directory);
-  const reached = problem ? { apart: problem.reason } : await reach(directory, () => started + REACH_MS);
+  const waited = { starting: false };
+  const startingUntil = eventOf(input) === "SessionStart" ? () => started + STARTING_MS : undefined;
+  const reached = problem ? { apart: problem.reason } : await reach(directory, () => started + REACH_MS, { startingUntil, waited });
   if (reached && "discovery" in reached) {
     const body = { hello: relayHello({ release: pluginVersion(), hostSession: hostSessionOf(input) }), hook, input };
     try {
@@ -71,7 +87,7 @@ export async function runHookCommand(hook: string, main: (input: NodeJS.Readable
     }
     return;
   }
-  const reason = reached?.apart ?? timeoutReason(REACH_MS);
+  const reason = reached?.apart ?? timeoutReason(waited.starting && startingUntil ? STARTING_MS : REACH_MS);
   const folder = apartFolder();
   if (!(await prepareApartFolder(folder))) {
     await finish("", `${untrustedApartMessage(directory, reason, folder)}\n`, 0);
