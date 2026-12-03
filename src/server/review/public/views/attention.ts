@@ -233,7 +233,6 @@ export function inspectLabel(artifact: any, ctx: any) {
   const record = artifact.record ?? null;
   const count = (value: any, word: any) => plural(Number.isInteger(value) ? value : 0, word);
   if (record?.kind === "design") return { label: `Design · ${count(record.clauses, "clause")} · ${count(record.frozenTests, "frozen test")}` };
-  if (record?.kind === "change-map") return { label: `Change map · ${count(record.plannedChanges, "planned change")}` };
   if (record?.kind === "review-ledger") return { label: `Review ledger · ${count(record.openFindings, "open finding")}` };
   if (record?.kind === "decision") return { label: [record.title, "Decision", record.status].filter(Boolean).join(" · ") };
   if (record?.kind === "requirements") return { label: `${record.title} · Requirements` };
@@ -244,8 +243,8 @@ export function inspectLabel(artifact: any, ctx: any) {
   return { label: named.label === named.kind ? named.kind : `${named.label} · ${named.kind}` };
 }
 
-const DOCUMENT_ICONS: Record<string, any> = { design: "document", "change-map": "grid", "review-ledger": "flask", decision: "scale", requirements: "document" };
-const DOCUMENT_ORDER: Record<string, number> = { design: 0, "change-map": 1, "review-ledger": 2, decision: 3, requirements: 4 };
+const DOCUMENT_ICONS: Record<string, any> = { design: "document", "review-ledger": "flask", decision: "scale", requirements: "document" };
+const DOCUMENT_ORDER: Record<string, number> = { design: 0, "review-ledger": 1, decision: 2, requirements: 3 };
 const SHOWN_DOCUMENTS = 5;
 
 // One attached file as a row: its title or file name as the link, its kind with the counts that matter below it, a warning badge for a missing file,

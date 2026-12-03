@@ -49,7 +49,7 @@ test("§13 update_initiative refuses every operation on a shipped initiative bef
   assert.equal(await exists(recordFile(root, "reports")), true, "remove_records kept the record");
 });
 
-test("§13 coordination state, pause checkpoints, reviews, verification, design views, and change maps refuse a shipped initiative", async (context) => {
+test("§13 coordination state, pause checkpoints, reviews, verification, and design views refuse a shipped initiative", async (context) => {
   const { root, call, shippedAt } = await shippedProject(context);
   const before = await snapshot(root);
   const requests = [
@@ -59,8 +59,7 @@ test("§13 coordination state, pause checkpoints, reviews, verification, design 
     ["verify_slice", { initiative: "reports", slice: "download" }],
     ["verify_slice", { initiative: "reports", slice: "download", contractDefects: [{ clause: "1", reason: "The contract is wrong." }] }],
     ["verify_slice", { initiative: "reports", slice: "root", dependents: true }],
-    ["update_design_view", { initiative: "reports", slice: "download", examples: [{ clause: 1, file: "test/report.test.mjs", test: "downloads", example: "A download returns the report." }] }],
-    ["update_change_map", { initiative: "reports", slice: "download", expectedRevision: null, operations: [{ op: "remove", id: "unit-1" }] }]
+    ["update_design_view", { initiative: "reports", slice: "download", examples: [{ clause: 1, file: "test/report.test.mjs", test: "downloads", example: "A download returns the report." }] }]
   ];
   for (const [name, args] of requests) assertShipped(await call(name, args), shippedAt, name);
   assert.deepEqual(await snapshot(root), before, "no record, recovery note, or run was written");

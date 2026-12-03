@@ -65,7 +65,8 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
     const factHook = hookManifest.hooks[event]
       .flatMap((group) => group.hooks)
       .find((hook) => hook.command === factCommand);
-    assert.equal(factHook.additionalContextLimit, 512);
+    // At its start the session may also learn that it runs apart from the personal server, and how to repair its state folder.
+    assert.equal(factHook.additionalContextLimit, event === "SessionStart" ? 1500 : 512);
   }
   for (const event of ["UserPromptSubmit", "SessionStart"]) {
     const answerHook = hookManifest.hooks[event].flatMap((group) => group.hooks).find((hook) => hook.command === "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/deliver-gate-answers.mjs\"");

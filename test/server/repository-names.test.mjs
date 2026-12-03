@@ -277,7 +277,8 @@ test("naming a refused repository moves its in-repo records into the store and a
   const ledger = Object.keys(now).filter((file) => file.startsWith("migrations/"));
   assert.equal(ledger.length, 1, "the migration wrote one ledger entry");
   assert.deepEqual(JSON.parse(now[ledger[0]]).records, [".prism/initiatives/legacy/initiative.json"]);
-  assert.deepEqual(Object.keys(now).sort(), [".gitattributes", ".gitignore", "initiatives/legacy/initiative.json", ledger[0], "repositories/api.json"].sort(), "naming adds nothing else");
+  // The first write of this release to a store that records no format also records the store's format.
+  assert.deepEqual(Object.keys(now).sort(), [".gitattributes", ".gitignore", "initiatives/legacy/initiative.json", ledger[0], "repositories/api.json", "store-format.json"].sort(), "naming adds nothing else");
   assert.equal(await exists(path.join(api, ".prism", "initiatives", "legacy")), false, "the moved record left the checkout");
 });
 
@@ -317,7 +318,8 @@ test("naming a repository keeps every record, ledger entry, and run that an earl
   for (const [file, bytes] of Object.entries(stored)) assert.equal(now[file], bytes, `${file} is unchanged`);
   // The plan files that the checkout wrote while it used no store move into its repository's scope, each with its identity, and with the ledger of that move, as every checkout's artifacts do.
   const added = Object.keys(now).filter((file) => !(file in stored) && !file.startsWith("artifacts/") && !file.startsWith("artifact-identity/") && !file.startsWith("artifact-migrations/"));
-  assert.deepEqual(added, ["repositories/api.json"], "naming adds only the registration");
+  // The first write of this release to a store that records no format also records the store's format.
+  assert.deepEqual(added.sort(), ["repositories/api.json", "store-format.json"], "naming adds only the registration and the store's format");
   assert.equal((await runEntries(place.store))[0].checkout.repository, root(api), "a run from before the name keeps its root-commit repository");
 });
 

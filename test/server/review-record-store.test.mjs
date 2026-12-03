@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const { diffHtml, diffLines } = await import("../../dist/server/review/public/views/line-diff.js");
-const { outsideChanges, storeItem, syncItem } = await import("../../dist/server/review/public/views/record-store.js");
+const { outsideChanges, savedCopiesText, storeItem, syncItem } = await import("../../dist/server/review/public/views/record-store.js");
 
 test("a line diff keeps shared lines and marks removed and added ones in order", () => {
   assert.deepEqual(diffLines("a\nb\nc\n", "a\nx\nc\n"), [{ op: "same", text: "a" }, { op: "del", text: "b" }, { op: "add", text: "x" }, { op: "same", text: "c" }]);
@@ -32,6 +32,18 @@ test("the status bar names where records live and the sync state", () => {
   assert.deepEqual(syncItem({ kind: "remote", sync: true }, { state: "ok", at: "2026-11-03T01:57:00Z" }, now), { label: "Synced 3 min ago", tone: "ok", problem: false });
   assert.deepEqual(syncItem({ kind: "remote", sync: true }, { state: "fetch_failed", at: "2026-11-03T01:59:30Z" }, now), { label: "Records not fetched · just now", tone: "danger", problem: true });
   assert.equal(syncItem({ kind: "remote", sync: true }, { state: "conflicts", at: "2026-11-03T01:00:00Z" }, now).tone, "warn");
+  // A copy that an earlier sync saved still warns after a later sync went through, and its details say how the warning clears.
+  const waiting = syncItem({ kind: "remote", sync: true }, { state: "ok", at: "2026-11-03T01:57:00Z", savedCopies: 2 }, now);
+  assert.deepEqual(waiting, { label: "Synced 3 min ago · 2 saved conflicts", tone: "warn", problem: true, note: savedCopiesText(2) });
+  assert.match(waiting.note, /^2 copies that syncs saved wait below.*\.prism-sync\/conflicts\/ folder\.$/);
+  assert.match(savedCopiesText(1), /^A copy that a sync saved waits below/);
+  assert.equal(savedCopiesText(0), "");
+  assert.equal(syncItem({ kind: "remote", sync: true }, { state: "ok", at: "2026-11-03T01:57:00Z", savedCopies: 0 }, now).tone, "ok");
+  // The app's own fetch state says "Synced" too, and it warns of a waiting copy all the same.
+  assert.equal(syncItem({ kind: "remote", sync: true }, { state: "ok", at: "2026-11-03T01:00:00Z", savedCopies: 1 }, now, { state: "idle", lastSyncedAt: "2026-11-03T01:59:00Z" }).label, "Synced 1 min ago · 1 saved conflict");
+  // A danger state outranks the warning, and the conflicts state already warns in its own words.
+  assert.equal(syncItem({ kind: "remote", sync: true }, { state: "fetch_failed", at: "2026-11-03T01:59:30Z", savedCopies: 1 }, now).tone, "danger");
+  assert.deepEqual(syncItem({ kind: "remote", sync: true }, { state: "conflicts", at: "2026-11-03T01:59:30Z", savedCopies: 1 }, now), { label: "Record conflicts saved · just now", tone: "warn", problem: true });
 });
 
 test("the status bar warns of checkout files a tool call still moves and notes plainly the files a move kept", () => {

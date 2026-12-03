@@ -17,11 +17,12 @@ export class PrismMenuItem extends Base {
       { name: "checked", values: ["boolean"], default: "false", description: "Whether a radio or checkbox item is checked, exposed as aria-checked." },
       { name: "disabled", values: ["boolean"], default: "false", description: "The item cannot be chosen and arrow keys skip it." },
       { name: "slot=\"hint\"", values: ["children"], default: "", description: "Quieter text at the end of the item, such as a shortcut." },
+      { name: "span.prism-advised", values: ["kit class"], default: "", description: "A round accent dot in slot=\"hint\" that marks a suggested change in the item, with the role=\"img\", aria-label, and tip its author gives it." },
       { name: "slot=\"detail\"", values: ["children"], default: "", description: "A second, quieter line under the item's text, such as a folder path; it ends with an ellipsis when it does not fit." },
       { name: "variant", values: ["row", "tile", "segment"], default: "row", description: "row is a line of the menu; tile draws a choice as a preview over its name, and segment as one option of a segmented switch, both inside a prism-menu-group of that layout." },
       { name: "preview", values: ["system", "light", "dark"], default: "", description: "A tile's preview: a small window drawn in that theme's own tokens, or light and dark side by side for system." }
     ],
-    states: ["action", "radio", "checked", "checkbox", "disabled", "hint", "detail", "tile", "segment"],
+    states: ["action", "radio", "checked", "checkbox", "disabled", "hint", "advised", "detail", "tile", "segment"],
     keyboard: ["Inside an open menu, arrow keys move between items and Enter or Space chooses one.", "In a group of tiles or segments, ArrowLeft and ArrowRight also move between its items."]
   };
 

@@ -42,7 +42,7 @@ const question = (cwd, session = SESSION, tool = "AskUserQuestion") => Readable.
 
 function runHook(payload, app) {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [HOOK], { env: { ...process.env, PRISM_REVIEW_APP_DIR: app } }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    const child = execFile(process.execPath, [HOOK], { env: { ...process.env, PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: app } }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     child.stdin.end(JSON.stringify(payload));
   });
 }

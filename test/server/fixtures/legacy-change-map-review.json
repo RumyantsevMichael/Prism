@@ -1,0 +1,95 @@
+{
+ "assessments": [],
+ "baselineId": "2a0c7b9e8e5c41b8fb7686db508d1354a7d5fec95e87567c85108bee34c6e324",
+ "conflicts": [],
+ "coordinator": "coord",
+ "delivery": "dev",
+ "deliveryWorkers": [
+  "dev"
+ ],
+ "deltaPath": ".prism/initiatives/plan/slices/slice/change-map.json",
+ "exchangeWorkers": [],
+ "findings": [],
+ "history": [
+  {
+   "actor": "coord",
+   "at": "2026-12-01T15:34:50.136Z",
+   "operation": "start_wave"
+  },
+  {
+   "actor": "reviewer",
+   "at": "2026-12-01T15:34:50.184Z",
+   "operation": "submit_lane"
+  },
+  {
+   "actor": "coord",
+   "at": "2026-12-01T15:34:50.242Z",
+   "operation": "accept_wave"
+  },
+  {
+   "actor": "coord",
+   "at": "2026-12-01T15:34:50.343Z",
+   "operation": "start_wave"
+  },
+  {
+   "actor": "reviewer",
+   "at": "2026-12-01T15:34:50.395Z",
+   "operation": "submit_lane"
+  }
+ ],
+ "legacy": [],
+ "schemaVersion": 1,
+ "waves": [
+  {
+   "accepted": {
+    "actor": "coord",
+    "at": "2026-12-01T15:34:50.242Z",
+    "evidenceDigest": "0becdf719afc830bc7b6e6466a7dc523f50b60276d8732e2df0dde9622ec9e45"
+   },
+   "baselineId": "2a0c7b9e8e5c41b8fb7686db508d1354a7d5fec95e87567c85108bee34c6e324",
+   "comparisonId": "c7591450ba945d492c4dca1285841142417fd2979be7ee9d9945fd1f2a7535ac",
+   "deltaRevision": "55179b125f43150f98a082c5e307f580c235b544f91ee6202790fc2d89739aac",
+   "id": "audit",
+   "lanes": [
+    {
+     "coverage": [
+      "script.js"
+     ],
+     "id": "main",
+     "result": {
+      "digest": "ef485b350b47d9e6f5e7e9b4309e7a1d71df78d872247fbad21117265f39a58a",
+      "reviewer": "reviewer",
+      "status": "CLEAN"
+     },
+     "reviewer": "reviewer"
+    }
+   ],
+   "mode": "design-audit",
+   "snapshotId": "2a0c7b9e8e5c41b8fb7686db508d1354a7d5fec95e87567c85108bee34c6e324",
+   "startedAt": "2026-12-01T15:34:50.109Z"
+  },
+  {
+   "baselineId": "2a0c7b9e8e5c41b8fb7686db508d1354a7d5fec95e87567c85108bee34c6e324",
+   "comparisonId": "c7591450ba945d492c4dca1285841142417fd2979be7ee9d9945fd1f2a7535ac",
+   "deltaRevision": "55179b125f43150f98a082c5e307f580c235b544f91ee6202790fc2d89739aac",
+   "id": "implementation",
+   "lanes": [
+    {
+     "coverage": [
+      "script.js"
+     ],
+     "id": "main",
+     "result": {
+      "digest": "ef485b350b47d9e6f5e7e9b4309e7a1d71df78d872247fbad21117265f39a58a",
+      "reviewer": "reviewer",
+      "status": "CLEAN"
+     },
+     "reviewer": "reviewer"
+    }
+   ],
+   "mode": "implementation-review",
+   "snapshotId": "2a0c7b9e8e5c41b8fb7686db508d1354a7d5fec95e87567c85108bee34c6e324",
+   "startedAt": "2026-12-01T15:34:50.311Z"
+  }
+ ]
+}

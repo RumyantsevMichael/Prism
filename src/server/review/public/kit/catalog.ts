@@ -191,6 +191,9 @@ const SPECIMENS: Record<string, any> = {
     "icon-only": `<prism-button variant="ghost" label="Close"><prism-icon name="close"></prism-icon></prism-button><prism-button label="Search" tip="Search the workspace"><prism-icon name="search"></prism-icon></prism-button>`,
     chrome: `<prism-button variant="chrome" shape="round">2 working</prism-button><prism-button variant="chrome" aria-expanded="true">Open menu</prism-button>`,
     status: `<prism-button variant="status"><prism-icon name="store" size="xs"></prism-icon>Shared store</prism-button><prism-button variant="status" aria-expanded="true"><prism-icon name="contrast" size="sm"></prism-icon>Theme and density</prism-button>`,
+    "status-tone": `<prism-button variant="status" tone="accent"><prism-icon name="sync" size="sm"></prism-icon>Accent</prism-button><prism-button variant="status" tone="warning"><prism-icon name="warning" size="sm"></prism-icon>Warning</prism-button><prism-button variant="status" tone="neutral"><prism-icon name="store" size="sm"></prism-icon>Neutral</prism-button>`,
+    "status-caption": `<prism-button variant="status" shape="square" label="Settings" tone="accent" caption="Update Prism plugins" caption-short="Update plugins" tip="Claude Code has release 0.32.0."><prism-icon name="settings" size="sm"></prism-icon></prism-button>`,
+    "status-caption-badge": `<prism-button variant="status" shape="square" label="Settings" tone="accent" caption="2 suggested changes" caption-short="2 suggestions"><prism-icon name="settings" size="sm"></prism-icon><prism-badge slot="badge" solid size="sm">2</prism-badge></prism-button>`,
     search: `<prism-button variant="search" label="Search or jump to (Ctrl K)"><prism-icon name="search" size="sm"></prism-icon><span>Search or jump to…</span><prism-kbd>Ctrl K</prism-kbd></prism-button>`,
     round: `<prism-button size="sm" shape="round" pressed>All</prism-button><prism-button size="sm" shape="round" pressed="false">Slices</prism-button>`,
     square: `<prism-button variant="status" shape="square" label="Settings" tip="Settings (Ctrl ,)"><prism-icon name="settings" size="sm"></prism-icon></prism-button><prism-button variant="ghost" shape="square" label="Hide the sidebar"><prism-icon name="panel-left" size="sm"></prism-icon></prism-button>`,
@@ -217,7 +220,7 @@ const SPECIMENS: Record<string, any> = {
     interactive: `<prism-chip interactive>Filter by status</prism-chip>`,
     pressed: `<prism-chip interactive pressed="true">api<span slot="meta">3</span></prism-chip><prism-chip interactive pressed="false">web<span slot="meta">1</span></prism-chip>`,
     start: `<prism-chip interactive tone="accent"><prism-icon slot="start" name="question" size="xs"></prism-icon>2 open questions</prism-chip><prism-chip interactive label="Needs Harden request retries"><prism-icon slot="start" name="needs" size="xs"></prism-icon>1</prism-chip>`,
-    meta: `<prism-chip tone="danger">Open findings<span slot="meta">3</span></prism-chip><prism-chip>Change map<span slot="meta">12 planned</span></prism-chip>`,
+    meta: `<prism-chip tone="danger">Open findings<span slot="meta">3</span></prism-chip><prism-chip>Views<span slot="meta">4 drawings</span></prism-chip>`,
     "long-text": `<prism-chip tone="warning">${LONG}</prism-chip>`,
     "unbroken-name": `<prism-chip>${UNBROKEN}</prism-chip>`
   },
@@ -251,7 +254,7 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": tabsOf([UNBROKEN, "Files"])
   },
   "prism-tabs": {
-    default: tabsOf(["Design", "Diagram", "Verification", "Review ledger", "Change map", "Files"]),
+    default: tabsOf(["Design", "Diagram", "Verification", "Review ledger", "Files"]),
     "second-selected": tabsOf(["Design", "Diagram", "Verification"], 1),
     "disabled-tab": tabsOf(["Design", "Diagram", "Files"], 0, "disabled"),
     "many-items": tabsOf(Array.from({ length: 24 }, (_, index) => (index % 4 ? `Tab ${index + 1}` : `${UNBROKEN} ${index + 1}`))),
@@ -259,31 +262,31 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": tabsOf([UNBROKEN, "Diagram"])
   },
   "prism-doc-tab": {
-    kept: docTabsOf([["Design", "selected"], ["Change map"]], "Kept tabs"),
+    kept: docTabsOf([["Design", "selected"], ["Views"]], "Kept tabs"),
     preview: docTabsOf([["Design"], ["Review ledger", "selected preview"]], "Preview tab"),
     agent: docTabsOf([["Retry requirements", "selected agent"], ["Total deadline", "agent"]], "Agent tabs"),
     missing: docTabsOf([["Roadmap"], ["docs/notes/removed.md", "selected missing"]], "Missing tab"),
     "long-text": docTabsOf([[LONG, "selected preview"], ["Files"]], "Long title"),
     "unbroken-name": docTabsOf([[UNBROKEN, "selected agent"], ["Files"]], "Unbroken title"),
-    grouped: groupedTabsOf([["Roadmap"], { name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }], "Grouped tabs")
+    grouped: groupedTabsOf([["Roadmap"], { name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }], "Grouped tabs")
   },
   "prism-doc-tab-group": {
-    expanded: groupedTabsOf([{ name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, ["Roadmap"]], "Expanded group"),
-    collapsed: groupedTabsOf([["Roadmap", "selected"], { name: "Retry requests", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Change map", "agent"]] }], "Collapsed group"),
+    expanded: groupedTabsOf([{ name: "Retry requests", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, ["Roadmap"]], "Expanded group"),
+    collapsed: groupedTabsOf([["Roadmap", "selected"], { name: "Retry requests", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Views", "agent"]] }], "Collapsed group"),
     tones: groupedTabsOf(["1", "2", "3", "4", "5", "6"].map((tone) => ({ name: `Tone ${tone}`, tone, tabs: [[`Page ${tone}`, tone === "1" ? "selected" : ""]] })), "Group tones"),
-    "opened-by-agent": groupedTabsOf([{ name: "Retry requests", tone: "1", opener: "Claude Code", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, { name: "Indexing", tone: "4", opener: "An agent harness with a long name", collapsed: true, tabs: [["Requirements", "agent"]] }, ["Roadmap"]], "Groups opened by agents"),
+    "opened-by-agent": groupedTabsOf([{ name: "Retry requests", tone: "1", opener: "Claude Code", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, { name: "Indexing", tone: "4", opener: "An agent harness with a long name", collapsed: true, tabs: [["Requirements", "agent"]] }, ["Roadmap"]], "Groups opened by agents"),
     "long-name": groupedTabsOf([{ name: "Share Prism state across repositories and worktrees", tone: "4", opener: "Codex", tabs: [["Design", "selected agent"]] }], "Long group name"),
     "long-text": groupedTabsOf([{ name: LONG.slice(0, 60), tone: "3", tabs: [[LONG, "selected agent"]] }], "Long text"),
     "unbroken-name": groupedTabsOf([{ name: UNBROKEN.slice(0, 60), tone: "5", collapsed: true, tabs: [[UNBROKEN, "selected agent"], ["Files"]] }], "Unbroken name")
   },
   "prism-doc-tabs": {
-    default: docTabsOf([["Attention"], ["Design", "selected"], ["Change map", "agent"], ["Review ledger", "preview"]]),
+    default: docTabsOf([["Attention"], ["Design", "selected"], ["Views", "agent"], ["Review ledger", "preview"]]),
     "many-tabs": docTabsOf(Array.from({ length: 18 }, (_, index) => [index % 5 ? `Document ${index + 1}` : `${UNBROKEN} ${index + 1}`, index === 12 ? "selected" : index === 17 ? "preview" : index % 4 === 1 ? "agent" : ""]), "Many tabs"),
     "many-items": docTabsOf(Array.from({ length: 30 }, (_, index) => [`Tab ${index + 1}`, index === 0 ? "selected" : ""]), "Many items"),
     "long-text": docTabsOf([[LONG, "selected"], [LONG, "preview"]], "Long titles"),
     "unbroken-name": docTabsOf([[UNBROKEN, "selected"], [UNBROKEN, "missing"]], "Unbroken titles"),
-    groups: groupedTabsOf([["Attention"], { name: "Components", tone: "1", tabs: [["Design", "selected agent"], ["Change map", "agent"]] }, { name: "Indexing", tone: "4", tabs: [["Requirements", "agent"]] }, ["Review ledger", "preview"]], "Groups"),
-    "collapsed-group": groupedTabsOf([["Roadmap"], { name: "Components", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Change map", "selected agent"], ["Requirements", "agent"]] }, ["Files"]], "Collapsed group")
+    groups: groupedTabsOf([["Attention"], { name: "Components", tone: "1", tabs: [["Design", "selected agent"], ["Views", "agent"]] }, { name: "Indexing", tone: "4", tabs: [["Requirements", "agent"]] }, ["Review ledger", "preview"]], "Groups"),
+    "collapsed-group": groupedTabsOf([["Roadmap"], { name: "Components", tone: "2", collapsed: true, tabs: [["Design", "agent"], ["Views", "selected agent"], ["Requirements", "agent"]] }, ["Files"]], "Collapsed group")
   },
   "prism-menu": {
     closed: menuFor(`${themeItems}${densityItems}<prism-menu-item value="catalog">Component catalog</prism-menu-item>`, { caption: "Display" }),
@@ -309,6 +312,7 @@ const SPECIMENS: Record<string, any> = {
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
     disabled: menuFor(`<prism-menu-item value="off" disabled>Unavailable</prism-menu-item>`),
     hint: menuFor(`<prism-menu-item value="palette">Command palette<span slot="hint">Ctrl K</span></prism-menu-item>`),
+    advised: menuFor(`<prism-menu-item value="harnesses">Harnesses<span slot="hint" class="prism-advised" role="img" aria-label="Suggested change" tip="Suggested change"></span></prism-menu-item>`),
     detail: menuFor(`<prism-menu-item type="radio" value="main" checked>payments / main<span slot="detail">/home/dev/src/payments-platform-monorepo-with-an-unreasonably-long-name</span><span slot="hint">in use</span></prism-menu-item>`),
     tile: menuFor(themeTiles, { wide: true }),
     segment: menuFor(densitySegments, { wide: true }),
@@ -408,7 +412,7 @@ const SPECIMENS: Record<string, any> = {
     card: `<prism-panel heading="Design" eyebrow="Slice"><p>The contract and its frozen tests.</p></prism-panel>`,
     plain: `<prism-panel heading="Diagram" variant="plain"><p>The slice's components.</p></prism-panel>`,
     inset: `<prism-panel heading="Verification" variant="inset"><p>The last passing run.</p></prism-panel>`,
-    island: `<prism-panel heading="Change map" variant="island"><p>Planned changes.</p></prism-panel>`,
+    island: `<prism-panel heading="Views" variant="island"><p>Declared drawings.</p></prism-panel>`,
     "tools-and-footer": `<prism-panel heading="Review ledger" level="3"><prism-button slot="tools" size="sm" variant="ghost">Copy link</prism-button><p>Two open findings.</p><span slot="footer"><prism-button size="sm" variant="primary">Answer</prism-button></span></prism-panel>`,
     maximizable: `<prism-panel heading="Diagram" eyebrow="Slice" maximizable><p>Maximize fills the window; Restore or Escape brings it back.</p></prism-panel>`,
     region: `<prism-panel heading="In what order do the client and the server talk?" eyebrow="Sequence view" region><p>A region landmark named by its heading.</p></prism-panel>`,
@@ -431,6 +435,7 @@ const SPECIMENS: Record<string, any> = {
   },
   "prism-tree-item": {
     leaf: `<prism-tree label="Leaf"><prism-tree-item label="Roadmap" value="roadmap"></prism-tree-item></prism-tree>`,
+    advised: `<prism-tree label="Advised"><prism-tree-item label="Harnesses" value="harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon><span slot="end" class="prism-advised" role="img" aria-label="Suggested change" tip="Suggested change"></span></prism-tree-item></prism-tree>`,
     collapsed: `<prism-tree label="Collapsed"><prism-tree-item label="Harden request retries" value="retries"><prism-tree-item label="Timeout retries" value="timeout"></prism-tree-item></prism-tree-item></prism-tree>`,
     expanded: `<prism-tree label="Expanded"><prism-tree-item label="Harden request retries" value="retries" expanded><prism-tree-item label="Timeout retries" value="timeout"></prism-tree-item></prism-tree-item></prism-tree>`,
     selected: `<prism-tree label="Selected"><prism-tree-item label="Attention" value="attention" selected><prism-badge slot="end">3</prism-badge></prism-tree-item></prism-tree>`,
@@ -537,7 +542,7 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": `<prism-disclosure summary="${UNBROKEN}" open><p>${UNBROKEN}</p></prism-disclosure>`
   },
   "prism-empty-state": {
-    default: `<prism-empty-state heading="No change map yet"><p>The slice records one when it starts.</p></prism-empty-state>`,
+    default: `<prism-empty-state heading="No views yet"><p>The slice declares them when its design is written.</p></prism-empty-state>`,
     "with-action": `<prism-empty-state heading="Nothing waits for you"><p>Answered gates move to Earlier.</p><prism-button size="sm">Open the roadmap</prism-button></prism-empty-state>`,
     "long-text": `<prism-empty-state heading="${LONG}"><p>${LONG}</p></prism-empty-state>`,
     "unbroken-name": `<prism-empty-state heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-empty-state>`
@@ -555,6 +560,7 @@ const SPECIMENS: Record<string, any> = {
   "prism-toast": {
     hidden: `<prism-toast></prism-toast><p class="catalog-note">The page's one toast shows a message at the bottom of the window for five seconds.</p>`,
     shown: toastButton("Show a message", "Answer sent", "success"),
+    action: `<prism-button data-toast="Prism updated to release 0.33.0" data-tone="info" data-toast-action="Update plugins">Show a message with an action</prism-button>`,
     "long-text": toastButton("Show a long message", LONG, "info"),
     "unbroken-name": toastButton("Show an unbroken message", UNBROKEN, "warning")
   },
@@ -983,7 +989,7 @@ scope!.addEventListener("click", (event) => {
     if (popover?.isOpen) popover.close();
     else popover?.anchorTo(button, button.hasAttribute("data-below") ? button.closest(".catalog-stage") : button);
   } else if (button.dataset.opens) (document.getElementById(button.dataset.opens) as any)?.show();
-  else (document.querySelector("prism-toast") as any)?.show(button.dataset.toast, { tone: button.dataset.tone });
+  else (document.querySelector("prism-toast") as any)?.show(button.dataset.toast, { tone: button.dataset.tone, action: button.dataset.toastAction ? { text: button.dataset.toastAction, run: () => {} } : undefined });
 });
 // A composer's specimen types its text, so its mention picker shows the step that text reaches, and presses Down that many times and Enter to choose a kind.
 customElements.whenDefined("prism-mention-picker").then(() => requestAnimationFrame(() => {

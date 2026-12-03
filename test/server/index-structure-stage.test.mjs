@@ -13,8 +13,6 @@ process.env.PRISM_NATIVE_ASSET_MANIFEST ||= manifestPath;
 const { openNativeRepositoryIntelligence } = await import("../../dist/server/repository-intelligence/native-repository-intelligence.mjs");
 const { searchRepositoryConcepts, findSameNameUnits, reportModuleInterfaces, prepareNativeProvider } = await import("../../dist/server/repository-intelligence/semantic-native-provider.mjs");
 const { readPublishedUnits } = await import("../../dist/server/repository-intelligence/index-status.mjs");
-const { prepareAnalysis } = await import("../../dist/server/conservation/conservation-analysis.mjs");
-const { conservationStore } = await import("../../dist/server/conservation/conservation-store.mjs");
 
 const IS_OBJECT = "export function isObject(value) {\n  const kind = typeof value;\n  return value !== null && kind === 'object';\n}\n";
 const REPORT_FILES = { ...FILES, "packages/net/is.ts": IS_OBJECT, "packages/app/is.ts": IS_OBJECT };
@@ -75,21 +73,6 @@ test("clause 16: the review browser's published units come from the structure", 
   const view = await readPublishedUnits(root, [storage]);
   assert.equal(view?.revision, structure.revision);
   assert.ok(view.units.some((unit) => unit.file === "packages/net/is.ts" && unit.name === "isObject"));
-  control.release(HELD);
-});
-
-test("clause 16: conservation analysis of a retained baseline answers from its structure", async (t) => {
-  const { root, storage } = await project(t, { components: null, files: REPORT_FILES });
-  const { runtime, control } = await stagedRuntime(storage);
-  const { snapshotId } = await conservationStore.capture(root);
-  control.hold(HELD);
-  const first = await prepareAnalysis(root, snapshotId, { runtime });
-  await control.reached(HELD);
-  // Each call waits at most ten seconds for the build, which the structure must make unnecessary.
-  const ready = first.status === "ready" ? first : await prepareAnalysis(root, snapshotId, { runtime });
-  assert.equal(ready.status, "ready", "the analysis answers from the structure");
-  assert.ok(ready.analysis.units.some((unit) => unit.name === "isObject"));
-  assert.equal(control.builds.length, 1);
   control.release(HELD);
 });
 

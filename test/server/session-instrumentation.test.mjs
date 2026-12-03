@@ -902,7 +902,7 @@ test("the hook command fails open for malformed input", async (context) => {
   const hookPath = fileURLToPath(new URL("../../dist/hooks/record-session-trace.mjs", import.meta.url));
   const dataDirectory = await temporaryDirectory(context, "prism-trace-hook-malformed-");
   const child = spawn(process.execPath, [hookPath], {
-    env: isolatedEnv({ CLAUDE_PLUGIN_DATA: dataDirectory }),
+    env: isolatedEnv({ PRISM_REVIEW_APP: "off", CLAUDE_PLUGIN_DATA: dataDirectory }),
     stdio: ["pipe", "pipe", "pipe"]
   });
   child.stdin.end("not-json");
