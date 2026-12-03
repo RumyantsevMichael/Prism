@@ -33,8 +33,11 @@ function liveTime(time: any, { format = "ago", className = "", slot = "" }: any 
 
 const shortTime = (time: any) => liveTime(time, { format: "short" });
 
+// A question an agent asked at a block of a store artifact is the target note-gate:<scope>:<location>#<id> of the review app's actions.
+const isQuestion = (item: any) => typeof item.target === "string" && item.target.startsWith("note-gate:");
+
 function location(item: any, ctx: any) {
-  if (item.kind === "approval" && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
+  if ((item.kind === "approval" || isQuestion(item)) && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
   const parts = [];
   if (item.initiative) parts.push(artifactChip(`initiative:${item.initiative.id}`, ctx, item.initiative.title));
   if (item.slice) parts.push(artifactChip(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title));
@@ -127,7 +130,7 @@ function gateHead(item: any, ctx: any, time: any) {
   const tag = phase !== null && phase < PHASES.length ? `<prism-phase variant="tag" phase="${PHASES[phase][0]}">${escapeHtml(PHASE_GATES[PHASES[phase][0]])}</prism-phase>` : "";
   return `<div class="gate-chips">${kindChip(item)}${tag}${when(time, "attention-time gate-time")}</div>
     <h3 class="gate-question">${escapeHtml(item.question)}</h3>
-    ${item.kind === "approval" ? servedWork(item, ctx) : gateWork(item, ctx)}`;
+    ${item.kind === "approval" || isQuestion(item) ? servedWork(item, ctx) : gateWork(item, ctx)}`;
 }
 
 // The work a question belongs to, as a row under the question: the slice with its initiative below it, or the initiative alone.
@@ -298,12 +301,12 @@ function bindDocuments(container: any, ctx: any) {
 }
 
 // An approval gate is the target approval:<id> of the review app's actions, every other gate the target gate:<initiative>/<id>.
-const answerTarget = (item: any) => item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
+const answerTarget = (item: any) => isQuestion(item) ? item.target : item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
 
 // The answer's place in the card: the shared action renderer draws the gate.answer listing of its target into it once the page is drawn.
 // The panel beside the question opens with who asked, then the answer, then Withdraw, which a question rarely needs.
 function answerSlot(item: any) {
-  const owner = item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
+  const owner = isQuestion(item) ? " data-question" : item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
   const notes = item.kind === "approval" && item.artifact?.path ? `<div class="approval-open-notes" data-approval-notes="${escapeHtml(item.artifact.path)}" hidden></div>` : "";
   return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading…</p></div>${gateWithdraw(item)}</div>`;
 }
@@ -373,8 +376,39 @@ function unavailableAnswer(item: any) {
   return `<prism-banner class="gate-unavailable" tone="warning" heading="Cannot be answered"><p>${escapeHtml(item.unavailable)}</p></prism-banner>`;
 }
 
+// The block a question is about, as a reader sees it, with the words it names marked, and the document it sits in, which opens at the question's note.
+function questionSubject(item: any, ctx: any) {
+  const path = item.artifact?.path ?? null;
+  const name = item.artifact?.title || (path ?? item.artifact?.location ?? "").split("/").pop();
+  const title = path && ctx.hasArtifact(path) ? `<a class="title-link" href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">${escapeHtml(name)}</a>` : `<span>${escapeHtml(name)}</span>`;
+  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"></prism-button>` : "";
+  const document = `<div class="prism-rows gate-documents" role="list" aria-label="Document"><prism-row wrap reveal icon="document" tone="accent">${title}<span slot="description"><span data-code-subject>${escapeHtml(path ?? item.artifact?.location ?? "")}</span></span>${open}</prism-row></div>`;
+  const text = item.block?.text ?? null;
+  const at = text !== null && item.words ? text.indexOf(item.words) : -1;
+  const shown = text === null ? `<p class="muted">The block is too large to show here; read it in the file.</p>`
+    : at < 0 ? `<p>${escapeHtml(text)}</p>`
+    : `<p>${escapeHtml(text.slice(0, at))}<mark>${escapeHtml(item.words)}</mark>${escapeHtml(text.slice(at + item.words.length))}</p>`;
+  return `${keyValues([["Document", document], ["Scope", chip(escapeHtml(item.artifact?.scope?.label ?? "workspace"))]])}
+    <div class="gate-block"><p class="label-caps">Asked about</p><blockquote class="gate-question-block">${shown}</blockquote></div>`;
+}
+
 export function gateDetail(item: any, ctx: any) {
   if (item.kind === "assistance" && item.launch) return noResultDetail(item, ctx);
+  if (isQuestion(item)) {
+    return `<article class="gate attention-item gate-decision gate-question-note" aria-label="${escapeHtml(GATE_LABELS.decision)}">
+    <header class="gate-head">
+      ${gateHead(item, ctx, item.askedAt)}
+    </header>
+    <div class="gate-body">
+      <div class="gate-main">
+        ${questionSubject(item, ctx)}
+        ${gateContext(item, ctx)}
+        ${gateGuidance(item)}
+      </div>
+      ${answerSlot(item)}
+    </div>
+  </article>`;
+  }
   if (item.kind === "approval") {
     return `<article class="gate attention-item gate-approval" aria-label="${escapeHtml(GATE_LABELS.approval)}">
     <header class="gate-head">

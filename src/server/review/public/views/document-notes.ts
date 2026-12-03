@@ -3,6 +3,7 @@
 // the notes whose text is gone after the document, and on a phone every note inline under its block.
 // Every change goes through the review app's note actions, and the page reads the notes again after each one.
 import { escapeHtml, plural } from "./util.js";
+import { createActionList } from "./actions.js";
 
 const NARROW = "(max-width: 720px)";
 // A thread on a phone shows this many newest replies and folds the rest behind a button.
@@ -861,6 +862,7 @@ class Controller {
       if (earlier.childNodes.length) element.append(earlier);
     }
     element.append(this.textElement(note.text, note.mentions ?? [], note.deliveries ?? []));
+    if (note.gate) element.append(this.gateElement(note));
     element.append(...this.earlierTexts(note, note.id));
     const sent = this.sentTo(note);
     if (sent) element.append(sent);
@@ -885,6 +887,60 @@ class Controller {
     if (actions.childNodes.length) element.append(actions);
     if (!popover && this.view.phoneReply === note.id) element.append(this.replyComposer(note, { slot: "composer", inline: true }));
     return element;
+  }
+
+  // The target of a question's gate, beside its note's: note-gate:<scope label>:<location below the scope's folder>#<gate id>.
+  gateTarget(gate: string) {
+    return `${this.target().replace(/^artifact:/, "note-gate:")}#${gate}`;
+  }
+
+  // A question's gate inside its note: the agent's recommendation, and the gate's answer controls while it waits, or the answer it got.
+  gateElement(note: any) {
+    const gate = note.gate;
+    const box = make("div", { class: "note-gate", "data-note-gate": gate.id });
+    const label = (choice: string | null) => gate.options?.find((option: any) => option.id === choice)?.label ?? choice;
+    if (gate.context) box.append(make("p", { class: "note-gate-context" }, gate.context));
+    if (gate.recommended?.reason) {
+      const pick = gate.recommended.option ? label(gate.recommended.option) : null;
+      box.append(make("p", { class: "note-gate-recommended" }, make("prism-icon", { name: "info", size: "xs" }), make("span", {}, make("strong", {}, "Recommended: "), pick ? `${pick}, because ${gate.recommended.reason}` : gate.recommended.reason)));
+    }
+    if (gate.status === "answered") {
+      const answer = gate.answer;
+      box.append(make("p", { class: "note-gate-answer" }, make("strong", {}, "Answered: "), [answer.choice ? label(answer.choice) : null, answer.note].filter(Boolean).join(". "), ` by ${answer.by?.name ?? "a person"}`));
+      return box;
+    }
+    if (gate.status === "withdrawn") {
+      box.append(make("p", { class: "note-gate-answer" }, `Withdrawn without an answer by ${gate.withdrawn?.by?.name ?? "a person"}`));
+      return box;
+    }
+    const form = make("div", { class: "note-gate-form" });
+    box.append(form);
+    if (this.options.actionApi) {
+      const list = createActionList({
+        root: form,
+        targets: [this.gateTarget(gate.id)],
+        api: this.options.actionApi,
+        drafts: (this.view.answerDrafts ??= {}),
+        groups: ["Question"],
+        actions: ["gate.answer"],
+        notice: false,
+        emptyText: "This question takes no answer here.",
+        form: {
+          heading: "Your answer",
+          wording: (_action: any, state: any) => ({
+            field: { note: { label: state.input.choice ? "Note, optional" : "Note", placeholder: state.input.choice ? "" : "Your answer in words" } },
+            submit: { label: "Send answer", variant: "primary" },
+            hint: state.ready ? "Your answer marks this question addressed." : state.hint,
+            ready: state.ready
+          })
+        },
+        onApplied: () => this.options.refresh(),
+        onRefused: (_action: any, result: any) => result.reason ?? result.message ?? "The answer was not recorded."
+      });
+      // The answer controls arrive after the popover opened, so it is placed again once they are drawn and stays inside the window.
+      Promise.resolve((list as any)?.loaded).then(() => requestAnimationFrame(() => (box.closest("prism-popover") as any)?.place?.()), () => {});
+    }
+    return box;
   }
 
   isMine(author: any) {

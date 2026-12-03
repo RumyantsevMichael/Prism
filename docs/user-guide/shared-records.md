@@ -67,6 +67,12 @@ The mentions of one note, reply, or edit, written one after another as their `@i
 A file takes at most 1000 notes and a note at most 1000 changes, past which a change is refused with `note_limit`, and nothing removes a note, a reply, or an earlier text.
 A file's notes move with it to another scope and are removed with it.
 
+An agent asks you a question about a block with `ask`, which takes the block's line, optional words within it, the question, its context, optional options, and a recommendation, as a decision gate takes them.
+The question is a note of type `question` whose gate is kept with the file's notes, so it moves and is removed with them, and the call returns the gate's id beside the note's.
+You answer it inside the note on the document page or on Attention, where it lists among the questions with the text of its block and the session that asked it.
+Your answer is stored as a file of its own in the note's folder and marks the note addressed by you, and the agent receives it from `wait_for_user_gate` with `artifact`, the file's path, as it receives an approval answer.
+A question asked with `initiative` offers to start a new orchestration session of that initiative once you have answered, and one without offers only to wake or resume the session that asked.
+
 ### Statuses change only at gates
 
 Prism records each requirement's and ADR's status in the store: `Draft` for a new requirement, `Proposed` for a new ADR, and the status written in a file that moved in from the checkout.

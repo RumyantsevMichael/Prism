@@ -342,6 +342,36 @@
   overflow-wrap: anywhere;
 }
 
+/* A question's gate inside its note: what the choice changes, the agent's recommendation, and the answer controls or the answer it got. */
+.note-gate {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  padding-top: var(--prism-space-3);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.note-gate > p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.note-gate-context {
+  color: var(--prism-color-ink-muted);
+  white-space: pre-wrap;
+}
+
+.note-gate-recommended {
+  display: flex;
+  align-items: baseline;
+  gap: var(--prism-space-2);
+}
+
+.note-gate-form {
+  min-width: 0;
+}
+
 .note-composer {
   display: grid;
   gap: var(--prism-space-2);

@@ -944,6 +944,7 @@ The agent sessions you can mention are the sessions the Agents page lists, also 
 In a note's popover, write in **Reply** and select **Reply** to answer it, select **Mark addressed** when it is dealt with, or **Reopen** an addressed note.
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
+An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
 A diagram or a structured view, such as an API view, takes notes on the whole view only, and they show after it; selecting text inside it opens no note.
