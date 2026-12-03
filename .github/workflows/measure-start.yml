@@ -23,4 +23,6 @@ jobs:
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
-      - run: node scripts/measure-server-start.mjs
+      - run: node scripts/measure-host-start.mjs 0
+      - run: node scripts/measure-host-start.mjs 3
+      - run: node scripts/measure-host-start.mjs 6
