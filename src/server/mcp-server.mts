@@ -1268,7 +1268,7 @@ async function requireCallClaims(name: string, argumentsValue: any) {
 }
 
 // The tools that change a store file, each refused whole, before it reads or changes anything, while the store's format is newer than this process understands.
-const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
+const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_notes", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
   "record_workflow_decision", "verify_slice", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
 
 async function refuseStoreWriteTool(name: string, argumentsValue: any) {
