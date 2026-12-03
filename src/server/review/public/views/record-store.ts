@@ -48,14 +48,28 @@ export function syncItem(store: any, status: any, now = Date.now(), workspace = 
     return { label: `Store unreachable · ${when ? `last synced ${when}` : "never synced"}`, tone: "danger", problem: true, message: (workspace as any).message };
   }
   if (workspace && !Object.hasOwn(PROBLEMS, status?.state)) {
-    if ((workspace as any).state === "syncing" && !(workspace as any).lastSyncedAt) return { label: "Syncing…", tone: "muted", problem: false };
-    if ((workspace as any).lastSyncedAt) return { label: `Synced ${relativeTime((workspace as any).lastSyncedAt, now)}`, tone: "ok", problem: false };
+    if ((workspace as any).state === "syncing" && !(workspace as any).lastSyncedAt) return withSavedCopies({ label: "Syncing…", tone: "muted", problem: false }, status);
+    if ((workspace as any).lastSyncedAt) return withSavedCopies({ label: `Synced ${relativeTime((workspace as any).lastSyncedAt, now)}`, tone: "ok", problem: false }, status);
   }
   if (!store.sync) return { label: "Sync off", tone: "muted", problem: false };
   if (!status) return { label: "Not synced yet", tone: "muted", problem: false };
   const when = relativeTime(status.at, now);
   const problem = Object.hasOwn(PROBLEMS, status.state);
-  return { label: `${STATES[status.state] ?? status.state}${when ? `${problem ? " · " : " "}${when}` : ""}`, tone: problem ? (status.state === "conflicts" ? "warn" : "danger") : "ok", problem };
+  return withSavedCopies({ label: `${STATES[status.state] ?? status.state}${when ? `${problem ? " · " : " "}${when}` : ""}`, tone: problem ? (status.state === "conflicts" ? "warn" : "danger") : "ok", problem }, status);
+}
+
+/** What the store's details say of the copies that syncs saved and that still wait, or "" when none waits. */
+export function savedCopiesText(count: number) {
+  if (!count) return "";
+  return `${count === 1 ? "A copy that a sync saved waits" : `${count} copies that syncs saved wait`} below, because the upstream won a conflict against this machine's version. The warning stays until each copy is removed from the store's .prism-sync/conflicts/ folder.`;
+}
+
+// A copy that a sync saved waits until a person removes it, whatever later syncs or an agent's tool result said, so a sync state that warns of nothing else warns of it.
+// A danger state, or the conflicts state that already warns, stays as it is.
+function withSavedCopies(item: any, status: any) {
+  const count = status?.savedCopies ?? 0;
+  if (!count || item.tone === "danger" || status?.state === "conflicts") return item;
+  return { label: `${item.label} · ${plural(count, "saved conflict")}`, tone: "warn", problem: true, note: savedCopiesText(count) };
 }
 
 // How quickly a change made outside Prism shows: at once where every record folder is watched, and within the listing interval elsewhere.
@@ -113,13 +127,16 @@ function recordName(path: any, describe: any) {
   return named.label === named.kind ? named.kind : `${named.kind} · ${named.label}`;
 }
 
-function conflictsHtml(conflicts: any, status: any, describe: any) {
-  if (!conflicts.length) return '<p class="muted">No saved conflicts in this store.</p>';
+function conflictsHtml(conflicts: any, status: any, describe: any, others: any[] = []) {
+  if (!conflicts.length && !others.length) return '<p class="muted">No saved conflicts in this store.</p>';
   const latest = new Set((status?.conflicts ?? []).map((item: any) => item.savedAs).filter(Boolean));
-  return `<ul class="conflict-list">${conflicts.map((item: any) => `
+  // A saved artifact, status record, comment, or store root file has no diff here, so it is named by the place its copy waits, which keeps the warning honest about every copy it counts.
+  const rest = others.length ? `<p class="muted">Other saved copies, which an agent can compare and redo:</p><ul class="conflict-list">${others.map((item: any) => `<li class="conflict-body muted" data-saved-copy><code>${escapeHtml(item.savedAs)}</code> · saved ${escapeHtml(relativeTime(item.at))}</li>`).join("")}</ul>` : "";
+  const records = conflicts.length ? `<ul class="conflict-list">${conflicts.map((item: any) => `
     <li><prism-disclosure class="conflict" data-saved-as="${escapeHtml(item.savedAs)}" summary="${escapeHtml(`${recordName(item.path, describe)} · saved ${relativeTime(item.at)}${latest.has(item.savedAs) ? " · latest sync" : ""}`)}">
       <div class="conflict-body"><p class="muted">Loading the saved copy…</p></div>
-    </prism-disclosure></li>`).join("")}</ul>`;
+    </prism-disclosure></li>`).join("")}</ul>` : "";
+  return `${records}${rest}`;
 }
 
 // A record the local side deleted while the upstream changed it has no saved copy, so the latest status names it alone.
@@ -168,7 +185,7 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
     if (tone === "muted") storeIcon?.removeAttribute("tone");
     else storeIcon?.setAttribute("tone", tone);
     storeButton.dataset.name = where.short;
-    const tip = [where.title, sync ? [sync.label, sync.message ?? status?.message].filter(Boolean).join(": ") : "", sync?.problem ? "Click for details" : ""];
+    const tip = [where.title, sync ? [sync.label, sync.message ?? sync.note ?? status?.message].filter(Boolean).join(": ") : "", sync?.problem ? "Click for details" : ""];
     storeButton.setAttribute("tip", tip.filter(Boolean).join("\n"));
   }
 
@@ -183,6 +200,7 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
         ${store.awaitingMove?.message ? `<p class="store-message is-warn">${escapeHtml(store.awaitingMove.message)}</p>` : ""}
         ${store.keptInCheckout?.message ? `<p class="store-message" data-kept-in-checkout>${escapeHtml(store.keptInCheckout.message)}</p>` : ""}
         ${readOnly ? "" : sync?.message ? `<p class="store-message is-danger" data-unreachable>${escapeHtml(sync.message)}</p>` : problem && status?.message ? `<p class="store-message ${status.state === "conflicts" ? "is-warn" : "is-danger"}">${escapeHtml(status.message)}</p>` : ""}
+        ${readOnly || !sync?.note ? "" : `<p class="store-message is-warn" data-saved-copies>${escapeHtml(sync.note)}</p>`}
         ${outside?.message ? `<p class="store-message" data-outside-changes>${escapeHtml(outside.message)}</p>` : ""}
         ${storeFacts(store, status, workspace, readOnly)}
         ${outsideFoldersHtml(outside)}
@@ -194,8 +212,9 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
     const holder = content.querySelector("[data-conflicts]");
     if (!holder) return;
     let conflicts = [];
-    try { conflicts = (await fetchJson("./api/store/conflicts")).conflicts; } catch { holder.innerHTML = '<p class="error">The saved conflicts could not be listed.</p>'; return; }
-    holder.innerHTML = conflictsHtml(conflicts, status, describe);
+    let others = [];
+    try { ({ conflicts, others = [] } = await fetchJson("./api/store/conflicts")); } catch { holder.innerHTML = '<p class="error">The saved conflicts could not be listed.</p>'; return; }
+    holder.innerHTML = conflictsHtml(conflicts, status, describe, others);
     for (const details of holder.querySelectorAll("prism-disclosure.conflict")) details.addEventListener("toggle", () => details.hasAttribute("open") && loadConflict(details));
     const first = holder.querySelector("prism-disclosure.conflict");
     first?.setAttribute("open", "");

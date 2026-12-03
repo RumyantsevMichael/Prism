@@ -69,7 +69,6 @@ export function parseEntityRef(ref: any) {
 
 // Prism's own records by kind, matched on their path; a record's name is its kind and the title of the initiative or slice that owns it, never its file name.
 const RECORD_KINDS: [RegExp, any][] = [
-  [/(^|\/)change-map\.json$/i, "Change map"],
   [/(^|\/)review\.json$/i, "Review ledger"],
   [/(^|\/)state\.json$/i, "Coordination state"],
   [/(^|\/)initiative\.json$/i, "Initiative record"],
@@ -87,7 +86,7 @@ const RECORD_KINDS: [RegExp, any][] = [
 ];
 const NAMED_BY_KIND = new Set(["Roadmap", "Glossary", "Workflow settings"]);
 
-/** The kind of one of Prism's records or documents at `path`, such as Design, Diagram, or Change map, or null for another file. */
+/** The kind of one of Prism's records or documents at `path`, such as Design, Diagram, or Review ledger, or null for another file. */
 export function recordKind(path: any) {
   return RECORD_KINDS.find(([pattern]) => pattern.test(String(path ?? "")))?.[1] ?? null;
 }

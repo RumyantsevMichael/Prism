@@ -1,6 +1,5 @@
 import { ACTIVE_OPERATIONS_SCHEMA } from "./workflow/active-operations.mjs";
 import { CONSERVATION_TOOLS } from "./conservation/conservation-tools.mjs";
-import { GET_CHANGE_MAP_SCHEMA, UPDATE_CHANGE_MAP_SCHEMA } from "./conservation/change-map.mjs";
 import { REPOSITORY_CONTEXT_INPUT_LIMITS } from "./repository-intelligence/repository-intelligence.mjs";
 import { PERSONAL_SETTINGS } from "./workflow/personal-settings.mjs";
 import { INITIATIVE_TOOLS } from "./workflow/initiative.mjs";
@@ -188,18 +187,6 @@ export const tools = [
   },
   ...CONSERVATION_TOOLS,
   ...NATIVE_INTELLIGENCE_TOOLS,
-  {
-    name: "get_change_map",
-    description: "Read a bounded page of a slice change map, addressed by initiative and slice, through MCP. Pin expectedRevision across pages and to the audited design. Reads never create files. A slice with an accepted design has no map until its first passing verify_slice run derives one, and the missing map does not block it.",
-    inputSchema: GET_CHANGE_MAP_SCHEMA,
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-  },
-  {
-    name: "update_change_map",
-    description: "Insert, update, or remove change map entries in one validated atomic batch. Read first and pass its revision. Use null only for creation. Never edit the artifact directly. Missing addition evidence keeps drafts not ready for FIT.",
-    inputSchema: UPDATE_CHANGE_MAP_SCHEMA,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-  },
   {
     name: "get_review_url",
     description: "Start or update the local Prism review server and return a human review URL only. Use artifacts to open every listed artifact as a tab marked as presented by the agent, in the tab strip that every window of the review session shares, and to focus the first one; the human's open tabs stay open, and an empty array focuses Attention. This tool does not open a browser or return rendered image data.",

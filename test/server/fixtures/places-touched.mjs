@@ -25,10 +25,9 @@ export async function prepareTouched(root) {
     "- change `src/retry.mjs`: `retryUntilDeadline` retries until the deadline (§1, §2)",
     ""
   ].join("\n"));
-  await writeText(root, "test/retry.test.mjs", "import test from \"node:test\";\ntest(\"retries until the deadline\", () => {});\ntest(\"restarts the attempt clock\", () => {});\n");
   const { updateDesignView } = await import(pathToFileURL(path.join(ROOT, "dist/server/workflow/design-view.mjs")).href);
   await updateDesignView({ projectRoot: root, initiative: "retry-hardening", slice: "timeout-retries", examples: [
-    { clause: 1, file: "test/retry.test.mjs", test: "retries until the deadline", example: "an attempt times out with time left, and it is retried" },
-    { clause: 2, file: "test/retry.test.mjs", test: "restarts the attempt clock", example: "a retried attempt gets a full attempt timeout" }
+    { clause: 1, file: "test/retry/deadline.test.mjs", test: "retries until the deadline", example: "an attempt times out with time left, and it is retried" },
+    { clause: 2, file: "test/retry/deadline.test.mjs", test: "restarts the attempt clock", example: "a retried attempt gets a full attempt timeout" }
   ] });
 }

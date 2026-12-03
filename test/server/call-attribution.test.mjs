@@ -155,8 +155,8 @@ test("attributes cost per wave, design run, and slice and per role, with subagen
   await appendFile(fixture.subagentTranscript, claudeMessage({ id: "msg_s2", time: "10:01:10", usage: [20, 0, 0, 20], agent: agentId }));
   // An undeclared subagent call during design targets design run 3, two design-audit waves having started.
   await call({
-    tool: `${PRISM}get_change_map`,
-    id: "call-change-map",
+    tool: `${PRISM}update_design_view`,
+    id: "call-design-view",
     input: { projectRoot: project, initiative: "demo", slice: "alpha" },
     time: "10:01:20",
     end: "10:01:21",

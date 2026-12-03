@@ -83,8 +83,15 @@ test("§48: dragging the sidebar's edge sets its width between 200 and 480 pixel
   await page.reload();
   await sidebar(page).waitFor();
   assert.equal(await settled(width, 200), 200, "a reload keeps the width");
+  // Each click of the double click is a press without a move, which stores nothing, so only the reset is stored and no earlier width lands after it.
+  const stored = [];
+  const record = (request) => { if (request.method() === "PUT" && /\/api\/preferences$/.test(new URL(request.url()).pathname)) stored.push(request.postDataJSON()); };
+  page.on("request", record);
   await edge.dblclick();
   assert.equal(await settled(width, 248), 248, "a double click returns it to 248");
+  await settled(() => stored.length, (count) => count > 0);
+  page.off("request", record);
+  assert.deepEqual(stored, [{ "sidebar.width": null }], "the double click stores only the reset");
   assert.equal(await settled(async () => (await preferences(base))["sidebar.width"], null), null, "and forgets the width");
   await edge.focus();
   await page.keyboard.press("ArrowRight");

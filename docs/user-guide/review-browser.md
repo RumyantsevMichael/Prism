@@ -148,7 +148,7 @@ With the focus on a tab, the arrow keys, Home, and End move between tabs, Enter 
 The page bar below the tabs holds Back and Forward and the trail of the page's place, initiative, and slice by title.
 Back and Forward, Alt+Left and Alt+Right, and the browser's own buttons move through the pages you visited in that browser tab, and the address names the selected tab.
 A page that an agent presents opens as the next page.
-Prism's records and documents appear by title and kind, such as Design, Diagram, or Change map, and only repository files are named by their path.
+Prism's records and documents appear by title and kind, such as Design, Diagram, or Review ledger, and only repository files are named by their path.
 A tab whose file was moved or deleted, or whose initiative or slice no longer exists, is dimmed and struck through, and its page says so and offers Close tab.
 The tab and its page return to normal on their own when the target comes back, for example after a checkout.
 When Prism moves a record from its legacy location into `.prism/`, a tab on that record follows it to the new path.
@@ -923,9 +923,8 @@ Beside the view choice, a line lists the unstarted leaves that can be designed n
 A slice page shows the slice's design views, its design from `slice.md`, the verification run, the review ledger, its [verified files](#a-slices-files-after-verification), and every file in the slice folder.
 It is the page to read at a design gate.
 Under its title a tag line names the slice's phase with its gate or status, such as `Design · design gate open`, beside its requirements, and ends with who holds the slice, the activity, and the time left, with the exact times on hover or focus.
-The tabs are Design, Views, Verification, Review, Files, and Change map.
+The tabs are Design, Views, Verification, Review, and Files.
 The Views tab counts the views, the Review tab the open findings, and the Files tab the slice folder's files.
-The Change map tab is last and marked Deprecated, because the Files tab and the verified result replace it; it stays until existing slices no longer need it.
 The Verification tab shows the latest verification run, and each frozen test, each failing test, and the run's log open in the side panel.
 A frozen test shows the content the design froze: the work tree's file, the copy Prism keeps for a slice that has not started, or, with a note, the changed file when no frozen copy is left.
 A failing test opens its frozen test at the line that names it when exactly one frozen test names it, and otherwise stays plain text, so it never opens a test that only shares its name.
@@ -937,7 +936,7 @@ Below, filters show the findings of one reviewer, of the severities you keep pre
 The findings are grouped by status in the order work moves, `OPEN`, `IN PROGRESS`, `REOPENED`, `FIXED`, `VERIFIED`, and `DEFERRED`, each most severe first with its severity's bars, and a line names the statuses that have no findings.
 Choosing a finding shows it beside the list, or under it in a narrow window, with where it was raised, its contract clause, its evidence, what closes it, the implementer's evidence, and its history; the ledger opens on the most severe unresolved finding.
 A deferred finding is one you accepted with a follow-up at the review loop decision, and its row and details name its decision gate, its follow-up, and the wave that deferred it.
-Folds below hold the waves, with their reviewers, what each compared, its findings, its run totals, and a button that filters the list to the findings it raised, then the assessments, any conflicts, the operation history, and the record's details.
+Folds below hold the waves, with their reviewers, what each compared, its findings, its run totals, and a button that filters the list to the findings it raised, then the assessments that a review from an earlier version recorded, any conflicts, the operation history, and the record's details.
 On Attention, the review loop decision shows its summary with the findings of each wave as a table.
 **Details and settings** at the end of the page bar shows the slice's outcome, slug, parent, children, dependencies, and active work, and the initiative's settings.
 
@@ -965,19 +964,13 @@ Line numbers come from the latest published index, so they can drift if the file
 In a repository with [components](workflow.md#components), they come from each component's latest index, so a file of a component that has no index yet has no line numbers.
 Below the file, the card gives the reason for the change, then the contract clauses it serves and the tests cited for those clauses.
 A change that names no clause supports the slice as a whole.
-After a passing verification run, each card also says what the verified result actually changed, and marks each file "as planned", "partly as planned", or "planned but untouched".
-Files the result changed that the Changes section does not name are listed under "Changed without a plan".
+After a passing verification run, each card marks its file "as planned" when the run recorded the file as changed or removed since the slice started, or "planned but untouched" when it did not, and a removed file says so.
+The run records whole files, so the card says that a file changed, not which functions changed.
+A run that recorded too many files to list them all, or that ran before the current design was accepted, gives no comparison.
+Files the result changed that the Changes section does not name are listed under "Changed without a plan", except the frozen tests.
 An unplanned or untouched file is not an error, but it is the first place to look.
 
-For a slice with an accepted design, Prism derives the change map itself after a passing verification run, by comparing the source when the design was accepted with the source the run tested.
-It lists the functions, sections, and files that were added, changed, or removed, and the slice page says when it is still being built.
-An agent-planned change map, from slices designed before verification runs, starts with a readiness line that jumps to the first blocked change.
-
-Each change has one card with its reason, its before and after references, its own problems, and its reuse evidence.
-A reference opens the file, at the heading when the reference names one.
-Group changes by action or by file, and blocked changes come first.
-An evidence link, such as a receipt or a baseline snapshot, opens the evidence drawer at the right of the page, which leaves the page usable and stays open while you open records from it; Esc or **Close** closes it.
-The graph mode shows the same changes as before, change, and after nodes, and a node jumps to its card.
+An evidence link, such as a search receipt or the snapshot of a review wave from an earlier version, opens the evidence drawer at the right of the page, which leaves the page usable and stays open while you open records from it; Esc or **Close** closes it.
 
 Each review wave card, slice page, and initiative page shows run totals from the recorded runs: runs, wall time, elapsed and summed active time, token categories, and tool calls.
 On an initiative page the head sums them up, such as `3 h 55 min active · ≈ 19.9M tokens`, and opens the whole table.

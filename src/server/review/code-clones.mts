@@ -435,6 +435,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
   const answeredReaders = new WeakSet<object>();
   // The branch reader of each clone, by clone folder, which reads one set of tips at a time in the background and keeps its answer.
   const branchReaders = new Map<string, ReturnType<typeof createBranchReader>>();
+  // The owners that the latest branches request of each clone named, by clone folder, so a fetch that moves the tips can start their read.
+  const askedOwners = new Map<string, string[]>();
   // The file reads of each clone, by clone folder, with the tree listings and declarations they keep.
   const fileReads = new Map<string, ReturnType<typeof cloneContents>>();
   // When each entry's latest fetch started or ended, and the fetch that a Code request started because none ran within the fetch interval, kept apart from the entries.
@@ -519,6 +521,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     const clone = entry.clone;
     fetching.set(clone, (fetching.get(clone) ?? 0) + 1);
     let moved = false;
+    let after = "";
     const run = serial(entry.clone, async () => {
       const cloned = await exists(folderOf(entry));
       const before = await tipsOf(folderOf(entry));
@@ -530,7 +533,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
         else failedClones.set(entry, { count: (failedClones.get(entry)?.count ?? 0) + 1, at: Date.now() });
       }
       // A fetch that fails may still have moved some tips, so the tips are compared whatever its outcome.
-      moved = (await tipsOf(folderOf(entry))) !== before;
+      after = await tipsOf(folderOf(entry));
+      moved = after !== before;
       if (!entries.includes(entry)) return moved;
       if (outcome.ok) Object.assign(entry, { state: "on", message: null, reason: null, fetchedAt: new Date().toISOString() });
       else Object.assign(entry, { state: "unreachable", reason: (outcome as any).reason ?? null, message: cloned
@@ -544,6 +548,12 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       else fetching.set(clone, fetching.get(clone)! - 1);
       // The workspaces hear of moved tips once the fetch has ended, so a page that asks again reads the new tips rather than an answer held while the fetch ran.
       if (!moved) return;
+      // No read starts while a fetch runs, and on a slow machine or remote the next fetch can start as soon as this one ends,
+      // so the read of the new tips starts now, for the owners last asked, rather than waiting for a request that arrives between two fetches.
+      const folder = folderOf(entry);
+      const reader = branchReaders.get(folder);
+      const owned = askedOwners.get(folder);
+      if (!closed && after && !fetching.has(clone) && reader && owned) reader.answer(after, owned);
       for (const workspace of new Set(entries.filter((item) => item.clone === clone).map((item) => item.workspace))) {
         try { onTipsMoved(workspace); } catch { /* A listener's failure never fails the fetch. */ }
       }
@@ -575,6 +585,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       heldCommits.delete(folder);
       keptRefs.delete(folder);
       branchReaders.delete(folder);
+      askedOwners.delete(folder);
       fileReads.delete(folder);
     }).catch(() => {});
     removals.add(removal);
@@ -791,9 +802,11 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
      * so an answer follows a push that the remote holds, a slow remote holds a request no longer than that, and an answer for the tips that the clone holds is never withheld;
      * a fetch already under way, such as the one an open page's fetch timer started, is not followed by another, and its end tells the workspace when it moved the tips;
      * while any fetch runs on, it answers only an answer already read and starts no read, since the fetch may be moving the tips one branch at a time.
-     * With waitMs, a read that this call leaves preparing is awaited up to waitMs from the end of that wait, so a small repository answers at once rather than on a later request.
+     * With waitMs, a read that this call leaves preparing is awaited until waitMs from the call's start, so a small repository answers at once rather than on a later request,
+     * and the fetch's wait counts toward it, so a request is held no longer than the longer of the two waits rather than their sum, which could outlast the page's own deadline.
      */
     async branches(workspace: any, repository: string, owned: Iterable<string> = [], { freshMs = null, waitMs = 0 }: { freshMs?: number | null; waitMs?: number } = {}) {
+      const began = Date.now();
       const entry = entryOf(workspace, repository);
       if (!entry?.clone) return null;
       if (entry.state === "preparing") return { state: "preparing" };
@@ -819,13 +832,17 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       const tipsKey = tipsKeyOf(head.ok ? head.text.trim() : "", branches);
       if (!branchReaders.has(folder)) branchReaders.set(folder, createBranchReader(branchGit(folder)));
       const reader = branchReaders.get(folder)!;
+      const names = [...owned];
+      askedOwners.set(folder, names);
+      owned = names;
       // A running fetch may be moving the tips one branch at a time, so while it runs only an answer already read goes out, and no read starts for tips it may still move,
       // unless the reader has given no answer yet, as for a clone whose branches nobody asked for before this fetch, which reads the tips Git holds now rather than answering preparing until the fetch ends.
       if (fetching.has(entry.clone) && answeredReaders.has(reader)) return reader.ready(tipsKey, owned) ?? { state: "preparing" };
       let model = reader.answer(tipsKey, owned);
-      if (model === undefined && waitMs > 0) {
+      const left = began + waitMs - Date.now();
+      if (model === undefined && left > 0) {
         let timer: NodeJS.Timeout | undefined;
-        const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs); });
+        const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, left); });
         await Promise.race([reader.idle(), waited]);
         clearTimeout(timer);
         model = reader.ready(tipsKey, owned);

@@ -4,7 +4,7 @@ import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { hostEnv, project, relay, runHook, stateFolder } from "./fixtures/personal-server.mjs";
+import { hostEnv, project, relay, runHook, startApp, stateFolder } from "./fixtures/personal-server.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // A session's start hooks run in the personal server, which keeps a hook running after its host stopped waiting for it, so the session's first
@@ -22,10 +22,14 @@ test("the first call waits for the registration that a session-start hook is sti
   execFileSync("git", ["clone", "-q", pathToFileURL(remote).href, base], { stdio: "pipe" });
   execFileSync("git", ["config", "remote.origin.uploadpack", "sleep 3; git-upload-pack"], { cwd: base, stdio: "pipe" });
   const env = hostEnv(folder, { CLAUDE_PROJECT_DIR: root });
-  const hook = runHook("offer-prism", { input: startInput(root), env, cwd: root });
+  // The personal server already runs, so the hook reaches it within its start budget even on a slow runner, where starting the server first could
+  // take longer than that budget and serve the hook apart, in a folder of its own.
+  await startApp(folder, { CLAUDE_PROJECT_DIR: root });
+  let ended = null;
+  const hook = runHook("offer-prism", { input: startInput(root), env, cwd: root }).then((result) => { ended = result; return result; });
   const registering = path.join(base, ".prism-sync", "registering");
   const marked = await settled(() => readdir(registering).catch(() => []), (files) => files.includes("project.json"), { timeout: 30000 });
-  assert.deepEqual(marked, ["project.json"], "the start hook marked its registration of the repository name pending");
+  assert.deepEqual(marked, ["project.json"], `the start hook marked its registration of the repository name pending${ended ? `; the hook ended with ${ended.code} after ${Math.round(ended.ms)} ms: ${(ended.stdout + ended.stderr).slice(0, 2000)}` : ""}`);
   const host = await relay(context, { cwd: root, env });
   assert.deepEqual(await readdir(registering), ["project.json"], "the call arrives while the registration is still pending");
   const answer = (await host.call("get_roadmap", { projectRoot: root })).message;

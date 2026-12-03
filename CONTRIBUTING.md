@@ -61,7 +61,7 @@ src/                 # editable server, native helper, and hook sources
   server/            # the mcp, cli, review-app, and plugin-root modules, and one directory per domain
     workflow/        # coordination state, artifact storage, decision history
     review/          # review server, review ledger, browser assets in public/
-    conservation/    # change map and conservation analysis
+    conservation/    # evidence store, review tools, and evidence schemas
     repository-intelligence/  # providers, native semantic runtime, unit types
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
@@ -171,7 +171,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard passed.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
 When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
@@ -180,6 +180,14 @@ Run one shard locally the way CI does, or list its files:
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --shard 2/4 -- --test-timeout=1200000
 node scripts/test-shard.mjs --shard 2/4 --list
+```
+
+A test file that asserts a wall-clock bound of the app, such as a file opening within 500 milliseconds, runs in no shard.
+CI's `timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
+Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them locally the way CI does:
+
+```bash
+PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
 
 When a shard runs much longer than the others, record the durations again with a full run on that system and commit the rewritten file.
@@ -244,7 +252,7 @@ Run a local human review from the repository root:
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
 That command starts the review app with a `PATH` from `scripts/hostless-path.mjs`, which holds no real Claude Code or Codex, because Prism launches a headless session by itself for each format migration run, and the demo holds a nonconforming file.
 The review demo scripts and the test command use the same `PATH`.
-The seed builds a temporary project whose roadmap, initiative records, change map, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
+The seed builds a temporary project whose roadmap, initiative records, verification run, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
 The project is a Git repository, so the browser also lists its source files.
 The browser opens on Attention, which lists the recorded user gates, and the rail's Work place groups the initiatives being worked on by state, lists a few unfinished slices of each, and expands an initiative whose page or slice is open or that has a slice in progress or claimed.
 Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes answered gates to the agent with the next user message until the agent resolves them.

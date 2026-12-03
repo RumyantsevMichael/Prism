@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
@@ -480,10 +480,14 @@ export async function storeWritesRefused(projectRootPath: string) {
   return (await storeFormatOf(projectRootPath).catch(() => null))?.refused === true;
 }
 
-/** The latest sync outcome of a project's record store, or null when the store does not sync or has not synced yet. */
+/**
+ * The latest sync outcome of a project's record store, or null when the store does not sync or has not synced yet,
+ * with savedCopies, how many copies that syncs saved still wait in the store, since a later sync's outcome says nothing of a copy an earlier one saved.
+ */
 export async function recordSyncStatus(projectRootPath: string) {
   const store = await recordStoreOf(projectRootPath).catch(() => null);
-  return store?.sync ? readSyncStatus(store.base) : null;
+  const status = store?.sync ? await readSyncStatus(store.base) : null;
+  return status === null ? null : { ...status, savedCopies: (await listSavedCopies(store!.base).catch(() => [])).length };
 }
 
 /**
@@ -511,6 +515,11 @@ export async function describeRecordStore(projectRootPath: string) {
 /** Every local record version that a sync of the project's record store saved, newest first. */
 export async function listRecordStoreConflicts(projectRootPath: string) {
   return listSavedConflicts((await recordStoreOf(projectRootPath)).base);
+}
+
+/** Every other copy that a sync of the project's record store saved, such as an artifact's, newest first: { path, savedAs, at }. */
+export async function listRecordStoreOtherCopies(projectRootPath: string) {
+  return (await listSavedCopies((await recordStoreOf(projectRootPath)).base)).filter((copy: any) => !copy.record).map(({ path, savedAs, at }: any) => ({ path, savedAs, at }));
 }
 
 /** One saved local record version of the project's record store and the record it was saved from, or null. */

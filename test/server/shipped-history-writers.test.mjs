@@ -3,11 +3,10 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { deriveSliceChangeMap } from "../../dist/server/conservation/derived-change-map.mjs";
 import { refuseShipped } from "../../dist/server/workflow/shipped-history.mjs";
 import { answerUserGate, recordPersonAction } from "../../dist/server/workflow/state.mjs";
 
-// The writers outside the MCP tools, a review browser action, a browser answer, and a derived change map, also leave a shipped initiative's records as they are.
+// The writers outside the MCP tools, a review browser action and a browser answer, also leave a shipped initiative's records as they are.
 const AT = "2026-11-03T23:35:20.345Z";
 
 async function shippedRoot(context) {
@@ -39,11 +38,4 @@ test("a review browser action that would change a shipped initiative's state is 
   assert.equal(unchanged.entry, null, "an action that changes nothing still answers");
   await assert.rejects(answerUserGate({ projectRoot: root, initiative: "reports", id: "g1", choice: "keep" }), shippedRefusal);
   assert.deepEqual(await readdir(path.join(root, ".prism")), before);
-});
-
-test("a shipped initiative's slice gets no derived change map", async (context) => {
-  const root = await shippedRoot(context);
-  const result = await deriveSliceChangeMap({ projectRoot: root, initiative: "reports", slice: "download" });
-  assert.equal(result.status, "unavailable");
-  assert.match(result.reason, /shipped/);
 });

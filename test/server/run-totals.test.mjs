@@ -322,3 +322,17 @@ test("a wave total is not exact when an entry of its slice key was skipped as in
   const wave = totals.waves.find((item) => item.wave === "design-1");
   assert.notEqual(wave.totals.inputTokens.coverage, "exact", "the wave total must not claim exact coverage");
 });
+
+test("a slice's verification runs, contract defects, and dependents runs share its runs folder without making its totals partial", async (context) => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "prism-run-totals-verified-")));
+  defer(context, () => rm(root, { recursive: true, force: true }));
+  const key = { kind: "runs", initiative: "demo", slice: "alpha" };
+  await appendRecord(root, key, "a".repeat(64), waveRecord("a".repeat(64), 1));
+  await appendRecord(root, key, "c".repeat(64), { kind: "verification", startedAt: BASE, finishedAt: BASE, passed: true });
+  await appendRecord(root, key, "d".repeat(64), { kind: "contract-defect", reportedAt: BASE, defects: [] });
+  await appendRecord(root, key, "e".repeat(64), { kind: "dependents", scope: "alpha", startedAt: BASE, passed: true });
+
+  const totals = await readSliceRunTotals(root, { initiative: "demo", slice: "alpha" });
+  assert.equal(totals.slice.inputTokens.coverage, "exact", "only the agent run counts");
+  assert.equal(totals.waves.find((item) => item.wave === "design-1").totals.inputTokens.coverage, "exact");
+});

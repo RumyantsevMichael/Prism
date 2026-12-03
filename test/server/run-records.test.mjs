@@ -132,8 +132,8 @@ async function reviewAndDelegate(session, root) {
   await session.message(session.subagentTranscript, { id: "msg_s1", at: 1.1, usage: [10, 0, 0, 10], agent: agentId });
   await session.call({ tool: "Read", id: "call-read", input: { file_path: path.join(root, "README.md") }, at: 1.2, agent: agentId });
   await session.call({
-    tool: `${PRISM}get_change_map`,
-    id: "call-change-map",
+    tool: `${PRISM}update_design_view`,
+    id: "call-design-view",
     input: { projectRoot: root, initiative: "demo", slice: "beta" },
     at: 1.5,
     agent: agentId
