@@ -19,6 +19,10 @@ export interface WorkspaceSettingsAccess {
   registrations(): Promise<Map<string, string[]>>;
   state(repository: string): Promise<{ state: string; message?: string | null }>;
   clone(repository: string): Promise<SettingsClone | null>;
+  /** Clone a repository being added from its address before it is registered; settle ends the add's hold on the clone. */
+  add(repository: string, remote: string): Promise<{ ok: boolean; reason: string | null; settle: () => Promise<void> }>;
+  /** Follow the store's registrations now, as a workspace fetch does, answering them. */
+  follow(): Promise<Map<string, string[]>>;
   directory: string;
 }
 

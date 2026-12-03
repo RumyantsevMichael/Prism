@@ -1297,6 +1297,26 @@ const SETTINGS_SAVE = {
   effect: "Writes the workspace name and the project-wide settings to the record store, and commits and pushes each repository's settings with this computer's Git credentials."
 };
 
+// Adding and removing a repository of the workspace, each asking first, since an add clones with this computer's Git credentials and a removal deletes Prism's clone.
+const repositoryBase = { ...workspaceBase, workspace: false, repositories: true };
+const REPOSITORY_ADD = {
+  ...repositoryBase,
+  id: "repository.add",
+  label: "Add repository",
+  effect: "Clones the repository into Prism's own folder with this computer's Git credentials, then registers it in the record store.",
+  fields: () => [
+    text("address", "Repository address", 2000, { required: true, hint: "The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it." }),
+    text("name", "Name in this workspace", 64, { required: true, hint: "How agents and pages refer to it. Taken from the address; change it if another repository already has this name." })
+  ]
+};
+const REPOSITORY_REMOVE = {
+  ...repositoryBase,
+  id: "repository.remove",
+  label: "Remove repository",
+  effect: "Ends the repository's registration in the record store, keeping its records, and deletes Prism's own clone of its code.",
+  fields: () => [text("name", "Repository", 64, { required: true })]
+};
+
 // A settings action's input: exactly the fields it takes, a key among those the target offers, and a value kept as written, the empty value meaning null.
 function settingsInput(definition: any, context: any, input: any) {
   const fields = definition.fields(context);
@@ -1333,6 +1353,7 @@ function settingsRefusal(error: any) {
  */
 async function applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env }: { projectRoot: string; parsed: any; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
   if (definition.workspace) return applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env });
+  if (definition.repositories) return applyRepositoryChange({ definition, read, request, entryOf });
   const screen = await settingsView();
   const current = view(definition, read);
   if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
@@ -1562,8 +1583,39 @@ async function applyWorkspaceSettings({ projectRoot, definition, read, request, 
   return { applied, actions: [view(definition, read)], save };
 }
 
+/**
+ * Apply repository.add or repository.remove of the workspace settings window: check the input before any Git command, ask for confirmation,
+ * then clone and register, or end the registration. An add answers the action result plus repository, the repository's entry of the window's read.
+ */
+async function applyRepositoryChange({ definition, read, request, entryOf }: { definition: any; read: any; request: any; entryOf: any }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const values: any = readInput(current.fields, request.input);
+  const repositories = await import("../review/workspace-repositories.mjs");
+  const name = String(values.name ?? "").trim();
+  if (definition.id === "repository.add") {
+    const address = String(values.address ?? "").trim();
+    await repositories.checkAdd({ projectRoot: read.root, address, name, fail });
+    if (request.confirmed !== true) {
+      const message = `Prism clones ${address} with this computer's Git credentials and adds it to this workspace as ${name}.`;
+      throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+    }
+    const repository = await repositories.addRepository({ projectRoot: read.root, access: read.access, address, name, fail });
+    const applied = await entryOf({ current: { ...current, value: null }, after: { repository: name, address } }, read);
+    return { applied, actions: [view(definition, read)], repository };
+  }
+  await repositories.checkRemove({ projectRoot: read.root, name, fail });
+  if (request.confirmed !== true) {
+    const message = `Prism removes ${name} from this workspace. Its records stay, and Prism deletes its own copy of ${name}'s code.`;
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  await repositories.removeRepository({ projectRoot: read.root, access: read.access, name, fail });
+  const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
+  return { applied, actions: [view(definition, read)] };
+}
+
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;

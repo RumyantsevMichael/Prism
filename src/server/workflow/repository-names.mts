@@ -365,6 +365,26 @@ async function confirmRegistration(base: string, name: string, facts: any, fail:
   } finally { await mark.release(); }
 }
 
+/** The repository name rule as a sentence, which a refused name quotes. */
+export const REPOSITORY_NAME_RULE = `A repository name uses lowercase letters, digits, hyphens, or underscores, starting and ending with a letter or digit, with at most ${NAME_MAX} characters, and is no Windows device name, which is con, prn, aux, nul, com0 to com9, or lpt0 to lpt9.`;
+
+/**
+ * Write one registration of the store at base under the registration lock, so no checkout registers the same name meanwhile:
+ * change takes every registration as read now, { name, remotes, root, document, unreadable }, and answers the registration to write, or throws a refusal that writes nothing.
+ * Answers the registration written; the caller syncs the store.
+ */
+export async function writeRegistration(base: string, name: string, change: (registrations: any[]) => any, fail: any) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  return withRegistrationLock(base, fail, async () => {
+    const contents = await change(await readRegistrations(base, fail));
+    await writeAtomically(registrationFile(base, name), serialize(contents));
+    return contents;
+  });
+}
+
+/** Every registration of the store at base as read now, in name order: { name, remotes, root, document, unreadable }. */
+export const readStoreRegistrations = (base: string, fail: any) => readRegistrations(base, fail);
+
 /**
  * Check a checkout's repository name against its record store before any record operation touches the store.
  * Resolves to { repository, created } for an accepted name, where created says this check wrote a new registration; refuses with fail(code, message, { proposed }),

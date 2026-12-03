@@ -2,6 +2,8 @@
 // It reads GET <base>/api/project-settings, shows a Project section, a Repositories section, and one section per repository, keeps every change
 // until one Save, checks the changes when a field loses focus, and saves them through settings.save, which writes the store and commits and pushes
 // each repository's settings through Prism's own clone. The window stays open after Save and shows each part's outcome.
+// The Repositories section adds a repository by its address through repository.add, which clones it before registering it, and removes one through
+// repository.remove after asking; those two apply at once, and only a new repository's settings file waits for Save.
 import { READ_ONLY_NOTICE } from "./actions.js";
 import { editComponent } from "./component-editor.js";
 import { escapeHtml, plural } from "./util.js";
@@ -10,6 +12,9 @@ const html = escapeHtml;
 
 const PROJECT_LEAD = "Shared with everyone in this workspace. Agents read these when they plan and commit.";
 const REPOSITORIES_LEAD = "The code this workspace works on. Agents plan and change code in these repositories.";
+const NO_REPOSITORIES = "Add the repositories of your project, such as its backend and its frontend. You can add more at any time.";
+const REPOSITORY_ADDRESS_HINT = "The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it.";
+const REPOSITORY_NAME_HINT = "How agents and pages refer to it. Taken from the address; change it if another repository already has this name.";
 const NAME_HINT = "How this workspace is named in the context selector and on every page.";
 const ADDRESS_HINT = "The repository where Prism keeps this workspace's plans and records. Paste it into Add workspace on another computer to connect it.";
 const SESSIONS_NOTE = "running agents keep the settings they started with";
@@ -171,6 +176,8 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     for (const repository of repositories()) {
       for (const setting of repository.settings ?? []) read.set(repositoryKey(repository.name, setting.key), setting.value ?? null);
       read.set(repositoryKey(repository.name, "convert"), false);
+      // A repository added in this window without a Prism configuration gets its settings file at the next Save.
+      read.set(repositoryKey(repository.name, "create"), false);
     }
     for (const [key, pushed] of onBranch) {
       if (read.has(key) && same(read.get(key), pushed.base)) read.set(key, pushed.value);
@@ -195,6 +202,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     if (key.startsWith("project:")) return PHRASES[key.slice(8)] ?? "a project setting";
     const [, name, setting] = key.split(":");
     if (setting === "convert") return `the format update of ${name}`;
+    if (setting === "create") return `the settings file of ${name}`;
     if (setting === "components") return `the components of ${name}`;
     return `how to check a change in ${name}`;
   }
@@ -209,18 +217,20 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     if (names.length) {
       changes.repositories = names.map((name) => {
         const own = keys.filter((key) => key.startsWith(`repository:${name}:`)).map((key) => key.split(":")[2]);
-        const settings = Object.fromEntries(own.filter((key) => key !== "convert").map((key) => [key, normalized(values.get(repositoryKey(name, key)))]));
+        const settings = Object.fromEntries(own.filter((key) => key !== "convert" && key !== "create").map((key) => [key, normalized(values.get(repositoryKey(name, key)))]));
         return { name, revision: repositoryOf(name)?.revision ?? "none", settings, convert: own.includes("convert"), push: push[name] ?? "default" };
       });
     }
     return changes;
   }
 
-  async function apply(action: string, changes: any) {
+  const apply = (action: string, changes: any) => applyInput(action, { changes: JSON.stringify(changes) });
+
+  async function applyInput(action: string, input: any) {
     const response = await fetch(`${base}/api/actions/apply`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...writeHeaders() },
-      body: JSON.stringify({ action, target: "settings:workspace", input: { changes: JSON.stringify(changes) }, revision: "workspace", confirmed: true })
+      body: JSON.stringify({ action, target: "settings:workspace", input, revision: "workspace", confirmed: true })
     }).catch(() => null);
     if (!response) return { status: 0, json: { message: "The review app did not answer, so nothing was saved. Try again in a moment." } };
     return { status: response.status, json: await response.json().catch(() => ({ message: "The review app returned an unreadable answer." })) };
@@ -335,12 +345,17 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
 
   function repositoriesHtml() {
     const list = repositories();
+    const off = disabledIf(!writable);
     const rows = list.map((repository) => {
       const state = repository.state === "on" ? `${repository.defaultBranch ?? "no default branch"} · ${componentCount(repository)}` : repository.state === "preparing" ? "Preparing" : "Unreachable";
-      return `<div class="workspace-settings-row"><div><strong>${html(repository.name)}</strong><span class="workspace-settings-sub">${html(shortAddress(repository.address))} · ${html(state)}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-open="${html(`repository:${repository.name}`)}">Settings</prism-button></div></div>`;
+      return `<div class="workspace-settings-row" role="listitem"><div><strong>${html(repository.name)}</strong><span class="workspace-settings-sub">${html(shortAddress(repository.address))} · ${html(state)}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-open="${html(`repository:${repository.name}`)}">Settings</prism-button><prism-button size="sm" variant="ghost" data-remove="${html(repository.name)}"${off}>Remove</prism-button></div></div>`;
     }).join("");
-    const content = list.length ? `<div class="workspace-settings-list">${rows}</div>` : `<prism-empty-state heading="No repositories yet"><p>Register a repository with this workspace's store, and its settings show here.</p></prism-empty-state>`;
-    return `<section class="settings-section workspace-settings-section" aria-labelledby="workspace-settings-repositories">${head("workspace-settings-repositories", "Repositories", REPOSITORIES_LEAD)}<div class="workspace-settings-form">${content}</div></section>`;
+    const add = (variant: string) => `<prism-button${variant}${variant ? " slot=\"actions\"" : ""} data-add-repository${off}><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add repository</prism-button>`;
+    const refused = removeProblem ? `<prism-banner tone="danger" heading="${html(removeProblem.heading)}">${html(removeProblem.message)}</prism-banner>` : "";
+    const content = list.length
+      ? `<div class="workspace-settings-form">${refused}<div class="workspace-settings-list-head"><span></span>${add("")}</div><div class="workspace-settings-list" role="list">${rows}</div></div>`
+      : `${refused}<prism-empty-state heading="No repositories yet">${html(NO_REPOSITORIES)}${add(" variant=\"primary\"")}</prism-empty-state>`;
+    return `<section class="settings-section workspace-settings-section" aria-labelledby="workspace-settings-repositories">${head("workspace-settings-repositories", "Repositories", REPOSITORIES_LEAD)}${content}</section>`;
   }
 
   function outcomeHtml(repository: any) {
@@ -401,7 +416,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
   }
 
   // The control that holds the focus, named so that a redraw finds it again: its field key, its section link, or its action.
-  const ACTIONS = ["data-back", "data-copy", "data-convert", "data-git-message", "data-new-branch", "data-pull-request", "data-add-component"];
+  const ACTIONS = ["data-back", "data-copy", "data-convert", "data-git-message", "data-new-branch", "data-pull-request", "data-add-component", "data-add-repository"];
   function focusedControl() {
     const active = document.activeElement;
     if (!active || !body.contains(active)) return null;
@@ -410,6 +425,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     if (control.dataset.key) return `[data-key="${CSS.escape(control.dataset.key)}"]`;
     if (control.dataset.open) return `[data-open="${CSS.escape(control.dataset.open)}"]`;
     if (control.dataset.editComponent) return `[data-edit-component="${CSS.escape(control.dataset.editComponent)}"]`;
+    if (control.dataset.remove) return `[data-remove="${CSS.escape(control.dataset.remove)}"]`;
     const action = ACTIONS.find((name) => control.hasAttribute(name));
     return action ? `[${action}]` : "";
   }
@@ -667,9 +683,176 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     } else if (target.hasAttribute("data-pull-request")) {
       const link = outcomes.get(section.slice(11))?.link;
       if (link) globalThis.open(link, "_blank", "noopener,noreferrer");
-    } else if (target.hasAttribute("data-add-component")) openComponent(section.slice(11), null);
+    } else if (target.hasAttribute("data-add-repository")) openAddRepository();
+    else if (target.dataset.remove) askToRemove(target.dataset.remove);
+    else if (target.hasAttribute("data-add-component")) openComponent(section.slice(11), null);
     else if (target.dataset.editComponent !== undefined) openComponent(section.slice(11), Number(target.dataset.editComponent));
   });
+
+  // ---- Adding and removing repositories ----
+
+  // Why the latest removal was refused, shown in the Repositories section until the next add or removal.
+  let removeProblem: { heading: string; message: string } | null = null;
+
+  // A repository that an add or a removal changed takes its place in the window's read, and every field it brings counts as read.
+  function repositoriesChanged(list: any[]) {
+    data.repositories = [...list].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    readValues();
+    for (const key of [...values.keys()]) if (!read.has(key)) values.delete(key);
+    for (const [key, value] of read) if (!values.has(key)) values.set(key, value);
+    outcomeNote = null;
+    renderNav();
+    renderSection();
+    syncFooter();
+  }
+
+  // The Add a repository dialog over the window: the name follows the address's last segment until the person types one, Add clones and registers
+  // the repository at once, a refusal marks the field it names and keeps the dialog open, and a repository without a Prism configuration gets its
+  // settings file as an unsaved change of the window.
+  function openAddRepository() {
+    if (!writable || !data || editing) return;
+    const dialog: any = document.createElement("prism-dialog");
+    dialog.className = "repository-add";
+    dialog.setAttribute("heading", "Add a repository");
+    dialog.setAttribute("size", "sm");
+    const form = document.createElement("div");
+    form.className = "component-editor-form";
+    const address: any = document.createElement("prism-field");
+    address.setAttribute("label", "Repository address");
+    address.setAttribute("hint", REPOSITORY_ADDRESS_HINT);
+    const name: any = document.createElement("prism-field");
+    name.setAttribute("label", "Name in this workspace");
+    name.setAttribute("hint", REPOSITORY_NAME_HINT);
+    const problem = document.createElement("div");
+    form.append(address, name, problem);
+    const status = document.createElement("span");
+    status.slot = "footer-note";
+    const cancel: any = document.createElement("prism-button");
+    cancel.slot = "footer";
+    cancel.textContent = "Cancel";
+    const confirm: any = document.createElement("prism-button");
+    confirm.slot = "footer";
+    confirm.setAttribute("variant", "primary");
+    confirm.textContent = "Add";
+    dialog.append(form, status, cancel, confirm);
+    const fields: Record<string, any> = { address, name };
+    let named = false;
+    let busy = false;
+    let finished = false;
+
+    const value = (field: any) => String(field.value ?? "").trim();
+    const sync = () => confirm.toggleAttribute("disabled", busy || !value(address) || !value(name));
+    function mark(field: string | null, message: string | null) {
+      for (const [key, control] of Object.entries(fields)) {
+        const error = key === field ? message : null;
+        control.toggleAttribute("invalid", Boolean(error));
+        if (error) control.setAttribute("error", error);
+        else control.removeAttribute("error");
+      }
+      problem.innerHTML = message && !field ? `<prism-banner tone="danger" heading="The repository was not added">${html(message)}</prism-banner>` : "";
+    }
+
+    address.addEventListener("input", () => {
+      if (!named) name.value = String(address.value ?? "").trim().replace(/[?#].*$/, "").replace(/\/+$/, "").split(/[/:]/).at(-1)?.replace(/\.git$/i, "") ?? "";
+      mark(null, null);
+      sync();
+    });
+    name.addEventListener("input", () => {
+      named = true;
+      mark(null, null);
+      sync();
+    });
+
+    confirm.addEventListener("click", async () => {
+      if (busy || confirm.hasAttribute("disabled")) return;
+      busy = true;
+      status.textContent = `Cloning ${value(name)}…`;
+      sync();
+      const answer = await applyInput("repository.add", { address: value(address), name: value(name) });
+      busy = false;
+      status.textContent = "";
+      if (finished || disposed) return;
+      if (answer.status !== 200 || !answer.json?.repository) {
+        const field = answer.json?.field === "address" || answer.json?.field === "name" ? answer.json.field : null;
+        mark(field, answer.json?.message ?? "The review app refused the repository.");
+        sync();
+        const marked = field ? fields[field] : address;
+        (marked.control ?? marked.querySelector("input"))?.focus();
+        return;
+      }
+      const repository = answer.json.repository;
+      finished = true;
+      dialog.close();
+      removeProblem = null;
+      repositoriesChanged([...repositories().filter((item) => item.name !== repository.name), repository]);
+      if (repository.format === "none") changed(repositoryKey(repository.name, "create"), true);
+      toast(repository.format === "none" ? `Added ${repository.name}. Save to add its settings file.` : `Added ${repository.name}.`);
+      const control = body.querySelector<HTMLElement>(`[data-remove="${CSS.escape(repository.name)}"]`);
+      if (control) focusInside(control);
+    });
+
+    cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("prism-close", (event: any) => {
+      if (event.target !== dialog) return;
+      finished = true;
+      queueMicrotask(() => dialog.remove());
+      if (editing === dialog) editing = null;
+    });
+    editing = dialog;
+    document.body.append(dialog);
+    sync();
+    dialog.show();
+  }
+
+  // The question before a repository leaves the workspace, an alert dialog whose Cancel has the focus; Remove applies at once, and a refusal shows in the section.
+  function askToRemove(repositoryName: string) {
+    if (!writable || !data || editing) return;
+    const question: any = document.createElement("prism-dialog");
+    question.className = "repository-remove";
+    question.setAttribute("alert", "");
+    question.setAttribute("size", "sm");
+    question.setAttribute("heading", `Remove ${repositoryName} from this workspace?`);
+    const sentence = document.createElement("p");
+    sentence.textContent = `Its records stay, and Prism deletes its own copy of ${repositoryName}'s code.`;
+    const remove: any = document.createElement("prism-button");
+    remove.slot = "footer";
+    remove.setAttribute("variant", "danger");
+    remove.textContent = "Remove";
+    const cancel: any = document.createElement("prism-button");
+    cancel.slot = "footer";
+    cancel.setAttribute("variant", "primary");
+    cancel.setAttribute("autofocus", "");
+    cancel.textContent = "Cancel";
+    question.append(sentence, remove, cancel);
+    let busy = false;
+    remove.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      remove.setAttribute("disabled", "");
+      const answer = await applyInput("repository.remove", { name: repositoryName });
+      question.close();
+      if (disposed) return;
+      if (answer.status !== 200) {
+        removeProblem = { heading: `${repositoryName} stays in this workspace`, message: answer.json?.message ?? "The review app refused the removal." };
+        renderSection();
+        return;
+      }
+      removeProblem = null;
+      outcomes.delete(repositoryName);
+      for (const key of [...values.keys()]) if (key.startsWith(`repository:${repositoryName}:`)) values.delete(key);
+      repositoriesChanged(repositories().filter((item) => item.name !== repositoryName));
+      toast(`Removed ${repositoryName} from this workspace.`);
+    });
+    cancel.addEventListener("click", () => question.close());
+    question.addEventListener("prism-close", (event: any) => {
+      if (event.target !== question) return;
+      queueMicrotask(() => question.remove());
+      if (editing === question) editing = null;
+    });
+    editing = question;
+    document.body.append(question);
+    question.show();
+  }
 
   // ---- Components ----
 

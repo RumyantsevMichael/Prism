@@ -474,7 +474,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     try {
       const transports = await readTransports(codeDirectory);
       const cloned = await git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", entry.remote, temporary], { transports });
-      if (!cloned.ok) return { ok: false, message: reasonOf(cloned) };
+      // An add shows Git's own reason, naming the remote without any credential, as a settings save does.
+      if (!cloned.ok) return { ok: false, message: reasonOf(cloned), reason: withoutCredentials(gitReason(cloned.stderr || `git exited with code ${cloned.code}`)) };
       for (const setting of [["remote.origin.fetch", `+${BRANCHES}*:${BRANCHES}*`], ["remote.origin.tagOpt", "--no-tags"], ["gc.auto", "0"]]) {
         const set = await git(temporary, ["config", ...setting]);
         if (!set.ok) return { ok: false, message: reasonOf(set) };
@@ -637,7 +638,8 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       const added = await serial(LIST, async () => {
         const fresh: any[] = [];
         for (const entry of entries.filter((item) => item.workspace === workspace)) {
-          if (!registrations.has(entry.repository) && !keep.has(entry.repository)) forget(entry);
+          // A repository being added keeps its entry and clone until its registration is written or the add ends.
+          if (!registrations.has(entry.repository) && !keep.has(entry.repository) && !entry.adding) forget(entry);
         }
         // A registration that cannot be read and has no entry, as after a restart or on a machine that never cloned it, is unreachable with why, never preparing.
         for (const repository of keep) {
@@ -677,6 +679,35 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       if (!entry?.clone) throw Object.assign(new Error(`The repository ${repository} registers no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
       await refresh(entry);
       return stateOf(entry);
+    },
+
+    /**
+     * Clone a repository that is being added to a workspace now, from remote, before its registration exists: { ok, reason, settle }.
+     * The entry is kept while the add runs, whatever registrations a workspace fetch gives meanwhile, and settle ends that, after which the registrations decide again;
+     * a clone that fails leaves no entry and no folder, and answers Git's reason without credentials.
+     */
+    async add(workspace: any, repository: string, remote: string) {
+      const entry = await serial(LIST, async () => {
+        const found = entryOf(workspace, repository);
+        const wanted = await entryFor(workspace, repository, [remote]);
+        if (found && found.clone === wanted.clone) return Object.assign(found, { adding: true });
+        if (found) forget(found);
+        entries.push(Object.assign(wanted, { adding: true }));
+        return wanted;
+      });
+      const settle = () => serial(LIST, async () => { delete entry.adding; });
+      if (!entry.clone) {
+        await settle();
+        throw Object.assign(new Error(`The address of ${repository} is no network remote, so Prism cannot keep a clone of its code.`), { status: 409, code: "no_remote" });
+      }
+      await refresh(entry);
+      if (entry.state === "on") return { ok: true, reason: null, settle };
+      const reason = entry.reason ?? entry.message;
+      await serial(LIST, async () => {
+        delete entry.adding;
+        if (entries.includes(entry)) forget(entry);
+      });
+      return { ok: false, reason, settle: async () => {} };
     },
 
     /** Drop every entry of a workspace that leaves the list, deleting each clone that no other listed workspace's entry names once a clone or fetch of it under way ends. */

@@ -415,6 +415,16 @@ The window lists **Project** and **Repositories**, and under the heading **Repos
 **Project** holds what everyone in the workspace shares: **Workspace name**, **Workspace address** with **Copy**, the store's address to paste into Add workspace on another computer, and then, under **Product**, **Issues**, **Commits**, and **Rules for agents**, each project-wide setting with a sentence on what it is for.
 **Issue tracker** is a choice of GitHub Issues, GitLab Issues, Jira, Linear, or Other beside its **Project address**, **Issue labels** and **Commit scopes** are lists where Enter adds a value and each value's button removes it, and **Run statistics** is On or Off.
 **Repositories** lists each repository with its address, default branch, and number of components, or its state while Prism is still cloning it or cannot reach it, and **Settings** opens that repository's section.
+
+**Add repository** opens the small **Add a repository** dialog, which needs only the **Repository address**, the HTTPS or SSH address you would clone it from.
+**Name in this workspace** follows the address's last part without `.git`, such as `billing-worker` for `git@github.com:acme/billing-worker.git`, until you type a name of your own.
+**Add** clones the repository into Prism's own folder with this computer's Git credentials, so you must be able to clone it, and only then registers it in the workspace's record store; it needs no working copy of yours.
+A refused add marks the field it is about with the reason and keeps the dialog open: an address that is not HTTPS or SSH, or that holds a password, token, query, or fragment, a name that is not lowercase letters, digits, hyphens, and underscores of at most 64 characters, or that another repository of the workspace already has, an address already in the workspace, or a repository that Git could not clone, with Git's reason.
+An added repository shows in the list and under the heading **Repositories** at once, and when it has no Prism configuration yet, its settings file counts as one unsaved change, which **Save** commits and pushes to its default branch as `.prism/workflow.yaml`, naming the repository and the workspace's store.
+
+**Remove** on a repository's row first asks **Remove <repository> from this workspace?**, with **Cancel** focused.
+While a work item that is not shipped yet has a slice in the repository, the removal is refused, and the section names those work items, such as `api holds slices of exports, which is not shipped yet, so it stays in this workspace.`
+Otherwise **Remove** ends the repository's registration at once: the registration stays in the store with the time it was removed, every record that names the repository stays, and Prism deletes its own clone of the repository's code.
 A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
 A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
 
@@ -434,7 +444,7 @@ The window stays open, and its footer says what was saved and what was not, such
 - When Git cannot finish the push, such as an unreachable remote, the section shows Git's reason and keeps your values.
 
 **Cancel**, **Close**, and Escape close a window without changes at once; with changes they first ask **Discard <n> unsaved changes?**, naming the settings that would go back to their saved values, and **Keep editing**, which has the focus, returns to the window with every change kept.
-A tab that [can only read](#which-tabs-can-make-changes) shows every value with its controls disabled and the read-only notice.
+A tab that [can only read](#which-tabs-can-make-changes) shows every value with its controls disabled, **Add repository** and every **Remove** among them, and the read-only notice.
 On a phone the window fills the screen and shows its sections first, and a chosen section shows alone with **All sections** to go back.
 
 ### Project and repository settings
@@ -455,7 +465,7 @@ A repository whose clone is not ready or cannot be reached lists only its state 
 The target `settings:project` offers **Change a project-wide setting** (`settings.set`), which writes the setting into the record store and reaches everyone who shares the store.
 A workspace without a record store keeps its project-wide settings in each repository's configuration, so the action is unavailable there and says why.
 
-The target `settings:workspace` of a listed workspace offers two actions, `settings.check` and `settings.save`, which both take one field, `changes`: a JSON text of at most 200,000 characters of the form `{ workspaceName, project, repositories }`, each part optional.
+The target `settings:workspace` of a listed workspace offers `settings.check` and `settings.save`, which both take one field, `changes`: a JSON text of at most 200,000 characters of the form `{ workspaceName, project, repositories }`, each part optional.
 
 - `workspaceName` is `{ revision, value }`.
 - `project` is `{ revision, settings }`, mapping project-wide keys to values.
@@ -495,6 +505,17 @@ A save that changed anything answers `takesEffect` with `Running sessions keep t
 
 Prism runs no command for a save but Git, with every argument built by Prism itself without a shell and every file path after `--`, an empty hooks folder of its own, and no terminal or SSH prompt, so no setting's value becomes part of a command line.
 A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is never written.
+
+The target `settings:workspace` also offers `repository.add`, with the fields `address` and `name`, and `repository.remove`, with the field `name`, and each asks you to confirm first:
+
+- `repository.add` asks `Prism clones <address> with this computer's Git credentials and adds it to this workspace as <name>.`
+  Before any Git command it refuses, writing nothing, an address that is not an `https` or SSH Git address, or that holds a user name other than an SSH login, a password, a token, a query, or a fragment, with 400 `address_invalid`; a name that breaks the repository name rule with 400 `name_invalid`; a name that a repository of the workspace already has with 409 `repository_exists`; and an address already registered with 409 `repository_registered`, naming that repository.
+  Each refusal names its `field`, `address` or `name`, and no credential.
+  It then clones the repository into the review app folder's `code/`, and a clone that fails is refused with 409 `clone_failed` and Git's `reason`, leaving no clone and no registration.
+  Only after the clone succeeds does it write `repositories/<name>.json` to the store, `{ schemaVersion: 1, name, remotes: [address], root, registeredAt }`, with `root` the root commit of the clone's default branch, and answer `repository`, the repository's entry as `GET <base>/api/project-settings` lists it, whose `format` is `none` when the default branch holds no Prism configuration.
+- `repository.remove` asks `Prism removes <name> from this workspace. Its records stay, and Prism deletes its own copy of <name>'s code.`
+  It refuses a name that no current registration holds with 404 `repository_unknown`, and a repository in which a slice of an initiative that the roadmap does not record as shipped names its component, as `<name>/<component>`, with 409 `repository_in_use` and `initiatives`, those initiatives in name order.
+  Otherwise it adds `removedAt` to the registration, keeping every other field and every record that names the repository, and Prism deletes its clone.
 
 On a session server, `GET api/project-settings` answers the record store's address, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, each with its id, repository, folder, branch, default branch, and settings.
 The session server offers no `settings:workspace` target, since a repository's settings are saved only through the clone that the review app keeps.

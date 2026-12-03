@@ -879,13 +879,21 @@ const ACTION_STATUS: Record<string, any> = {
   settings_changed: 409,
   git_identity_missing: 409,
   git_hooks_unsafe: 409,
-  push_failed: 409
+  push_failed: 409,
+  // The refusals of adding and removing a repository of a workspace.
+  address_invalid: 400,
+  name_invalid: 400,
+  repository_exists: 409,
+  repository_registered: 409,
+  clone_failed: 409,
+  repository_in_use: 409,
+  repository_unknown: 404
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
 // A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns, and a push refusal the count and the newest of the commits Prism did not make.
 // The largest body an action request may have, which holds a settings save's changes of 200,000 characters however they are escaped.
 const ACTION_BODY_MAX = 2 * 1024 * 1024;
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "repository", "key", "rule", "line", "count", "commits"];
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "repository", "key", "rule", "line", "count", "commits", "initiatives"];
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 
 export function sendJson(response: any, statusCode: any, body: any) {
@@ -2091,7 +2099,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         if (result.applied || result.wake !== undefined) forgetWorkspace();
         // A launch, stop, or resume also answers with the launched session it changed, and a wake with whether it arrived and any warning that its history entry was not recorded; an approval's or comment's artifact stays in the event alone.
         // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}) });
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           // An approval or a comment belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.

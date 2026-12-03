@@ -413,6 +413,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
             ? code.state(view.id, repository)
             : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.` },
           clone: (repository: string) => code.settingsClone(view.id, repository),
+          // Adding a repository clones it before its registration exists, and an add or a removal follows the registrations it wrote at once.
+          add: (repository: string, remote: string) => code.add(view.id, repository, remote),
+          follow: () => followRegistrations(view, { now: true }),
           directory
         },
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
