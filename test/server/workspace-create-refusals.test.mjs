@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { anotherMachineClone, commitFiles, git, isolateGit, networkStore, place, pushToRemote, startApp } from "./fixtures/workspace-view.mjs";
@@ -88,4 +88,48 @@ test("a kept clone of an empty repository takes the pushed first commit from the
   assert.equal(git(store.bare, "rev-list", "--count", "main"), "1");
   assert.equal(git(clone, "rev-parse", "HEAD"), git(store.bare, "rev-parse", "main"));
   assert.equal((await prism.workspaces()).find((entry) => entry.id === answer.json.workspace.id)?.name, "Exports");
+});
+
+test("a kept empty clone of a repository that another machine has since made a workspace is added with created false, and Connect then adds it too", async (context) => {
+  const { where, store, prism, create } = await started(context);
+  const clone = await keptClone(where, store);
+  await pushToRemote(where, store.bare, { "roadmap.json": `${JSON.stringify({ schemaVersion: 1, workspaceName: "Theirs", initiatives: [] }, null, 2)}\n` }, "their workspace");
+  const tip = git(store.bare, "rev-parse", "main");
+  const answer = await create();
+  assert.equal(answer.status, 200, answer.body);
+  assert.equal(answer.json.created, false);
+  assert.equal(git(store.bare, "rev-parse", "main"), tip, "nothing is pushed");
+  assert.equal(git(clone, "rev-parse", "HEAD"), tip, "the kept clone takes the remote's branch and makes no commit");
+  assert.equal((await prism.workspaces()).find((entry) => entry.id === answer.json.workspace.id)?.name, "Theirs");
+  const connect = await prism.post("/api/workspaces", { url: store.url });
+  assert.equal(connect.status, 200, connect.body);
+  assert.deepEqual(await storeFolders(where), [path.basename(clone)]);
+});
+
+test("Connect over a kept empty clone of a repository that has since gained a workspace adds it", async (context) => {
+  const { where, store, prism } = await started(context);
+  const clone = await keptClone(where, store);
+  git(clone, "symbolic-ref", "HEAD", "refs/heads/master");
+  await pushToRemote(where, store.bare, { "roadmap.json": `${JSON.stringify({ schemaVersion: 1, workspaceName: "Theirs", initiatives: [] }, null, 2)}\n` }, "their workspace");
+  const connect = await prism.post("/api/workspaces", { url: store.url });
+  assert.equal(connect.status, 200, connect.body);
+  assert.equal(git(clone, "rev-parse", "HEAD"), git(store.bare, "rev-parse", "main"));
+});
+
+test("a kept empty clone on an unborn branch other than the pushed one takes the first commit, and a later write keeps one root", async (context) => {
+  const { where, store, prism, create } = await started(context);
+  const clone = await keptClone(where, store);
+  git(clone, "symbolic-ref", "HEAD", "refs/heads/master");
+  const answer = await create("Exports");
+  assert.equal(answer.status, 200, answer.body);
+  assert.equal(answer.json.created, true);
+  assert.equal(git(store.bare, "rev-list", "--count", "main"), "1");
+  assert.equal(git(clone, "symbolic-ref", "HEAD"), "refs/heads/main");
+  assert.equal(git(clone, "rev-parse", "HEAD"), git(store.bare, "rev-parse", "main"));
+  assert.equal((await prism.workspaces()).find((entry) => entry.id === answer.json.workspace.id)?.name, "Exports");
+  const sync = await import("../../dist/server/workflow/record-store-sync.mjs");
+  await writeFile(path.join(clone, "roadmap.json"), `${JSON.stringify({ schemaVersion: 1, workspaceName: "Later", initiatives: [] }, null, 2)}\n`);
+  assert.equal((await sync.syncRecordStoreNow(clone)).state, "ok");
+  assert.equal(git(store.bare, "rev-list", "--max-parents=0", "--all").split("\n").length, 1, "the repository keeps one root commit");
+  assert.equal(git(store.bare, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
 });

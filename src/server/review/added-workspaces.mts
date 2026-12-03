@@ -107,19 +107,34 @@ async function pushFirstCommit(base: string, name: string) {
   return withoutCredentials(status?.message || `The store's sync ended as ${status?.state ?? "unknown"}.`);
 }
 
-// The new workspace's first commit, pushed from a clone of the repository's own in a temporary folder, which is removed whatever happens, so a clone that was already
-// in the stores folder never holds a commit that did not reach the remote. A repository that is no longer empty is refused as any other that holds files.
-async function pushFirstCommitApart(url: string, name: string) {
+// What a clone of the repository's own finds, made in a temporary folder that is removed whatever happens, since a clone kept in the stores folder that holds no commit may be stale.
+// With a name, the new workspace's first commit is pushed from it when the repository is empty, so a kept clone never holds a commit that did not reach the remote.
+// It answers { branch, created } with the remote's branch, a repository that holds a workspace with created false, or { failed } with Git's or the sync's message,
+// and refuses a repository that holds other files as any other; without a name it answers { branch, empty } and pushes nothing.
+async function lookApart(url: string, name: string | null): Promise<any> {
   const scratch = await mkdtemp(path.join(os.tmpdir(), "prism-create-"));
   try {
     let fresh;
     try { fresh = await cloneAddedStore(url, { directory: scratch, refuseEmpty: false }); }
-    catch (error) { return withoutCredentials(error.message); }
-    if (!(await emptyRepository(fresh.base))) throw fail(409, "store_not_empty", NOT_EMPTY);
-    return await pushFirstCommit(fresh.base, name);
+    catch (error) { return { failed: withoutCredentials(error.message) }; }
+    const branch = (await runGit(fresh.base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text || null;
+    if (name === null) return { branch, empty: await holdsNoCommit(fresh.base) };
+    if (await emptyRepository(fresh.base)) {
+      const failed = await pushFirstCommit(fresh.base, name);
+      return failed ? { failed } : { branch, created: true };
+    }
+    if (await holdsWorkspace(fresh.base)) return { branch, created: false };
+    throw fail(409, "store_not_empty", NOT_EMPTY);
   } finally {
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+}
+
+// A kept clone that holds no commit loses nothing when its unborn branch takes another name, so it takes the remote's branch by name, such as main for a clone on master,
+// and then that branch's commits and files through a sync, which adopts the pushed branch of an unborn one.
+async function takeRemoteBranch(base: string, branch: string | null) {
+  if (branch && await holdsNoCommit(base)) await runGit(base, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  await syncRecordStoreNow(base).catch(() => null);
 }
 
 // A folder store is the person's own folder, named by its absolute path or a file:// URL.
@@ -208,15 +223,23 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
       }
       // A refused create keeps no clone that it made, and leaves one that was already here as it was.
       const drop = () => (cloned.cloned ? rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) : Promise.resolve());
+      const pushFailed = (failed: string) => fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
       if (create) {
+        // A clone that was already here and holds no commit is never written to and decides nothing, since the remote may have gained commits since it was made:
+        // a clone of its own decides, makes and pushes the first commit when the repository is empty, and the kept clone then takes the remote's branch.
+        if (!cloned.cloned && await holdsNoCommit(cloned.base)) {
+          const looked = await lookApart(url, create.name);
+          if (looked.failed) throw pushFailed(looked.failed);
+          await takeRemoteBranch(cloned.base, looked.branch);
+          await remember(identity, url, seenUrls);
+          return { identity, merged: false, created: looked.created };
+        }
         if (await emptyRepository(cloned.base)) {
-          // A clone that was already here is never written to: the first commit is made and pushed from a clone of its own, and the kept clone takes it from the remote.
-          const failed = cloned.cloned ? await pushFirstCommit(cloned.base, create.name) : await pushFirstCommitApart(url, create.name);
+          const failed = await pushFirstCommit(cloned.base, create.name);
           if (failed) {
             await drop();
-            throw fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
+            throw pushFailed(failed);
           }
-          if (!cloned.cloned) await syncRecordStoreNow(cloned.base).catch(() => null);
           await remember(identity, url, seenUrls);
           return { identity, merged: false, created: true };
         }
@@ -225,9 +248,12 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
           throw fail(409, "store_not_empty", NOT_EMPTY);
         }
       }
-      // A clone that was already here is used as it is, but an empty one is still the person's to confirm.
+      // A clone that was already here is used as it is, but an empty one is still the person's to confirm, once a clone of its own shows that the remote holds no commit either;
+      // otherwise the kept clone takes the remote's branch, as a clone made now would hold it.
       if (!create && !cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
-        throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
+        const looked = await lookApart(url, null);
+        if (!looked.failed && !looked.empty) await takeRemoteBranch(cloned.base, looked.branch);
+        if (await holdsNoCommit(cloned.base)) throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
       }
       if (cloned.cloned) {
         const roots = await rootCommits(cloned.base);
