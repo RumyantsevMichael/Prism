@@ -519,6 +519,8 @@ The target `settings:workspace` also offers `repository.add`, with the fields `a
   It refuses a name that no current registration holds with 404 `repository_unknown`, and a repository in which a slice of an initiative that the roadmap does not record as shipped names its component, as `<name>/<component>`, with 409 `repository_in_use` and `initiatives`, those initiatives in name order; an initiative whose record Prism cannot read counts as one, and the check runs again just before the registration is written.
   Otherwise it adds `removedAt` to the registration, keeping every other field and every record that names the repository, and Prism deletes its clone.
 
+A store whose sync is off is never synced by either action, as no other record change syncs it: its own records decide, so neither action is refused because its remote cannot be reached, and nothing is committed or pushed.
+
 On a session server, `GET api/project-settings` answers the record store's address, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, each with its id, repository, folder, branch, default branch, and settings.
 The session server offers no `settings:workspace` target, since a repository's settings are saved only through the clone that the review app keeps.
 

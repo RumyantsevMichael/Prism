@@ -390,10 +390,12 @@ export const syncConfirms = (status: any) => CONFIRMING.has(status?.state);
  * as read now and answers the registration to write or throws a refusal; the registration is marked pending before it is written, so every other check waits on it,
  * and is then confirmed with the store's remote by a sync of its own and decided again under the lock against what the store then holds.
  * A sync that cannot confirm withdraws the registration and refuses with unconfirmed(status); a registration that another machine's won, or that decide now refuses, is withdrawn and refused.
+ * A store whose sync is off, sync false, is never synced here, as no other record write syncs it, so the registration decided under the lock is final.
  * Answers the registration written.
  */
-export async function registerConfirmed(base: string, name: string, decide: (registrations: any[]) => any, fail: any, unconfirmed: (status: any) => Error) {
+export async function registerConfirmed(base: string, name: string, decide: (registrations: any[]) => any, fail: any, unconfirmed: (status: any) => Error, { sync = true }: { sync?: boolean } = {}) {
   if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  if (!sync) return writeRegistration(base, name, decide, fail);
   const written = await withRegistrationLock(base, fail, async () => {
     const contents = await decide(await readRegistrations(base, fail));
     const mark = await markPending(base, name);

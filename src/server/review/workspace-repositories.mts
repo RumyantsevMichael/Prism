@@ -63,12 +63,15 @@ async function rootOf(access: WorkspaceSettingsAccess, name: string) {
   return roots.ok ? roots.text.split(/\s+/).filter(Boolean).sort()[0] ?? null : null;
 }
 
-async function storeBase(projectRoot: string) {
-  return (await recordStoreOf(projectRoot)).base;
+// The store's folder and whether its sync is on; a store whose sync is off is never synced here, as no other record write syncs it.
+async function storeOf(projectRoot: string) {
+  const { base, sync } = await recordStoreOf(projectRoot);
+  return { base, sync };
 }
+const storeBase = async (projectRoot: string) => (await storeOf(projectRoot)).base;
 
 // A sync of the store that never fails the action: the store's own sync tries again later.
-const syncQuietly = (base: string) => syncRecordStoreNow(base).catch(() => null);
+const syncQuietly = (store: { base: string; sync: boolean }) => (store.sync ? syncRecordStoreNow(store.base).catch(() => null) : Promise.resolve(null));
 
 // Why a sync could not reach the store's remote, without credentials, for a refusal that changed nothing.
 const syncReason = (status: any) => withoutCredentials(String(status?.message ?? status?.state ?? "the sync failed").replace(/\s+/g, " ").trim().slice(0, 300));
@@ -96,17 +99,18 @@ export async function addRepository({ projectRoot, access, address, name, fail }
     const reason = withoutCredentials(String(cloned.reason ?? "Git could not clone the repository."));
     throw fail("clone_failed", `Prism could not clone ${addressWithoutCredentials(address)}: ${reason}`, { reason, field: "address" });
   }
-  const base = await storeBase(projectRoot);
+  const store = await storeOf(projectRoot);
+  const base = store.base;
   try {
     // The store is brought up to date first, so a teammate's registration of the same name or address since the check refuses this one.
-    await syncQuietly(base);
+    await syncQuietly(store);
     const root = await rootOf(access, name);
     // The registration is confirmed with the store's remote as a checkout's new registration is, so a teammate's registration that wins the race refuses this add,
     // and a store whose remote cannot be reached keeps no registration that only this computer holds.
     await registerConfirmed(base, name, (registrations) => {
       refuseAdd(registrations, address, name, fail);
       return { schemaVersion: 1, name, remotes: [address], root, registeredAt: new Date().toISOString() };
-    }, fail, (status) => fail("store_unreachable", `Prism could not share ${name} with this workspace's record store (${syncReason(status)}), so it did not add it. Try again once the store can be reached.`, { reason: syncReason(status) }));
+    }, fail, (status) => fail("store_unreachable", `Prism could not share ${name} with this workspace's record store (${syncReason(status)}), so it did not add it. Try again once the store can be reached.`, { reason: syncReason(status) }), { sync: store.sync });
   } finally {
     await cloned.settle();
     // The registrations are followed now, so a refused add's clone goes and an added one stays as a registered repository's.
@@ -150,8 +154,9 @@ async function refuseInUse(projectRoot: string, name: string, fail: Fail) {
  * and with repository_in_use and initiatives while an unshipped initiative's slice records a component of it or its record cannot be read.
  */
 export async function checkRemove({ projectRoot, name, fail }: { projectRoot: string; name: string; fail: Fail }) {
-  const base = await storeBase(projectRoot);
-  const status = await syncRecordStoreNow(base).catch((error) => ({ state: "sync_failed", message: error?.message }));
+  const { base, sync } = await storeOf(projectRoot);
+  // With the store's sync off, this computer's store is the workspace's, so its records decide alone.
+  const status = sync ? await syncRecordStoreNow(base).catch((error) => ({ state: "sync_failed", message: error?.message })) : { state: "ok" };
   if (!syncConfirms(status)) throw fail("store_unreachable", `Prism could not bring this workspace's record store up to date (${syncReason(status)}), so it cannot tell whether work in ${name} is still open, and ${name} stays. Try again once the store can be reached.`, { reason: syncReason(status) });
   const registrations = await readStoreRegistrations(base, fail);
   if (!registrations.some((registration) => registration.name === name && !registration.unreadable && !removed(registration))) {
@@ -171,6 +176,6 @@ export async function removeRepository({ projectRoot, access, name, fail }: { pr
     return { ...registration.document, removedAt: new Date().toISOString() };
   }, fail);
   await access.follow().catch(() => null);
-  await syncQuietly(base);
+  await syncQuietly(await storeOf(projectRoot));
   return written;
 }
