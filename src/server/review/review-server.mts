@@ -7,11 +7,11 @@ import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PLUGIN_ROOT, pluginVersion } from "../plugin-root.mjs";
-import { CHANGE_MAP_FILES, getChangeMap } from "../conservation/change-map.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { listComponents } from "../workflow/components.mjs";
 import { artifactKinds, parseWorkflowConfig, readWorkflowConfig } from "../workflow/workflow-config.mjs";
-import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, withRecordReads } from "../workflow/record-store.mjs";
+import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listRecordStoreOtherCopies, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, storeFormatOf, withRecordReads } from "../workflow/record-store.mjs";
+import { storeFormatMessage } from "../workflow/store-format.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
@@ -37,7 +37,7 @@ import { listCodingAgents } from "../session/coding-agents.mjs";
 import { readWorkspaceIdentity } from "./workspace-identity.mjs";
 import { readStoredPreferences, writePreferences } from "./review-preferences.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "../workflow/personal-settings.mjs";
-import { createWriteSessions, withWriteGrant } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -300,6 +300,8 @@ async function listCheckoutArtifacts(projectRoot: string) {
   for (const file of [...results]) if (isArtifact((file as any))) results.delete(file);
   // Machine records live under .prism, which the walk above skips as a hidden folder.
   await walkArtifacts(projectRoot, `${RECORD_DIRECTORY}/initiatives`, results);
+  // A slice's change map from an earlier Prism version stays in the records, unread, so the app never lists it.
+  for (const file of [...results]) if (/(^|\/)(change-map|concept-delta)\.json$/.test(file as string)) results.delete(file);
   const roadmap = recordPath({ kind: "roadmap" });
   if (await resolveRecordFile(projectRoot, roadmap).then(({ target }) => stat(target)).then((info) => info.isFile(), () => false)) results.add(roadmap);
   return [...results].sort();
@@ -485,13 +487,18 @@ function isRecord(value: any) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// An initiative's record and its coordination state are Prism's own working state, which the app never lists or shows,
+// in a checkout (.prism/initiatives/<id>/), a store (initiatives/<id>/), or a legacy plan folder (docs/plans/<id>/).
+const INTERNAL_RECORD = /(^|\/)(initiatives|plans)\/[^/]+\/(initiative|state)\.json$/i;
+
+export function internalRecord(ref: string | null | undefined) {
+  return typeof ref === "string" && INTERNAL_RECORD.test(ref.split(path.sep).join("/"));
+}
+
 export function artifactKind(artifactPath: string, data: any) {
   const name = path.posix.basename(artifactPath.split(path.sep).join("/"));
   if (!isRecord(data)) {
     return "json";
-  }
-  if (CHANGE_MAP_FILES.includes(name) && Array.isArray(data.concepts)) {
-    return "change-map";
   }
   if (name === "review.json" && Array.isArray(data.waves) && Array.isArray(data.findings)) {
     return "review-ledger";
@@ -511,16 +518,6 @@ async function loadJsonArtifact(projectRoot: string, artifactPath: string, conte
   }
   const kind = artifactKind(artifactPath, data);
   const result: any = { kind, data };
-  if (kind === "change-map") {
-    try {
-      const key = await keyOfPath(projectRoot, artifactPath);
-      if (key?.kind !== "change-map") throw new Error("Only a slice change map record has a readiness summary.");
-      const { concepts, selectedCount, nextOffset, ...summary } = await getChangeMap({ projectRoot, initiative: key.initiative, slice: key.slice, limit: 1 });
-      result.summary = summary;
-    } catch (error) {
-      result.summaryError = error.message;
-    }
-  }
   if (kind === "review-ledger") {
     const key = await keyOfPath(projectRoot, artifactPath).catch(() => null);
     result.runTotals = key?.kind === "review" ? await readReviewRunTotals(projectRoot, (key as any)) : null;
@@ -779,6 +776,14 @@ export async function readBody(request: any) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+// A store whose format is newer than this process understands is read-only: the index names its format, the format this process understands, the release that wrote it, the local changes its syncs hold, and the refusal,
+// and a writable store, or none, is null.
+async function readOnlyStore(projectRoot: string) {
+  const check = await storeFormatOf(projectRoot).catch(() => null);
+  if (!check?.refused) return null;
+  return { readOnly: true, storeFormat: check.storeFormat, format: check.format, release: check.release, heldChanges: check.heldChanges, message: storeFormatMessage(check) };
+}
+
 // A refusal of the action registry answers with its status and a JSON body of its code, message, and the fields that refusal carries.
 // An approval of an artifact that changed since it was asked, or that would leave it breaking its format, of an id that more than one pending gate holds, an approval or comment by a checkout whose Git names no user,
 // or a comment on a file that already holds the comments a file may hold, conflicts with the store as it is,
@@ -795,6 +800,8 @@ const ACTION_STATUS: Record<string, any> = {
   author_unknown: 409,
   comment_limit: 409,
   already_answered: 409,
+  // A store of a newer format than this process understands refuses every store action.
+  store_format_newer: 409,
   // A format migration run's answer and rerun are refused by the run's state.
   run_not_asking: 409,
   run_not_failed: 409,
@@ -891,6 +898,36 @@ export async function exchangeWriteGrant(request: any, response: any, writeSessi
   sendJson(response, 200, { token });
 }
 
+const READ_ONLY_REASON_NAMES = new Set(["link", "grant", "unanswered", "ended"]);
+
+/**
+ * Opens, for a read-only tab, a new tab that can make changes, at the page the tab shows, as prism review does.
+ * Only the review page itself may ask, and only a server that opens tabs on the person's own computer offers it; the new grant reaches only the browser it opens.
+ */
+export async function openWritableTab(request: any, response: any, openWriteTab: any, urlOf: (ref: any) => string) {
+  if (!fromPage(request)) {
+    sendJson(response, 403, { code: "origin_refused", message: "A tab that can make changes must be asked for by the review page as JSON." });
+    return;
+  }
+  if (!openWriteTab) {
+    sendJson(response, 404, { code: "write_tab_unavailable", message: "This review app does not open tabs in your browser. Run prism review in this project." });
+    return;
+  }
+  const body = await readJson(request);
+  const reason = READ_ONLY_REASON_NAMES.has(body?.reason) ? body.reason : null;
+  const artifact = typeof body?.artifact === "string" && body.artifact.length <= 1024 ? body.artifact : null;
+  const result = await openWriteTab(urlOf(artifact), reason);
+  if (result.tooSoon) {
+    sendJson(response, 429, { code: "write_tab_too_soon", message: "A tab was opened a moment ago. Wait a few seconds and try again." });
+    return;
+  }
+  if (!result.opened) {
+    sendJson(response, 502, { code: "browser_open_failed", message: "Prism could not open your browser." });
+    return;
+  }
+  sendJson(response, 200, { opened: true });
+}
+
 // A change to the person's own settings comes from the review page as JSON, as a change of the preferences does, and is checked as the agents' tool checks it.
 // writable says whether the request holds the page's write session, which a change needs as every other change of the review app does.
 async function changePersonalSettings(request: any, response: any, writable: boolean) {
@@ -982,8 +1019,8 @@ export async function servePageRoute(request: any, response: any, route: string)
 // and checkouts listing its registered checkouts as { root, repository }, whose configured paths resolve the links of their repository's store artifacts:
 // its open tabs then name each store artifact by its store location, store:<location>, never by a checkout path, and projectRoot is the checkout it reads through, which useCheckout(root) changes.
 // hub holds the shared viewer streams of the origin that serves this page; the review app passes one hub to every workspace and closes it itself, and a session server keeps its own.
-export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, workspace = null, hub: sharedHub = null,
-  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
+export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, openWriteTab = null, workspace = null, hub: sharedHub = null,
+  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; openWriteTab?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
   const hub = sharedHub ?? createViewerHub();
   // While the review app runs, it says in the shared records that this computer can run sessions, so an answer can be sent here from another computer.
   const stopComputerRecord = keepComputerRecord(() => projectRoot);
@@ -1037,6 +1074,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   const hubKey = `${new URL(baseUrl).pathname}/`;
   let viewerOpenLease: any = null;
   const canWrite = (token: string) => Boolean(writeSessions?.valid(token));
+  function reviewUrl(artifactPaths: any) {
+    const [activeTab] = normalizeTabs(artifactPaths);
+    return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
+  }
   const writableRequest = (request: any) => canWrite(request.headers["x-prism-write"]);
 
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
@@ -1285,19 +1326,19 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const groups = await workGroups(projectRoot, await placedInitiatives(projectRoot));
     const progress = groups.groups.find((group: any) => group.key === "in-progress")?.initiatives ?? [];
     // Each slice's title and its agent, named as the Work sidebar names its claim's host: the host, or Agent, and then its model.
-    const slices = new Map<string, { title: string; agent: string }>();
+    const slices = new Map<string, { title: string; agent: string; initiativeTitle: string }>();
     const work = await Promise.all(progress.map(async ({ id, title }: any) => {
       const view = await loadInitiativeView(projectRoot, id).catch((): any => null);
       const records = view?.record?.slices ?? {};
       for (const [slug, slice] of Object.entries<any>(records)) {
         const claim = slice?.claim ?? slice?.expiredClaim ?? null;
         const host = typeof claim?.host === "string" && claim.host.trim() ? claim.host.trim() : "Agent";
-        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} · ${claim.model}` : host });
+        slices.set(ownerKey(id, slug), { title: slice?.title ?? slug, agent: typeof claim?.model === "string" && claim.model ? `${host} · ${claim.model}` : host, initiativeTitle: title ?? id });
       }
       return { initiative: id, title, root: view?.derived?.root ?? null, children: view?.derived?.children ?? {}, titles: Object.fromEntries(Object.entries<any>(records).map(([slug, slice]) => [slug, slice.title])) };
     }));
     const answer = placeAnswer({ repositories: read.map(({ repository }) => repository), models, preparing, owners, work, ...shown });
-    return { answer, models, owners, slice: (owner: { initiative: string; slice: string }) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent" } };
+    return { answer, models, owners, slice: (owner: { initiative: string; slice: string }) => slices.get(ownerKey(owner.initiative, owner.slice)) ?? { title: owner.slice, agent: "Agent", initiativeTitle: owner.initiative } };
   }
 
   async function serveCodePlace(response: any, shown: { quietDays: number; showQuiet: boolean }) {
@@ -1393,7 +1434,42 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const answer: any = await readAnswer(key, (signal) => fileVersions(state, lines, repository, file, stopping(contents, signal)), readSlot("versions", scope, shown, repository, file));
     if (answer === null) sendJson(response, 202, { state: "preparing" });
     else if (answer.error) fail(answer.error);
-    else sendJson(response, 200, await withVerified(answer, (owner: any) => verifiedFiles(repository, owner)));
+    else {
+      const verified = await withVerified(answer, (owner: any) => verifiedFiles(repository, owner));
+      const named = url.searchParams.get("diff");
+      if (named === null) return sendJson(response, 200, verified);
+      const diff: any = await versionDiff(state, answer, named, contents).catch((error) => {
+        if (error instanceof ReadFailed) return { failed: error };
+        throw error;
+      });
+      if (diff.failed) fail(diff.failed);
+      else sendJson(response, 200, { ...verified, diff });
+    }
+  }
+
+  // The differences that versions answers named with `diff`, kept with the kept answer that they belong to, so a repeated open reads no Git again while the tips stay.
+  const keptDiffs = new WeakMap<object, Map<string, any>>();
+
+  /**
+   * The difference that a versions answer's `diff` names: { version, branch, base, fork, rows } of a version's `id`, read for its first branch, or of a base's `base:<branch>`;
+   * `first`, or an id that the answer holds no version or base of, names its first owned version, else its first version, else its first base.
+   * A difference that the review app does not show answers { version, error: { code, reason, message } } without rows, and a read that fails throws ReadFailed.
+   */
+  async function versionDiff(state: any, answer: any, named: string, contents: any) {
+    const bases = answer.bases.map((base: any) => ({ id: `base:${base.branch}`, branch: base.branch }));
+    const versions = answer.versions.map((version: any) => ({ id: version.id, branch: version.branches[0]?.branch, owned: version.owners?.length > 0 }));
+    const target = [...bases, ...versions].find((each) => each.id === named) ?? versions.find((each: any) => each.owned) ?? versions[0] ?? bases[0] ?? null;
+    if (!target) return { version: null, error: { code: "file_unavailable", message: "The file has no version or base to show." } };
+    let kept = keptDiffs.get(answer);
+    if (!kept) keptDiffs.set(answer, kept = new Map());
+    if (kept.has(target.id)) return kept.get(target.id);
+    const read: any = await fileDiff(state, answer.repository, answer.path, target.branch ?? "", contents);
+    const { error } = read;
+    const diff = error
+      ? { version: target.id, error: { code: error.code, ...(error.reason ? { reason: error.reason } : {}), message: error.message } }
+      : { version: target.id, branch: read.branch, base: read.base, fork: read.fork, rows: read.rows };
+    kept.set(target.id, diff);
+    return diff;
   }
 
   // The code routes of a workspace's page, which read the code clones Prism keeps and never answer a URL of a Git host.
@@ -1837,6 +1913,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         artifacts = [...artifacts.filter((file: string) => !isArtifact(file)), ...storeIndex.refs];
       }
       const available = new Set([...artifacts, ...sources, ...(storeIndex?.every ?? []), ...(workspace ? await codeRefs() : [])]);
+      // Prism's internal records stay out of the listing, while a tab kept on one still finds it and reads why the app does not show it.
+      artifacts = artifacts.filter((ref: string) => !internalRecord(ref));
       const snapshot = await followMovedRecords(available);
       // A code file's tab is the Code place's file view, which says itself when no version of the file is shown, so it is never missing while its repository is registered.
       const repositories = workspace ? await storeRepositories() : [];
@@ -1849,7 +1927,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       const checkout = workspace && await isStoreWithoutCheckout(projectRoot) ? null : await readWorkspaceIdentity(projectRoot);
       const named = workspace ? { workspace: await workspace.describe(), checkout, storeRefs: await storeArtifactRefs(projectRoot), sync: await workspace.sync?.() ?? null, repositories: await codeRepositories() } : { workspace: checkout };
       const scoped = storeIndex ? { artifactScopes: storeIndex.artifactScopes, scopes: storeIndex.scopes, ...(storeIndex.scopeFilter ? { scopeFilter: storeIndex.scopeFilter, unknownScopes: storeIndex.unknownScopes } : {}), notes: storeIndex.notes } : { artifactScopes: await listArtifactScopes(projectRoot) };
-      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...(privateServer ? { privateServer } : {}) }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ projectRoot, ...named, artifacts, ...scoped, sources, navigation: await loadNavigation(projectRoot), recordStore: await describeRecordStore(projectRoot).then(async (store) => ({ ...store, workspaceName: store.kind === "project" ? null : await readWorkspaceName(projectRoot), ...await checkoutArtifactsOf(projectRoot, store), watching: await viewWatching(projectRoot).catch(() => null) })).catch(() => null), storeSync: await recordSyncStatus(projectRoot), storeFormat: await readOnlyStore(projectRoot), ...snapshot, missingTabs, version: appVersion ?? pluginVersion(), ...(privateServer ? { privateServer } : {}), ...(openWriteTab ? { writeTab: true } : {}) }), "application/json; charset=utf-8");
     } else if (["/api/code/place", "/api/code/files", "/api/code/versions", "/api/code/diff", "/api/code/branches", "/api/code/tree", "/api/code/file", "/api/code/components"].includes(route) && request.method === "GET") {
       await serveCode(response, route, url);
     } else if (route === "/api/slice-files" && request.method === "GET") {
@@ -1876,7 +1954,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       else send(response, 404, route === "/api/frozen-test" ? "The slice's accepted design freezes no test at that path, or no copy of it is left." : "The slice has no verification run with that id.");
     } else if (route === "/api/store/conflicts" && request.method === "GET") {
       // Saved local record versions are read-only here; a person redoes a lost change through an agent.
-      send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
+      send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []), others: await listRecordStoreOtherCopies(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
     } else if (route === "/api/store/conflict" && request.method === "GET") {
       const conflict = await readRecordStoreConflict(projectRoot, url.searchParams.get("savedAs")).catch(() => null);
       if (conflict) send(response, 200, JSON.stringify(conflict), "application/json; charset=utf-8");
@@ -1966,6 +2044,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       }
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
+    } else if (route === "/api/write-tab" && request.method === "POST") {
+      await openWritableTab(request, response, openWriteTab, (ref: any) => reviewUrl(typeof ref === "string" && ref ? [ref] : []));
     } else if (route === "/api/context") {
       send(response, 200, JSON.stringify(await entityContext(projectRoot, url.searchParams.get("ref"))), "application/json; charset=utf-8");
     } else if (route === "/api/entity") {
@@ -2025,6 +2105,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       // A workspace's page reads a store artifact by its ref, store:<location>, which it also passes as the path of the page that shows it.
       // A code file that a store artifact links to is read the same way by its ref, code:<repository>:<path>.
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
+      if (internalRecord(ref ?? artifactPath)) {
+        send(response, 404, "Prism keeps this record for its own work, so the review app does not show it.");
+        return;
+      }
       if (ref !== null) {
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");
@@ -2096,10 +2180,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     notify,
     setOpenTabs,
     presentTabs,
-    reviewUrl(artifactPaths: any) {
-      const [activeTab] = normalizeTabs(artifactPaths);
-      return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
-    },
+    reviewUrl,
     // A browser opens only while no writable tab watches this project, and once per lease so a slow first load does not open a second tab.
     claimBrowserOpen() {
       if (writableViewerCount() > 0 || viewerOpenLease) {
@@ -2150,7 +2231,8 @@ export async function startReviewServer(options: any = {}) {
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${(address as any).port}${prefix}`;
   const writeSessions = await createWriteSessions();
-  review = createProjectReview({ projectRoot, baseUrl, writeSessions, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
+  const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
+  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
   return {
     baseUrl,
     projectRoot,

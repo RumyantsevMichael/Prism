@@ -16,9 +16,15 @@ const clauseList = (links: any) => links.length < 3 ? links.join(" and ") : `${l
  * The view's note: each cited clause as a §n link, the governing contract as a chip that opens its design, and that the contract decides.
  * A link carries the clause and the contract's page, which the page that shows it opens at that clause.
  */
-export function viewNoteHtml(view: any, className = "view-note") {
+export function viewNoteHtml(view: any, className = "view-note", clauses: Map<number, any> | null = null) {
   const ref = view.contract?.ref ?? "";
-  const links = view.clauses.map((number: any) => `<a href="#" class="clause-link clause-ref" data-clause="${number}" data-view-clause="${number}" data-view-contract="${escapeHtml(ref)}">§${number}</a>`);
+  // Each clause is a chip that opens it on its contract's page; where the page knows the contract's clauses, its tip quotes the clause and counts its tests.
+  const links = view.clauses.map((number: any) => {
+    const clause = clauses?.get(Number(number));
+    const tests = typeof clause?.tests === "number" ? ` · ${clause.tests === 0 ? "no test checks it" : clause.tests === 1 ? "1 test checks it" : `${clause.tests} tests check it`}` : "";
+    const tip = clause?.text ? `§${number} · ${String(clause.text).replace(/[`*_]/g, "")}${tests}` : `Open §${number} of the contract`;
+    return `<prism-chip href="#" tone="accent" class="clause-ref" data-clause="${number}" data-view-clause="${number}" data-view-contract="${escapeHtml(ref)}" tip="${escapeHtml(tip)}">§${number}</prism-chip>`;
+  });
   const contract = view.contract?.ref
     ? `<prism-chip interactive tone="accent" data-view-contract="${escapeHtml(ref)}">${escapeHtml(view.contract.title ?? "Contract")} · Design</prism-chip>`
     : "its governing design";
@@ -54,13 +60,13 @@ export function bindViewLinks(root: any, open: any) {
 
 /** The tools of a view's card: zoom, source, and Open for a drawing, and Open and Copy for an API specification. */
 function viewTools(view: any) {
-  const open = '<prism-button variant="ghost" size="sm" data-action="open" tip="Open this view on its own page">Open</prism-button>';
+  const open = '<prism-button variant="ghost" size="sm" shape="square" data-action="open" label="Open" tip="Open this view on its own page"><prism-icon name="tabs" size="sm" aria-hidden="true"></prism-icon></prism-button>';
   if (view.kind === "api") return `<div slot="tools" class="diagram-tools" role="group" aria-label="View controls">${open}<prism-button variant="ghost" size="sm" data-action="copy-view" tip="Copy the API specification">Copy</prism-button></div>`;
   return `<div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">−</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
       ${open}</div>`;
 }
 
@@ -77,11 +83,11 @@ const UNASKED_NOTE = '<p class="view-note">This diagram is in the slice’s fold
  * One view as a card and a region named by its question: its kind and file above the question, the note, then the drawing or the source text.
  * A diagram that no Views line names is named by its title instead, and its note says that it states no question.
  */
-export function viewCardHtml(view: any, level = 2) {
+export function viewCardHtml(view: any, level = 2, clauses: Map<number, any> | null = null) {
   const declared = view.declared !== false;
   const heading = declared ? view.question : view.title ?? view.file;
   const eyebrow = declared ? `${viewKind(view)} · ${view.file}` : `Diagram · ${view.file}`;
-  return `<prism-panel class="diagram-view view-region" variant="card" level="${level}" region heading="${escapeHtml(heading)}" eyebrow="${escapeHtml(eyebrow)}" data-view="${escapeHtml(view.path)}"${declared ? "" : " data-view-unasked"}>${viewTools(view)}${declared ? viewNoteHtml(view) : UNASKED_NOTE}${viewBody(view)}</prism-panel>`;
+  return `<prism-panel class="diagram-view view-region" variant="card" level="${level}" region heading="${escapeHtml(heading)}" eyebrow="${escapeHtml(eyebrow)}" data-view="${escapeHtml(view.path)}"${declared ? "" : " data-view-unasked"}>${viewTools(view)}${declared ? viewNoteHtml(view, "view-note", clauses) : UNASKED_NOTE}${viewBody(view)}</prism-panel>`;
 }
 
 /** A view card's eyebrow names its file, where the file is the subject, so the line is marked as such once the panel has drawn it. */

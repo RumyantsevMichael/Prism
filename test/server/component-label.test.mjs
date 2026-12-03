@@ -50,7 +50,8 @@ const context = (state = {}) => ({
   openEvidence() {}
 });
 
-const LABEL = /<prism-chip data-component="([a-z0-9_/-]+)">([^<]*)<\/prism-chip>/g;
+// A label may carry its tooltip and lead with the component icon; its text is the identity.
+const LABEL = /<prism-chip data-component="([a-z0-9_/-]+)"[^>]*>(?:<prism-icon[^>]*><\/prism-icon>)?([^<]*)<\/prism-chip>/g;
 const labels = (html) => [...html.matchAll(LABEL)].map(([, name, text]) => [name, text.trim()]);
 
 async function withEntities(t, root, run) {

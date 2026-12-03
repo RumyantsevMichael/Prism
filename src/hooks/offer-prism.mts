@@ -6,6 +6,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { readPersonalSettings } from "../server/workflow/personal-settings.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { openGates } from "./deliver-gate-answers.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 // A new conversation learns once that Prism is available, so the agent can offer it for work that changes the
 // product's documented intent instead of waiting for the person to name a skill. A resumed or compacted conversation
@@ -72,11 +73,11 @@ export async function offerPrism({ input = process.stdin, environment = process.
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: offerText({ configured: config.exists, initiatives }) } };
 }
 
-async function main() {
+async function main(input: NodeJS.ReadableStream) {
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await offerPrism();
+    const output = await offerPrism({ input });
     if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch {
   }
@@ -84,5 +85,5 @@ async function main() {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("offer-prism", main);
 }

@@ -24,6 +24,7 @@ const HOSTS = new Set(["claude-code", "codex"]);
 const ROLES = new Set(["coordinator", "delivery", "reviewer"]);
 const COVERAGE = new Set(["exact", "approximate", "partial", "unavailable"]);
 const MEASURE_KEYS = ["wallTimeMs", "activeTimeMs", "inputTokens", "cacheWriteTokens", "cacheReadTokens", "outputTokens", "toolCalls"];
+const OTHER_RUN_KINDS = new Set(["verification", "contract-defect", "dependents"]);
 const RECORD_KEYS = ["schemaVersion", "runId", "host", "initiative", "slice", "startedAt", "endedAt", "idleThresholdMs", "segments"];
 const RUN_ID_PATTERN = /^[a-f0-9]{64}$/;
 const WAVE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/;
@@ -104,6 +105,8 @@ export async function readRunRecords(projectRoot: string, key: any) {
   const records = [];
   let invalidCount = 0;
   for (const { id, entry } of entries) {
+    // Verification runs, contract defects, and dependents runs share the slice's runs folder, and they are not agent runs to total.
+    if (entry && typeof entry === "object" && OTHER_RUN_KINDS.has(entry.kind)) continue;
     try {
       assertRunRecord(entry);
       if (entry.runId !== id || entry.initiative !== key.initiative || entry.slice !== key.slice) throw invalid("record does not match its key");

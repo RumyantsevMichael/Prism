@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { realpathSync } from "node:fs";
 import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { ConservationStore, conservationStore } from "../conservation/conservation-store.mjs";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
-import { markManagedStore } from "../workflow/record-store-sync.mjs";
+import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
 import { remoteLabel } from "../workflow/remote-url.mjs";
 import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
@@ -36,13 +37,26 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
+import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs";
+import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { releaseKey } from "../installed-releases.mjs";
+import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
+import { markArrived, type MoveRecord, readArrival, writeMoveRecord } from "./release-move.mjs";
+import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
+import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
+import { checkSuccessor, successorRefusal } from "./successor.mjs";
+import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from "./harness-plugins.mjs";
+import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
+import { confirmHarnessChange, harnessChangeText } from "../session/launch-confirmation.mjs";
+import { LaunchError } from "../session/launch-records.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -51,7 +65,11 @@ const NONCE_MS = 2 * 60 * 1000;
 const LOCK_RENEW_MS = 5 * 1000;
 const LOCK_STALE_MS = APP_LOCK_STALE_MS;
 const LOCK_TIMEOUT_MS = 1000;
+// How long a stopping app waits for a store sync already running before it releases its lock.
+const SYNC_END_MS = 10 * 1000;
 const OPEN_LEASE_MS = 10 * 1000;
+// A stopping server finishes writing the answers of the calls that ended for at most this long before it closes its connections.
+const ANSWER_FLUSH_MS = 2000;
 const STORAGE_DIRECTORY_LIMIT = 4;
 const STORAGE_FIELDS = [["evidenceDirectory", "evidenceDirectories"], ["intelligenceDirectory", "intelligenceDirectories"], ["recordStoreDirectory", "recordStoreDirectories"]];
 const NOTICE_MS = 60 * 1000;
@@ -87,13 +105,15 @@ async function listen(server: any, port: number) {
 }
 
 // Takes the app lock and keeps it until `stopped` settles; `held` rejects when another app holds it, and `released` settles once the lock file is gone.
+// A start that finds a running app holding the lock gives up at once rather than wait out the timeout, so a stop of that app, which its
+// caller means to leave no app running, is never followed by this start taking the lock it released.
 function holdLock(directory: string, stopped: any, onRenew: any) {
   let released: any;
   const held = new Promise<void>((resolve, reject) => {
     released = withFileLock(lockBase(directory), () => {
       resolve();
       return stopped;
-    }, undefined, { renew: true, abandonWhenUnrenewed: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
+    }, undefined, { renew: true, abandonWhenUnrenewed: true, yieldToHolder: true, heartbeatMs: LOCK_RENEW_MS, staleMs: LOCK_STALE_MS, timeoutMs: LOCK_TIMEOUT_MS, onRenew });
     released.catch(reject);
   });
   return { held, released: () => released.catch(() => {}) };
@@ -105,7 +125,7 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
@@ -120,6 +140,28 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     }
   });
   await lock.held;
+
+  // The real folder of this server's plugin, whose harness's newer release a server that a plugin started moves to.
+  let root: string | null = null;
+  try { root = realpathSync.native(PLUGIN_ROOT); } catch {}
+  // A move to this release arrives once this server holds the lock and is ready to answer; a recent move to a newer release that did not
+  // arrive is never taken in this process.
+  const arrival = typeof pluginVersion === "string" ? await readArrival(directory, pluginVersion).catch((error) => {
+    log.warn("server_move_unread", errorFields(error));
+    return { moved: null, notMoved: null };
+  }) : { moved: null, notMoved: null };
+  const skip = new Set<string>();
+  let startNote: StartNote | null = null;
+  if (arrival.moved && root !== null) {
+    const { from } = arrival.moved, folder = root;
+    startNote = { text: (plugin) => serverMovedNotice({ from, to: pluginVersion, plugin, folder }), otherReleaseOnly: true };
+  } else if (arrival.notMoved) {
+    skip.add(releaseKey({ folder: arrival.notMoved.folder, release: arrival.notMoved.to }));
+    const text = serverNotMovedNotice({ release: arrival.notMoved.to, reason: arrival.notMoved.reason ?? "it did not start", answering: String(pluginVersion) });
+    startNote = { text: () => text, otherReleaseOnly: false };
+  }
+  // The move this server makes, once its stop recorded it, which its process completes after the server closed.
+  let move: MoveRecord | null = null;
 
   const previous = await readDiscovery(directory);
   const controlToken = newCredential();
@@ -149,11 +191,41 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   let closing: any = null;
   // One write session store serves every checkout's page, so a tab that switches checkouts keeps its write session.
   let writeSessions: any = null;
+  // Opens a tab that can write for a read-only tab that asks, in the person's browser on this computer, which is the only one this app serves.
+  let openWriteTab: any = null;
   // Every project's page is served from this one origin, so a browser holds one shared event stream for all its tabs, whatever project each shows.
   // A tab that joins or leaves the shared stream changes how many pages each workspace has connected, which its fetch timer follows.
   const hub = createViewerHub({ onChange: () => { for (const view of workspaces.values()) view.review.reportViewers(); } });
 
   const viewerPrefix = () => `/session/${viewerToken}`;
+
+  // Each open session whose context names its project keeps that project live, as a project lease does, until the session ends or lapses.
+  const sessionLease = (session: string) => `session:${session}`;
+  const sessions = createPersonalSessions({
+    directory,
+    release: pluginVersion,
+    protocol: REVIEW_APP_PROTOCOL,
+    startedBy,
+    root,
+    skip,
+    startNote,
+    // A move stops this server as a restart does, with the newer release's folder as the successor that the handoff names.
+    onMove: (target) => void close({ handoff: true, successor: target.folder, move: target }),
+    onLive: (session, projectDir, expiresAt, open) => {
+      void projectFor(projectDir).then(async (project: any) => {
+        // A session that ended while its project was looked up leaves no lease behind.
+        if (!open()) return;
+        project.leases.set(sessionLease(session), expiresAt);
+        // A live session lists its project's workspace on the review page at once, as a project lease does.
+        await placeProject(project).catch(() => null);
+        await touch(project);
+      }).catch(() => {});
+    },
+    onEnded: (session) => {
+      for (const project of projects.values()) project.leases.delete(sessionLease(session));
+      void rememberProjects();
+    }
+  });
 
   function viewerCount() {
     let count = 0;
@@ -326,6 +398,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         }
       },
       evidenceStore: () => evidenceStoreOf(currentProject(view)), intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)), writeSessions, hub,
+      openWriteTab: (url: string, reason: string | null) => openWriteTab(url, reason),
       workspace: { id: view.id, describe: () => describeWorkspace(view), sync: async () => await syncedClone(view) ? view!.watch.state() : null, viewers: (count: number) => view!.watch.viewers(count),
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
@@ -463,6 +536,95 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       return true;
     }
     return false;
+  }
+
+  // The Prism plugin of each harness: the listing reads it with the page's write session, and a change or a dismissal comes from the
+  // review page with it, as a change to the app's workspaces does. A change runs only after the person confirms it outside the browser.
+  const serverRelease = () => String(pluginVersion ?? "unknown");
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  let harnessChange = false;
+
+  async function harnessListing() {
+    const release = serverRelease();
+    const setup = await settledHarnessSetup(directory);
+    const entries = await listHarnesses({ release, directory, env: harnessEnv(), installed: setup.installed });
+    const offer = setup.dismissed !== release && entries.some((entry) => entry.state === "other-release" && entry.change !== null);
+    return { entries, answer: { release, updatedFrom: setup.updatedFrom, offer, harnesses: entries.map(shownHarness) } };
+  }
+
+  async function listHarnessPlugins(request: any, response: any) {
+    await readBody(request);
+    if (!writeSessions?.valid(request.headers["x-prism-write"])) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    sendJson(response, 200, (await harnessListing()).answer);
+  }
+
+  // The body of a change or a dismissal, or null after answering its refusal: a JSON object whose release is the server's.
+  async function harnessBody(request: any, response: any, valid: (body: any) => boolean, shape: string) {
+    if (refuseChange(request, response)) return null;
+    let body;
+    try { body = await readJson(request); } catch { body = undefined; }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !valid(body)) {
+      sendJson(response, 400, { code: "invalid_request", message: shape });
+      return null;
+    }
+    if (body.release !== serverRelease()) {
+      sendJson(response, 409, { code: "release_changed", message: `This Prism runs release ${serverRelease()}, not release ${body.release}; read the harnesses again.` });
+      return null;
+    }
+    return body;
+  }
+
+  async function alignHarnessPlugins(request: any, response: any) {
+    const body = await harnessBody(request, response, (value) => Array.isArray(value.harnesses) && value.harnesses.length > 0 && value.harnesses.every((id: unknown) => typeof id === "string") && typeof value.release === "string", "The request must be a JSON object of harnesses, a list of harness ids, and release.");
+    if (!body) return;
+    const ids: string[] = [...new Set<string>(body.harnesses)];
+    const unknown = ids.find((id) => !harnessOf(id));
+    if (unknown !== undefined) {
+      sendJson(response, 400, { code: "unknown_harness", message: `Prism knows no harness ${unknown}.` });
+      return;
+    }
+    const { entries } = await harnessListing();
+    const chosen = ids.map((id) => entries.find((entry) => entry.id === id)!);
+    const unchanged = chosen.find((entry) => entry.change === null);
+    if (unchanged) {
+      sendJson(response, 409, { code: "harness_unchanged", message: `Prism offers no change for ${unchanged.name} now.` });
+      return;
+    }
+    // Checked and taken with no await between, so two requests never both change harnesses.
+    if (harnessChange) {
+      sendJson(response, 409, { code: "harness_change_running", message: "Prism is already changing a harness; wait until that change ends." });
+      return;
+    }
+    harnessChange = true;
+    try {
+      const release = serverRelease();
+      try {
+        await confirmHarnessChange({ text: harnessChangeText({ release, harnesses: chosen.map(({ id, name, folder, change }) => ({ id, name, folder, commands: change!.commands })) }), env: harnessEnv() });
+      } catch (error) {
+        if (!(error instanceof LaunchError)) throw error;
+        sendJson(response, 409, { code: error.code, message: error.message });
+        return;
+      }
+      const outcomes = await alignHarnesses({ entries: chosen, release, directory, env: harnessEnv() });
+      const after = await listHarnesses({ release, directory, env: harnessEnv() });
+      const results = outcomes.map((outcome) => resultOf(outcome, after.find((entry) => entry.id === outcome.id), release));
+      for (const result of results) {
+        if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id)!.folder, release).catch(() => null);
+      }
+      sendJson(response, 200, { results, listing: (await harnessListing()).answer });
+    } finally {
+      harnessChange = false;
+    }
+  }
+
+  async function dismissHarnessOffer(request: any, response: any) {
+    const body = await harnessBody(request, response, (value) => typeof value.release === "string", "The request must be a JSON object of release.");
+    if (!body) return;
+    await recordDismissed(directory, body.release);
+    sendJson(response, 200, { offer: false });
   }
 
   async function addWorkspace(request: any, response: any) {
@@ -712,7 +874,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   async function controlAnswer(request: any, route: string, text: string) {
     const lease = /^\/control\/projects\/([A-Za-z0-9_-]{1,64})$/.exec(route)?.[1];
     if (route === "/control/health" && request.method === "GET") {
-      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, pid: process.pid };
+      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, startedBy, pid: process.pid };
     }
     if (route === "/control/projects" && request.method === "GET") {
       return { projects: [...projects.values()].map((project) => ({ id: project.id, projectRoot: project.root, live: live(project) })) };
@@ -765,13 +927,38 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       }
       return { url: review.reviewUrl([]), open: false, session: await review.currentSession() };
     }
+    const session = await sessions.answer(request.method, route, new URL(request.url, "http://127.0.0.1").searchParams, () => parseBody(text));
+    if (session !== undefined) return session;
+    // A session context launches no agent run itself: it names the run and its session's agent host settings, and this process launches it
+    // with only those settings in place of its own, apart from the answer, as a check of its own would; a run that already has its session here starts none.
+    if (route === "/control/runs" && request.method === "POST") {
+      const body = parseBody(text);
+      if (typeof body.projectRoot !== "string" || !path.isAbsolute(body.projectRoot)) throw statusError(400, "The projectRoot must be an absolute path.");
+      const settings = body.settings ?? {};
+      if (settings === null || typeof settings !== "object" || Array.isArray(settings) || Object.entries(settings).some(([name, value]) => !AGENT_HOST_SETTINGS.includes(name) || typeof value !== "string")) {
+        throw statusError(400, `The settings must be an object of strings named among ${AGENT_HOST_SETTINGS.join(", ")}.`);
+      }
+      const root = await realpath(body.projectRoot).catch(() => { throw statusError(400, "The projectRoot does not exist."); });
+      if (!(await readRun(root, body.run))) throw statusError(404, `No format migration run ${String(body.run)} exists in ${root}.`);
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const name of AGENT_HOST_SETTINGS) delete env[name];
+      void launchMigrationRun(root, body.run, { env: { ...env, ...settings } }).catch((error: any) => log.warn("run_launch_failed", errorFields(error)));
+      return {};
+    }
     if (route === "/control/shutdown" && request.method === "POST") {
-      const handoff = parseBody(text).handoff === true;
-      setImmediate(() => void close({ handoff }));
+      const body = parseBody(text);
+      // A successor is a plugin whose code the next start runs, so only a folder that is one, of this user's alone, is named.
+      const checked = body.successor === undefined ? null : checkSuccessor(body.successor);
+      if (checked?.reason !== undefined) throw statusError(400, successorRefusal(checked.reason));
+      const successor = body.successor === undefined ? null : path.resolve(body.successor);
+      setImmediate(() => void close({ handoff: body.handoff === true || successor !== null, successor }));
       return {};
     }
     throw statusError(404, "Not found");
   }
+
+  // The control answers being written, which a stopping server finishes before it closes its connections.
+  const controlAnswers = new Set<Promise<void>>();
 
   // Control requests must be signed with the control credential and never come from a page, and every answer proves the app knows it.
   async function handleControl(request: any, response: any, route: string) {
@@ -783,9 +970,18 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     }
     let status = 200;
     let body;
+    let answered: () => void = () => {};
+    const answering = new Promise<void>((resolve) => { answered = resolve; });
+    controlAnswers.add(answering);
+    response.once("close", () => { controlAnswers.delete(answering); answered(); });
     try {
       body = JSON.stringify(await controlAnswer(request, route, text));
     } catch (error) {
+      // A hook that the server's stop ended answers its relay as a broken connection.
+      if (error.broken) {
+        response.destroy();
+        return;
+      }
       status = error.status ?? 400;
       body = JSON.stringify({ message: error.message });
     }
@@ -891,6 +1087,23 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
         await exchangeWriteGrant(request, response, writeSessions);
         return;
       }
+      if (route === "/api/harnesses" && request.method === "GET") {
+        await listHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/align" && request.method === "POST") {
+        await alignHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/harnesses/dismiss" && request.method === "POST") {
+        await dismissHarnessOffer(request, response);
+        return;
+      }
+      // About Prism reads the server's release and starter and the sessions of another release, from any page of the app.
+      if (route === "/api/releases" && request.method === "GET") {
+        send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
+        return;
+      }
       // The page without a workspace reads only that it has none, and the page's own files, which every page shares.
       if (route === "/api/index" && request.method === "GET") {
         send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");
@@ -936,6 +1149,7 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   }
   // Only a successor that reuses the viewer credential accepts the write sessions its predecessor issued; any other start accepts none.
   writeSessions = await createWriteSessions({ directory, restore: bound });
+  openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
   // A cold restart tries the last bound port, so the browser keeps the origin's permissions and storage, while the viewer credential is always new.
   const last = bound ? null : await readLastPort(directory);
   if (last) {
@@ -973,8 +1187,12 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);
 
-  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedAt: new Date().toISOString() };
+  // The record of harness setup notes the release of this start, and the release it was updated from, before any page reads it.
+  if (typeof pluginVersion === "string") await noteStart(directory, pluginVersion).catch((error) => log.warn("harness_setup_unwritten", errorFields(error)));
+
+  published = { protocol: REVIEW_APP_PROTOCOL, port, controlToken, viewerToken, pid: process.pid, pluginVersion, startedBy, startedAt: new Date().toISOString() };
   await writeDiscovery(directory, published);
+  if (arrival.moved) await markArrived(directory, arrival.moved).catch((error) => log.warn("server_move_unrecorded", errorFields(error)));
 
   // A losing starter may have overwritten or removed the file, so the owner restores it at each lock renewal.
   async function republish() {
@@ -990,15 +1208,21 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);
     const now = Date.now();
-    const busy = viewerCount() > 0 || [...projects.values()].some((project) => live(project, now));
+    const busy = viewerCount() > 0 || sessions.count() > 0 || [...projects.values()].some((project) => live(project, now));
     if (busy) idleSince = now;
     else if (now - idleSince >= idleMs) void close({ handoff: false });
   }, SWEEP_MS);
   sweep.unref();
 
-  close = ({ handoff = false }: any = {}) => {
+  // A stop is a restart for every open session: the listener and the sessions stay while the calls and hooks in progress end, which
+  // the sessions answer, and every new hello, message, and hook is refused meanwhile, so a relay sends it to the next server.
+  close = ({ handoff = false, successor = null, move: target = null }: any = {}) => {
     closing ??= (async () => {
       clearInterval(sweep);
+      log.info("review_app_stopping", { handoff, successor: successor !== null });
+      // Every session's process exits before the lock is released, so no store write of theirs outlives the server.
+      await sessions.close();
+      await Promise.race([Promise.allSettled([...controlAnswers]), new Promise((resolve) => setTimeout(resolve, ANSWER_FLUSH_MS))]);
       const fetches = [];
       for (const view of workspaces.values()) {
         fetches.push(view.watch.stop());
@@ -1010,9 +1234,16 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
       // The app ends once its fetches and the Git commands of its code clones have ended, so no Git process it started still holds a file that its caller removes, which Windows refuses.
       await Promise.all(fetches);
       await code.close();
+      // A store sync that a page's write started ends before the lock is released too, within a bound, for the same reason.
+      await recordSyncsEnded(SYNC_END_MS);
       // Only the lock holder touches the discovery file, so an app that lost its lock never removes the winner's.
       if (ownsLock) {
-        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString() }).catch(() => {});
+        // A move is recorded before the lock is released, so the server that takes the lock next finds it.
+        if (target && typeof pluginVersion === "string" && root !== null) {
+          const record: MoveRecord = { from: pluginVersion, to: target.release, folder: target.folder, at: new Date().toISOString(), arrived: false, reason: null };
+          await writeMoveRecord(directory, record).then(() => { move = record; }, (error) => log.warn("server_move_unrecorded", errorFields(error)));
+        }
+        if (handoff) await writeDiscovery(directory, { ...published, handoff: true, handedOffAt: new Date().toISOString(), ...(successor ? { successor } : {}) }).catch(() => {});
         else await removeDiscovery(directory, controlToken).catch(() => {});
       }
       releaseLock();
@@ -1021,5 +1252,6 @@ async function serveReviewApp({ directory, pluginVersion = null, idleMs = IDLE_M
     return closing;
   };
 
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close };
+  // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }

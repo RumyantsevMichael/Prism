@@ -3,7 +3,7 @@ import test from "node:test";
 import { CLOUD_ENV, askedGate, card } from "./fixtures/answer-continues.mjs";
 import { writeComputer } from "./fixtures/answer-targets.mjs";
 import { launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
-import { repainted, settled } from "./fixtures/wait.mjs";
+import { pause, repainted, settled } from "./fixtures/wait.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // The card's Goes to picker keeps the person's place and never claims the answer is only recorded while a target can take it:
@@ -248,8 +248,7 @@ test("a double press on Send answer sends the answer once", { skip, timeout: 900
   await heldRedraw(page, s, studio);
   await sheet.locator(".gate-deliver prism-button").filter({ hasText: "Send answer" }).dblclick();
   await settled(async () => posts.length, (count) => count > 0);
-  // A second request would follow the first within the time the first takes to come back.
-  await page.waitForTimeout(1500);
+  await pause(1500, "a second request would follow the first within the time the first takes to come back, and no event marks its absence");
   await repainted(page);
   assert.deepEqual(posts, ["gate.answer"], "one request was sent");
   assert.deepEqual(page.errors, []);

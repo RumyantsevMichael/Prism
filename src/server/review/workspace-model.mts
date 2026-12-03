@@ -7,7 +7,7 @@ import { pendingRequests } from "../session/permission-requests.mjs";
 import { listLaunches } from "../session/launched-sessions.mjs";
 import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
-import { isLive, parseClaim } from "../workflow/slice-claims.mjs";
+import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
 import { getWorkItem } from "../workflow/work-items.mjs";
@@ -16,7 +16,6 @@ import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
-import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
 import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
@@ -24,7 +23,7 @@ import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
 import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
@@ -311,7 +310,7 @@ function reviewSummary(review: any) {
 
 const COORDINATION_FILES = new Set(["initiative.md"]);
 
-// A slice's human documents sit in its plans folder; its review and change map are records under .prism.
+// A slice's human documents sit in its plans folder; its review is a record under .prism.
 async function sliceArtifacts(root: string, directory: string, slices: any, slug: string, id: string) {
   const folder = sliceFolder(directory, slices, slug);
   const files: any[] = [];
@@ -328,12 +327,10 @@ async function sliceArtifacts(root: string, directory: string, slices: any, slug
       review = { path: reviewPath, invalid: true };
     }
   }
-  const changeMap = await recordFile(root, { kind: "change-map", initiative: id, slice: slug });
   return {
     folder,
     files,
     narrative: files.includes(`${folder}/slice.md`) ? `${folder}/slice.md` : null,
-    changeMap: (await isFile(root, changeMap)) ? changeMap : null,
     review
   };
 }
@@ -463,7 +460,7 @@ async function withExpiredClaims(projectRoot: string, id: string, read: any) {
     const { claim }: any = parseClaim(slice, bytes);
     if (!claim || isLive(claim as any, now) || !Object.hasOwn(slices, slice) || slices[slice].claim) continue;
     copy ??= { ...slices };
-    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
+    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
   }
   return copy ? { ...read, loaded: { ...read.loaded, record: { ...read.loaded.record, slices: copy } } } : read;
 }
@@ -474,7 +471,7 @@ function sliceClaims(slices: any, { holders = false }: any = {}) {
   for (const [slug, slice] of Object.entries<any>(slices ?? {})) {
     const claim = slice?.claim ?? slice?.expiredClaim;
     if (!claim || typeof claim.label !== "string") continue;
-    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
+    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, client: typeof claim.client === "string" ? claim.client : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
   }
   return claims;
 }
@@ -588,21 +585,10 @@ function supersedingItem(roadmap: any, id: string) {
   return { id: decision.by, title: by?.title ?? decision.by };
 }
 
-// A designed slice's change map is derived from its verified result; opening the slice starts a derivation the server has not finished yet.
-async function derivedChangeMapState(projectRoot: string, id: string, slug: string, design: any, verification: any) {
-  if (!design?.baselineId || !verification?.passed || !verification.snapshotId || verification.designAcceptedAt !== design.acceptedAt) return null;
-  const source = await readText(projectRoot, await recordFile(projectRoot, { kind: "change-map", initiative: id, slice: slug }));
-  let document = null;
-  try { document = source === null ? null : parseStoreJson(source); }
-  catch { return { derived: false }; }
-  if (document && !document.derived) return { derived: false };
-  if (document?.derived?.runId === verification.id) return { derived: true, runId: verification.id, document };
-  const key = { projectRoot, initiative: id, slice: slug };
-  const last = lastChangeMapDerivation(key);
-  if (last?.runId === verification.id && last.status === "empty") return { derived: true, empty: true, runId: verification.id };
-  if (last && ["failed", "unavailable"].includes(last.status)) return { derived: true, failed: last.reason ?? last.status };
-  startChangeMapDerivation(key);
-  return { derived: true, pending: true, runId: verification.id };
+// The files a passing run of the slice's accepted design recorded against the slice's start content, which the design's planned changes are read against, or null.
+function verifiedFiles(design: any, verification: any) {
+  if (!design?.acceptedAt || !verification?.passed || verification.designAcceptedAt !== design.acceptedAt || verification.filesFrom !== "start-content" || verification.filesTruncated || !Array.isArray(verification.files)) return null;
+  return { files: verification.files, frozen: (design.frozenTests ?? []).map((test: any) => test.path) };
 }
 
 // A design claim on a scope covers every slice below it, while only the scope carries the claim.
@@ -707,7 +693,6 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
   const latest = await latestVerification(projectRoot, id, slug).catch(() => null);
   // A failing name links to the frozen test that names it, where exactly one does.
   const verification = latest?.failing?.length ? { ...latest, failingLinks: await failingTestLinks(projectRoot, id, slug, latest.failing).catch(() => []) } : latest;
-  const { document: changeMapDocument, ...changeMap } = await derivedChangeMapState(projectRoot, id, slug, slice.design, verification) ?? {};
   const totals = await loadInitiativeRunTotals(projectRoot, initiative);
   // A failed read has no slice entries, and its initiative total is every measure unavailable.
   const runTotals = totals === null ? null
@@ -727,12 +712,39 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     artifacts: initiative.slices[slug],
     verification,
     code: await verifiedCode(projectRoot, id, slug).catch(() => null),
-    changeMap: Object.keys(changeMap).length ? changeMap : null,
-    designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
+    designView: await loadDesignView(projectRoot, id, slug, { verified: verifiedFiles(slice.design, verification), units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch((): any[] => []),
     runTotals
   };
+}
+
+// The requirements a slice builds, one entry per requirements file in the order the slice cites them: the file's title and each cited section's
+// number, title, pattern, and statement; a reference without an anchor cites every numbered section, and a file that cannot be read keeps its numbers alone.
+async function sliceRequirements(projectRoot: string, references: string[]) {
+  const files = new Map<string, Set<number> | null>();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch((): null => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section: any) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section: any = sections.find((entry: any) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 
 // A slice's presence line, such as "in progress in feature-x on vm, not pushed", which names where work is without showing any of it.
@@ -1543,10 +1555,6 @@ async function describeRecord(projectRoot: string, config: any, artifactPath: st
     try { return parseStoreJson(await readText(projectRoot, artifactPath) ?? "null"); }
     catch { return null; }
   };
-  if (key?.kind === "change-map") {
-    const document = await json();
-    return { kind: "change-map", plannedChanges: Array.isArray(document?.concepts) ? document.concepts.length : 0 };
-  }
   if (key?.kind === "review") return { kind: "review-ledger", openFindings: reviewSummary(await json()).unresolved };
   if (key?.kind) return { kind: key.kind };
   const slices = snapshot.record.record?.slices ?? {};
@@ -2038,7 +2046,8 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
   // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
   if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
-  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: ref }], scope: { kind: "global" }, place: "code" };
+  // A code file's crumb names it by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
@@ -2101,6 +2110,12 @@ function bandRank(roadmap: any, id: string) {
 
 // A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
 const CODE_FILE_REF = /^code:[^:/]+:./;
+
+/** The label of a code file's address, code:<repository>:<path>: its repository, folders, and name joined by ` › `. */
+function codeFileLabel(ref: string) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" › ");
+}
 
 // The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
 async function codeNarrowingLabel(projectRoot: string, parsed: any) {

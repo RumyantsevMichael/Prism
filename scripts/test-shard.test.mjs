@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { DURATIONS, durationsFile, parseShard, shardFiles, testFiles } from "./test-shard.mjs";
+import { DURATIONS, durationsFile, parseShard, shardedFiles, shardFiles, testFiles, TIMING_FILES } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -18,6 +18,20 @@ test("every server test file runs in exactly one shard, whatever the shard count
     const listed = shardFiles(files, durations, parts).flatMap((shard) => shard.files);
     assert.deepEqual([...listed].sort(), files, `${parts} shards list each file once`);
   }
+});
+
+test("every server test file runs once, in one shard or in the timing run, and each timing file is a test file", async () => {
+  const files = testFiles();
+  for (const file of TIMING_FILES) assert.ok(files.includes(file), `${file} is a server test file`);
+  const durations = JSON.parse(await readFile(path.join(ROOT, DURATIONS), "utf8"));
+  const sharded = shardFiles(shardedFiles(), durations, 4).flatMap((shard) => shard.files);
+  assert.ok(!sharded.some((file) => TIMING_FILES.includes(file)), "no shard runs a timing file");
+  assert.deepEqual([...sharded, ...TIMING_FILES].sort(), files);
+});
+
+test("--timing lists the timing files and runs nothing else", async () => {
+  const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--list"]);
+  assert.deepEqual(stdout.trim().split("\n"), [...TIMING_FILES]);
 });
 
 test("shards are balanced by duration, so the heavy files go to different shards", () => {
@@ -44,7 +58,7 @@ test("a shard is named k/n with 1 <= k <= n", async () => {
   assert.deepEqual(parseShard("2/3"), { part: 2, parts: 3 });
   for (const text of ["0/3", "4/3", "1/0", "3", "a/b", undefined]) assert.throws(() => parseShard(text), /--shard takes k\/n/);
   const listed = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1/1", "--list"], { cwd: ROOT });
-  assert.deepEqual(listed.stdout.trim().split("\n").sort(), testFiles());
+  assert.deepEqual(listed.stdout.trim().split("\n").sort(), shardedFiles(), "one shard of one lists every file but the timing files");
   const refused = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "5/4"], { cwd: ROOT }).then(() => null, (error) => error);
   assert.ok(refused, "an out-of-range shard fails");
 });

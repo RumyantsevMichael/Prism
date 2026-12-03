@@ -28,7 +28,7 @@ test("§45: the status bar starts with a Settings button as tall as the bar that
   await button.click();
   await settings(page).waitFor();
   const sections = await settings(page).getByRole("treeitem").allInnerTexts();
-  assert.deepEqual(sections.map((name) => name.trim()), ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "About Prism"]);
+  assert.deepEqual(sections.map((name) => name.trim()), ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"]);
   const theme = settings(page).getByRole("radiogroup", { name: "Theme" });
   const density = settings(page).getByRole("radiogroup", { name: "Density" });
   for (const name of ["System", "Light", "Dark"]) assert.equal(await theme.getByRole("radio", { name, exact: true }).count(), 1, `Theme offers ${name}`);
@@ -84,8 +84,15 @@ test("§48: dragging the sidebar's edge sets its width between 200 and 480 pixel
   await page.reload();
   await sidebar(page).waitFor();
   assert.equal(await settled(width, 200), 200, "a reload keeps the width");
+  // Each click of the double click is a press without a move, which stores nothing, so only the reset is stored and no earlier width lands after it.
+  const stored = [];
+  const record = (request) => { if (request.method() === "PUT" && /\/api\/preferences$/.test(new URL(request.url()).pathname)) stored.push(request.postDataJSON()); };
+  page.on("request", record);
   await edge.dblclick();
   assert.equal(await settled(width, 248), 248, "a double click returns it to 248");
+  await settled(() => stored.length, (count) => count > 0);
+  page.off("request", record);
+  assert.deepEqual(stored, [{ "sidebar.width": null }], "the double click stores only the reset");
   assert.equal(await settled(async () => (await preferences(base))["sidebar.width"], null), null, "and forgets the width");
   await edge.focus();
   await page.keyboard.press("ArrowRight");

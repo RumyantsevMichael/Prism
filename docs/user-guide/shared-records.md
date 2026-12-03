@@ -1,6 +1,6 @@
 # Share Prism state across worktrees and machines
 
-Prism keeps its machine records (roadmap, work items' shaping records, initiatives, slice state, reviews, change maps, design views, frozen tests, and runs) under each checkout's `.prism` folder by default.
+Prism keeps its machine records (roadmap, work items' shaping records, initiatives, slice state, reviews, design views, frozen tests, and runs) under each checkout's `.prism` folder by default.
 Each linked worktree and each clone then holds its own copy, so work started in one checkout is invisible to the others.
 A record store moves those records into one folder that every checkout shares, and store sync shares that folder between machines through Git.
 Name the store by its Git remote to share records between machines, or by a folder path to share them between checkouts on one machine.
@@ -171,11 +171,14 @@ A `legacy-marks/` folder that an earlier Prism wrote is no longer part of this l
 Prism uses Git in the store only to keep these files' bytes: the clone and every sync write each file as the remote's branch holds it, and every commit holds each file as it is on disk.
 So no `.gitignore` or `.gitattributes` line, in the store or in your Git configuration, and no line-ending setting such as `core.autocrlf`, changes what Prism commits, merges, or writes.
 A sync commits the removal of a file Prism shares only when the disk once held that file as the branch does, so a removal on disk, by Prism or by hand, still syncs.
-Each sync records in `.prism-sync/disk.json` the commit whose files it left on disk.
-When another program moved the branch since, such as an older Prism, which takes the remote's newer files into the branch without writing the files its version does not share, or Git run by hand, a file that the branch gained or changed meanwhile and that the disk lacks never reached the disk, so the sync writes it back from the branch instead of pushing its removal.
+Each sync records in `.prism-sync/disk-records.json` the commit whose files it left on disk, one record for each Prism version, so two versions that share one clone never read each other's record as their own.
+When another program moved the branch since, such as another Prism version, which takes the remote's newer files into the branch without writing or removing the files its version does not share, or Git run by hand, a file that the branch gained or changed meanwhile and that the disk lacks never reached the disk, so the sync writes it back from the branch instead of pushing its removal.
+When the branch moved forward from the recorded commit, a file that the disk still holds as that commit did and that the branch changed or removed meanwhile never received that change, so the sync writes the branch's version to disk, or removes the file from disk, instead of pushing the disk's older version back.
 A README, license, `.gitattributes`, or `.gitignore` at the store's root is never written back, so its removal by hand always syncs.
-A clone with no such record from a Prism that shares the same files, such as one an older Prism made or synced last, has every file written back the same way when its top folder, such as `artifact-status/`, is missing from the disk altogether, since a removal leaves the store's top folders in place.
-The sync's status then lists each file it wrote back under `restored`, and its message names them.
+A clone with no record from this Prism version but one from another, such as one another version synced last, or the first sync after an update, commits no removal at all: every shared file that the branch holds and the disk lacks is written back, so a removal made by hand just before that sync needs making again.
+A clone with no record at all, such as one an earlier Prism made or one cloned with Git, has every file written back the same way when its top folder, such as `artifact-status/`, is missing from the disk altogether, since a removal leaves the store's top folders in place.
+The sync's status then lists each file it wrote back under `restored`, and each file it removed from disk under `unapplied`, and its message names them.
+`.prism-sync/disk.json` keeps the record that earlier Prism versions read.
 Prism runs each Git command in the store with `core.autocrlf=false`, `core.eol=lf`, `core.safecrlf=false`, `core.longpaths=true`, and an empty `core.attributesFile` and `core.excludesFile` for that command only, without changing your Git configuration.
 On Windows, a store path can pass 260 characters, so a Git command that you run yourself in a store folder needs `git config core.longpaths true` in that folder, which a managed clone already has.
 Your Git configuration, the variables Prism's process inherits, and the store's own refs also never change what Prism checks or pushes:
@@ -266,7 +269,7 @@ Every kind of file that a store shares has a size limit well above the largest f
 | Format migration run | `format-migrations/<run id>.json` | 16 MiB |
 | Reported format finding | `format-findings/<id>.json` | 64 KiB |
 | Registration | `repositories/<repository>.json` | 64 KiB |
-| Roadmap record, initiative record, coordination state, change map | `roadmap.json`, `initiatives/<initiative>/initiative.json`, `initiatives/<initiative>/state.json`, `initiatives/<initiative>/slices/<slice>/change-map.json` | 1 MiB |
+| Roadmap record, initiative record, coordination state, change map from an earlier version | `roadmap.json`, `initiatives/<initiative>/initiative.json`, `initiatives/<initiative>/state.json`, `initiatives/<initiative>/slices/<slice>/change-map.json` | 1 MiB |
 | Review ledger, design view, kept frozen tests, run entry | `review.json`, `design-view.json`, `frozen-tests.json`, and `runs/<id>.json` below `initiatives/<initiative>/slices/<slice>/` | 4 MiB |
 | Claim | `initiatives/<initiative>/claims/<slice>.json` | 64 KiB |
 | Root README or license | `README`, `README.md`, `README.txt`, `LICENSE`, `LICENSE.md`, `LICENSE.txt`, `COPYING` | 1 MiB |
@@ -429,6 +432,8 @@ The list never leaves the machine, and no checkout path is written to the store.
 The same folder holds `personal-settings.json`, the person's own settings for every project and host on the machine: the interaction style, the review browser, whether it opens at session start, and whether a new conversation is offered Prism.
 Agents read and change them only through the `get_personal_settings` and `update_personal_settings` tools, and Prism never writes them into a project, a repository's configuration, or a store.
 A setting the person has no value for uses the value a project records under `## Interaction` in its `.prism/workflow.md`, and the first read for that project adopts the recorded value as the person's own, marked with the checkout it came from, so a later change to that line no longer applies.
+The file also holds the personal server's own settings under `server`, where `drainSeconds` sets how long a stopping server waits for the calls and hooks in progress, and `move` sets whether a move to a newer installed release ends the gate waits in progress, `end-waits`, or waits until none runs, `when-idle`, as the [review browser guide](review-browser.md) describes.
+You edit `server` by hand: Prism only reads it, a change of your other settings keeps it, and it never holds a credential.
 Prism writes the file readable only by its owner, and leaves a file it cannot parse, or one with a `schemaVersion` it does not know, as it is, reporting `settings_unreadable` or `settings_unsupported`, using the repository's values and the defaults, and refusing changes until the file is fixed or removed.
 
 With store sync on, the operation that registers a new name waits for one sync before it continues, so two machines that register one name at the same time end with one registration.
@@ -472,6 +477,33 @@ A sync saves the local versions that lost under `.prism-sync/saving/` before it 
 The next sync on that machine moves the versions of the files the stopped sync replaced to `.prism-sync/conflicts/` and drops the others, which the merge saves again when it runs, even when such a file changed in between, so each lost version is saved once.
 Each saved version stays pending in `.prism-sync/notices/` until a tool result has named it, so a sync that stops after it saved a version and before its status was written still has the version named by the next server's tool result.
 Only a result that the server writes to its host counts, so any call that the host cancels before its result is written, such as a `wait_for_user_gate` or a slow `update_coordination_state` you stop with Esc, gets no response and leaves the version pending for the next result, and so does a call that the session's end aborts.
+
+## When a newer Prism changed the store
+
+A store records its format in `store-format.json` at its root, as `{ "schemaVersion": 1, "format": 1, "release": "<release>" }`, where `release` is the Prism release that raised the store to that format.
+The first write of a Prism release to a store that records no format, or an older one, writes this file with its own format and release beside the write, and every sync shares it.
+When two machines change the file, a sync keeps the version with the greater format, or the upstream's of two equal formats.
+A store's format is the greatest that `store-format.json` records on disk, at the tip of the store's branch, and at the upstream that its last fetch brought, and a file that does not hold such an object counts as newer than every format.
+While a store's format is newer than the running Prism understands, Prism changes nothing in the store: each tool call that would change a store file, such as `update_initiative`, `update_roadmap`, `update_artifact`, `update_coordination_state`, or `verify_slice`, is refused with `store_format_newer` before it changes anything.
+The refusal's message names the release that wrote the store and asks you to update Prism to it or later, and its data carries `storeFormat`, `format`, `release`, and `heldChanges`.
+Reads keep working, and the first result of a Prism server that reads such a store carries the same message once for each format and release it meets.
+Prism's own background work changes nothing in such a store either: it renews no claim, moves no checkout's records or artifacts into the store, starts no format migration run, and marks no shipped history, and a checkout's files that it does not move stay where they are.
+A sync that fetches an upstream of a newer format still commits this machine's changes on the store's branch, but it merges nothing, pushes nothing, and changes no file on disk.
+Its status, which `storeSync` in the review app's `/api/index` answer carries, has the state `format_newer` with the same message, `storeFormat`, `release`, `heldBy`, the release that held the changes, and `heldChanges`, the number of shared store files that the branch changed since its last commit that the upstream holds.
+Every later sync of that release holds the same changes again, and the `heldChanges` of each refusal counts them.
+The review app shows such a store as read-only: its `/api/index` answer carries `storeFormat`, which is `{ readOnly: true, storeFormat, format, release, heldChanges, message }` with the refusal's values and message, and null while the store accepts writes.
+The status bar's sync label then reads `Read-only · needs Prism <release>`, or `Read-only · needs a newer Prism` when the store names no release, in the danger color whatever the sync state.
+The store's details show the refusal's message at the top and, under **Local changes**, how many local changes its syncs hold, such as `3 local changes held` or `No local changes held`.
+Every action that would change the store shows as unavailable with the same message as its reason, and applying one answers 409 with `{ code: "store_format_newer", message }` and changes nothing, while actions on the index, this computer's settings, and coding agents stay available.
+Update Prism to the named release or later, and writes work again.
+The first sync of the updated Prism that merges and pushes brings the held changes in as it merges any local change, and its status carries `heldIn: { release, applied, saved }`.
+`applied` counts the held files whose version, or removal, the store now holds as this machine wrote it, as this machine changed it again since, or combined with the other machine's change, together with the files that Prism generates from them, such as generated views and identity files.
+`saved` lists `{ path, savedAs, reason }` for every other held file, with `reason` either the upstream changed the same record or the merged record would be invalid, so `applied` and `saved` together count every held change.
+Its `savedAs` is the copy of this machine's version under `.prism-sync/conflicts/` that the merge saved, or that the sync saves then when the upstream's version replaced the file without one, and for a removal that the merge undid, the conflict folder whose note names it.
+A sync that cannot fetch, merge, or push keeps the held changes on the branch, and the next sync tries again, still reporting each copy that the stopped sync's merge saved.
+A sync that held no change brings nothing in and reports no `heldIn`.
+The next tool result of one Prism server on the machine then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved, and a Prism server started later on that machine does not say it again.
+`PRISM_STORE_FORMAT` set to a whole number below the release's format makes a Prism process act as a release of that format, which is meant for tests; no value lets a Prism write a store of a newer format.
 
 ## Read every scope
 
@@ -530,11 +562,18 @@ A claim covers the parts inside its slice, so a design claim on a scope also blo
 Two agents can still work on two independent slices of one initiative at once.
 Another agent's start of a claimed slice is refused with `slice_claimed`, which names who holds it, for design or implementation, and until when, and that agent moves on to another slice.
 Another agent's change to a claimed slice, such as a review, a verification, or a design proposal, is refused with `slice_claimed` too.
-Work on a slice needs the claim of the session doing it: proposing or accepting a design, restoring frozen tests, reporting contract defects, finishing or blocking a slice, verifying it, and writing its review, change map, or design view are refused with `claim_required` unless the session's own live claim is on the slice or the scope that contains it.
+Work on a slice needs the claim of the session doing it: proposing or accepting a design, restoring frozen tests, reporting contract defects, finishing or blocking a slice, verifying it, and writing its review or design view are refused with `claim_required` unless the session's own live claim is on the slice or the scope that contains it.
 The refusal says whether the session's claim expired or it never had one, and the agent claims the slice with `update_initiative` `claim`, which takes an implementation claim on a slice in progress and a design claim on any other slice, then carries on.
 A dependents' run of a finished scope needs no claim.
 A claim names its holder by the store's Git `user.name` and the host name, such as `Michael Rumyantsev on MacBookPro`, or by the host name alone when the store has no `user.name`.
-A claim also records the harness its agent runs in, as `host`, by the title the MCP client gives Prism, such as `Claude Code`, or else by its name, such as `codex-mcp-client`, and records none when the client names itself in neither.
+A claim records the harness its agent runs in, as `harness` with its identifier in Prism's list of hosts, such as `claude-code`, `codex`, or `acp-<id>`, only from facts Prism checks about the calling session.
+A Claude Code call names `claude-code` when Prism's own PreToolUse hook recorded its tool use in the last 24 hours, whether the main agent or a sub-agent made it.
+A Codex call names `codex` when its metadata names a Codex session that Prism's session-facts hook saw in the last 24 hours, whichever thread calls.
+A session that Prism launched names the host of its launch record on this machine, for the update's initiative and the checkout's record store.
+A claim records no harness when no such fact names one, or when two facts name different harnesses, so a script that starts its own Prism server, or an ACP agent that Prism did not launch, shows its harness as `Agent`.
+A claim also records, as `client`, the name the agent's MCP client gives itself: its `title`, or else its `name`, exactly as written, when that is 1 to 128 characters long, not only whitespace, and free of control characters.
+That name never decides the harness, so a client that calls itself `Claude Code` records the harness only when Prism's hook saw the call.
+A claim written by an earlier release names its client by `host`, which Prism reads as the client's name and never shows as the harness.
 A claim records the model of its agent, as `model`, only when the session's main agent took it and Prism's session-facts hook observed that agent's model, such as `claude-opus-5-5`.
 A sub-agent's claim records no model, and nor does a call that Prism cannot attribute to the main agent, such as a Claude Code call whose tool use Prism's hook did not record or a Codex call whose metadata names no thread.
 Each renewal of a main agent's claim writes the session's model as it is then, so a change of model reaches the claim within one renewal.
@@ -542,7 +581,8 @@ A claim records the session behind it, as `session` with its `kind` and the host
 A Claude Code sub-agent's claim records the session of the agent that started it, which is the one a person opens.
 A local Claude Code or Codex session, a Codex call, and a session that Prism launched record no session, and a launched session's claim leads to its launch on the Agents page instead.
 The session's id is kept in the shared store as it is, and its link opens only for the session's owner.
-`get_initiative` lists each live claim under `claims`, with its `host` and `model` when the claim records them.
+`get_initiative` lists each live claim under `claims`, with its `host`, `client`, and `model` when the claim records them.
+Every view names the harness as `host` by the label Prism's list of hosts gives it on the machine that shows it, such as `Claude Code` or an ACP agent's label, or by its identifier when the list does not name it, and names the client's own name apart as `client`.
 The review browser shows each claim's holder, activity, and time left on the slice board, the slice list, and the slice page, and marks the slices inside a scope that a design claim covers.
 A claim that lapsed without a release shows as expired until someone claims or releases the slice.
 
@@ -573,13 +613,15 @@ A moved file leaves the checkout only right before Prism writes the result that 
 An interruption that comes after a file left the checkout but before the result was written can leave that removal unreported, so the first Prism tool call of each later agent session reports such a file as moved earlier, with the tracked files that still name its old path, until you stage or commit its removal.
 Files that a move kept in the checkout, such as an image in a plan folder or a file whose store copy differs, are counted apart beside the store as a plain note, without names, since they stay until a person settles each as the move's report said, and no tool call moves them.
 When the last sync did not succeed, clicking the sync state opens its message, its time, and every saved conflict.
+A copy that a sync saved under `.prism-sync/conflicts/` keeps the sync state in the warning tone, such as `Synced 2 min ago · 1 saved conflict`, after later syncs go through and after an agent's tool result named it, because only you can tell whether the change it holds still matters.
+The warning clears once no saved copy is left under `.prism-sync/conflicts/` in the store, so remove each copy there when you have redone or dropped its change; a failed sync's danger tone still outranks it.
 Each saved conflict shows the saved local copy against the current record as a diff, so you can ask an agent to redo the change that lost.
 A saved copy or current record larger than its kind's limit, or one that is a link, shows its size and where the copy stays instead, because Prism reads none of its bytes.
-The list shows saved records, while a saved artifact is named in the next tool result as described above.
+The list shows saved records with their diffs, and below them names each other saved copy, such as an artifact's, by where it waits, while the next tool result names a saved artifact to the agent as described above.
 
 | State | Meaning | What to do |
 | --- | --- | --- |
-| `ok` | The last sync committed, merged, and pushed; a file it left out is listed under `withheld`, and its message names it with the fix that fits its reason, and a file it wrote back because the disk never received it is listed under `restored`. | Nothing, or give each withheld file the fix that the message names for it. |
+| `ok` | The last sync committed, merged, and pushed; a file it left out is listed under `withheld`, and its message names it with the fix that fits its reason, a file it wrote back because the disk never received it is listed under `restored`, and a file it removed from disk because the disk never received its removal is listed under `unapplied`. | Nothing, or give each withheld file the fix that the message names for it. |
 | `conflicts` | A record, an artifact, or a README, license, `.gitattributes`, or `.gitignore` at the store's root changed on both sides in a way that does not merge, so this machine's version is saved under `.prism-sync/conflicts/`; where this machine's removal of an artifact stands against the other machine's comment or status record, that change of the other machine is saved there instead, a comment or status record of either machine whose path would be too long at its moved artifact's new place is saved there too, and a local removal that gave way saves nothing. The message says whose copy each saved file holds and why. | Review the saved file. |
 | `no_upstream` | A path store's branch has no upstream, so Prism only commits locally; a remote store sets its upstream on its first sync instead. | Set an upstream with `git branch --set-upstream-to`. |
 | `not_a_repository` | Sync is on, but the store is not the top of a Git checkout. | Clone the store, or turn sync off. |

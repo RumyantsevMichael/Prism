@@ -1,5 +1,6 @@
 // prism-tooltip: the one glass tooltip of a page. It shows the full text of a kit element whose text is shortened, or the element's `tip`,
 // after --prism-tooltip-delay of hover and at once on keyboard focus, and hides on pointer leave, blur, or Escape.
+// Once it has shown, it is warm: the pointer moving on to another element with a tooltip, while it shows or within --prism-tooltip-grace of it hiding, shows that one at once.
 import { Base, deepActiveElement, setAttribute, shadow } from "./base.js";
 
 const TOOLTIP_ID = "prism-kit-tooltip";
@@ -25,8 +26,8 @@ function fullText(element: any) {
   return (element.getAttribute("label") && !element.textContent.trim() ? element.getAttribute("label") : element.textContent).replace(/\s+/g, " ").trim();
 }
 
-function delay(element: any) {
-  const value = getComputedStyle(element).getPropertyValue("--prism-tooltip-delay").trim();
+function duration(element: any, name: string) {
+  const value = getComputedStyle(element).getPropertyValue(name).trim();
   const number = parseFloat(value);
   if (!Number.isFinite(number)) return 0;
   return value.endsWith("ms") ? number : number * 1000;
@@ -39,7 +40,7 @@ export class PrismTooltip extends Base {
   static tag = "prism-tooltip";
   static styles = ["prism-tooltip.css"];
   static catalog = {
-    purpose: "The page's one tooltip: it shows the full text of a shortened kit element, or an element's tip, on frosted glass.",
+    purpose: "The page's one tooltip: it shows the full text of a shortened kit element, or an element's tip, on frosted glass. The first shows after a short hover; while one shows, and for a moment after it hides, the next element under the pointer shows its tooltip at once.",
     options: [
       { name: "tip", values: ["text"], default: "", description: "Set on any kit element, a time element, or an element with the img role: the text the tooltip shows for it." },
       { name: "shortened", values: ["boolean"], default: "false", description: "Set by the kit on an element whose one line of text ends with an ellipsis; the tooltip then shows the full text." }
@@ -98,9 +99,10 @@ export class PrismTooltip extends Base {
   }
 
   // Below the element when there is room, above it otherwise, inside the window.
+  // An element whose box holds more than the part it names, such as an expanded tree item with its child items, gives that part as its tooltipAnchor.
   place() {
     if (!this.target) return;
-    const anchor = this.target.getBoundingClientRect();
+    const anchor = (this.target.tooltipAnchor ?? this.target).getBoundingClientRect();
     const gap = parseFloat(getComputedStyle(this).getPropertyValue("--prism-space-2")) || 0;
     const margin = parseFloat(getComputedStyle(this).getPropertyValue("--prism-space-3")) || 0;
     const box = this.getBoundingClientRect();
@@ -124,6 +126,12 @@ export function installTooltip(document = globalThis.document) {
   let hovered: any = null;
   let timer: any = null;
   let byFocus = false;
+  // Until this time the tooltip is warm, so the next hovered element shows its tooltip with no delay; Escape cools it at once.
+  let warmUntil = 0;
+  const shown = () => Boolean((tooltip as any).target);
+  const cool = (subject: any) => {
+    warmUntil = performance.now() + duration(subject ?? document.documentElement, "--prism-tooltip-grace");
+  };
   const cancel = () => {
     clearTimeout(timer);
     timer = null;
@@ -134,20 +142,28 @@ export function installTooltip(document = globalThis.document) {
     hovered = subject;
     cancel();
     if (!subject) {
-      if (!byFocus) (tooltip as any).hide();
+      if (!byFocus && shown()) {
+        cool(null);
+        (tooltip as any).hide();
+      }
       return;
     }
-    timer = setTimeout(() => {
+    const show = () => {
       if (hovered === subject && subject.isConnected) {
         byFocus = false;
         (tooltip as any).showFor(subject, fullText(subject));
       }
-    }, delay(subject));
+    };
+    if ((shown() && !byFocus) || performance.now() < warmUntil) show();
+    else timer = setTimeout(show, duration(subject, "--prism-tooltip-delay"));
   });
   document.documentElement.addEventListener("pointerleave", () => {
     hovered = null;
     cancel();
-    if (!byFocus) (tooltip as any).hide();
+    if (!byFocus && shown()) {
+      cool(null);
+      (tooltip as any).hide();
+    }
   });
   document.addEventListener("focusin", (event) => {
     const subject = subjectOf(event);
@@ -172,6 +188,7 @@ export function installTooltip(document = globalThis.document) {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && (tooltip as any).target) {
       byFocus = false;
+      warmUntil = 0;
       cancel();
       (tooltip as any).hide();
     }

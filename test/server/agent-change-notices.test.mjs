@@ -106,7 +106,7 @@ function server(context, root, { data, sessionId = null, clientName = "claude-co
 // Claude Code runs Prism's PreToolUse hook for each of its tool uses before it sends the call, with agent_id only for a sub-agent's tool use.
 async function preToolUse(root, { sessionId, toolUseId, agentId = null, tool = "get_initiative" }) {
   const input = { session_id: sessionId, hook_event_name: "PreToolUse", tool_name: `mcp__plugin_prism_prism-review__${tool}`, tool_input: {}, tool_use_id: toolUseId, ...(agentId ? { agent_id: agentId, agent_type: "general-purpose" } : {}) };
-  const child = spawn(process.execPath, [AGENT_HOOK_PATH], { cwd: root, env: isolatedEnv({ PRISM_REVIEW_APP_DIR: path.join(root, ".app"), CLAUDE_PROJECT_DIR: root }), stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [AGENT_HOOK_PATH], { cwd: root, env: isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: path.join(root, ".app"), CLAUDE_PROJECT_DIR: root }), stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
   child.stdin.end(JSON.stringify(input));

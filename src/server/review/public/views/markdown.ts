@@ -366,12 +366,13 @@ export function markCurrentSection(root: any, viewportTop: any) {
     const host = toc.parentElement;
     const scroller = host.closest(".is-maximized") ?? document.getElementById("workspace");
     toc.fit?.(scroller);
-    const links = [...toc.querySelectorAll("a[data-doc-anchor]")];
+    const links = [...toc.querySelectorAll("a[data-doc-anchor], a[data-view-target]")];
     const areaTop = scroller?.getBoundingClientRect().top ?? viewportTop;
     const atEnd = scroller && scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
     let current = links[0];
     for (const anchor of links) {
-      const heading = host.querySelector(`#${CSS.escape(HEADING_PREFIX + anchor.dataset.docAnchor)}`);
+      // A link names a heading of the document, or a view card of a Views tab.
+      const heading = anchor.dataset.viewTarget ? host.querySelector(`[data-view="${CSS.escape(anchor.dataset.viewTarget)}"]`) : host.querySelector(`#${CSS.escape(HEADING_PREFIX + anchor.dataset.docAnchor)}`);
       // At the end of the scroll the last heading on screen is current, since later headings can never reach the top.
       if (heading && heading.getBoundingClientRect().top <= (atEnd ? window.innerHeight : areaTop + 96)) current = anchor;
     }

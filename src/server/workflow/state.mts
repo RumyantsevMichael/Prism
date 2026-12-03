@@ -1137,13 +1137,13 @@ export function mergeCoordinationState(versions: any) {
     });
     // No entry is protected here, so both machines fit the same three versions to the same bytes.
     const fitted = fitState(merged);
-    if (fitted === null) return { conflict: "The merged coordination state exceeds 1 MiB with its history and closed gates dropped." };
+    if (fitted === null) return { conflict: "The merged coordination state exceeds 1 MiB with its history and closed gates dropped.", invalid: true };
     const { contents } = fitted;
     const { errors } = validateStateValue(parseStoreJson(contents));
-    if (errors.length) return { conflict: `The merged coordination state is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged coordination state is invalid: ${errors[0]}`, invalid: true };
     return { contents };
   } catch (caught) {
-    return { conflict: caught instanceof MergeConflict ? caught.message : `The coordination state versions could not be merged: ${caught.message}` };
+    return caught instanceof MergeConflict ? { conflict: caught.message } : { conflict: `The coordination state versions could not be merged: ${caught.message}`, invalid: true };
   }
 }
 

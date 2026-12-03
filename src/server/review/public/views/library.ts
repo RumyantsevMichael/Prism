@@ -20,9 +20,13 @@ const statusWord = (entry: any) => String(entry.status ?? "").trim().split(/\s+/
 const statusRank = (word: any) => word === NO_STATUS ? Infinity : STATUS_ORDER.indexOf(word) === -1 ? STATUS_ORDER.length : STATUS_ORDER.indexOf(word);
 
 // The scope label of a store artifact in a workspace, which tells two scopes' files of one name apart, or nothing for a checkout's own file or while the rows group by scope.
+// It ends the title's first line, with an icon and a tip that say whether the scope is a repository, a repository's component, or the workspace.
 function scopeChip(path: any, ctx: any, scope: any) {
   const label = scope ?? ctx.scopeLabel?.(path);
-  return label && !ctx.groupedByScope ? `<prism-chip data-scope-label>${escapeHtml(label)}</prism-chip>` : "";
+  if (!label || ctx.groupedByScope) return "";
+  const [repository, component] = String(label).split("/");
+  const tip = label === "workspace" ? "Workspace: every repository" : component ? `Component ${component} of ${repository}` : `Repository ${repository}`;
+  return `<prism-chip data-scope-label tip="${escapeHtml(tip)}"><prism-icon slot="start" name="${component ? "component" : "store"}" size="xs"></prism-icon>${escapeHtml(label)}</prism-chip>`;
 }
 
 // Where a scope's records come from, beside its group's name.
@@ -37,7 +41,9 @@ const quiet = (text: string) => cell(escapeHtml(text), "muted");
 // A record's title links to its page, after its kind's glyph, with a detail line below it when there is one; no line names a file, since the page names records by title.
 // A file that breaks its format carries its mark after the title.
 function titleCell(path: any, ctx: any, title: string, icon: any, detail = "", scope = null, format: any = null) {
-  return `<span class="prism-lib-title"><prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${artifactLink(path, ctx, title)}${scopeChip(path, ctx, scope)}${detail ? `<span class="prism-lib-cell is-detail">${escapeHtml(detail)}</span>` : ""}</span>${formatBadge(format)}</span>`;
+  const link = artifactLink(path, ctx, title);
+  const scoped = scopeChip(path, ctx, scope);
+  return `<span class="prism-lib-title"><prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text">${scoped ? `<span class="prism-lib-title-line">${link}${scoped}</span>` : link}${detail ? `<span class="prism-lib-cell is-detail">${escapeHtml(detail)}</span>` : ""}</span>${formatBadge(format)}</span>`;
 }
 
 // A link chip with quieter meta text, such as a slice with the requirements it builds.

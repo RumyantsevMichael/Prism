@@ -3,7 +3,7 @@ import test from "node:test";
 import { skip } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 import { prepareAttention } from "./fixtures/places-attention.mjs";
-import { choosePlace, comparePlaces, groupHeadings, item, itemNames, open, placesDemo, settledOn, shownRef, sidebar } from "./fixtures/places-browser.mjs";
+import { choosePlace, comparePlaces, editJson, groupHeadings, item, itemNames, open, placesDemo, settledOn, shownRef, sidebar } from "./fixtures/places-browser.mjs";
 
 // The Attention place on the real review page over the demo, changed so every kind has items and five initiatives have items.
 
@@ -72,7 +72,7 @@ test("clause 40: Answered in the last 7 days lists this week's answered and clos
   await item(sidebar(page), "Answered in the last 7 days").click();
   await settledOn(page, "attention:answered");
   const text = await page.locator("#artifact").innerText();
-  const order = ["Review the change map and the total-deadline ADR", "Keep the old socket wrapper?", "Review the first draft of the change map."].map((question) => text.indexOf(question));
+  const order = ["Review the design and the total-deadline ADR", "Keep the old socket wrapper?", "Review the first draft of the design."].map((question) => text.indexOf(question));
   assert.ok(order.every((index) => index >= 0), "each of this week's questions is listed");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "newest first");
   assert.match(text, /Keep it until connection retries land\./, "an answer's note shows");
@@ -82,7 +82,9 @@ test("clause 40: Answered in the last 7 days lists this week's answered and clos
 });
 
 test("clause 40: with nothing answered this week the page says so", { skip, timeout: 60000 }, async (context) => {
-  const { base, browser } = await placesDemo(context);
+  // The demo's only answered question is the one that allowed its test command, so the project drops it.
+  const prepare = (root) => editJson(root, ".prism/initiatives/retry-hardening/state.json", (state) => { state.closed = []; });
+  const { base, browser } = await placesDemo(context, { prepare });
   const page = await open(browser, base, "attention:answered");
   assert.equal(await page.locator("#artifact").getByText("No question was answered or closed in the last 7 days.", { exact: true }).isVisible(), true);
 });

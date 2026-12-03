@@ -85,13 +85,28 @@ export class PrismResizer extends Base {
     // A drag moves the width by as far as the pointer moves, so a press without a move changes nothing, wherever on the handle it lands.
     const [startX, start] = [event.clientX, this.current()];
     const widthAt = (clientX: any) => start + (this.getAttribute("edge") === "start" ? startX - clientX : clientX - startX);
-    const move = (next: any) => this.report(widthAt(next.clientX), false);
+    // A pointer can move many times a frame, and each width the page applies lays the page out again, so a drag reports at most one width a frame.
+    let frame = 0;
+    let latest = startX;
+    let moved = false;
+    const move = (next: any) => {
+      moved = true;
+      latest = next.clientX;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        this.report(widthAt(latest), false);
+      });
+    };
     const stop = (last: any) => {
+      cancelAnimationFrame(frame);
+      frame = 0;
       this.removeEventListener("pointermove", move);
       this.removeEventListener("pointerup", stop);
       this.removeEventListener("pointercancel", stop);
       this.toggleAttribute("dragging", false);
-      this.report(widthAt(last.clientX), true);
+      // A press that never moved reports no width, so each click of a double click stores nothing that could land after the reset.
+      if (moved) this.report(widthAt(last.clientX), true);
     };
     this.addEventListener("pointermove", move);
     this.addEventListener("pointerup", stop);

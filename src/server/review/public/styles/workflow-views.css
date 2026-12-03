@@ -71,6 +71,80 @@
   font-size: var(--prism-font-size-2xs);
 }
 
+/* One scope's run totals in a popover: the scope and its runs, three equal tiles, and the token categories under a share bar. */
+.run-totals-overview {
+  display: grid;
+  gap: var(--prism-space-4);
+  min-width: min(100%, calc(var(--prism-control-height) * 12));
+}
+
+.run-totals-scope,
+.run-totals-tokens-head {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.run-totals-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--prism-space-3);
+}
+
+.run-totals-tokens {
+  display: grid;
+  gap: var(--prism-space-2);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.run-totals-tokens-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.run-totals-sum {
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-list {
+  display: grid;
+  gap: var(--prism-space-1);
+  margin: 0;
+}
+
+.run-totals-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+}
+
+.run-totals-list dt {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.run-totals-list dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-dot {
+  width: var(--prism-space-3);
+  height: var(--prism-space-3);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+}
+
+.run-totals-dot[data-tone="info"] { background: var(--prism-color-info); }
+.run-totals-dot[data-tone="success"] { background: var(--prism-color-success); }
+.run-totals-dot[data-tone="warning"] { background: var(--prism-color-warning); }
+
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--prism-control-height) * 5)), 1fr));
@@ -141,6 +215,12 @@
 .error {
   color: var(--prism-color-danger);
   overflow-wrap: anywhere;
+}
+
+/* The design checks stand above a slice's design as one panel, apart from the design below them. */
+.design-notices {
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
 .notice {
@@ -362,6 +442,7 @@
 .artifact-view:has(.attention-inbox) {
   display: flex;
   flex-direction: column;
+  max-width: none;
   height: 100%;
   padding: 0;
 }
@@ -405,12 +486,18 @@
   min-width: 0;
 }
 
+/* A group's label stays at the top of the list while its rows scroll under it, until the next group's label takes its place. */
 .attention-group-label {
+  position: sticky;
+  top: calc(-1 * var(--prism-space-4));
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   gap: var(--prism-space-3);
   min-width: 0;
-  margin: var(--prism-space-4) var(--prism-space-3) var(--prism-space-2);
+  margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-3) var(--prism-space-2);
+  background: var(--prism-color-sunken);
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-2xs);
   font-weight: var(--prism-font-weight-semibold);
@@ -430,13 +517,19 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-group-label > span:first-child::after {
+  content: "";
+  display: block;
+}
+
 /* A group's note sits under its label, aligned with it. */
 .attention-group > .attention-group-note {
   margin: 0 var(--prism-space-3) var(--prism-space-2);
 }
 
 .attention-group:first-child .attention-group-label {
-  margin-top: var(--prism-space-2);
+  margin-top: 0;
 }
 
 .attention-earlier {
@@ -544,7 +637,7 @@
   min-width: 0;
   max-width: calc(var(--prism-measure) * 1.5);
   padding: var(--prism-space-7);
-  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container and stop the answer from sticking. */
+  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container of its own, and the detail keeps the only scroll. */
   overflow: clip;
   border: var(--prism-stroke) solid var(--prism-color-line);
   border-radius: var(--prism-radius-lg);
@@ -598,6 +691,12 @@
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-time::after {
+  content: "";
+  display: block;
 }
 
 .gate-question {
@@ -771,15 +870,6 @@
 @container gate (min-width: 660px) {
   .gate-body {
     grid-template-columns: minmax(0, 1fr) minmax(calc(var(--prism-sidebar-width) - var(--prism-space-4)), 36%);
-  }
-
-  /* Beside a long question the answer stays in view while the question scrolls, and scrolls inside itself when it is taller than the detail. */
-  .gate-answer {
-    position: sticky;
-    top: var(--prism-space-5);
-    max-height: calc(100cqh - 2 * var(--prism-space-5));
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 }
 
@@ -1113,6 +1203,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-metric > span:last-child::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-board {
   display: grid;
   gap: var(--prism-space-5);
@@ -1165,6 +1261,12 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-hint::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-band-toggle {
   margin-left: auto;
 }
@@ -1185,6 +1287,12 @@
   font-size: var(--prism-font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-none::after {
+  content: "";
+  display: block;
 }
 
 .initiative-item,
@@ -1219,6 +1327,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-item-area::after {
+  content: "";
+  display: block;
 }
 
 .roadmap-item-top > :last-child {
@@ -1378,7 +1492,9 @@
 }
 
 .item-rank {
+  flex: none;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ---------- Initiative ---------- */
@@ -1496,13 +1612,19 @@
   min-width: 0;
 }
 
+/* A column's title stays at the top of the page while its cards scroll under it. */
 .slice-column-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--prism-space-2);
   min-width: 0;
   margin: 0;
+  padding: var(--prism-space-2) 0;
+  background: var(--prism-color-surface);
 }
 
 .slice-column-list {
@@ -1634,6 +1756,11 @@
   display: none;
 }
 
+/* A contents rule at the top of a tab starts at the tab bar's bottom line, across the gap between them. */
+.slice-tab-pane > :first-child {
+  --prism-contents-reach: var(--prism-space-5);
+}
+
 .slice-diagrams {
   display: grid;
   gap: var(--prism-space-4);
@@ -1663,15 +1790,30 @@
   overflow-wrap: anywhere;
 }
 
+/* The clauses a slice of a split scope serves: one panel above the design, a row per clause, its tests folded under it. */
 .served-clauses {
-  margin: var(--prism-space-3) 0 var(--prism-space-5);
-  padding: var(--prism-space-4) var(--prism-space-5);
-  border-radius: var(--prism-radius-md);
-  background: var(--prism-color-sunken);
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
-.served-clauses ol {
+.served-clauses .clause-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.clause-examples {
+  display: grid;
+  gap: var(--prism-space-2);
   margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-sunken);
+  list-style: none;
+}
+
+.clause-examples li {
+  overflow-wrap: anywhere;
 }
 
 .index-notice {
@@ -2200,5 +2342,82 @@
 .run-error {
   flex: 1 1 100%;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The Requirements tab: a lead line, then one panel per requirements file with a row per requirement. */
+.slice-requirements {
+  display: grid;
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.slice-requirements-lead {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+}
+
+.slice-requirement-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The initiative page's tabs each hold one pane; the Design and Views panes are the root slice's, drawn as its own page draws them. */
+.initiative-tab-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.initiative-tab-pane[hidden] {
+  display: none;
+}
+
+.initiative-runs-agents {
+  margin: 0;
+}
+
+/* The hover card of a Needs or Unblocks icon: what it names, a row per initiative with its state, and how to keep them marked. */
+.roadmap-related-body {
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  max-width: 420px;
+}
+
+.roadmap-related-head,
+.roadmap-related-hint {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.roadmap-related-list {
+  display: grid;
+  margin-inline: calc(-1 * var(--prism-space-2));
+}
+
+.roadmap-related-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
+  text-decoration: none;
+}
+
+.roadmap-related-entry:hover,
+.roadmap-related-entry:focus-visible {
+  background: var(--prism-color-hover);
+  color: var(--prism-color-accent-text);
+}
+
+.roadmap-related-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }

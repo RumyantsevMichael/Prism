@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-03)
+
+
+### Added
+
+* remove change maps ([#549](https://github.com/RumyantsevMichael/Prism/issues/549)) ([60343fa](https://github.com/RumyantsevMichael/Prism/commit/60343fa12ddfa6ad7308b450d306687f464bff03))
+* **review:** build the approved layout changes from the UI review ([#555](https://github.com/RumyantsevMichael/Prism/issues/555)) ([1bb7819](https://github.com/RumyantsevMichael/Prism/commit/1bb781998ca13eca72374b6ecf48828860926f4e))
+* **review:** fix UI issues in attention, roadmap, code and slice pages ([#548](https://github.com/RumyantsevMichael/Prism/issues/548)) ([ab20aef](https://github.com/RumyantsevMichael/Prism/commit/ab20aef90432ac3a3e09ee636516b7469c0e8ddd))
+* **server:** run every session through one personal server ([#536](https://github.com/RumyantsevMichael/Prism/issues/536)) ([fbd340a](https://github.com/RumyantsevMichael/Prism/commit/fbd340a9fd6d3e234aa4bcd8f7370f6ea528a4c5))
+
+
+### Fixed
+
+* **review:** keep Code place pushes and reads moving under load ([#571](https://github.com/RumyantsevMichael/Prism/issues/571)) ([2f38455](https://github.com/RumyantsevMichael/Prism/commit/2f38455a8b89836bedf8f5507111a2b95e799c27))
+* **review:** keep warning while a saved store conflict copy waits ([#568](https://github.com/RumyantsevMichael/Prism/issues/568)) ([f9a8822](https://github.com/RumyantsevMichael/Prism/commit/f9a882289d87a4d774acba1403806a44afd9fb73)), closes [#531](https://github.com/RumyantsevMichael/Prism/issues/531)
+* **review:** read a launch's result marks again after its record is re-read ([#552](https://github.com/RumyantsevMichael/Prism/issues/552)) ([c961cfc](https://github.com/RumyantsevMichael/Prism/commit/c961cfc766f5a3046fa4e9e13e3586910a900f65))
+* **review:** round the first tab with the panel's corner ([#547](https://github.com/RumyantsevMichael/Prism/issues/547)) ([3f7267d](https://github.com/RumyantsevMichael/Prism/commit/3f7267d7cf6b912d7990e8d55edd9e972be00644))
+* settle three personal server test races and the sidebar reset race ([#578](https://github.com/RumyantsevMichael/Prism/issues/578)) ([7923b97](https://github.com/RumyantsevMichael/Prism/commit/7923b973f41853764b22217e3a316965ffb74868))
+* **store:** never push removals of records another Prism version left unwritten ([#553](https://github.com/RumyantsevMichael/Prism/issues/553)) ([7dbfece](https://github.com/RumyantsevMichael/Prism/commit/7dbfece12e94b50f7922d3f88926eb3b3563a818)), closes [#530](https://github.com/RumyantsevMichael/Prism/issues/530)
+* **store:** refuse unknown Git transports for store remotes ([#550](https://github.com/RumyantsevMichael/Prism/issues/550)) ([4dc9776](https://github.com/RumyantsevMichael/Prism/commit/4dc9776ee4147dd391b5d4d3b6fcd6fc40b24f4f))
+
+## [0.38.0](https://github.com/RumyantsevMichael/Prism/compare/v0.37.0...v0.38.0) (2026-12-01)
+
+
+### Added
+
+* **agents:** record only checked agent facts and show own names ([#525](https://github.com/RumyantsevMichael/Prism/issues/525)) ([e09c87b](https://github.com/RumyantsevMichael/Prism/commit/e09c87b95d9afeee4519430d633f0e30393992a2))
+* **review:** fast, consistent Code file view with sticky head and change marks ([#538](https://github.com/RumyantsevMichael/Prism/issues/538)) ([41b7a67](https://github.com/RumyantsevMichael/Prism/commit/41b7a678f9fe6495f0bac3d9413c00d522807cd7))
+* **review:** mark gate kinds, confirm answers, fix chrome details ([#521](https://github.com/RumyantsevMichael/Prism/issues/521)) ([47a5ba2](https://github.com/RumyantsevMichael/Prism/commit/47a5ba287d36c8deba7f1f9e980528d56e3ee4da))
+* **review:** soften dark theme body text, keep attention text bright ([#533](https://github.com/RumyantsevMichael/Prism/issues/533)) ([fcd794a](https://github.com/RumyantsevMichael/Prism/commit/fcd794afe475e3a2a83e6c3559539d0927da84ea)), closes [#532](https://github.com/RumyantsevMichael/Prism/issues/532)
+
+
+### Fixed
+
+* **review:** give remotes that differ by port separate code clones ([#516](https://github.com/RumyantsevMichael/Prism/issues/516)) ([fcfd227](https://github.com/RumyantsevMichael/Prism/commit/fcfd22799ef0c7edf2da9d8d8c910b1ba74cc7f8)), closes [#515](https://github.com/RumyantsevMichael/Prism/issues/515)
+* **review:** keep Code place refreshes and other requests responsive ([#519](https://github.com/RumyantsevMichael/Prism/issues/519)) ([21d664a](https://github.com/RumyantsevMichael/Prism/commit/21d664a1d63f5900e9352fdac2e4eee257c9b306)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **review:** let a read-only tab open a tab that can make changes ([#529](https://github.com/RumyantsevMichael/Prism/issues/529)) ([6ea31dd](https://github.com/RumyantsevMichael/Prism/commit/6ea31dd8456ee189033f7a354efefc30396d6875))
+* **review:** read many branches with a few Git commands, not four each ([#528](https://github.com/RumyantsevMichael/Prism/issues/528)) ([57329af](https://github.com/RumyantsevMichael/Prism/commit/57329afb54927da66f8916655aa4f11d8120b4c1)), closes [#274](https://github.com/RumyantsevMichael/Prism/issues/274) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
 ## [0.37.0](https://github.com/RumyantsevMichael/Prism/compare/v0.36.2...v0.37.0) (2026-11-29)
 
 

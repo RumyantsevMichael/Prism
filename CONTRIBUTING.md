@@ -61,7 +61,7 @@ src/                 # editable server, native helper, and hook sources
   server/            # the mcp, cli, review-app, and plugin-root modules, and one directory per domain
     workflow/        # coordination state, artifact storage, decision history
     review/          # review server, review ledger, browser assets in public/
-    conservation/    # change map and conservation analysis
+    conservation/    # evidence store, review tools, and evidence schemas
     repository-intelligence/  # providers, native semantic runtime, unit types
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
@@ -149,6 +149,7 @@ Codex calls the tool through its app server, and Claude Code runs one print-mode
 The `codex-turn` check runs one `codex exec` turn of a code-mode model against a scripted local Responses API, after trusting Prism's hooks with the hashes that the app server's `hooks/list` reports.
 It proves that the hooks run, that the first Prism call in a session resolves capacity, and that a Prism call naming an initiative is linked to that initiative's run cost.
 It runs on the latest Codex, which CI installs beside the oldest supported one and passes as `CODEX_BIN`, so a Codex release that breaks Prism fails CI.
+A host that runs past three minutes, or that exits while a process it started still holds the host's output open, fails its check with the host's output, the processes still running, and the personal server's log.
 Codex names Prism's tools `mcp__prism_review__<tool>`, with an underscore, in hook inputs and in a code-mode script.
 Codex gives a plugin's MCP server only a few basic environment variables and no plugin data directory, so forward any other variable the server reads through `env_vars` in `.codex-mcp.json`.
 
@@ -170,7 +171,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard passed.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
 When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
@@ -179,6 +180,14 @@ Run one shard locally the way CI does, or list its files:
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --shard 2/4 -- --test-timeout=1200000
 node scripts/test-shard.mjs --shard 2/4 --list
+```
+
+A test file that asserts a wall-clock bound of the app, such as a file opening within 500 milliseconds, runs in no shard.
+CI's `timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
+Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them locally the way CI does:
+
+```bash
+PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
 
 When a shard runs much longer than the others, record the durations again with a full run on that system and commit the rewritten file.
@@ -243,7 +252,7 @@ Run a local human review from the repository root:
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
 That command starts the review app with a `PATH` from `scripts/hostless-path.mjs`, which holds no real Claude Code or Codex, because Prism launches a headless session by itself for each format migration run, and the demo holds a nonconforming file.
 The review demo scripts and the test command use the same `PATH`.
-The seed builds a temporary project whose roadmap, initiative records, change map, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
+The seed builds a temporary project whose roadmap, initiative records, verification run, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
 The project is a Git repository, so the browser also lists its source files.
 The browser opens on Attention, which lists the recorded user gates, and the rail's Work place groups the initiatives being worked on by state, lists a few unfinished slices of each, and expands an initiative whose page or slice is open or that has a slice in progress or claimed.
 Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes answered gates to the agent with the next user message until the agent resolves them.
@@ -281,7 +290,8 @@ A change to a screen that the UI kit mockup shows is done only when the rendered
 node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 ```
 
-It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/` and, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open, the Agents page, and the Agents page showing Archived with one session's details open) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
+It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
+Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
 Differences that come from the demo's data, or from mockup content that is deliberately out of scope, are expected; name them in the pull request.
@@ -311,7 +321,7 @@ Building it takes about ten seconds, and it is removed when the comparison ends.
 The claims of its verified slices last 30 minutes, which the comparison stays well within.
 For each scene in `scenes.json`, `all` and `work-picked` at 1440 pixels in light and dark and `tree`, `file`, and `drawer` at 390 pixels in light, it injects the kit markup of `content.mjs` into that workspace's review app, with the short host name of this machine as the claim label, and puts the app's own Code page into the same state at the same window width and theme.
 It writes `<scene>-<width>-<theme>.png` with the mockup on the left, the app on the right, and the differences below them, `<scene>-<width>-<theme>.json` with both outlines and their differences, a `report.json` of every pair, and an `index.html` that shows each pair beside its approved picture.
-An outline reads the sidebar's headings and counts, its rows in order with their glyphs, labels, flags, avatars, and counts, the quiet note, the Files control and its choice, the scope line, the files tree's rows with depth, icon, label, flags, badges, and marks, the file head, the version chips with their labels, counts, and pressed state, the conflict notes, the difference rows with their marks and numbers, the back button, and the boxes of the sidebar, the tree pane, and the file pane.
+An outline reads the sidebar's headings and counts, its rows in order with their glyphs, labels, flags, avatars, and counts, the quiet note, the Files control and its choice, the scope line, the files tree's rows with depth, icon, label, flags, badges, and marks, the file head's name and component badges, the version chips with their labels, counts, and pressed state, the conflict notes, each code row's op, numbers, mark, and whether it is in conflict, the strip's marks in order without the box of the part in view, the back button, and the boxes of the sidebar, the tree pane, and the file pane.
 A box that differs by more than 2 pixels is a difference, and so is any other value that differs.
 `--scenes`, `--widths`, and `--themes` narrow the run to comma-separated values, and `--mockups <folder>` reads the scenes, pictures, and markup from another folder.
 It exits 0 when no pair differs, 1 when one does, after printing each difference as `<scene> <width> <theme>: <difference>`, and 2 with a message for a missing `--out`, an unknown scene, width, or theme, unreadable mockups, or no Playwright.

@@ -33,7 +33,7 @@ async function submitState(answer) {
 
 test("a review gate's answer is the shared renderer's row of its gate.answer listing, with Approve and Request changes as cards and the note Request changes needs", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -95,7 +95,7 @@ test("a decision's answer takes an option or the note alone, and Clear choice le
 
 test("at phone width with a long note the answer keeps its controls inside the card", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 320, height: 700 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -113,7 +113,7 @@ test("at phone width with a long note the answer keeps its controls inside the c
 
 test("an answer being written survives another answer of the same initiative: the note keeps its text and focus while Attention is drawn again, and Send goes against the new revision", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");
@@ -154,7 +154,7 @@ test("an answer being written survives another answer of the same initiative: th
 // not where they were when the build started.
 test("a cursor the person moves while Attention is drawn again stays where they moved it, and a letter they type meanwhile is kept", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");
@@ -195,5 +195,38 @@ test("a cursor the person moves while Attention is drawn again stays where they 
     return { tag: active?.localName, value: active?.value, at: [active?.selectionStart, active?.selectionEnd], field: active?.closest("prism-field")?.dataset.field };
   });
   assert.deepEqual(kept, { tag: "textarea", value: "Spllit the parser.", at: [3, 3], field: "note" }, "the note keeps the letter typed and the cursor after it");
+  assert.deepEqual(page.errors, []);
+});
+
+test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Should a report download");
+  const answer = answerOf(page);
+  const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  await row.locator("prism-choice-option").first().click();
+  await repainted(page);
+  // Every frame from the press until the page is drawn again is read, so a refusal that showed for a moment is caught.
+  await page.evaluate(() => {
+    window.seen = [];
+    const record = () => {
+      const sheet = document.querySelector(".attention-sheet:not([hidden])");
+      window.seen.push(sheet?.innerText ?? "");
+      if (window.seen.length < 120) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await submitOf(answer).click();
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
+  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const banner = page.locator(`${SHEET} prism-banner.gate-sent`);
+  assert.equal(await banner.getAttribute("heading"), "Answer sent");
+  assert.match(await shownText(banner), /^Answer sent Require a fresh login\. /, "the confirmation names the answer");
+  const item = page.locator(`prism-inbox-item[value="${picked}"]`);
+  assert.equal(await item.getAttribute("icon"), "check");
+  assert.equal(await item.evaluate((element) => element.hasAttribute("fresh")), true, "the moved row glows once");
+  assert.equal(await item.locator("prism-spinner").count(), 1, "the row waits for its agent with a spinner");
+  const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 120).then(() => page.evaluate(() => window.seen));
+  assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);
 });

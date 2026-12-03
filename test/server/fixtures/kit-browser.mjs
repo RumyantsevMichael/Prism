@@ -69,9 +69,9 @@ export async function demoProject(context, seed = "seed.mjs") {
 }
 
 /** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
-export async function serveProject(context, projectRoot) {
+export async function serveProject(context, projectRoot, { openBrowser = async () => false } = {}) {
   const { startReviewServer } = await reviewServer();
-  const review = await startReviewServer({ projectRoot, openBrowser: async () => false });
+  const review = await startReviewServer({ projectRoot, openBrowser });
   let closed = false;
   const close = async () => {
     if (!closed) {
@@ -162,15 +162,17 @@ export function reviewUrl(base, ref) {
   return `${base}/review?artifact=${encodeURIComponent(ref)}`;
 }
 
+const HARNESSES = { "Claude Code": "claude-code", Codex: "codex" };
 /**
  * Writes a claim record for a slice of a project, as a Prism server writes one: live for `minutesLeft`, or lapsed `minutesLeft` minutes ago when it is negative.
+ * A host of Claude Code or Codex is written as the harness identifier this release records, and any other host as the host an earlier release wrote from its client's name.
  * Write it before the project's review server starts, since the server caches what it read.
  */
 export async function writeClaim(projectRoot, initiative, slug, { label = "Claude on build-2", host = null, model = null, session = null, holder = null, activity = "implementation", minutesLeft = 41, minutesClaimed = 20 } = {}) {
   const { mkdir, writeFile } = await import("node:fs/promises");
   const now = Date.now();
   const at = (minutes) => new Date(now + minutes * 60000).toISOString();
-  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? { host } : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
+  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? (Object.hasOwn(HARNESSES, host) ? { harness: HARNESSES[host] } : { host }) : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
   const folder = path.join(projectRoot, ".prism", "initiatives", initiative, "claims");
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, `${slug}.json`), `${JSON.stringify(claim, null, 2)}\n`);

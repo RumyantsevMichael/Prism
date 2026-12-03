@@ -8,7 +8,7 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/record-session-facts.mjs\"",
             "statusMessage": "Prism: recording session facts",
             "timeout": 5,
-            "additionalContextLimit": 512
+            "additionalContextLimit": 1500
           },
           {
             "type": "command",
