@@ -128,7 +128,9 @@ export async function askerFixture(context, { hosts = ["claude", "codex"], dialo
  * by default, so the server runs on this machine; another folder stands for another machine.
  */
 export async function askerServer(context, fixture, { client = CLAUDE_CLIENT, env = {}, meta = undefined, app = fixture.app } = {}) {
-  const environment = isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: app, PRISM_NATIVE_ASSET_MANIFEST: NO_NATIVE_ASSETS, PATH: fixture.env.PATH, CODEX_HOME: fixture.codexHome, PRISM_GATE_WAIT_HEARTBEAT_MS: "200", CLAUDE_PROJECT_DIR: fixture.root, ...env });
+  // The asking session runs on the fixture's computer unless env says otherwise, so it is signed in to that computer's Claude account
+  // and never to the account of the developer's or runner's own Claude Code, which a runner without one would leave the asker without.
+  const environment = isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: app, PRISM_NATIVE_ASSET_MANIFEST: NO_NATIVE_ASSETS, PATH: fixture.env.PATH, CODEX_HOME: fixture.codexHome, PRISM_GATE_WAIT_HEARTBEAT_MS: "200", CLAUDE_PROJECT_DIR: fixture.root, ...(fixture.env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: fixture.env.CLAUDE_CONFIG_DIR } : {}), ...env });
   for (const name of ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "PRISM_LAUNCH"]) if (!(name in env)) delete environment[name];
   for (const name of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CODEX_THREAD_ID", "CLAUDE_CODE_ACCOUNT_UUID"]) if (!(name in env)) delete environment[name];
   const child = spawn(process.execPath, [SERVER_PATH], { cwd: fixture.root, env: environment, stdio: ["pipe", "pipe", "pipe"] });
