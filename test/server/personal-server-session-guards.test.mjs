@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { DIST, control, fakeServer, hello, project, startApp, stateFolder } from "./fixtures/personal-server.mjs";
 import { settled } from "./fixtures/wait.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 // What keeps one session's state, credentials, and calls from reaching another session or outliving the server: the environment a context and
 // a hook start with, a cancel or an end that arrives while a context starts, and a hook that arrives while the server stops.
@@ -50,7 +50,7 @@ test("a context or hook takes only the machine's variables and the server's own 
 
 test("a context's store Git commands see the server's Git settings, and nothing else the context runs sees them", async (context) => {
   const repo = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-store-git-")));
-  defer(context, () => rm(repo, { recursive: true, force: true }));
+  removeLast(context, repo);
   execFileSync("git", ["init", "-q", repo]);
   const script = `
     const { runGit } = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "server", "workflow", "record-store-sync.mjs")).href)});
@@ -182,7 +182,7 @@ test("a notification answers no message, and a request of a method the server do
 
 test("a hook that arrives while the server stops starts no process after the stop, and the stop waits for each hook it took", async (context) => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-session-guards-")));
-  defer(context, () => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   const sessions = createPersonalSessions({ directory: folder, release: "1.0.0", protocol: 2, startedBy: "plugin" });
   const request = { hello: hello({ cwd: folder }), hook: "offer-prism", input: JSON.stringify({ session_id: "s", cwd: folder, hook_event_name: "SessionStart", source: "startup" }) };
   let finished = false;

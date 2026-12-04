@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { isolatedEnv } from "./isolated-env.mjs";
 import { settled } from "./wait.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 // Drives the personal server and its relays from outside: the app, the plugin's MCP server, and its hook commands run as the host starts them,
 // and an independent implementation of the control signing stands in for a server of another release or protocol.
@@ -53,7 +53,6 @@ export function control(discovery, route, { method = "GET", body, timeoutMs = 60
 // Stops the app or fake that a folder's discovery and lock files name, even when the test failed first.
 // Windows refuses to remove a folder while a process that is ending still holds a file in it, such as a Git command of a store sync the stopped
 // server bounded rather than awaited, so a teardown removal retries for a few seconds instead of failing the test that already passed.
-const REMOVE = { recursive: true, force: true, maxRetries: 20, retryDelay: 250 };
 
 async function stopApp(directory) {
   const discovery = await readDiscovery(directory);
@@ -61,17 +60,18 @@ async function stopApp(directory) {
   const owner = await readFile(path.join(directory, "review-app.lock"), "utf8").then(JSON.parse, () => null);
   if (!owner || owner.pid === process.pid) return;
   await settled(() => !alive(owner.pid), true);
-  if (alive(owner.pid)) process.kill(owner.pid);
+  if (!alive(owner.pid)) return;
+  process.kill(owner.pid);
+  // A killed server still holds its folders until it has exited, which the folder's removal needs.
+  await settled(() => !alive(owner.pid), true);
 }
 
 /** A Prism state folder that does not exist yet, as the app creates it privately, and that the test's teardown empties of every app. */
 export async function stateFolder(context) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-personal-")));
   const directory = path.join(parent, "prism");
-  defer(context, async () => {
-    await stopApp(directory);
-    await rm(parent, REMOVE);
-  });
+  defer(context, () => stopApp(directory));
+  removeLast(context, parent);
   return { parent, directory, apart: path.join(parent, "apart") };
 }
 
@@ -100,7 +100,7 @@ export function hello(context = {}, fields = {}) {
 /** A project folder with one reviewable document and, with a store, a workflow config that names a bare Git remote as its record store. */
 export async function project(context, { store = false } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-personal-project-")));
-  defer(context, () => rm(parent, REMOVE));
+  removeLast(context, parent);
   const root = path.join(parent, "project");
   await mkdir(path.join(root, "docs"), { recursive: true });
   await writeFile(path.join(root, "docs", "notes.md"), "# Notes\n");

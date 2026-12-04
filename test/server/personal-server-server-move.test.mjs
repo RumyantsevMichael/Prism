@@ -21,10 +21,12 @@ const MOVED = /^Prism (moved|could not move) your personal Prism server /;
 const movedNote = (message) => textItems(message).find((text) => MOVED.test(text)) ?? null;
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 
-// A slow hook marks its start in the file PRISM_TEST_MARK names, then answers after a while.
-const SLOW_HOOK = `import { writeFileSync } from "node:fs";
+// A slow hook marks its start in the file PRISM_TEST_MARK names, then answers once the test writes "finish" there, or after a minute.
+// It waits for the test rather than for a fixed time, which a loaded runner can spend before the test's call arrives.
+const SLOW_HOOK = `import { readFileSync, writeFileSync } from "node:fs";
 writeFileSync(process.env.PRISM_TEST_MARK, "started");
-await new Promise((resolve) => setTimeout(resolve, 3000));
+const until = Date.now() + 60000;
+while (Date.now() < until && readFileSync(process.env.PRISM_TEST_MARK, "utf8") !== "finish") await new Promise((resolve) => setTimeout(resolve, 50));
 process.stdout.write("finished\\n");
 `;
 
@@ -128,6 +130,7 @@ test("§1 §2 §3 a server moves only while it runs no call or hook, refuses the
   const during = await call(discovery, session, 1, "list_reviewable_artifacts", { projectRoot: root });
   assert.equal(during.status, 200, during.raw);
   assert.deepEqual(during.body.message.result.structuredContent.artifacts, ["docs/notes.md"]);
+  await writeFile(mark, "finish");
   assert.equal((await running).status, 200);
   const refused = await call(discovery, session, 2, "list_reviewable_artifacts", { projectRoot: root });
   assert.deepEqual([refused.status, refused.body], [503, { message: STOPPING }]);

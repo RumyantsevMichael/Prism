@@ -1014,8 +1014,57 @@ export async function loadAttention(projectRoot: string) {
   // A run's question waits on the person as a gate does, so it counts among the questions that the rail and a background tab's notification count.
   const questions = runs.needsYou.filter((item: any) => item.type === "migration-question").length;
   // Who asked each gate, and in what state that session is, is read again at each request, since a hold lapses and a session opens or ends at any time.
-  const [launched, answered] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((listed) => withAskers(projectRoot, listed)), withAskers(projectRoot, attention.answered)]);
-  return { ...attention, needsYou: [...runs.needsYou, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + questions + permissions.length };
+  const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
+  // The answers that this computer's target names and one of the person's computers sent are continued here, apart from the listing.
+  continueTargetedInBackground(projectRoot, listed);
+  // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions,
+  // as does a teammate's answer to the person's own gate that waits with no target, which starts nothing until the person continues it;
+  // a teammate's answer to a teammate's gate stays answered.
+  const failed = listed.filter((item: any) => item?.type === "gate" && needsPerson(item));
+  const answered = listed.filter((item: any) => !failed.includes(item));
+  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+}
+
+// Whether an answered gate waits on the person: its continuation failed, or a teammate answered the person's own gate and the answer waits with no target.
+function needsPerson(item: any) {
+  const continuation = item.continuation;
+  if (!continuation) return false;
+  if (continuation.teammate && item.deliver?.own === false) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
+
+// Continues, apart from the request that listed them, each answered gate whose continuation waits for this computer; each gate runs
+// at most once at a time, and a failure leaves its record for the next look.
+const targetedRuns = new Map<string, Promise<unknown>>();
+function continueTargetedInBackground(projectRoot: string, items: any[]) {
+  for (const item of items) {
+    if (item?.type !== "gate" || item.continuation?.state !== "pending" || !item.continuation.target?.thisMachine) continue;
+    const reference = item.kind === "approval" ? `approval:${item.id}` : typeof item.initiative?.id === "string" ? `gate:${item.initiative.id}/${item.id}` : null;
+    if (!reference) continue;
+    const key = `${projectRoot}\n${reference}`;
+    if (targetedRuns.has(key)) continue;
+    const run = import("../workflow/actions.mjs").then(({ continueTargeted }) => continueTargeted({ projectRoot, reference })).catch(() => {}).finally(() => targetedRuns.delete(key));
+    targetedRuns.set(key, run);
+  }
+}
+
+// After a sync of a project's record store that reached its remote, Attention is listed again apart from any page, so the answers the
+// sync brought for this computer continue; a sync that did not reach the remote brought nothing, and a look after it would claim and
+// put back the same answer after every sync that its own writes schedule, so the next look waits for a sync that reaches the remote or a listing.
+const syncScans = new Set<string>();
+const REACHED_REMOTE = new Set(["ok", "conflicts"]);
+export function continueAfterSync(projectRoot: string, base: string, status: { state?: string } | null) {
+  if (!REACHED_REMOTE.has(status?.state ?? "") || syncScans.has(projectRoot)) return;
+  syncScans.add(projectRoot);
+  import("../workflow/store-artifacts.mjs")
+    .then(({ storeSyncBase }) => storeSyncBase(projectRoot))
+    .then(async (store: any) => {
+      if (!store || path.resolve(store.base) !== path.resolve(base)) return;
+      await loadAttention(projectRoot);
+    })
+    .catch(() => {})
+    .finally(() => syncScans.delete(projectRoot));
 }
 
 /**
@@ -1041,27 +1090,41 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 
 /**
  * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake },
- * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id.
+ * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id;
+ * and its continuation: { kind, state, reason, at, machine, thisMachine, target, teammate, by } from its shared continuation record, where
+ * target is { kind, machine, thisMachine } or null, teammate whether the answer is not this computer's, and by the answer's author, or null without one,
+ * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
+ * is only recorded for the person whose session asked, and { own: true, note: null } for every other gate.
  */
 async function withAskers(projectRoot: string, items: any[]) {
   if (!items.some((item) => item?.type === "gate")) return items;
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
+  const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
+  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
+  const machine = await thisMachine().then((own) => own.id, () => null);
+  const account = await thisClaudeAccount().catch(() => null);
   // The latest wake that this machine sent for each gate, which only this machine's review app folder holds.
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
     const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return item;
+    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
     const target = key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine = read.known && own !== null;
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
     const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
-    return { ...item, asker };
+    const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
+    // The answer's author is named by its history entry, which the answer on the gate repeats.
+    const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
+    // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
+    const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null } };
   }));
 }
 
@@ -1374,7 +1437,7 @@ async function approvalGates(projectRoot: string) {
 }
 
 /**
- * The answered approval gates whose asker Prism recorded, as Attention items of kind approval with their answer { choice, note, answeredAt },
+ * The answered approval gates whose asker Prism recorded or whose answer Prism continued, as Attention items of kind approval with their answer { choice, note, answeredAt },
  * kept until a newer approval of the same artifact is asked or 7 days after the answer, so the person can continue the work from the card.
  */
 async function answeredApprovals(projectRoot: string) {
@@ -1383,12 +1446,13 @@ async function answeredApprovals(projectRoot: string) {
   const gates = await answeredApprovalGates(projectRoot).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
   const workItem = servedWorkItems(projectRoot);
   const items = await Promise.all(gates.map(async (gate: any) => {
-    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known) return null;
+    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known && (await readContinuation(projectRoot, { gate: gate.id })) === null) return null;
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
-      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
+      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
       workItem: await workItem(servedWorkItem(gate))
     };
   }));

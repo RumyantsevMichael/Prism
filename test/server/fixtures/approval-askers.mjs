@@ -8,15 +8,17 @@ import os from "node:os";
 import path from "node:path";
 import { answerGate, browserRequest, checkout, git, eventually, ok, requirementFile, reviewBrowser, server, workspace, writeArtifact } from "./workspace-artifacts.mjs";
 import { controlledPath, stubBin } from "./launched-sessions.mjs";
+import { CLOUD_ACCOUNT, signedInClaude } from "./gate-askers.mjs";
 
 export const FILE = "docs/requirements/billing.md";
 export const INITIATIVE = "reports";
 
 /**
  * Asks an approval of FILE as one harness session, client and env as askerServer takes them, naming the initiative unless
- * initiative is null, answers it with request-changes and a note, and returns { gate, review, place, api, codexHome }.
+ * initiative is null, answers it with request-changes and a note, and returns { gate, review, place, api, codexHome }; account is
+ * the Claude account this machine's Claude Code is signed in to, or null for none.
  */
-export async function answeredApproval(t, { client, env = {}, initiative = INITIATIVE, answer = true } = {}) {
+export async function answeredApproval(t, { client, env = {}, initiative = INITIATIVE, answer = true, account = CLOUD_ACCOUNT } = {}) {
   const place = await workspace(t);
   const api = await checkout(place, "api");
   git(api, "config", "user.name", "Ada Reviewer");
@@ -27,11 +29,13 @@ export async function answeredApproval(t, { client, env = {}, initiative = INITI
   await chmod(path.join(bin, "claude"), 0o755);
   const codexHome = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-approval-codex-")));
   await mkdir(path.join(codexHome, "thread-writer-locks"), { recursive: true });
-  const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, PRISM_REVIEW_APP_DIR: process.env.PRISM_REVIEW_APP_DIR };
+  const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, PRISM_REVIEW_APP_DIR: process.env.PRISM_REVIEW_APP_DIR, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CLAUDE_CODE_ACCOUNT_UUID: process.env.CLAUDE_CODE_ACCOUNT_UUID };
   process.env.PATH = controlledPath(bin, process.env.PATH);
   process.env.CODEX_HOME = codexHome;
   process.env.PRISM_REVIEW_APP_DIR = place.app;
-  for (const name of ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID"]) delete process.env[name];
+  // This machine's Claude Code is signed in to the fixture account, and a cloud asker names an account only when its env does.
+  process.env.CLAUDE_CONFIG_DIR = await signedInClaude(codexHome, account);
+  for (const name of ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_ACCOUNT_UUID"]) delete process.env[name];
   t.after(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   const prism = await server(t, place, api, { client, env: { PATH: process.env.PATH, CODEX_HOME: codexHome, ...env } });
   await writeArtifact(prism, FILE, requirementFile("Billing"));
@@ -53,5 +57,3 @@ export async function approvalContinue(review, gate) {
   await eventually(async () => (action = (await browserRequest(review, `/api/actions?target=${encodeURIComponent(`approval:${gate}`)}`)).body.actions?.find((item) => item.id === "gate.continue")) !== undefined, 30000, "the approval lists Continue");
   return action;
 }
-
-export const optionOf = (action, value) => action.fields[0].options.find((item) => item.value === value);
