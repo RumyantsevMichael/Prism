@@ -9,8 +9,8 @@
       "source": {
         "source": "url",
         "url": "https://github.com/RumyantsevMichael/Prism.git",
-        "ref": "prism--v0.39.0",
-        "sha": "7f74d5141a118205e22f0eeec02027782479db9a"
+        "ref": "prism--v0.40.0",
+        "sha": "3016d739214e979318be1f5363c67dbac255405d"
       },
       "policy": {
         "installation": "AVAILABLE",

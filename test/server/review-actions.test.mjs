@@ -254,7 +254,12 @@ test("a setting on an initiative without coordination state creates the state", 
 
 test("gate answers are actions whose fields follow the gate kind, and the old answer route is gone", async (context) => {
   const { root, gateIds, base, headers } = await setup(context);
-  const fieldsOf = async (id) => (await listing(base, `gate:${INITIATIVE}/${id}`, headers)).json.actions;
+  // Each answer lists where it goes after its own fields, which the answer-targets tests cover, so these compare the fields before it.
+  const fieldsOf = async (id) => (await listing(base, `gate:${INITIATIVE}/${id}`, headers)).json.actions.map((action) => {
+    if (action.id !== "gate.answer") return action;
+    assert.equal(action.fields.at(-1)?.name, "goesTo", "where the answer goes follows its fields");
+    return { ...action, fields: action.fields.slice(0, -1) };
+  });
   const [review] = await fieldsOf(gateIds.review);
   assert.deepEqual([review.id, review.target, review.available, review.value], ["gate.answer", `gate:${INITIATIVE}/${gateIds.review}`, true, null]);
   assert.deepEqual([review.context, review.recommended], [null, null], "a review gate asked without context or a recommendation shows none");

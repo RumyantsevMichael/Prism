@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.40.0](https://github.com/RumyantsevMichael/Prism/compare/v0.39.0...v0.40.0) (2026-12-04)
+
+
+### Added
+
+* **review:** continue a question's work with the press that answers it ([#597](https://github.com/RumyantsevMichael/Prism/issues/597)) ([22488c7](https://github.com/RumyantsevMichael/Prism/commit/22488c79eb241ebc5f1f87a3a46f75b4602a359c)), closes [#572](https://github.com/RumyantsevMichael/Prism/issues/572) [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+
+
+### Fixed
+
+* **initiative:** name the requirements a coverage refusal is about ([#570](https://github.com/RumyantsevMichael/Prism/issues/570)) ([314638d](https://github.com/RumyantsevMichael/Prism/commit/314638d2f0b4bff22567811943cb520b6a3ebd07)), closes [#569](https://github.com/RumyantsevMichael/Prism/issues/569)
+* **server:** start the Windows server from folders named with %NAME% ([#596](https://github.com/RumyantsevMichael/Prism/issues/596)) ([23a4d85](https://github.com/RumyantsevMichael/Prism/commit/23a4d855c5a3e048f712607af0ec33d22c064b35)), closes [#541](https://github.com/RumyantsevMichael/Prism/issues/541)
+* **store:** keep a marker another release writes during a busy rename ([#595](https://github.com/RumyantsevMichael/Prism/issues/595)) ([ac2807e](https://github.com/RumyantsevMichael/Prism/commit/ac2807e935f791bfc42dc12ff611020571efebb8))
+
 ## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-04)
 
 

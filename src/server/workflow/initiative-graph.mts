@@ -9,13 +9,28 @@ export interface SliceFixes { slice?: string; defects?: string[] }
 export interface GraphSlice { title: string; outcome?: string; status: string; parent: string | null; requirements: string[]; dependencies: string[]; fixes?: SliceFixes }
 export type SliceInput = { title: string; outcome?: string; status: string; parent?: string | null; requirements?: string[]; dependencies?: string[]; fixes?: SliceFixes };
 
+/** The requirements that break a split slice's exact child coverage: those its parts cite that it does not list, and those it lists that no part takes. */
+export type CoverageGap = { slug: string; unlisted: string[]; untaken: string[] };
+
 export class InitiativeGraphError extends Error {
   declare code: string;
-  constructor(message: string) {
+  declare coverage?: CoverageGap;
+  constructor(message: string, coverage?: CoverageGap) {
     super(message);
     this.name = "InitiativeGraphError";
     this.code = "invalid_initiative";
+    if (coverage) this.coverage = coverage;
   }
+}
+
+const listed = (references: string[]) => references.join(", ");
+
+function coverageMessage({ slug, unlisted, untaken }: CoverageGap) {
+  const reasons = [
+    ...(unlisted.length ? [`its parts cite ${listed(unlisted)}, which ${slug} does not list`] : []),
+    ...(untaken.length ? [`${slug} lists ${listed(untaken)}, which no part takes`] : [])
+  ];
+  return `Incomplete child coverage of ${slug}: ${reasons.join("; and ")}`;
 }
 
 function requireCondition(condition: unknown, message: string): asserts condition {
@@ -89,8 +104,9 @@ export function analyzeInitiative(input: Record<string, SliceInput> | null | und
     const children = childrenOf[slug];
     requireCondition((slice.status === "split") === (children.length > 0), "Split status must match children");
     if (children.length) {
-      const assigned = new Set(children.flatMap((child) => slices[child].requirements));
-      requireCondition(assigned.size === slice.requirements.length && slice.requirements.every((reference) => assigned.has(reference)), "Incomplete child coverage");
+      const assigned = [...new Set(children.flatMap((child) => slices[child].requirements))];
+      const gap = { slug, unlisted: assigned.filter((reference) => !slice.requirements.includes(reference)), untaken: slice.requirements.filter((reference) => !assigned.includes(reference)) };
+      if (gap.unlisted.length || gap.untaken.length) throw new InitiativeGraphError(coverageMessage(gap), gap);
     }
   }
   const root = roots[0];

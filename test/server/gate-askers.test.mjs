@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, filesBelow, get, result } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ACCOUNT, CLOUD_ASKER_ENV, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, filesBelow, get, result } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §1, §2, §3, §4, §5, §6, §9.
@@ -49,10 +49,14 @@ test("clause 2: a gate that a Codex session asks names Codex, and one asked by a
 
 test("clauses 2, 7: a gate that a cloud session asks is marked as a cloud session whose state Prism cannot tell", { skip: posixOnly }, async (t) => {
   const s = await askerFixture(t);
-  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION } });
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: CLOUD_ASKER_ENV });
   const id = await askGate(server);
   const asker = await askerOf(await s.page(), id);
   assert.deepEqual([asker.cloud, asker.state, asker.reason], [true, "unknown", "Prism cannot tell whether a cloud session is open."]);
+  // The shared record names the Claude account that started the cloud session, which only a wake reads, and the card names none.
+  const record = filesBelow(s.root).find((entry) => entry.file.endsWith(path.join("askers", `${id}.json`)));
+  assert.deepEqual(JSON.parse(record.text).cloud, { kind: "claude-code-web", id: CLOUD_SESSION, account: CLOUD_ACCOUNT });
+  assert.ok(!JSON.stringify(await card(await s.page(), id)).includes(CLOUD_ACCOUNT), "the Attention item names no account");
 });
 
 test("clause 3: the session id stays in this machine's review app folder and out of every shared record and tool result", { skip: posixOnly }, async (t) => {
