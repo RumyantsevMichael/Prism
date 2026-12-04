@@ -16,11 +16,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines.
-  # Testing the server on the newest Node 24 catches such changes before users meet them.
-  server-latest-node:
+  # The shards balance their files by durations: the committed tables, with each duration that main's latest Validate run recorded in its place,
+  # so a new or slower test file stops landing on one shard by chance. Every shard of a run reads the one table this job collects, so they all compute the same split.
+  # Without a recorded run, or when its files cannot be read, the shards balance by the committed tables alone.
+  shard-durations:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,22 +32,39 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-          check-latest: true
+          node-version: '22'
 
-      - name: Test the server on the newest Node 24
+      - name: Collect the file durations of main's latest Validate run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node --version
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
-          npm test
+          mkdir -p shard-durations "$RUNNER_TEMP/recorded"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs?branch=main&event=push&status=completed&per_page=5" --jq '.workflow_runs[].id' || true)
+          for run in $runs; do
+            if gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'test-durations-*' --dir "$RUNNER_TEMP/recorded" 2>/dev/null; then
+              echo "Balancing by the durations that run $run recorded."
+              node scripts/test-shard.mjs --collect "$RUNNER_TEMP/recorded" shard-durations || rm -rf shard-durations/*
+              break
+            fi
+          done
+          ls shard-durations
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: shard-durations
+          path: shard-durations
+          if-no-files-found: ignore
+          retention-days: 3
 
   # The server tests, browser tests included, run in four shards on Linux and eight on Windows, since one runner takes about half an hour for them on Linux and about two hours on Windows.
+  # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines,
+  # so the Linux shards run on the newest Node 24 and the Windows shards on Node 22, the oldest the plugin supports.
   # A Windows shard runs two test files at a time instead of three, because three browser files at once on one runner fail with net::ERR_NO_BUFFER_SPACE.
   # Windows users install the same plugin, and its hooks, MCP server, and Git calls behave differently there.
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
   server-tests:
+    needs: shard-durations
     name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
@@ -67,7 +88,14 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.os == 'ubuntu-latest' && '24' || '22' }}
+          check-latest: ${{ matrix.os == 'ubuntu-latest' }}
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: shard-durations
+          path: shard-durations
 
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
@@ -82,14 +110,28 @@ jobs:
         run: npx playwright install chromium
 
       # A test or test file that hangs fails after twenty minutes instead of holding the runner; the bound covers a whole file, whose tests run one after another.
+      # The shard also records each file's duration, which the next runs balance by.
       - name: Test the server
         env:
           PRISM_REQUIRE_BROWSER: "1"
+          PRISM_TEST_DURATIONS_DIR: shard-durations
+          PRISM_TEST_DURATIONS_OUT: ${{ runner.temp }}/test-durations/durations-${{ runner.os == 'Windows' && 'win32' || 'linux' }}-${{ matrix.shard }}.jsonl
         run: |
+          node --version
+          mkdir -p "$RUNNER_TEMP/test-durations"
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
           node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: test-durations-${{ runner.os == 'Windows' && 'win32' || 'linux' }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-durations
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The tests that time the app against a wall-clock bound, such as a file opening within 500 milliseconds on the person's machine, run in no shard:
   # here they run one file at a time with no other test beside them, so the runner's other work does not count toward the bound.
@@ -265,7 +307,7 @@ jobs:
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
   validate:
-    needs: [checks, server-tests, timing-tests, server-latest-node, windows-smoke]
+    needs: [checks, server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

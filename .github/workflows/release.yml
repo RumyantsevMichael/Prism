@@ -88,6 +88,10 @@ jobs:
 
   readiness-validate:
     needs: [release-please, readiness-guard]
+    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.pr_sha }}
@@ -151,6 +155,10 @@ jobs:
   release-validate:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
+    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}
