@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { jsonLine, readJsonLines } from "../../dist/server/json-lines.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url));
 const SEPARATORS = "a\u2028b\u2029c";
@@ -39,7 +39,7 @@ test("the reader splits only at line feeds, across chunks, and drops a trailing 
 
 test("the MCP server keeps a request with raw U+2028 and U+2029 whole and answers on one line", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "prism-json-lines-"));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   const env = isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_NATIVE_ASSET_MANIFEST: fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url)) });
   delete env.CLAUDE_PROJECT_DIR;
   const child = spawn(process.execPath, [SERVER_PATH], { cwd: root, env, stdio: ["pipe", "pipe", "ignore"] });

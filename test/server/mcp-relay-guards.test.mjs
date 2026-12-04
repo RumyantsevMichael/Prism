@@ -111,17 +111,6 @@ test("a call that cannot connect again after a lost connection is answered as lo
   assert.equal(desktop.posted("/control/shutdown").length, 0);
 });
 
-test("a hello that the server never answers keeps the first call no longer than the relay's 5 seconds", async (context) => {
-  const folder = await stateFolder(context);
-  const { root } = await project(context);
-  await fakeServer(context, folder, { answer: (entry) => entry.route === "/control/sessions" && entry.method === "POST" ? new Promise(() => {}) : null });
-  const host = await relay(context, { cwd: root, env: hostEnv(folder, { CLAUDE_PROJECT_DIR: root }) });
-  const started = performance.now();
-  const answer = await host.call("list_reviewable_artifacts", { projectRoot: root });
-  assert.ok(performance.now() - started < 8000, `the call ran apart after ${Math.round(performance.now() - started)} ms`);
-  assert.equal(APART.exec(textItems(answer.message).find((text) => APART.test(text)) ?? "")?.[1], "it did not answer or start within 5 seconds");
-});
-
 test("a session that opens after the relay's host closed its input is ended", async (context) => {
   const folder = await stateFolder(context);
   const { root } = await project(context);

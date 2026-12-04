@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { APART, POSIX, hostEnv, project, stateFolder } from "./fixtures/personal-server.mjs";
 import { textItems } from "./fixtures/plugin-release.mjs";
 import { harnessHome, hostOf } from "./fixtures/installed-releases.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // The guards around a session apart that moves to a newer installed release: which install counts, which folder Prism runs code from,
@@ -74,7 +74,7 @@ test("a newer release whose vendor folder is a link, or whose skills others can 
   const newer = await home.install("0.0.2", { stub: true, keep: true });
   const answering = { folder: plugin, release: START };
   const outside = await mkdtemp(path.join(os.tmpdir(), "prism-vendor-"));
-  defer(context, () => rm(outside, { recursive: true, force: true }));
+  removeLast(context, outside);
   assert.equal(newerInstalledRelease({ root: plugin, answering, projectDir: os.tmpdir() })?.finding, null);
   await chmod(path.join(newer, "skills"), 0o777);
   assert.equal(newerInstalledRelease({ root: plugin, answering, projectDir: os.tmpdir() })?.finding, `other users can write to ${path.join(newer, "skills")}`);

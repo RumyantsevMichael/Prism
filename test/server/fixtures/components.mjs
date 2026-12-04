@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { writeOverview } from "./overview.mjs";
 import { writePlanFile } from "./plan-files.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 // Projects that declare components, for the acceptance tests of components.md.
 // A test file sets PLUGIN_DATA before it uses these helpers, because Prism modules read their data folder when they load,
@@ -93,7 +93,7 @@ export async function write(root, files) {
  */
 export async function componentProject(context, { config = workflow(), files = {}, requirements = ["r.md#1", "r.md#2", "r.md#3"] } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-components-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await write(root, { ...FILES, ...files, ".prism/workflow.md": config });
   git(root, "init", "-q", "-b", "main");
   // With a record store, Prism reads plan files only there.
