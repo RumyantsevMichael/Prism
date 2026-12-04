@@ -5,7 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./isolated-env.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 // Projects with shipped and finished initiatives, built from records written directly and driven through Prism's MCP server,
 // because a real completion gate needs verification and review evidence that these tests do not build.
@@ -36,7 +36,7 @@ export function requirementFile(title, sections, { status = "Approved" } = {}) {
 
 export async function project(context) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-shipped-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await mkdir(path.join(root, "docs/requirements"), { recursive: true });
   await writeFile(path.join(root, ".prism/workflow.md"), WORKFLOW);

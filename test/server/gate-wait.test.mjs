@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { pause } from "./fixtures/wait.mjs";
+import { pause, settled, WAIT_MS } from "./fixtures/wait.mjs";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -13,14 +13,14 @@ import { MAX_WAIT_MINUTES } from "../../dist/server/workflow/gate-wait.mjs";
 import { waitForGateAnswers } from "../../dist/hooks/wait-for-gate-answers.mjs";
 import { Readable } from "node:stream";
 import { readdir } from "node:fs/promises";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url));
 const INITIATIVE = "reports";
 
 async function project(context) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-gate-wait-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await writeFile(path.join(root, ".prism/workflow.md"), "## Paths\n- Plans (scratch): docs/plans/\n");
   await mkdir(path.join(root, "docs/plans/reports"), { recursive: true });
@@ -51,7 +51,8 @@ function server(context, root, clientName, { version = "2.1.296", environment = 
     }
   });
   const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  const response = (id, timeout = 10000) => new Promise((resolve, reject) => {
+  // A response is awaited up to the shared ceiling: a busy Windows runner can take seconds to start a server and answer even a call that returns at once.
+  const response = (id, timeout = WAIT_MS) => new Promise((resolve, reject) => {
     const check = () => {
       const found = messages.find((message) => message.id === id);
       if (found) {
@@ -75,19 +76,20 @@ function wait(mcp, id, root, gateId, extra = {}, meta = { progressToken: `wait-$
   mcp.send({ id, method: "tools/call", params: { name: "wait_for_user_gate", arguments: { projectRoot: root, initiative: INITIATIVE, gateId, ...extra }, _meta: meta } });
 }
 
-const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
 // The ids of the waits, other than those named, that hold a gate in the session's notice record, once there is one: a wait holds its gates from its first read until it ends.
-async function waitsHolding(root, gateId, others, timeout = 20000) {
+async function waitsHolding(root, gateId, others) {
   const folder = path.join(root, ".app", "person-change-notices");
-  for (const deadline = Date.now() + timeout; Date.now() < deadline; await delay(20)) {
+  const holding = await settled(async () => {
     const files = await readdir(folder).catch(() => []);
     const records = await Promise.all(files.filter((name) => name.endsWith(".json")).map((name) => readFile(path.join(folder, name), "utf8").then(JSON.parse, () => ({}))));
-    const holding = records.flatMap((record) => record.waits ?? []).filter((item) => item.gates?.includes(gateId) && !others.includes(item.id)).map((item) => item.id);
-    if (holding.length) return holding;
-  }
-  throw new Error(`No wait held ${gateId} within ${timeout} ms.`);
+    return records.flatMap((record) => record.waits ?? []).filter((item) => item.gates?.includes(gateId) && !others.includes(item.id)).map((item) => item.id);
+  }, (ids) => ids.length > 0, { every: 20 });
+  if (!holding.length) throw new Error(`No wait held ${gateId} within ${WAIT_MS} ms.`);
+  return holding;
 }
+
+// A Stop hook takes its session's recorded wait from the folder before it reads the gates, so an empty folder marks every started hook as waiting.
+const hooksWaiting = async (directory) => assert.deepEqual(await settled(() => readdir(directory), [], { every: 20 }), [], "each Stop hook took its recorded wait");
 
 test("returns the browser answer and sends progress while it waits", async (context) => {
   const { root, gateId } = await project(context);
@@ -96,7 +98,7 @@ test("returns the browser answer and sends progress while it waits", async (cont
   wait(mcp, 2, root, gateId);
   // The heartbeat is 200 ms, but a busy Windows runner can take far longer to reach the first one, so the test waits for two beats rather than for a fixed time.
   const beats = () => mcp.messages.filter((message) => message.method === "notifications/progress" && message.params.progressToken === "wait-2").length;
-  for (const deadline = Date.now() + 20000; beats() < 2 && Date.now() < deadline; await delay(50));
+  await settled(beats, (count) => count >= 2);
   assert.ok(beats() >= 2, `the wait sent ${beats()} progress notifications`);
   assert.equal(mcp.messages.some((message) => message.id === 2), false);
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateId, choice: "fresh-login", note: "Downloads are sensitive." });
@@ -132,7 +134,7 @@ test("returns at once on hosts that cannot wait in the background", async (conte
   const mcp = server(context, root, "codex-mcp-client");
   await mcp.ready;
   wait(mcp, 2, root, gateId);
-  const response = await mcp.response(2, 3000);
+  const response = await mcp.response(2);
   assert.deepEqual([response.result.structuredContent.status, response.result.structuredContent.client], ["unsupported_host", "codex-mcp-client"]);
 });
 
@@ -149,7 +151,7 @@ test("returns at once when the host would cancel the wait before backgrounding i
     const mcp = server(context, root, "claude-code", options);
     await mcp.ready;
     wait(mcp, 2, root, gateId, reason ? {} : { maxWaitMinutes: 0.005 });
-    const response = await mcp.response(2, 5000);
+    const response = await mcp.response(2);
     if (reason) {
       assert.equal(response.result.structuredContent.status, "unsupported_host", JSON.stringify(options));
       assert.match(response.result.structuredContent.reason, reason);
@@ -169,12 +171,12 @@ test("the plugin's server timeout outlasts the longest wait and is the one the s
 
 test("waits on several gates and collects answers given in one visit", async (context) => {
   const { root, gateIds } = await project(context);
-  const mcp = server(context, root, "claude-code");
+  // The second answer must land within the settle time after the wait sees the first; three seconds holds that on a busy runner.
+  const mcp = server(context, root, "claude-code", { environment: { PRISM_GATE_WAIT_SETTLE_MS: "3000" } });
   await mcp.ready;
   mcp.send({ id: 2, method: "tools/call", params: { name: "wait_for_user_gate", arguments: { projectRoot: root, initiative: INITIATIVE, gateIds } } });
-  await delay(300);
+  await waitsHolding(root, gateIds[0], []);
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateIds[0], choice: "fresh-login" });
-  await delay(200);
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateIds[1], choice: "approve" });
   const response = await mcp.response(2);
   const value = response.result.structuredContent;
@@ -193,13 +195,13 @@ test("on Codex, defers the wait to the Stop hook of the same session, which cont
   const mcp = server(context, root, "codex-mcp-client");
   await mcp.ready;
   wait(mcp, 2, root, undefined, { gateIds: gateIds.slice(0, 2) }, { sessionId: "codex-session-1", threadId: "thread-1" });
-  const deferred = await mcp.response(2, 5000);
+  const deferred = await mcp.response(2);
   assert.deepEqual([deferred.result.structuredContent.status, deferred.result.structuredContent.maxWaitMinutes], ["deferred", 55]);
   assert.match(deferred.result.content[0].text, /end your turn now/);
   assert.equal((await readdir(directory)).length, 1);
   assert.equal(await stop("another-session"), null);
   const waiting = stop("codex-session-1");
-  await delay(200);
+  await hooksWaiting(directory);
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateIds[0], choice: "fresh-login" });
   const output = await waiting;
   assert.equal(output.decision, "block");
@@ -208,7 +210,7 @@ test("on Codex, defers the wait to the Stop hook of the same session, which cont
   assert.deepEqual(await readdir(directory), []);
   assert.equal(await stop("codex-session-1"), null);
   wait(mcp, 3, root, gateIds[0], {}, { sessionId: "codex-session-1" });
-  assert.equal((await mcp.response(3, 5000)).result.structuredContent.status, "answered");
+  assert.equal((await mcp.response(3)).result.structuredContent.status, "answered");
   assert.deepEqual(await readdir(directory), []);
 });
 
@@ -221,14 +223,14 @@ test("on Codex, a sub-agent's deferred wait keeps the orchestrator's, and each a
   const mcp = server(context, root, "codex-mcp-client");
   await mcp.ready;
   wait(mcp, 2, root, gateIds[0], {}, turn("codex-session-3"));
-  assert.equal((await mcp.response(2, 5000)).result.structuredContent.status, "deferred");
+  assert.equal((await mcp.response(2)).result.structuredContent.status, "deferred");
   wait(mcp, 3, root, gateIds[1], {}, turn("019a-child", "codex-session-3"));
-  assert.equal((await mcp.response(3, 5000)).result.structuredContent.status, "deferred");
+  assert.equal((await mcp.response(3)).result.structuredContent.status, "deferred");
   assert.equal((await readdir(directory)).length, 2);
   // Codex runs SubagentStop, naming the sub-agent's thread as agent_id, when a sub-agent's turn ends, and Stop when the root's does.
   const child = hook({ hook_event_name: "SubagentStop", agent_id: "019a-child", agent_type: "default" });
   const orchestrator = hook({ hook_event_name: "Stop" });
-  await delay(200);
+  await hooksWaiting(directory);
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateIds[1], choice: "approve" });
   const childOutput = await child;
   assert.equal(childOutput.decision, "block");
@@ -248,9 +250,9 @@ test("the Stop hook lets the turn stop when the gate is resolved without a brows
   const mcp = server(context, root, "codex-mcp-client");
   await mcp.ready;
   wait(mcp, 2, root, gateId, {}, { sessionId: "codex-session-2" });
-  assert.equal((await mcp.response(2, 5000)).result.structuredContent.status, "deferred");
+  assert.equal((await mcp.response(2)).result.structuredContent.status, "deferred");
   const waiting = waitForGateAnswers({ input: Readable.from([JSON.stringify({ hook_event_name: "Stop", session_id: "codex-session-2" })]), directory, pollMs: 20 });
-  await delay(100);
+  await hooksWaiting(directory);
   const { revision } = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
   await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: revision, changes: { gateOperations: [{ op: "resolve", id: gateId, reason: "Answered in the conversation." }] } });
   assert.equal(await waiting, null);

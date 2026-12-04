@@ -15,7 +15,7 @@ import { createReviewAppClient, launchReviewApp } from "../../dist/server/review
 import { startReviewApp } from "../../dist/server/review/review-app-server.mjs";
 import { createReviewServerPool, startStandaloneReview } from "../../dist/server/review/review-server-pool.mjs";
 import { withFileLock } from "../../dist/server/workflow/artifact-store.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url));
 const CLI_PATH = fileURLToPath(new URL("../../bin/prism", import.meta.url));
@@ -23,7 +23,7 @@ const POSIX = process.platform !== "win32";
 
 async function project(context, name) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), `prism-app-${name}-`)));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, "docs"), { recursive: true });
   await writeFile(path.join(root, "docs", `${name}.md`), `# ${name}\n`);
   return root;
@@ -703,7 +703,7 @@ test("an MCP server in a host that names no project opens the review browser fro
   const root = await project(context, "codex-open");
   defer(context, () => shutdownApp(directory));
   const stubs = await mkdtemp(path.join(os.tmpdir(), "prism-test-opener-"));
-  defer(context, () => rm(stubs, { recursive: true, force: true }));
+  removeLast(context, stubs);
   const openedLog = path.join(stubs, "opened.log");
   for (const name of ["open", "xdg-open"]) {
     await writeFile(path.join(stubs, name), `#!/bin/sh\nprintf '%s\\n' "$1" >> "${openedLog}"\n`);
@@ -986,7 +986,7 @@ test("a client that does not declare grant support is held back by a read-only t
 test("a session serves its own review server when the shared app cannot start", async (context) => {
   const blocked = path.join(await mkdtemp(path.join(os.tmpdir(), "prism-app-blocked-")), "not-a-directory");
   await writeFile(blocked, "");
-  defer(context, () => rm(path.dirname(blocked), { recursive: true, force: true }));
+  removeLast(context, path.dirname(blocked));
   const root = await project(context, "fallback");
   const review = await pool(context, { app: { directory: blocked } }).get(root, "task");
   const url = new URL(await review.reviewUrl([]));
@@ -1081,7 +1081,7 @@ test("prism review serves the review itself when the app is off or cannot start"
   const directory = await appDirectory(context);
   const blocked = path.join(await mkdtemp(path.join(os.tmpdir(), "prism-app-blocked-")), "not-a-directory");
   await writeFile(blocked, "");
-  defer(context, () => rm(path.dirname(blocked), { recursive: true, force: true }));
+  removeLast(context, path.dirname(blocked));
   const root = await project(context, "standalone");
   for (const env of [{ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: directory }, { PRISM_REVIEW_APP_DIR: blocked }]) {
     const result = await standalone(context, { projectRoot: root, env, openBrowser: () => true });
@@ -1122,7 +1122,7 @@ test("the app serves each project's evidence from the store its sessions report,
   const directory = await appDirectory(context);
   const root = await project(context, "evidence");
   const storeDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-app-store-")));
-  defer(context, () => rm(storeDirectory, { recursive: true, force: true }));
+  removeLast(context, storeDirectory);
   const id = await new ConservationStore(storeDirectory).put(root, { schemaVersion: 1, kind: "migration", project: root, artifactPath: "docs/evidence.md", revision: "a".repeat(64), lines: ["evidence"] });
   const evidenceAt = async (url) => {
     const response = await request(new URL(`api/evidence?id=${id}`, url));
@@ -1143,7 +1143,7 @@ test("the app shows a build that a session reports from its own index storage, a
   const directory = await appDirectory(context);
   const root = await project(context, "indexing");
   const intelligenceDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-app-intelligence-")));
-  defer(context, () => rm(intelligenceDirectory, { recursive: true, force: true }));
+  removeLast(context, intelligenceDirectory);
   const storage = path.join(intelligenceDirectory, "projects", createHash("sha256").update(root).digest("hex"));
   await mkdir(storage, { recursive: true });
   const at = new Date().toISOString();
@@ -1169,7 +1169,7 @@ test("the app reads a project's evidence from every store that sessions of diffe
   const evidence = [];
   for (const host of ["claude", "codex"]) {
     const storeDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), `prism-app-${host}-`)));
-    defer(context, () => rm(storeDirectory, { recursive: true, force: true }));
+    removeLast(context, storeDirectory);
     const id = await new ConservationStore(storeDirectory).put(root, { schemaVersion: 1, kind: "migration", project: root, artifactPath: "docs/hosts.md", revision: "b".repeat(64), lines: [host] });
     evidence.push({ storeDirectory, id, host });
   }
@@ -1189,7 +1189,7 @@ test("a gate answer from the app writes the state record without touching any ev
   const stores = [];
   for (const host of ["older", "newer"]) {
     const storeDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), `prism-app-${host}-`)));
-    defer(context, () => rm(storeDirectory, { recursive: true, force: true }));
+    removeLast(context, storeDirectory);
     await pool(context, { app: { directory, evidenceDirectory: storeDirectory } }).get(root, "task");
     stores.push(storeDirectory);
   }
