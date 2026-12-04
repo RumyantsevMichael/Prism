@@ -358,6 +358,11 @@ jobs:
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
 
+      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
+      # the model turn itself runs on the latest Codex through CODEX_BIN.
+      - name: Install the oldest supported Codex
+        run: npm install -g @openai/codex@0.147.0
+
       # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
       - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex
         run: |
