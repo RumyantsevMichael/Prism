@@ -2,18 +2,19 @@ import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLOUD_ASKER_ENV, INITIATIVE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
-// Requirements: docs/requirements/late-gate-answers.md §17.
-// Contract: docs/plans/late-gate-answers/slice.md clause 24.
-// A wake that was sent cannot be taken back, so its apply answers with its result even when its history entry cannot be recorded.
+// Requirements: docs/requirements/late-gate-answers.md §17, §25.
+// Contract: docs/plans/late-gate-answers/slice.md clause 24; docs/plans/answer-continues-work/slice.md clauses 13 and 14.
+// A wake that was sent cannot be taken back, so Try again answers with its result even when its history entry cannot be recorded.
 
 const posixOnly = process.platform === "win32" ? "the stub hosts and dialogs are POSIX scripts" : false;
 const target = (id) => `gate:${INITIATIVE}/${id}`;
 const continueAction = async (review, id) => actionOf(await listing(review.base, target(id), review.headers), "gate.continue");
-const wake = async (review, id) => apply(review.base, { action: "gate.continue", target: target(id), input: { continuation: "wake" }, revision: (await continueAction(review, id)).revision }, review.headers);
-const CLOUD_ENV = { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION };
+const wake = async (review, id) => apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision: (await continueAction(review, id)).revision }, review.headers);
+// A cloud session of the Claude account that this machine's Claude Code is signed in to, so its wake applies here.
+const CLOUD_ENV = CLOUD_ASKER_ENV;
 
 async function answered(t) {
   const s = await askerFixture(t, { dialog: { code: 0 } });
@@ -21,6 +22,8 @@ async function answered(t) {
   const id = await askGate(server, { question: "Keep the old export layout?" });
   const review = await s.page();
   await settled(async () => (await card(review, id))?.asker, Boolean);
+  // The wake of the answer itself fails, so Try again sends the wake whose history entry these tests break.
+  await s.setWake({ code: 1, stderr: "Error: not signed in" });
   assert.equal((await answer(review, id, "keep")).status, 200);
   return { s, id, review };
 }
@@ -45,7 +48,7 @@ test("clause 24: a sent wake whose history entry cannot be recorded still answer
   await s.setWake({ code: 0, hold: 1500 });
   const pending = wake(review, id);
   // The wake is running, so the history write that follows it finds the initiative's state damaged and is refused.
-  await settled(() => s.wakes(), (list) => list.length === 1);
+  await settled(() => s.wakes(), (list) => list.length === 2);
   await writeFile(stateFile, "{ not json");
   const sent = await pending;
   assert.equal(sent.status, 200, sent.text);
@@ -62,7 +65,7 @@ test("clause 24: a sent wake answers with no history entry when none was recorde
   const original = await readFile(stateFile, "utf8");
   await s.setWake({ code: 0, hold: 1500 });
   const pending = wake(review, id);
-  await settled(() => s.wakes(), (list) => list.length === 1);
+  await settled(() => s.wakes(), (list) => list.length === 2);
   await writeFile(stateFile, "{ not json");
   const sent = await pending;
   assert.equal(sent.status, 200, sent.text);
