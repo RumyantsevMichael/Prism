@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { closeServers, isolateGit, requirementFile } from "./fixtures/workspace-artifacts.mjs";
+import { pause } from "./fixtures/wait.mjs";
 
 // A sync never merges while files under the artifact lock are uncommitted on disk because an artifact update held that lock: it does nothing, ends as skipped rather than failed, and the next sync tries again.
 const environment = await isolateGit();
@@ -23,7 +24,6 @@ const artifactOf = (location, id) => ({ [`artifacts/${location}`]: requirementFi
 const comment = (text) => rec({ location: W, version: `sha256:${"0".repeat(64)}`, line: 1, text, author: { name: "Ada", host: "vm" }, at: "2026-11-09T10:00:02.000Z", entry: "a".repeat(32), by: { name: "Ada", email: null, checkout: "c" }, via: "review-app" });
 const idAt = (cwd, location) => { try { return JSON.parse(git(cwd, ["show", `main:artifact-identity/${location}`])).id[0]; } catch { return null; } };
 const comments = (remote) => git(remote, ["ls-tree", "-r", "--name-only", "main"]).split("\n").filter((file) => file.startsWith("artifact-comments/"));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function put(root, files) {
   for (const [file, contents] of Object.entries(files)) {
@@ -64,11 +64,19 @@ async function stores(context, kind) {
   return { remote, b };
 }
 
-// A sync of b that starts while an artifact update holds the artifact lock for ms milliseconds, run once or, as a caller that waits for its sync does, until it is not skipped.
+// A sync of b that starts while an artifact update holds the artifact lock, run once or, as a caller that waits for its sync does, until it is not skipped.
+// The update lets go of the lock after ms milliseconds, or, without ms, only once the sync has ended, however long the sync takes.
 async function syncWhileLocked(b, ms, sync = syncRecordStore) {
-  const held = withFileLock(path.join(b, "artifacts"), () => sleep(ms));
-  await sleep(50);
-  const status = await sync(b);
+  let locked;
+  let synced;
+  const holding = new Promise((resolve) => { locked = resolve; });
+  const done = new Promise((resolve) => { synced = resolve; });
+  const held = withFileLock(path.join(b, "artifacts"), () => {
+    locked();
+    return ms === undefined ? done : pause(ms, "the update lets go of the lock while the waiting caller retries, which is what this checks");
+  });
+  await holding;
+  const status = await sync(b).finally(synced);
   await held;
   return status;
 }
@@ -79,7 +87,7 @@ for (const kind of ["moves", "removes"]) {
     const head = git(b, ["rev-parse", "HEAD"]);
     const tip = git(remote, ["rev-parse", "main"]);
     const shown = await readSyncStatus(b);
-    const status = await syncWhileLocked(b, 1500);
+    const status = await syncWhileLocked(b);
     assert.deepEqual(status, { state: "skipped" }, "a busy lock is no failure");
     assert.deepEqual(await readSyncStatus(b), shown, "and the status that the review app shows stays as it was");
     assert.equal(git(b, ["rev-parse", "HEAD"]), head, "the branch stays");

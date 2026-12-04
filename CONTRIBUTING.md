@@ -172,8 +172,14 @@ PRISM_REQUIRE_BROWSER=1 npm test
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
 `scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
+CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest Validate run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
+Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
+The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
 When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
+A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
+Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a Validate attempt during the last seven days on a commit that later passed Validate, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
+Run it by hand with `node scripts/flake-log.mjs --days 7 --dry-run`, which prints the issue body instead of writing it.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
 Run one shard locally the way CI does, or list its files:
 
@@ -190,7 +196,7 @@ Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them loc
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
 
-When a shard runs much longer than the others, record the durations again with a full run on that system and commit the rewritten file.
+The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
 
 ```bash
@@ -209,6 +215,19 @@ A test waits for the event or state it checks, never for a fixed time, because a
 
 Prefer an event the code already gives, such as a locator's `waitFor`, a response, or a pushed event, and add one to the code where that is cheap.
 `npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `checks` job runs it.
+It also counts every other sleep in `test/`, such as a file's own `delay` helper or a Promise around `setTimeout`, against `scripts/test-waits-known.json`.
+A file may not gain a sleep over its known number.
+When a change removes one, `npm run check:test-waits -- --update` lowers the number, and the check fails until it does, so the list only shrinks.
+
+### Cleaning up after tests
+
+A test that starts a server, a browser, or a child process stops it before the folders it works in are removed, because Windows refuses to remove a folder that a running process works in or holds open.
+`test/server/fixtures/teardown.mjs` holds the helpers:
+
+- `defer(context, step)` runs a cleanup step after the test, the last one given first, like a stack.
+- `removeLast(context, folder)` removes a folder that the test made only after every deferred step has run, and retries a file that Windows holds a moment longer.
+
+Give every temporary folder to `removeLast` rather than to `defer` or an after hook, so its removal never depends on the order in which the test made the folder and started the processes.
 
 ### Review app design values
 

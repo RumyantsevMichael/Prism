@@ -5,11 +5,15 @@
 // Shards are balanced by recorded file durations, not by file order, since a few browser files take most of the time.
 // Each system reads its own table, test/server/durations.<platform>.json, when there is one, since Windows spends far more of its time in Git and browser files than Linux does; any other system reads test/server/durations.json.
 // A file without a recorded duration counts as the median one, so a new test file needs no update to run; --record runs every file and rewrites the durations.
+// CI keeps the tables current without a commit: each shard writes its files' durations to PRISM_TEST_DURATIONS_OUT,
+// --collect <recorded folder> <table folder> turns the files of main's latest run into one table per system,
+// and a shard reads the table for its system from PRISM_TEST_DURATIONS_DIR over the committed one.
+//        node scripts/test-shard.mjs --collect <recorded folder> <table folder>
 // The files that time the app against a wall-clock bound run in no shard: --timing runs them one at a time with no other test beside them,
 // since a bound such as a file opening within 500 milliseconds on the person's machine says nothing on a runner that other test files keep busy.
 //        node scripts/test-shard.mjs --timing [--list] [-- any node --test option ...]
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,7 +34,7 @@ export function testFiles(root = ROOT) {
 }
 
 // The test files whose tests assert a wall-clock bound of the app, which --timing runs alone; a file listed here that is gone fails the timing run.
-export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-view-browser.test.mjs"]);
+export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-view-browser.test.mjs", "personal-server-relay-timing.test.mjs"]);
 
 /** The test files that the shards split: every test file but the timing files. */
 export function shardedFiles(root = ROOT) {
@@ -58,17 +62,69 @@ export function shardFiles(files, durations, parts) {
   return shards;
 }
 
-function readDurations(root = ROOT) {
+function readTable(file) {
   try {
-    return JSON.parse(readFileSync(path.join(root, durationsFile(process.platform, root)), "utf8"));
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return {};
     throw error;
   }
 }
 
+// The committed table of this system, with each duration that a recent run recorded in its place.
+export function readDurations(root = ROOT, recent = process.env.PRISM_TEST_DURATIONS_DIR, platform = process.platform) {
+  const committed = readTable(path.join(root, durationsFile(platform, root)));
+  if (!recent) return committed;
+  let fresh;
+  try {
+    fresh = readTable(path.join(path.resolve(root, recent), `durations.${platform}.json`));
+  } catch {
+    // A table that cannot be read balances nothing, so the committed one decides.
+    return committed;
+  }
+  const valid = Object.entries(fresh ?? {}).filter(([file, seconds]) => typeof file === "string" && Number.isFinite(seconds) && seconds > 0);
+  return { ...committed, ...Object.fromEntries(valid) };
+}
+
+// Durations as the reporter writes them, one { file, seconds } JSON line per file, rounded up to whole seconds and sorted by file.
+export function durationTable(lines) {
+  const durations = {};
+  for (const line of lines.filter(Boolean)) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry?.file !== "string" || !Number.isFinite(entry.seconds)) continue;
+    durations[entry.file] = Math.max(1, Math.round(entry.seconds));
+  }
+  return Object.fromEntries(Object.entries(durations).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+// Every durations-<platform>*.jsonl file below a folder, such as the downloaded artifacts of each shard, as one table per system.
+export function collectDurations(folder) {
+  const lines = new Map();
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(full);
+      const match = entry.isFile() && /^durations-([a-z0-9]+)\b.*\.jsonl$/.exec(entry.name);
+      if (match) lines.set(match[1], [...(lines.get(match[1]) ?? []), ...readFileSync(full, "utf8").split("\n")]);
+    }
+  };
+  visit(folder);
+  return Object.fromEntries([...lines].map(([platform, all]) => [platform, durationTable(all)]));
+}
+
 // Every test process first takes the real Claude Code and Codex off PATH, so no test can start a real session.
 const NO_HOST_PATH = pathToFileURL(path.join(ROOT, "test/server/fixtures/no-host-path.mjs")).href;
+
+// The reporters of a shard that records its durations: the usual output on stdout, and one JSON line per file into the given file.
+function recordingReporters(output) {
+  const reporter = pathToFileURL(path.join(ROOT, "scripts/test-durations-reporter.mjs")).href;
+  return [`--test-reporter=${process.stdout.isTTY ? "spec" : "tap"}`, "--test-reporter-destination=stdout", `--test-reporter=${reporter}`, `--test-reporter-destination=${output}`];
+}
 
 function runTests(files, options, env = process.env) {
   return new Promise((resolve) => {
@@ -83,12 +139,7 @@ async function record(options) {
   try {
     const reporter = pathToFileURL(path.join(ROOT, "scripts/test-durations-reporter.mjs")).href;
     const code = await runTests(testFiles(), ["--test-reporter=spec", "--test-reporter-destination=stdout", `--test-reporter=${reporter}`, `--test-reporter-destination=${output}`, ...options]);
-    const durations = {};
-    for (const line of (await readFile(output, "utf8")).split("\n").filter(Boolean)) {
-      const { file, seconds } = JSON.parse(line);
-      durations[file] = Math.max(1, Math.round(seconds));
-    }
-    const sorted = Object.fromEntries(Object.entries(durations).sort(([a], [b]) => a.localeCompare(b)));
+    const sorted = durationTable((await readFile(output, "utf8")).split("\n"));
     const table = durationsFile();
     writeFileSync(path.join(ROOT, table), `${JSON.stringify(sorted, null, 2)}\n`);
     process.stdout.write(`Recorded the durations of ${Object.keys(sorted).length} files in ${table}.\n`);
@@ -104,6 +155,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const own = split >= 0 ? args.slice(0, split) : args;
   const options = split >= 0 ? args.slice(split + 1) : [];
   if (own.includes("--record")) process.exit(await record(options));
+  const collecting = own.indexOf("--collect");
+  if (collecting >= 0) {
+    const [from, to] = own.slice(collecting + 1, collecting + 3);
+    if (!from || !to) throw new Error("--collect takes the folder of recorded durations and the folder to write the tables into.");
+    mkdirSync(to, { recursive: true });
+    for (const [platform, table] of Object.entries(collectDurations(from))) {
+      writeFileSync(path.join(to, `durations.${platform}.json`), `${JSON.stringify(table, null, 2)}\n`);
+      process.stdout.write(`Collected the durations of ${Object.keys(table).length} files for ${platform}.\n`);
+    }
+    process.exit(0);
+  }
   if (own.includes("--timing")) {
     const missing = TIMING_FILES.filter((file) => !testFiles().includes(file));
     if (missing.length) throw new Error(`The timing files ${missing.join(", ")} are gone; update TIMING_FILES in scripts/test-shard.mjs.`);
@@ -122,5 +184,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(0);
   }
   process.stdout.write(`Shard ${part} of ${parts}: ${shard.files.length} files, about ${Math.round(shard.seconds)} s of recorded test time.\n`);
-  process.exit(await runTests(shard.files, options));
+  const output = process.env.PRISM_TEST_DURATIONS_OUT;
+  const reporting = output && !options.some((option) => option.startsWith("--test-reporter")) ? recordingReporters(output) : [];
+  process.exit(await runTests(shard.files, [...reporting, ...options]));
 }

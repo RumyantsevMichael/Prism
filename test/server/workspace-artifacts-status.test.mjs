@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -12,6 +11,7 @@ import { createInitiative } from "./fixtures/repository-checkouts.mjs";
 import { pause } from "./fixtures/wait.mjs";
 import { adrFile, answerGate, artifactConfig, browserRequest, checkout, cloneOf, closeServers, commitFiles, eventually, git, isolateGit, notes, ok, READ_ONLY, refused, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, text, today, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { launch, openPage, skip as noBrowser } from "./fixtures/kit-browser.mjs";
+import { viewerEvents } from "./fixtures/viewer-events.mjs";
 
 // Contract clauses 30-38 of the workspace-artifacts design: requirement and ADR status changes only at gates answered in the browser.
 const environment = await isolateGit();
@@ -284,33 +284,6 @@ test("clause 34: while the store is unavailable or the repository name is refuse
   assert.deepEqual([webApplied.status, webApplied.body.code], [503, code], JSON.stringify(webApplied.body));
 });
 
-// Reads named events from a viewer stream, as a connected tab receives them, until it has seen count of them.
-function viewerEvents(context, url, name, count) {
-  return new Promise((resolve, reject) => {
-    const seen = [];
-    const request = http.get(url, (response) => {
-      context.after(() => response.destroy());
-      let buffer = "";
-      response.on("data", (chunk) => {
-        buffer += chunk.toString("utf8");
-        let end;
-        while ((end = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.+)$/m.exec(block)?.[1];
-          const data = /^data: (.+)$/m.exec(block)?.[1];
-          if (event === name) {
-            seen.push(JSON.parse(data));
-            if (seen.length === count) resolve(seen);
-          }
-        }
-      });
-    });
-    request.once("error", reject);
-    setTimeout(() => reject(new Error(`Saw ${seen.length} ${name} events.`)), 8000).unref();
-  });
-}
-
 const recentChanges = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges;
 
 test("clause 34: every applied approval shows in Attention's recent changes of each checkout that sees the artifact, and reaches every connected tab as it is applied", async (context) => {
@@ -321,12 +294,11 @@ test("clause 34: every applied approval shows in Attention's recent changes of e
   const second = ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: "docs/requirements/other.md", context: "Other." }] })).artifacts[0].gate;
   const review = await reviewBrowser(context, api);
   const scope = (await pendingApprovals(review)).find((item) => item.id === first).artifact.scope;
-  const tabs = [viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)];
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  const tabs = await Promise.all([viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)]);
 
   const approved = await answer(review, { id: first, choice: "approve", note: null });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await pause(15, "the second answer needs a later time than the first, which orders them newest first");
   const changes = await answer(review, { id: second, choice: "request-changes", note: "Name the currency." });
   assert.equal(changes.status, 200, JSON.stringify(changes.body));
   const expected = [
@@ -337,7 +309,7 @@ test("clause 34: every applied approval shows in Attention's recent changes of e
   assert.deepEqual(await pendingApprovals(review), [], "both gates have left Needs you");
   const listed = await recentChanges(review);
   assert.deepEqual(listed.filter((entry) => entry.action === "gate.answer"), expected, "the asking checkout lists both answers, newest first, read from the status records");
-  for (const events of await Promise.all(tabs)) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each answer as it is applied");
+  for (const events of await Promise.all(tabs.map((tab) => tab.events))) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each answer as it is applied");
 
   // Another checkout of the workspace sees the workspace artifacts, so its Attention lists the answers too.
   const web = await checkout(place, "web");
