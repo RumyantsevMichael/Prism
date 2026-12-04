@@ -21,6 +21,9 @@ import { DEFAULT_DRAIN_SECONDS, readServerSettings } from "./workflow/personal-s
 // Between the calls of a session apart, that child moves to a newer release that the session's harness installed, and says so once too.
 
 const REACH_MS = 5000;
+// A start under way, one this relay made or another relay's claimed start, gets this long before the relay serves its session apart, since
+// a busy machine's session start, with the host and a Node process for each of its hooks, can take several seconds.
+const STARTING_MS = 30 * 1000;
 const POLL_MS = 50;
 const HEALTH_TIMEOUT_MS = 2000;
 const SESSION_TIMEOUT_MS = 10 * 1000;
@@ -122,14 +125,24 @@ const sawStopping = () => {
 };
 const refusedByStopping = (error: any) => error?.reachable === true && error.status === 503;
 
-// Reaches a server and opens a session there before the deadline, or the later deadline of a server seen stopping, or answers why not.
+// Reaches a server and opens a session there before the deadline, the later deadline of a server seen stopping, or the later one of a
+// start under way, or answers why not.
 async function connect(until: () => number): Promise<{ session: Session } | { apart: string } | null> {
   const limit = () => Math.max(until(), stoppingUntil);
-  while (Date.now() < limit()) {
-    const reached = await reach(directory, limit, { onStopping: sawStopping });
-    if (!reached || "apart" in reached) return reached;
+  const from = Date.now();
+  const startingUntil = () => Math.max(limit(), from + STARTING_MS);
+  // Once a start under way kept the relay past its deadline, the hello to the server it reached has until the later deadline too.
+  let starting = false;
+  const deadline = () => (starting ? startingUntil() : limit());
+  while (Date.now() < deadline()) {
+    const waited = { starting: false };
+    const reached = await reach(directory, deadline, { onStopping: sawStopping, startingUntil, waited });
+    if (!reached) return starting || waited.starting ? { apart: timeoutReason(STARTING_MS) } : null;
+    // A server reached after the relay's own deadline was reached through a start under way.
+    starting ||= Date.now() >= limit();
+    if ("apart" in reached) return reached;
     try {
-      return { session: await openSession(reached.discovery, limit) };
+      return { session: await openSession(reached.discovery, deadline) };
     } catch (error) {
       // A stopping server refuses the hello until it exits, so the relay asks again until the next server answers.
       if (refusedByStopping(error)) sawStopping();
@@ -137,7 +150,7 @@ async function connect(until: () => number): Promise<{ session: Session } | { ap
       await sleep(refusedByStopping(error) ? REFUSED_POLL_MS : POLL_MS);
     }
   }
-  return null;
+  return starting ? { apart: timeoutReason(STARTING_MS) } : null;
 }
 
 // The relay's state: undecided until the first connection settles, then relaying for the rest of the process, or served apart.

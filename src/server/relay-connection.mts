@@ -80,16 +80,36 @@ export type Reached = { discovery: any } | { apart: string } | null;
 
 // A host starts its session's hooks and its MCP server at once, so several relays find no server together. On Windows a start goes through
 // the script host and costs more, so those relays share one start: the relay that claims the start starts the server, and the others wait
-// for it while the claim is fresh, then start one themselves. The claim lies in the user's own temporary folder, which on Windows no other
+// for it while the claim holds, then start one themselves. The claim lies in the user's own temporary folder, which on Windows no other
 // user can write, and only Windows uses it.
-const LAUNCH_CLAIM_MS = 2000;
+// A start on a busy machine, such as a host's session start that runs a Node process for each hook beside the host itself, can take
+// several seconds, so a claim holds as long as a start may take: until its start answers or ends, or until neither the relay that claimed
+// it nor the server it started runs, and never longer than this.
+export const START_CLAIM_MS = 30 * 1000;
 
 const claimFile = (directory: string) => path.join(tmpdir(), `prism-start-${createHash("sha256").update(path.resolve(directory).toLowerCase()).digest("hex").slice(0, 16)}.claim`);
 
-/** Whether this relay may start the server now: always outside Windows, and on Windows when no other relay claimed a start just now. */
-function claimLaunch(directory: string, now = Date.now()) {
-  if (process.platform !== "win32") return true;
-  const file = claimFile(directory);
+const processRuns = (pid: number) => {
+  if (!(Number.isSafeInteger(pid) && pid > 0)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
+
+// A claim names the relay that holds it and, once known, the server that relay started, as `<relay pid> <server pid>`.
+const readClaim = (file: string) => {
+  const [relay, server] = readFileSync(file, "utf8").trim().split(/\s+/).map(Number);
+  return { relay, server: Number.isSafeInteger(server) && server > 0 ? server : null };
+};
+
+type ClaimOptions = { platform?: string; now?: number; file?: string; alive?: (pid: number) => boolean };
+
+/** Whether this relay may start the server now: always outside Windows, and on Windows when no other relay's claimed start still holds. */
+export function claimLaunch(directory: string, { platform = process.platform, now = Date.now(), file = claimFile(directory), alive = processRuns }: ClaimOptions = {}) {
+  if (platform !== "win32") return true;
   try {
     writeFileSync(file, String(process.pid), { flag: "wx" });
     return true;
@@ -97,16 +117,29 @@ function claimLaunch(directory: string, now = Date.now()) {
   try {
     // A relay starts again under its own claim, as when the server it started lost the race and exited.
     // A claim dated in the future, as after the clock was set back, counts as stale too, so it never blocks every later start.
-    if (readFileSync(file, "utf8") !== String(process.pid) && Math.abs(now - statSync(file).mtimeMs) < LAUNCH_CLAIM_MS) return false;
+    const claim = readClaim(file);
+    const age = Math.abs(now - statSync(file).mtimeMs);
+    const holds = claim.relay !== process.pid && age < START_CLAIM_MS && (alive(claim.relay) || (claim.server !== null && alive(claim.server)));
+    if (holds) return false;
     writeFileSync(file, String(process.pid));
   } catch {}
   return true;
 }
 
-// A relay whose start answered ends its claim, so a later start, such as after the server stops, waits for no one.
-function releaseLaunch(directory: string) {
-  if (process.platform !== "win32") return;
-  try { rmSync(claimFile(directory), { force: true }); } catch {}
+/** Names in this relay's claim the server that its start runs, so the claim holds after the relay itself exits, as a hook run apart does. */
+export function noteLaunched(directory: string, server: number, { platform = process.platform, file = claimFile(directory) }: Pick<ClaimOptions, "platform" | "file"> = {}) {
+  if (platform !== "win32") return;
+  try {
+    if (readClaim(file).relay === process.pid) writeFileSync(file, `${process.pid} ${server}`);
+  } catch {}
+}
+
+/** Ends this relay's claim, after its start answered or ended, so a later start, such as after the server stops, waits for no one. */
+export function releaseLaunch(directory: string, { platform = process.platform, file = claimFile(directory) }: Pick<ClaimOptions, "platform" | "file"> = {}) {
+  if (platform !== "win32") return;
+  try {
+    if (readClaim(file).relay === process.pid) rmSync(file, { force: true });
+  } catch {}
 }
 
 /** A personal server of this protocol or newer that answers now, whatever its release, or null; it starts and replaces none. */
@@ -121,23 +154,38 @@ export async function running(directory: string): Promise<{ discovery: any } | n
  * Finds a personal server of this protocol or newer whatever its release, replaces one of an older protocol that a plugin started,
  * leaves one of an older protocol that the desktop app started, and starts one when none answers, until the deadline passes.
  * `onStopping` hears of a server this replaces, which stops before the next one starts, so a caller can wait longer for that one.
+ * While a start is under way, one this relay made that has not ended or another relay's claimed start, the relay waits until
+ * `startingUntil` instead, when that is later, and `waited.starting` says whether a start was under way when a wait ended without a server.
  */
-export async function reach(directory: string, until: () => number, { onStopping = () => {} }: { onStopping?: () => void } = {}): Promise<Reached> {
+export async function reach(directory: string, until: () => number, { onStopping = () => {}, startingUntil = until, waited = { starting: false }, start = launchReviewApp }: { onStopping?: () => void; startingUntil?: () => number; waited?: { starting: boolean }; start?: typeof launchReviewApp } = {}): Promise<Reached> {
   let launched = 0;
   let exited = true;
+  let claimedElsewhere = false;
   let replaced: string | null = null;
+  let pending: (() => void) | null = null;
   const launch = () => {
-    if (!claimLaunch(directory)) return;
+    if (!claimLaunch(directory)) { claimedElsewhere = true; return; }
+    claimedElsewhere = false;
     launched += 1;
     exited = false;
-    const child = launchReviewApp({ directory });
-    if (!child) exited = true;
-    child?.once?.("exit", () => { exited = true; });
+    const child = start({ directory });
+    if (!child) { exited = true; releaseLaunch(directory); return; }
+    // The script host names the server's pid only once its starter ran, so the claim learns it when the relay next looks.
+    pending = () => {
+      if (!child.pid) return;
+      noteLaunched(directory, child.pid);
+      pending = null;
+    };
+    pending();
+    child.once?.("exit", () => { exited = true; releaseLaunch(directory); });
   };
-  while (Date.now() < until()) {
+  const starting = () => (launched > 0 && !exited) || claimedElsewhere;
+  const deadline = () => (starting() ? Math.max(until(), startingUntil()) : until());
+  while (Date.now() < deadline()) {
+    (pending as (() => void) | null)?.();
     const discovery = await readDiscovery(directory);
     if (discovery && discovery.controlToken !== replaced) {
-      const health = await controlRequest(discovery, "GET", "/control/health", undefined, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => null);
+      const health = await controlRequest(discovery, "GET", "/control/health", undefined, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, deadline() - Date.now()))).catch(() => null);
       if (health && Number.isSafeInteger(health.protocol)) {
         if (health.protocol >= RELAY_PROTOCOL) {
           if (launched > 0) releaseLaunch(directory);
@@ -148,8 +196,8 @@ export async function reach(directory: string, until: () => number, { onStopping
         log.info("personal_server_replaced", { protocol: health.protocol });
         replaced = discovery.controlToken;
         onStopping();
-        await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => {});
-        await lockCleared(directory, until());
+        await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, deadline() - Date.now()))).catch(() => {});
+        await lockCleared(directory, deadline());
         launch();
         continue;
       }
@@ -157,9 +205,11 @@ export async function reach(directory: string, until: () => number, { onStopping
       if (await appAlive(directory, discovery)) { await sleep(POLL_MS); continue; }
     }
     // A start that lost the race to another session's start exits on purpose, so one more start covers a server that exited at once.
-    if (exited && launched < 2 && !(replaced && discovery?.controlToken === replaced)) launch();
+    // A relay that waits on another relay's claim asks again each time, so it starts the server itself once that claim no longer holds.
+    if (exited && (launched < 2 || claimedElsewhere) && !(replaced && discovery?.controlToken === replaced)) launch();
     await sleep(POLL_MS);
   }
+  waited.starting = starting();
   return null;
 }
 

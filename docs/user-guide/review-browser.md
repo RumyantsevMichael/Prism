@@ -1184,14 +1184,16 @@ The record store clones are the review app's, so Git commands on a store clone i
 No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
 A connected session counts as a session for the 30 minutes, keeps its project marked as in use while it is open, and ends when it has not renewed its connection for 3 minutes.
 
-The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it.
+The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it, and up to 30 seconds while a start of the app is still under way, as on a busy Windows machine at a session's start.
 It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
 When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
 When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
 Each of the plugin's hook commands also sends its input to the app, which runs that hook of its own release with the session's project folder and settings, and the command writes and exits as the app's hook did.
 A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
+A session-start hook waits up to 10 seconds while a start of the app is still under way, and the plugin gives its session-start hooks a time limit of 15 seconds to fit that wait.
+On Windows, the session's MCP server and hooks that find no app share one start of it, and wait for that start rather than starting another for as long as the process that started it or the app it started still runs, for at most 30 seconds.
 A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
-A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
+A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or within 30 seconds while a start of it is under way, or when the app that runs speaks an older protocol and the desktop app started it.
 A session apart runs Prism in a process of its own, which the plugin's MCP server starts, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
 A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.

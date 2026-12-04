@@ -70,7 +70,8 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
   }
   for (const event of ["UserPromptSubmit", "SessionStart"]) {
     const answerHook = hookManifest.hooks[event].flatMap((group) => group.hooks).find((hook) => hook.command === "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/deliver-gate-answers.mjs\"");
-    assert.deepEqual([answerHook.timeout, answerHook.additionalContextLimit], [5, 4000], event);
+    // A session-start hook waits up to 10 seconds for a personal server start under way, so its host time limit leaves Node's start and the hook's run room on top.
+    assert.deepEqual([answerHook.timeout, answerHook.additionalContextLimit], [event === "SessionStart" ? 15 : 5, 4000], event);
   }
   assert.deepEqual(hookManifest.hooks.Stop.flatMap((group) => group.hooks), [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/wait-for-gate-answers.mjs\"", statusMessage: "Prism: waiting for answers to open questions", timeout: 3600 }, { type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/keep-runs-to-a-result.mjs\"", statusMessage: "Prism: checking that the launched run has a result", timeout: 10 }]);
   // Codex continues a sub-agent's deferred gate wait from SubagentStop, as it continues the root agent's from Stop.
@@ -82,9 +83,10 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
   }
   // A launched Claude Code or Codex session that starts again in a terminal closes its unanswered no-result gate.
   const withdrawHook = hookManifest.hooks.SessionStart.flatMap((group) => group.hooks).find((hook) => hook.command === "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/withdraw-launch-questions.mjs\"");
-  assert.deepEqual([withdrawHook?.timeout, withdrawHook?.additionalContextLimit], [5, undefined]);
+  assert.deepEqual([withdrawHook?.timeout, withdrawHook?.additionalContextLimit], [15, undefined]);
   const offerHook = hookManifest.hooks.SessionStart.flatMap((group) => group.hooks).find((hook) => hook.command === "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/offer-prism.mjs\"");
-  assert.deepEqual([offerHook.timeout, offerHook.additionalContextLimit], [5, 1500]);
+  assert.deepEqual([offerHook.timeout, offerHook.additionalContextLimit], [15, 1500]);
+  assert.deepEqual([...new Set(hookManifest.hooks.SessionStart.flatMap((group) => group.hooks).map((hook) => hook.timeout))], [15]);
   const roleCommand = "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/keep-orchestrator-role.mjs\"";
   for (const event of ["SessionStart", "UserPromptSubmit", "SessionEnd"]) {
     assert.ok(commands(event).includes(roleCommand), event);
