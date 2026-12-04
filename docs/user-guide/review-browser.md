@@ -326,7 +326,7 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 ### Format migration runs
 
-A [format migration run](workflow.md#format-migrations) that waits for your answers is a question on Attention, which counts its asked points.
+A [format migration run](workflow.md#format-migrations) that holds a point waiting for your answer is a question on Attention, also while Prism already applies another of its files, and Attention counts only those open points and lists only the files that hold one.
 A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
 A run that applied some of its files and not the others is partly applied, and lists as a failed run does, with only the files that did not apply and a card that says how many applied, such as `Prism applied 1 of the run's 2 files. Its 1 other file still breaks the format.`
 Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
@@ -334,10 +334,13 @@ The page is titled `Format migration` with the kind of file, and for a record st
 For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
 Text that an agent wrote, such as a summary, a recommendation, or a path inside it, is shown as plain text and never becomes a link.
 
-While the run asks, the page is its one question.
+While the run holds a point that waits for your answer, the page shows its question under **Answer each point on its own**.
 It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press **Send answers** once for the rest of the run.
-Prism then applies each file once its answers are in, and a file that fails holds back only itself.
+Each answer already holds that recommendation, so you change only what you disagree with and press the point's own **Send answer**, which records that one point and shows `Answer recorded.`
+**Accept Prism's recommendations** on a file records Prism's recommendation as the answer to each of that file's points that has none yet.
+An answered point shows `Answered by` with who answered and when, and each answer it replaced, and its button reads **Change answer**, so you can change it until its file's last point is answered.
+Once a file's last point is answered, Prism applies that file with the files linked to it, while the run's other files keep asking: the file shows `Prism applies your answers` with each answer and who gave it, and takes no further answer.
+A file that fails holds back only itself, and when Prism refuses a send or an accept, the page shows why at that point or file and shows the run as it is now.
 The files that Prism already applied, because none of their points asked you, are listed under **1 file already applied**, or the number of files.
 A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
 When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.

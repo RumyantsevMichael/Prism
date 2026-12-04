@@ -957,12 +957,12 @@ async function callMigrationTool(name: any, argumentsValue: any) {
       : name === "finish_migration_run" ? await finishMigrationRun(input)
       : await failMigrationRun(input);
     const text = name === "propose_migration" ? `Proposed format migration ${value.migration.id} in run ${value.migration.run}: once every artifact of the run's set has a proposal, call finish_migration_run.\n${JSON.stringify(value)}`
-      : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its question in the review app." : "."}\n${JSON.stringify(value)}`
+      : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its open points in the review app, and Prism continues each file once its last point is answered." : value.run.status === "continuing" ? ": propose again each migration with continuingAt that holds an answered leftover, then finish the run again." : "."}\n${JSON.stringify(value)}`
       : JSON.stringify(value);
     return { content: [{ type: "text", text }], structuredContent: value };
   } catch (error) {
     if (error?.name !== "FormatMigrationError") throw error;
-    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== undefined).map((key) => [key, error[key]]));
+    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "migration", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== undefined).map((key) => [key, error[key]]));
     const value = { code: error.code, message: error.message, ...details };
     return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
   }

@@ -54,11 +54,11 @@ const partly = async (call, run) => {
   return {};
 };
 
-test("clause 24: an asking run's page lists the file that already applied and says each file applies once its answers are in", { skip, timeout: 120000 }, async (context) => {
+test("clause 24: an asking run's page lists the file that already applied and says each file applies once its last point is answered", { skip, timeout: 120000 }, async (context) => {
   const { page } = await opened(context, asking);
-  await page.getByText("One answer settles the rest of the run").first().waitFor();
+  await page.getByText("Answer each point on its own").first().waitFor();
   const text = await page.locator("body").innerText();
-  assert.ok(text.includes("Prism then applies each file once its answers are in, and a file that fails holds back only itself."), text);
+  assert.ok(text.includes("Prism applies a file once its last point is answered, and you can change an answer until then."), text);
   assert.ok(text.includes("1 file already applied"), "the applied file is listed apart from the question");
   assert.doesNotMatch(text, ALL_OR_NONE);
   assert.deepEqual(await escapes(page), []);

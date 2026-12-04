@@ -9,7 +9,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -543,6 +543,11 @@ async function proposed(input: any) {
   return storeRefusing(() => withProposalLock(root, () => withRunLock(root, known.id, async () => {
     const run = await storedRun(root, known.id);
     requireOpen(run);
+    // Once the run asked, a file whose group still asks the person takes no new proposal, and neither does a file that such a group writes, removes, or takes text from.
+    const keyOf = (artifact: any) => JSON.stringify([artifact.scope?.label ?? null, artifact.path]);
+    const proposing = new Set([keyOf(source), keyOf(target)]);
+    const asking = askingMigrations(run).find((migration: any) => [migration.source, migration.target].some((artifact: any) => proposing.has(keyOf(artifact))));
+    if (asking) throw fail("migration_asking", `The format migration ${asking.id} of ${label(asking.source)} still asks the person in the run ${run.id}, so ${label(source)} takes no new proposal until the person answers its last point.`, { run: run.id, migration: asking.id });
     settledSource(run, source);
     if (separateSource) settledTarget(run, target);
     // Another open run's proposal of the target holds it, and so does another source's proposal of it in this run, since each proposal holds the whole target.
@@ -711,7 +716,7 @@ async function proposed(input: any) {
       id: earlier?.id ?? `migration-${randomBytes(8).toString("hex")}`, run: run.id, type, source: named(source), target: named(target), separateSource, summary: given.summary,
       diff: unifiedDiff(source.text, content, { from: `a/${source.path}`, to: `b/${target.path}` }),
       targetDiff: existing ? unifiedDiff(existing.text, content, { from: `a/${target.path}`, to: `b/${target.path}` }) : null,
-      leftovers: given.leftovers, unknowns: checked.unknowns, conflicts, points: shownPoints, status: "proposed", proposedAt: new Date().toISOString(),
+      leftovers: given.leftovers, unknowns: checked.unknowns, conflicts, points: shownPoints, status: "proposed", proposedAt: new Date().toISOString(), continuingAt: earlier?.continuingAt ?? null,
       content, sourceText: source.text, versions: { source: source.version, target: target.version }, sourceStore: source.store, targetStore: target.store
     };
     migration.digest = proposedDigest(migration);

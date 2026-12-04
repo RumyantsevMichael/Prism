@@ -959,7 +959,7 @@ function noteEntry(item: any, ctx: any) {
   };
 }
 
-// A format migration run on Attention: its question, which one answer on the run's page settles, its failure with the rerun, or its wait for a host.
+// A format migration run on Attention: its open points, each answered on its own on the run's page, its failure with the rerun, or its wait for a host.
 const runRef = (item: any) => `migration-run:${item.run}`;
 const runTitle = (item: any) => `Format migration · ${item.label} ${scopeWords(item.scope)}`;
 const runCode = (path: any) => `<span class="run-code" data-code-subject>${escapeHtml(path)}</span>`;
@@ -971,7 +971,7 @@ function runEntry(item: any, ctx: any) {
     const files = item.asking ?? [];
     const title = escapeHtml(runTitle(item));
     const rows = `<div class="prism-rows" role="list" aria-label="Files that ask you">${files.map((file: any) => `<prism-row icon="document" tone="accent">${runCode(file.path)}<span slot="description">${escapeHtml(file.kinds.map((kind: any) => POINT_KINDS[kind] ?? kind).join(", "))}</span><prism-badge slot="kind" tone="accent">${file.points}</prism-badge></prism-row>`).join("")}</div>`;
-    const note = `Prism could not settle ${plural(item.points, "point")} in ${files.length} of the run's ${plural(item.files, "file")}. One answer on the run's page settles all of them, each prefilled with Prism's recommendation.`;
+    const note = `Prism could not settle ${plural(item.points, "point")} in ${files.length} of the run's ${plural(item.files, "file")}. Answer each point on its own on the run's page, or accept Prism's recommendations for a whole file; Prism applies each file once its last point is answered.`;
     return {
       row: { icon: "layers", tone: "accent", unread: true, title, meta: escapeHtml(`${plural(item.points, "point")} in ${files.length} of ${plural(item.files, "file")} · Format migration`), end: shortTime(item.askedAt) },
       detail: detailSheet({ className: "note-migration-question", head: `${badge("Format migration asks you", "accent")}${where}${when(item.askedAt, "attention-time gate-time")}`, title, body: `<p class="attention-note">${escapeHtml(note)}</p>${rows}<div class="gate-actions">${openRun(item, "Answer on the run's page", "primary")}</div>` })

@@ -253,14 +253,16 @@ test("clauses 16, 17, 20, 22: a run that asked applies with the person's answers
   assert.deepEqual(entry.findings, [], "a migration whose run applied is a decided source");
 });
 
-test("clause 16: a run that asked once and still holds an unanswered point fails when it finishes again", { skip: posixOnly }, async (context) => {
+test("clause 16: a run that asked keeps asking about a file whose points are still unanswered when it finishes again", { skip: posixOnly }, async (context) => {
   const { root, call, run } = await project(context, { [TERMS]: TERMS_TEXT });
   assert.ok((await propose(call, glossaryProposal(run))).migration);
-  assert.equal((await call("finish_migration_run", { run })).value.run.status, "asking");
+  const asked = (await call("finish_migration_run", { run })).value.run;
+  assert.equal(asked.status, "asking");
   await answer(root, run, {});
   const finished = (await call("finish_migration_run", { run })).value.run;
-  assert.equal(finished.status, "failed");
-  assert.equal(finished.failure.reason, "The run asked again after the person answered.");
+  assert.equal(finished.status, "asking", "a file with an open point is never failed for it");
+  assert.equal(finished.failure, null);
+  assert.deepEqual(finished.question, asked.question, "the question stays as it was asked");
   assert.equal(await read(root, PATHS.glossary), GLOSSARY);
   assert.equal(await exists(root, TERMS), true);
   await write(root, TERMS, TERMS_TEXT);

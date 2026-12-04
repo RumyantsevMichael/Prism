@@ -18,7 +18,7 @@ import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-hi
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
-import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
+import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
@@ -1274,12 +1274,10 @@ const LAUNCH_RESUME = {
 
 // ---- Format migration runs ----
 
-// A run's answer takes one field per asked point, named by the point's id; a separate source's removal takes none, since the run removes the source once every statement has a home.
+// A run's answer takes one field per point of its question that is open or answered in a group that has not started to continue, named by the point's id,
+// and none is required, since the person sends each point on its own; a separate source's removal takes remove alone.
 const POINT_TEXT_MAX = 500;
-const askedPoints = (context: any) => (context.runRecord.question?.points ?? []).filter((point: any) => isRecord(point) && typeof point.id === "string");
-const answeredPoints = (context: any) => askedPoints(context).filter((point: any) => point.kind !== "remove-source");
-// A point's place in the run's question, counted from 1 across every migration of the run, as the page numbers it.
-const pointNumber = (context: any, point: any) => askedPoints(context).indexOf(point) + 1;
+const answerablePoints = (context: any) => questionPoints(context.runRecord).filter((entry: any) => !entry.closed);
 
 const ENTRY_OPTIONS = [
   option("same", "They mean the same", "The target keeps its words, and the source's text counts as kept."),
@@ -1287,60 +1285,120 @@ const ENTRY_OPTIONS = [
   option("source", "They differ: take the source's", "The source's text replaces the target's entry.")
 ];
 const CONFLICT_OPTIONS = [option("target", "Keep the target's definition", "The target's entry stays as it is."), option("source", "Take the source's definition", "The source's version replaces the target's entry.")];
+const REMOVE_OPTIONS = [option("remove", "Remove the source", "The source file is removed once its file applies, since its statements now live in the target.")];
 
-function pointField(context: any, point: any) {
-  const label = `Point ${pointNumber(context, point)}`;
-  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { required: true, point: point.kind });
-  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { required: true, point: point.kind });
-  return text(point.id, label, POINT_TEXT_MAX, { required: true, multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
+function pointField({ point, number }: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { point: point.kind });
+  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { point: point.kind });
+  if (point.kind === "remove-source") return choice(point.id, label, REMOVE_OPTIONS, { point: point.kind });
+  return text(point.id, label, POINT_TEXT_MAX, { multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
 }
 
-// Each field's default: a leftover's recommended home, an unknown value's recommendation, which is the value itself, and a choice's recommended option.
-function pointDefault(point: any) {
+// Each field's value: the point's answer when it has one, and otherwise its recommendation: a leftover's recommended home, an unknown value's recommendation,
+// which is the value itself, a choice's recommended option, and remove for a separate source's removal.
+function pointValue({ point, answer }: any) {
+  if (answer) return point.kind === "entry" || point.kind === "conflict" || point.kind === "remove-source" ? answer.choice ?? null : answer.value ?? null;
   if (point.kind === "entry" || point.kind === "conflict") return recommendedChoice(point.kind, point.recommendation);
+  if (point.kind === "remove-source") return "remove";
   return typeof point.recommendation === "string" ? point.recommendation : null;
 }
 
+// One point's answer as the run records it, { choice, value }, from the field's value, or a refusal of a value that cannot stand as the point's answer.
+function pointAnswer({ point, number }: any, given: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "remove-source") return { choice: given, value: null };
+  if (point.kind === "entry" || point.kind === "conflict") return { choice: given, value: null };
+  if (typeof given !== "string" || !given.trim()) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} needs an answer of 1 to ${POINT_TEXT_MAX} characters.`);
+  if (given.length > POINT_TEXT_MAX) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} takes at most ${POINT_TEXT_MAX} characters.`);
+  if (point.kind === "unknown") {
+    if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
+    if (given.trim().toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
+    return { choice: "value", value: given };
+  }
+  return { choice: null, value: given };
+}
+
 const RUN_NOT_ASKING = (record: any) => `The format migration run is ${record.status === "waiting-for-host" ? "waiting for a host" : record.status}, so it asks nothing to answer.`;
-const answerRefusal = (record: any) => record.answers !== null && record.answers !== undefined ? "The format migration run already has its answers." : record.status !== "asking" ? RUN_NOT_ASKING(record) : null;
+const answerRefusal = (record: any) => takesAnswers(record) ? null : RUN_NOT_ASKING(record);
+
+// The refusal of an input that answers a closed point, or accepts the recommendations of a migration without an open point, which comes before the revision is compared.
+function closedRefusal(definition: any, context: any, input: any) {
+  if (!isRecord(input)) return null;
+  const entries = questionPoints(context.runRecord);
+  if (definition.id === "migration-run.answer") {
+    const closed = entries.find((entry: any) => entry.closed && Object.hasOwn(input, entry.point.id));
+    return closed ? { reason: closedReason(closed), point: closed.point.id } : null;
+  }
+  const migration = (context.runRecord.migrations ?? []).find((item: any) => item.id === input.migration);
+  if (!migration) return null;
+  const own = entries.filter((entry: any) => entry.point.migration === migration.id);
+  if (own.some((entry: any) => entry.open)) return null;
+  const closed = own.find((entry: any) => entry.closed);
+  return { reason: closed ? closedReason(closed) : `${migration.source.path} holds no open point: each of its points already has an answer.`, point: closed?.point.id ?? null };
+}
 
 const MIGRATION_RUN_ANSWER = {
   id: "migration-run.answer",
   kinds: ["migration-run"],
-  label: "Send answers",
+  label: "Send answer",
   group: "Format migration",
-  effect: "Records your answers, and Prism continues the run with them; it then applies each file whose answers are in, and a file that fails holds back only itself.",
+  effect: "Records your answer to this one point. Prism applies its file, with the files linked to it, once their last point is answered, and you can change the answer until then.",
   target: (context: any) => context.reference,
-  fields: (context: any) => answeredPoints(context).map((point: any) => pointField(context, point)),
-  value: (context: any) => Object.fromEntries(answeredPoints(context).map((point: any) => [point.id, pointDefault(point)])),
-  // Every answer is recorded, also one that takes each recommendation as it stands.
+  fields: (context: any) => answerablePoints(context).map(pointField),
+  value: (context: any) => Object.fromEntries(answerablePoints(context).map((entry: any) => [entry.point.id, pointValue(entry)])),
+  // Every answer is recorded, also one that takes the recommendation or repeats the recorded answer.
   stored: () => null,
   context: () => null,
   recommended: () => null,
-  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies each file whose answers are in; a file that fails holds back only itself. You cannot change the answers afterwards." }),
-  revision: (context: any) => context.runRecord.question?.askedAt ?? context.runRecord.status,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
   unavailable: (context: any) => answerRefusal(context.runRecord),
-  unavailableCode: (context: any) => context.runRecord.answers !== null && context.runRecord.answers !== undefined ? "already_answered" : "run_not_asking",
+  unavailableCode: () => "run_not_asking",
   after(values: any, context: any) {
     const answers: Record<string, any> = {};
-    for (const point of askedPoints(context)) {
-      if (point.kind === "remove-source") {
-        answers[point.id] = { choice: "remove", value: null };
-        continue;
+    for (const entry of answerablePoints(context)) {
+      const given = values[entry.point.id];
+      if (given === null || given === undefined) continue;
+      answers[entry.point.id] = pointAnswer(entry, given);
+    }
+    if (!Object.keys(answers).length) throw invalid(null, "One or more fields named by a point's id.", "Answer at least one point.");
+    return answers;
+  }
+};
+
+// The migrations of a run that hold an open point, whose recommendations the person can accept in one step.
+const acceptableMigrations = (context: any) => {
+  const open = new Set(questionPoints(context.runRecord).filter((entry: any) => entry.open).map((entry: any) => entry.point.migration));
+  return (context.runRecord.migrations ?? []).filter((migration: any) => open.has(migration.id));
+};
+
+const MIGRATION_RUN_ACCEPT = {
+  id: "migration-run.accept",
+  kinds: ["migration-run"],
+  label: "Accept Prism's recommendations",
+  group: "Format migration",
+  effect: "Records Prism's recommendation as your answer to each point of this file that has none yet. Prism applies the file, with the files linked to it, once their last point is answered.",
+  target: (context: any) => context.reference,
+  fields: (context: any) => [choice("migration", "File", acceptableMigrations(context).map((migration: any) => option(migration.id, migration.source.path)), { required: true })],
+  value: () => null,
+  stored: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
+  unavailable: (context: any) => answerRefusal(context.runRecord),
+  unavailableCode: () => "run_not_asking",
+  // Each open point of the migration takes Prism's recommendation, and a recommendation that cannot stand as its answer refuses the whole step.
+  after(values: any, context: any) {
+    const answers: Record<string, any> = {};
+    for (const entry of questionPoints(context.runRecord).filter((item: any) => item.open && item.point.migration === values.migration)) {
+      const recommended = pointValue({ point: entry.point, answer: null });
+      try {
+        answers[entry.point.id] = pointAnswer(entry, recommended);
+      } catch (error: any) {
+        throw invalid(entry.point.id, error.accepted, `Prism's recommendation for point ${entry.number} cannot stand as its answer: ${error.message} Answer it on its own.`);
       }
-      const given = values[point.id];
-      const label = `Point ${pointNumber(context, point)}`;
-      if (point.kind === "entry" || point.kind === "conflict") {
-        answers[point.id] = { choice: given, value: null };
-        continue;
-      }
-      if (point.kind === "unknown") {
-        if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
-        if (given.toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
-        answers[point.id] = { choice: "value", value: given };
-        continue;
-      }
-      answers[point.id] = { choice: null, value: given };
     }
     return answers;
   }
@@ -1503,7 +1561,7 @@ const MACHINE_PRISM_RUNS = {
 };
 
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1794,29 +1852,38 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
   } else if (parsed.kind === "migration-run") {
-    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw.
+    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw,
+    // and so does an answer to a point whose file already continues or ended.
     const reason = definition.unavailable(read);
     if (reason) throw fail(definition.unavailableCode(read), reason, { reason });
+    const answering = definition.id === "migration-run.answer" || definition.id === "migration-run.accept";
+    const closed = answering ? closedRefusal(definition, read, input) : null;
+    if (closed) throw fail("answer_closed", closed.reason, closed);
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
     // An answer records who gave it, so a checkout whose Git names no user is refused rather than recording an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who gave it; set one with git config user.name and answer again.");
     const runRefusal = (error: any) => {
-      if (["already_answered", "run_not_asking", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (["run_not_asking", "answer_closed", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (error?.code === "stale_revision") throw fail("stale_revision", "The run's answers changed since the page read them.");
+      if (error?.code === "invalid_input") throw fail("invalid_input", error.message, { field: error.point ?? null });
       if (error?.code === "migration_run_unknown") throw unknownTarget(target);
       throw typeof error?.code === "string" && error.name === "FormatMigrationError" ? storeRefusal(error) : error;
     };
-    if (definition.id === "migration-run.answer") {
+    if (answering) {
       const by = { name: applied.by.name, email: applied.by.email, checkout: applied.by.checkout };
-      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at }]));
-      // The record's lock repeats the answered and asking checks, so an answer that lands after the read above is refused, never overwritten.
-      await answerMigrationRun(projectRoot, parsed.run, answers, { askedAt: read.runRecord.question?.askedAt }).catch(runRefusal);
-      // The answer is recorded and the run already continues, so a continuation that cannot start fails the run with why, where the person can run it again,
-      // and the answer still succeeds rather than telling the page that it was lost.
-      await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
-        if (error?.code === "migration_run_closed") return;
-        await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
-      });
+      const accepted = definition.id === "migration-run.accept";
+      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at, accepted }]));
+      // The record's lock repeats the asking, closed, and revision checks, so an answer that lands after the read above is refused, never overwritten.
+      const { continued } = await answerMigrationRun(projectRoot, parsed.run, answers, { revision: checked!.current.revision }).catch(runRefusal);
+      // Only an answer that started a group's continuation continues the run. The answer is recorded and its group already continues,
+      // so a continuation that cannot start fails the continuing groups with why, and the answer still succeeds rather than telling the page that it was lost.
+      if (continued) {
+        await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
+          if (error?.code === "migration_run_closed") return;
+          await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
+        });
+      }
     } else {
       await rerunMigration(projectRoot, parsed.run, { name: applied.by.name, email: applied.by.email }, { env }).catch(runRefusal);
       // The new run's session launches apart from the call; the action waits for it to start, as continuing a run does, so nothing of the launch lands after the response.

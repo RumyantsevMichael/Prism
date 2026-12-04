@@ -10,6 +10,7 @@ import { readWorkflowConfig } from "./workflow-config.mjs";
 // Format migration runs: Prism starts one run by itself for each set of nonconforming requirement files, ADRs, or glossaries of one type in one scope,
 // the run's session proposes one format migration per artifact of the set, and finishing the run applies each ready group of linked migrations on its own and asks the person once about the rest,
 // so a failure holds back only its own group and a run can end partly applied.
+// The person answers each asked point on its own, and each group continues once its last point is answered, while the run's other groups keep asking.
 // A run is a record of its own under format-migrations/, beside no roadmap entry, initiative, slice, claim, or gate.
 // Prism launches each run's session itself, on this machine, as a launched session of the checkout whose prompt is the migrate-artifact skill and the run's id alone.
 
@@ -248,11 +249,14 @@ async function recordLaunch(root: any, id: any, { launch, status = null, reason 
 
 // Fail what an open run has not applied, unless a later session of the run took over from the one that names launch; what applied stays applied.
 // With finish, each set artifact without a proposal fails with the reason, and the run is then finished as finish_migration_run finishes it.
-async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false }: any = {}) {
+// A run that asked keeps each group that holds an open point asked, and only the groups without one fail.
+// With seen, the continuingAt of the run as the caller read it, a run that continued again since that read is left as it is.
+async function failOpenRun(root: any, id: any, reason: any, { launch = null, endedAt = null, finish = false, seen = undefined }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
     if (launch !== null && record.launch?.id && record.launch.id !== launch) return record;
+    if (seen !== undefined && (record.continuingAt ?? null) !== seen) return record;
     // A session that ended before the run continued is not the session the continuation runs, so its late report fails nothing.
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
     const now = new Date().toISOString();
@@ -268,18 +272,19 @@ async function failOpenRun(root: any, id: any, reason: any, { launch = null, end
       }
       const failed = failArtifacts(record, unproposed, failureReason(own), now);
       try {
-        const finished = await finishedRecord(root, failed);
+        // A continuing group that its session never proposed again fails with the session's end, and the groups that ask stay asked.
+        const finished = await finishedRecord(root, failed, { ended: failureReason(reason) });
         await writeRun(root, finished);
         return finished;
       } catch (error: any) {
         // A store that refuses a write leaves what did not apply failed with that refusal, as any other end of its session would.
         const progress = (await readRun(root, id)) ?? failed;
-        const next = concluded(failUnsettled(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now), now);
+        const next = failKeepingAsked(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now);
         await writeRun(root, next);
         return next;
       }
     }
-    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
+    const next = failKeepingAsked(record, failureReason(reason), now);
     await writeRun(root, next);
     return next;
   });
@@ -315,7 +320,8 @@ export const launchRunSession = ({ projectRoot, run }: any) => launchMigrationRu
 
 /**
  * The end of a run's session, by its exit, a host error, or a stop: in a run that is still starting, running, or continuing, each set artifact without a proposal
- * fails with the session's last reason, and the run is then finished as finish_migration_run finishes it, so each ready group applies and the rest asks the person;
+ * fails with the session's last reason, and the run is then finished as finish_migration_run finishes it, so each ready group applies and the rest asks the person,
+ * except that a continuing group that still waits for its new proposal fails with the session's reason, while the groups with open points stay asked;
  * a run that asks, waits, or ended keeps its status, and so does a run that continued after the session's endedAt.
  */
 export async function sessionEnded(projectRoot: any, id: any, { launch = null, reason, endedAt = null }: any) {
@@ -324,7 +330,7 @@ export async function sessionEnded(projectRoot: any, id: any, { launch = null, r
 }
 
 /**
- * Continue a run once the person answered its question: the run is continuing, and its session resumes with the same prompt,
+ * Continue a run once the person answered the last point of a group: the run is continuing, and its session resumes with the same prompt,
  * or a new session starts on an available host when the earlier one cannot be resumed, or the run waits for a host when none is available.
  * Returns { run } as get_migration_run does, refused with migration_run_unknown or, for a run that ended, migration_run_closed.
  */
@@ -415,26 +421,117 @@ export function followingRun(runs: any, record: any) {
     && run.set.artifacts.some((artifact: any) => record.set.artifacts.some((held: any) => sameArtifact(artifact, held)))))) ?? null;
 }
 
+// ---- Answers ----
+
+const ANSWERING = new Set(["asking", "continuing"]);
+
+/** Whether the run takes answers: it asks or continues, and the person answers its open points. */
+export const takesAnswers = (record: any) => ANSWERING.has(record?.status);
+
+const hasAnswer = (record: any, id: any) => isRecord(record.answers?.[id]);
+const askedPointsOf = (migrations: any) => migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked !== null && point.asked !== undefined).map((point: any) => ({ migration, point })));
+const continuingAtOf = (migrations: any) => migrations.map((migration: any) => migration.continuingAt).filter((at: any) => typeof at === "string").sort()[0] ?? null;
+
 /**
- * Record the person's one answer to a run's question: answers maps each asked point's id to { choice, value, by, at }.
- * Refused with migration_run_unknown, already_answered for a run that holds answers, and run_not_asking for a run that does not ask;
- * askedAt, when given, is the question the page answered, so an answer to a question asked again is refused as run_not_asking. Returns the record.
+ * A run's groups with their state, as [{ id, migrations, outcome, continuingAt, continuing }]: outcome is applied or failed once every migration of the group has one, else null,
+ * and a group without an outcome continues once its migrations record continuingAt, or, for a run that asked, once every asked point of it has an answer.
  */
-export async function answerMigrationRun(projectRoot: any, id: any, answers: any, { askedAt = undefined }: any = {}) {
+export function groupStates(record: any) {
+  return runGroups(record.migrations ?? []).map((group: any) => {
+    const outcome = group.migrations.every((migration: any) => migration.outcome) ? group.migrations[0].outcome.status : null;
+    const continuingAt = continuingAtOf(group.migrations);
+    const asked = askedPointsOf(group.migrations);
+    const continuing = outcome === null && (continuingAt !== null || (isRecord(record.question) && asked.length > 0 && asked.every(({ point }: any) => hasAnswer(record, point.id))));
+    return { ...group, outcome, continuingAt, continuing };
+  });
+}
+
+/**
+ * The points of a run's question, in the order it asked them, each { point, number, group, answer, closed, open, outcome }:
+ * a point is closed while its group continues or has an outcome, and open while it is not closed and has no answer.
+ */
+export function questionPoints(record: any) {
+  const points = (record.question?.points ?? []).filter((point: any) => isRecord(point) && typeof point.id === "string");
+  const groups = new Map<string, any>(groupStates(record).flatMap((group: any) => group.migrations.map((migration: any) => [migration.id, group])));
+  return points.map((point: any, index: number) => {
+    const group = groups.get(point.migration) ?? null;
+    const answer = hasAnswer(record, point.id) ? record.answers[point.id] : null;
+    const closed = group === null || group.outcome !== null || group.continuing;
+    return { point, number: index + 1, group, answer, closed, open: !closed && answer === null, outcome: group?.outcome ?? null };
+  });
+}
+
+/** Why a closed point of a run's question takes no answer, as answer_closed says it. */
+export function closedReason(entry: any) {
+  if (entry.outcome) return `Point ${entry.number} takes no answer: its file already ${entry.outcome}.`;
+  if (entry.answer) return `Point ${entry.number} keeps the answer ${entry.answer.by?.name || "someone"} gave at ${entry.answer.at}: Prism already continues its file with it.`;
+  return `Point ${entry.number} takes no answer: Prism already continues its file.`;
+}
+
+/** The migrations of a run that a group with an open point holds, which take no new proposal while it asks. */
+export function askingMigrations(record: any) {
+  const held = new Map();
+  for (const entry of questionPoints(record)) if (entry.open) for (const migration of entry.group.migrations) held.set(migration.id, migration);
+  return [...held.values()];
+}
+
+/** The revision of a run's answers: it changes with each recorded answer, each group that starts to continue or gets an outcome, and the run's status. */
+export function answerRevision(record: any) {
+  const state = [record.status, record.question?.askedAt ?? null, record.answers ?? null, (record.migrations ?? []).map((migration: any) => [migration.id, migration.continuingAt ?? null, migration.outcome?.status ?? null])];
+  return `answers-${createHash("sha256").update(JSON.stringify(state)).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * Record the person's answers to points of a run's question, each on its own: answers maps each named point's id to { choice, value, by, at, accepted }.
+ * An answer to a point that has one replaces it, and the run's answerHistory keeps the replaced answer with replacedAt; every other point keeps what it had.
+ * Each group whose last asked point the answers give starts to continue in the same write: its migrations record continuingAt, and the run becomes continuing.
+ * Refused with migration_run_unknown, run_not_asking for a run that neither asks nor continues, answer_closed for a point whose group continues or has an outcome,
+ * invalid_input for an id that names no point of the question, and stale_revision when revision is given and is not the run's answerRevision.
+ * Returns { run, continued }, with continued true when a group started to continue.
+ */
+export async function answerMigrationRun(projectRoot: any, id: any, answers: any, { revision = undefined }: any = {}) {
   const root = await realpath(projectRoot);
   await storedRun(root, id);
   return storeRefusing(() => withRunLock(root, id, async () => {
     const current = await storedRun(root, id);
-    if (current.answers !== null && current.answers !== undefined) throw fail("already_answered", `The format migration run ${id} already has its answers.`, { run: id });
-    if (current.status !== "asking" || (askedAt !== undefined && current.question?.askedAt !== askedAt)) throw fail("run_not_asking", `The format migration run ${id} is ${current.status}, so it asks nothing to answer.`, { run: id, status: current.status });
-    // The answer and the move out of asking are one write, so a continuation that never happens leaves a continuing run, which the lease and the orphan check end, never an answered run that still asks.
-    const next = { ...current, answers, status: "continuing", reason: null, continuingAt: new Date().toISOString() };
+    if (!takesAnswers(current)) throw fail("run_not_asking", `The format migration run ${id} is ${current.status}, so it asks nothing to answer.`, { run: id, status: current.status });
+    const entries = new Map<string, any>(questionPoints(current).map((entry: any) => [entry.point.id, entry]));
+    const named = Object.keys(answers ?? {});
+    if (!named.length) throw fail("invalid_input", "Name at least one point of the run's question to answer.", { run: id });
+    for (const point of named) {
+      const entry = entries.get(point);
+      if (!entry) throw fail("invalid_input", `The format migration run ${id} asks no point ${point}.`, { run: id, point });
+      if (entry.closed) throw fail("answer_closed", closedReason(entry), { run: id, point });
+    }
+    if (revision !== undefined && revision !== answerRevision(current)) throw fail("stale_revision", `The answers of the format migration run ${id} changed since the page read them.`, { run: id });
+    const now = new Date().toISOString();
+    const history = [...(Array.isArray(current.answerHistory) ? current.answerHistory : [])];
+    for (const point of named) {
+      const replaced = entries.get(point).answer;
+      if (replaced) history.push({ point, choice: replaced.choice ?? null, value: replaced.value ?? null, by: replaced.by ?? null, at: replaced.at ?? null, accepted: replaced.accepted === true, replacedAt: now });
+    }
+    const given = Object.fromEntries(named.map((point) => [point, { ...answers[point], accepted: answers[point].accepted === true }]));
+    let next = { ...current, answers: { ...(current.answers ?? {}), ...given }, answerHistory: history };
+    // Each group whose last asked point this write answers starts to continue in the same write, so a continuation that never happens leaves a continuing run,
+    // which the lease and the orphan check end, never an answered group that still asks.
+    const starting = new Set<string>();
+    for (const group of runGroups(next.migrations)) {
+      if (group.migrations.some((migration: any) => migration.outcome || typeof migration.continuingAt === "string")) continue;
+      const asked = askedPointsOf(group.migrations);
+      if (asked.length && asked.every(({ point }: any) => hasAnswer(next, point.id)) && asked.some(({ point }: any) => named.includes(point.id))) for (const migration of group.migrations) starting.add(migration.id);
+    }
+    if (starting.size) {
+      next = { ...next, status: "continuing", reason: null, continuingAt: now, migrations: next.migrations.map((migration: any) => starting.has(migration.id) ? { ...migration, continuingAt: now } : migration) };
+    }
     await writeRun(root, next);
-    return next;
+    return { run: next, continued: starting.size > 0 };
   }));
 }
 
-/** Fail what a run whose continuation after the person's answer could not start has not applied, unless it ended meanwhile; returns the run's record. */
+/**
+ * Fail the continuing groups of a run whose continuation after the person's answer could not start, unless it ended meanwhile:
+ * the run asks again while a group holds an open point, and otherwise ends; returns the run's record.
+ */
 export async function failContinuation(projectRoot: any, id: any, reason: any) {
   const root = await realpath(projectRoot);
   return failOpenRun(root, id, `${CONTINUATION_FAILED}${reason}`);
@@ -514,12 +611,15 @@ const CONTINUATION_FAILED = "The run could not continue after the answer: ";
 const CONTINUATION_GONE = `${CONTINUATION_FAILED}the process that recorded the answer ended before it continued the run.`;
 
 // End a live run with a reason, failing what it has not applied and keeping what applied, unless it ended meanwhile; returns the ended record, or null.
-async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES) {
+// With keepAsked, the groups that hold an open point stay asked and the run asks again.
+// With seen, the continuingAt of the run as the caller read it, a run that continued again since that read is left as it is.
+async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES, { keepAsked = false, seen = undefined }: any = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !statuses.has(record.status)) return null;
+    if (seen !== undefined && (record.continuingAt ?? null) !== seen) return null;
     const now = new Date().toISOString();
-    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
+    const next = keepAsked ? failKeepingAsked(record, failureReason(reason), now) : concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
@@ -561,7 +661,8 @@ async function supersedeRuns(root: any, runs: any, checked: any) {
 
 // Each open run whose owner is gone fails, so its set can run again: a session of this machine whose supervision was lost or that ended
 // without reporting it, and a run that stayed starting without a launch past its lease. Returns the runs as they now stand.
-async function failOrphanedRuns(root: any, runs: any) {
+// It decides from runs as read before each run's lock, so an answer that continued a run again since that read leaves the run to its new continuation.
+export async function failOrphanedRuns(root: any, runs: any) {
   const { launchEndReason } = await import("../session/launched-sessions.mjs");
   const now = Date.now();
   const standing = [];
@@ -577,7 +678,11 @@ async function failOrphanedRuns(root: any, runs: any) {
     } else if (run.status === "continuing" && !run.launch?.id && !resuming) {
       reason = CONTINUATION_GONE;
     }
-    const record = reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES) : null;
+    // A continuing run whose session ended is finished as sessionEnded finishes it, so a continuing group that needs no new proposal applies.
+    // A continuation that ended fails only its continuing groups, and the groups that ask stay asked.
+    const seen = run.continuingAt ?? null;
+    const record = reason && run.status === "continuing" && reason.startsWith(LAUNCH_ENDED) ? await failOpenRun(root, run.id, reason, { finish: true, seen })
+      : reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? new Set(["starting"]) : reason === CONTINUATION_GONE ? new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true, seen }) : null;
     standing.push(record ?? run);
   }
   return standing;
@@ -691,7 +796,8 @@ export async function shownRun(root: any, record: any) {
   const groups = groupIds(record.migrations);
   return {
     id: record.id, set: { ...record.set, artifacts }, format: await runFormat(record.set.type), cause: record.cause, status: record.status, startedAt: record.startedAt, endedAt: record.endedAt ?? null, launch: record.launch ?? null,
-    migrations: record.migrations.map((migration: any) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, outcome: migration.outcome ?? null })), question: record.question ?? null, answers: record.answers ?? null, result: record.result ?? null, failure: record.failure ?? null
+    migrations: record.migrations.map((migration: any) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, continuingAt: migration.continuingAt ?? null, outcome: migration.outcome ?? null })),
+    question: record.question ?? null, answers: record.answers ?? null, answerHistory: Array.isArray(record.answerHistory) ? record.answerHistory : [], result: record.result ?? null, failure: record.failure ?? null
   };
 }
 
@@ -859,6 +965,16 @@ function failUnsettled(record: any, reason: any, at: any) {
   return failArtifacts(failed, failed.set.artifacts.filter((artifact: any) => !artifact.outcome), reason, at);
 }
 
+// The record with every migration and set artifact that has no outcome failed with the reason, except the groups that hold an open point:
+// they stay asked and the run asks again, and once none holds one the run ends as concluded ends it.
+function failKeepingAsked(record: any, reason: any, at: any) {
+  const asking = new Set(askingMigrations(record).map((migration: any) => migration.id));
+  if (!asking.size) return concluded(failUnsettled(record, reason, at), at);
+  const failed = withOutcome(record, record.migrations.filter((migration: any) => !migration.outcome && !asking.has(migration.id)), failedOutcome(reason, at));
+  const next = failArtifacts(failed, failed.set.artifacts.filter((artifact: any) => !artifact.outcome && !asking.has(proposalOf(failed, artifact)?.id)), reason, at);
+  return { ...next, status: "asking", reason: null };
+}
+
 /**
  * The record ended once every set artifact has an outcome: applied when every one applied, failed when none applied, and partly-applied otherwise,
  * with failure the one reason of every failed artifact, or each failed artifact's name and reason in the set's order; a run that still lacks an outcome is returned as it is.
@@ -876,18 +992,40 @@ function concluded(record: any, at: any) {
 // ---- Finishing ----
 
 /**
- * A run whose set artifacts each have a proposal or an outcome, finished: each group without an outcome applies on its own once every asked point of it has an answer
- * or none was asked, and fails alone with its reason when the write check or a changed artifact refuses it; when groups still wait for answers,
- * the run asks the person once about only their points, or, when it asked once already, each of them fails. Each applied group is written as it applies,
- * so a later refusal of the store keeps it. The run ends once every set artifact has an outcome.
+ * A run whose set artifacts each have a proposal or an outcome, finished: each group without an outcome applies on its own once it asks nothing, once every asked point of it
+ * has an answer before the run asked, or once it continues, and fails alone with its reason when the write check or a changed artifact refuses it.
+ * A continuing group applies once each of its migrations that holds an answered leftover was proposed after the group's continuingAt, and until then keeps no outcome,
+ * or with `ended`, the reason of the session's end, fails with it; a continuing group that holds an asked point without an answer fails with ASKED_AGAIN.
+ * When groups still wait for answers and the run asked no question yet, the run asks the person once about only their points; once it asked, each group with an open point
+ * stays asked, the question stays as it was asked, and the run asks again once no group without an outcome continues.
+ * Each applied group is written as it applies, so a later refusal of the store keeps it. The run ends once every set artifact has an outcome.
  */
-async function finishedRecord(root: any, current: any) {
+async function finishedRecord(root: any, current: any, { ended = null }: any = {}) {
   let record = current;
   const answers = record.answers ?? {};
+  const answered = (point: any) => isRecord(answers[point.id]);
+  const asked = isRecord(record.question);
+  const questionIds = new Set((record.question?.points ?? []).map((point: any) => point?.id));
   const pending = runGroups(record.migrations).map((group: any) => ({ ...group, migrations: group.migrations.filter((migration: any) => !migration.outcome) })).filter((group: any) => group.migrations.length);
-  const askedOf = (group: any) => group.migrations.flatMap((migration: any) => migration.points.filter((point: any) => point.asked !== null).map((point: any) => ({ migration, point })));
-  const waiting = pending.filter((group: any) => askedOf(group).some(({ point }: any) => !isRecord(answers[point.id])));
-  const ready = pending.filter((group: any) => !waiting.includes(group));
+  const ready: any[] = [];
+  const waiting: any[] = [];
+  const held: any[] = [];
+  const failing: any[] = [];
+  for (const group of pending) {
+    const points = askedPointsOf(group.migrations);
+    const continuingAt = continuingAtOf(group.migrations);
+    const continuing = continuingAt !== null || (asked && points.length > 0 && points.every(({ point }: any) => answered(point)));
+    if (continuing) {
+      if (points.some(({ point }: any) => !answered(point))) failing.push({ group, reason: ASKED_AGAIN });
+      // A leftover's answer names its home, which only a new proposal places, so the group waits for one made after it started to continue.
+      else if (continuingAt !== null && group.migrations.some((migration: any) => String(migration.proposedAt) <= continuingAt && askedPointsOf([migration]).some(({ point }: any) => point.kind === "leftover"))) {
+        if (ended) failing.push({ group, reason: ended });
+        else held.push(group);
+      } else ready.push(group);
+    } else if (points.every(({ point }: any) => answered(point))) ready.push(group);
+    else if (!asked || points.some(({ point }: any) => !answered(point) && questionIds.has(point.id))) waiting.push(group);
+    else failing.push({ group, reason: ASKED_AGAIN });
+  }
   const { applyGroup, checkGroupRecords } = await import("./format-migrations.mjs");
   await checkGroupRecords(root, record, ready.flatMap((group: any) => group.migrations));
   const applied = new Set<string>(record.migrations.filter((migration: any) => migration.outcome?.status === "applied").map((migration: any) => migration.id));
@@ -905,26 +1043,25 @@ async function finishedRecord(root: any, current: any) {
     await writeRun(root, record);
   }
   const now = new Date().toISOString();
-  if (waiting.length) {
-    if (record.question === null || record.question === undefined) {
-      const points = waiting.flatMap(askedOf).map(({ migration, point }: any) => {
-        const { id, kind, settled, asked: question, ...detail } = point;
-        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
-      });
-      record = { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
-    } else {
-      for (const group of waiting) record = withOutcome(record, group.migrations, failedOutcome(ASKED_AGAIN, now));
-    }
+  for (const { group, reason } of failing) record = withOutcome(record, group.migrations, failedOutcome(reason, now));
+  if (waiting.length && !asked) {
+    const points = waiting.flatMap((group: any) => askedPointsOf(group.migrations)).map(({ migration, point }: any) => {
+      const { id, kind, settled, asked: question, ...detail } = point;
+      return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
+    });
+    return { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
   }
-  return concluded(record, now);
+  record = concluded(record, now);
+  if (ENDED.has(record.status) || held.length) return record;
+  return waiting.length ? { ...record, status: "asking", reason: null } : record;
 }
 
 // The set artifacts that have neither a proposal nor an outcome.
 const unsettledArtifacts = (record: any) => record.set.artifacts.filter((artifact: any) => !artifact.outcome && !proposalOf(record, artifact));
 
 /**
- * Finish a run: once every artifact of its set has a proposal or an outcome, apply each group of linked migrations on its own once every asked point of it has an answer
- * or none was asked, ask the person once about only the groups with unanswered points when no question was asked yet, and fail each such group when the run asked once.
+ * Finish a run: once every artifact of its set has a proposal or an outcome, apply each group of linked migrations on its own once it asks nothing or continues,
+ * ask the person once about only the groups with unanswered points when no question was asked yet, and keep each group with an open point asked once it asked.
  * A stale source or target, or a target that the write check refuses, fails only its group with that reason. The run ends applied, failed, or partly-applied
  * once every set artifact has an outcome. Returns { run } as get_migration_run does.
  */

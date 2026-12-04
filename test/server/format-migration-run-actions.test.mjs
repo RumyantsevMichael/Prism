@@ -8,7 +8,7 @@ import { AUDIT, AUDIT_SOURCE, LOG_ADR, LOG_ADR_SOURCE, auditProposal, entryFor, 
 import { actionOf, apply, authorOf, get, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
 
 // Attention holds each format migration run that waits for the person, failed, or waits for a host,
-// and the person answers a run's asked points once, which continues it, or runs a failed run again.
+// and the person answers a run's asked points, each on its own, which continues each file once its last point is answered, or runs a failed run again.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-actions-data-")));
 process.env.PLUGIN_DATA = privateData;
@@ -117,7 +117,7 @@ test("clauses 11, 12: answering records each point's value with its author and c
   await waitFor(() => hosts.runs("claude").length >= 2 || null, { what: "the run's session to continue" });
 });
 
-test("clause 13: answering refuses an answered run, a run that is not asking, an invalid value, and a field for no asked point", { skip: posixOnly }, async (context) => {
+test("clause 13: answering refuses a point whose file continues, a run that is not asking, an invalid value, an empty answer, and a field for no asked point", { skip: posixOnly }, async (context) => {
   // The ADR is a set of its own type, so its run is a second run that does not ask.
   const { call, base, headers } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE, [LOG_ADR]: LOG_ADR_SOURCE });
   const { run, points } = await asking(call);
@@ -126,12 +126,12 @@ test("clause 13: answering refuses an answered run, a run that is not asking, an
   assert.match(lined.text, new RegExp(points[0].id));
   const stray = await answer(base, run, { ...unknownAnswers(points), p999: "unknown" }, headers);
   assert.equal(codeOf(stray), "invalid_input", stray.text);
-  const missing = await answer(base, run, unknownAnswers(points.slice(1)), headers);
-  assert.equal(codeOf(missing), "invalid_input", missing.text);
+  const empty = await answer(base, run, {}, headers);
+  assert.equal(codeOf(empty), "invalid_input", empty.text);
   assert.equal((await readRun(call, run)).answers, null, "a refused answer records nothing");
   assert.equal((await answer(base, run, unknownAnswers(points), headers)).status, 200);
   const again = await apply(base, { action: "migration-run.answer", target: `migration-run:${run}`, input: unknownAnswers(points), revision: "x", confirmed: true }, headers);
-  assert.equal(codeOf(again), "already_answered", again.text);
+  assert.equal(codeOf(again), "answer_closed", again.text);
   const running = (await entryFor(call, LOG_ADR)).migration.run;
   assert.notEqual(running, run, "the ADR has a run of its own");
   const notAsking = await apply(base, { action: "migration-run.answer", target: `migration-run:${running}`, input: { p1: "unknown" }, revision: "x", confirmed: true }, headers);
@@ -173,7 +173,7 @@ test("clause 11: a conflict point's field starts as the option its recommendatio
   }
 });
 
-test("clause 18: a separate source's removal takes no field, and the answer records its removal", { skip: posixOnly }, async (context) => {
+test("clause 18: a separate source's removal is a field of its own that takes only remove, and the answer records its removal", { skip: posixOnly }, async (context) => {
   const terms = "docs/requirements/terms.md";
   const glossary = CONFORMING[PATHS.glossary];
   const { call, base, headers } = await served(context, { ...CONFORMING, [terms]: "# Payment terms\n\nTerms used by the payments team.\n\n| Term | Definition |\n| --- | --- |\n| Backoff | The wait between two attempts. |\n" });
@@ -183,7 +183,7 @@ test("clause 18: a separate source's removal takes no field, and the answer reco
   const removal = points.find((point) => point.kind === "remove-source");
   assert.ok(removal, JSON.stringify(points));
   const { action } = await answerAction(base, run, headers);
-  assert.ok(!action.fields.some((field) => field.name === removal.id), "the removal offers no choice");
+  assert.deepEqual(action.fields.find((field) => field.name === removal.id)?.options.map((option) => option.value), ["remove"], "the removal offers remove alone");
   const settledPoint = points.find((point) => point.asked === null);
   assert.ok(settledPoint, "the leftover that Prism settled is a point of the migration");
   assert.ok(!action.fields.some((field) => field.name === settledPoint.id), "a settled point offers no field");
@@ -192,7 +192,7 @@ test("clause 18: a separate source's removal takes no field, and the answer reco
   assert.equal(codeOf(kept), "invalid_input", kept.text);
   const settled = await answer(base, run, { ...others, [settledPoint.id]: RECOMMENDATION }, headers);
   assert.equal(codeOf(settled), "invalid_input", "a field for a settled point names no asked point");
-  assert.equal((await answer(base, run, others, headers)).status, 200);
+  assert.equal((await answer(base, run, { ...others, [removal.id]: "remove" }, headers)).status, 200);
   assert.equal((await readRun(call, run)).answers[removal.id].choice, "remove");
 });
 
