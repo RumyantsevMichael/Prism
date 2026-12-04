@@ -11,7 +11,7 @@ import { listInitiatives, listWorkItemRecords, readRecord, readStoreFileBytes, r
 import { revisionMismatch } from "./revision.mjs";
 import { applyWorkItemDecision, readRoadmapRecord, RoadmapError, updateRoadmap } from "./roadmap.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
-import { restoreRetiredArtifacts, retireArtifacts, storeArtifactComments, storeArtifactCopy, storeArtifactStatuses, storeLinkingArtifacts } from "./store-artifacts.mjs";
+import { restoreRetiredArtifacts, retireArtifacts, storeArtifactComments, storeArtifactCopy, storeArtifactPersonNotes, storeNotesMentioning, storeArtifactStatuses, storeLinkingArtifacts } from "./store-artifacts.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 
@@ -519,7 +519,8 @@ export async function citingItems(projectRoot: string, file: string, kind: "requ
   return found;
 }
 
-// Every comment that people left on an item's cited store artifacts after the record last changed, or every one before the record exists, oldest first.
+// Every comment that people left on an item's cited store artifacts after the record last changed, or every one before the record exists, oldest first,
+// with each note and reply that a person wrote on them, which carry the ids of their note and reply, where a comment carries null for both.
 async function commentsSince(context: any, record: any, cited: any[]) {
   if (!context.store) return [];
   const since = record?.changedAt ?? null;
@@ -532,7 +533,10 @@ async function commentsSince(context: any, record: any, cited: any[]) {
     read.add(key);
     for (const comment of await storeArtifactComments(context.projectRoot, artifact.path, artifact.scope.label)) {
       if (since !== null && !(comment.at > since)) continue;
-      comments.push({ artifact: { path: artifact.path, scope: artifact.scope }, id: comment.id, line: comment.line, text: comment.text, author: comment.author, at: comment.at });
+      comments.push({ artifact: { path: artifact.path, scope: artifact.scope }, id: comment.id, line: comment.line, text: comment.text, author: comment.author, at: comment.at, note: null, reply: null });
+    }
+    for (const written of await storeArtifactPersonNotes(context.projectRoot, artifact.path, artifact.scope.label, since)) {
+      comments.push({ artifact: { path: artifact.path, scope: artifact.scope }, ...written });
     }
   }
   return comments.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
@@ -548,7 +552,8 @@ export async function getWorkItem(input: any) {
   const { cited, stage, unmet } = await describeItem(context, entry, record);
   return {
     item: entry.id, title: entry.title, intent: entry.intent, band: entry.band, stage, unmet, revision, record,
-    requirements: [...(entry.requirements ?? [])], cited, comments: await commentsSince(context, record, cited), proposal: record?.proposal ?? null
+    requirements: [...(entry.requirements ?? [])], cited, comments: await commentsSince(context, record, cited), proposal: record?.proposal ?? null,
+    notes: context.store ? await storeNotesMentioning(input.projectRoot, entry.id) : []
   };
 }
 
@@ -1467,7 +1472,7 @@ const ROADMAP_ATTEMPTS = 5;
 export const WORK_ITEM_TOOLS = [
   {
     name: "get_work_item",
-    description: "Read one work item, a roadmap entry addressed by its roadmap identifier as item, refusing an identifier that names no entry with item_unknown. Returns item, title, intent, band, stage (emerging while the entry cites no Approved requirement file or has a shaping record without a ready mark, ready otherwise, or the decision's kind for a decided entry), unmet (the readiness conditions it does not meet, in order: no_approved_requirement, requirement_not_approved with path, scope, and status per cited requirement file that is not Approved, draft_adr_nonconforming with path, scope, and findings per cited Draft ADR that breaks the ADR format, and question_unanswered with question and text per blocking question that is neither answered nor withdrawn), revision (the SHA-256 of the shaping record, or null before it has one, which update_work_item takes as expectedRevision), record (the shaping record { inputs, questions, findings, gaps, adrs, ready, origin, merges, splitInto, mergedInto, kill, changedAt }, or null), requirements (the entry's requirement references), cited ({ path, scope, kind, status, citedBy } per cited requirement file and ADR, with status null for a file that does not exist and citedBy the other work items that cite it), comments (every comment people left on a cited store artifact after the record's changedAt, or every one while it has none, oldest first, as { artifact: { path, scope }, id, line, text, author, at }), and proposal (the pending proposal: { kind: \"ready\", gate }, { kind: \"merge\", gate, with }, or { kind: \"split\", gate, parts }, { kind: \"kill\", gate, reason, artifacts: [{ path, scope, choice, gate }] }, or null). A killed item's record holds kill { reason, artifacts: [{ path, scope, choice }], gate, at, by }. A merged item's record holds mergedInto, its survivor's merges lists { from, gate, at }, a split item's record holds splitInto, and each part's record holds origin { kind: \"split\", from, gate }. Read the comments as the person's input to the item.",
+    description: "Read one work item, a roadmap entry addressed by its roadmap identifier as item, refusing an identifier that names no entry with item_unknown. Returns item, title, intent, band, stage (emerging while the entry cites no Approved requirement file or has a shaping record without a ready mark, ready otherwise, or the decision's kind for a decided entry), unmet (the readiness conditions it does not meet, in order: no_approved_requirement, requirement_not_approved with path, scope, and status per cited requirement file that is not Approved, draft_adr_nonconforming with path, scope, and findings per cited Draft ADR that breaks the ADR format, and question_unanswered with question and text per blocking question that is neither answered nor withdrawn), revision (the SHA-256 of the shaping record, or null before it has one, which update_work_item takes as expectedRevision), record (the shaping record { inputs, questions, findings, gaps, adrs, ready, origin, merges, splitInto, mergedInto, kill, changedAt }, or null), requirements (the entry's requirement references), cited ({ path, scope, kind, status, citedBy } per cited requirement file and ADR, with status null for a file that does not exist and citedBy the other work items that cite it), comments (every comment people left on a cited store artifact after the record's changedAt, or every one while it has none, oldest first, as { artifact: { path, scope }, id, line, text, author, at, note: null, reply: null }, together with each note and reply that a person wrote on a cited store artifact after changedAt, as { artifact, id, line, text, author, at, note, reply } with id and note the note's id, reply the reply's id or null, and line the start line of the note's placement on the current version or null), notes (every open note on a store artifact whose mentions name the item, oldest first, as { artifact: { path, scope }, note } with the note as get_artifact returns it), and proposal (the pending proposal: { kind: \"ready\", gate }, { kind: \"merge\", gate, with }, or { kind: \"split\", gate, parts }, { kind: \"kill\", gate, reason, artifacts: [{ path, scope, choice, gate }] }, or null). A killed item's record holds kill { reason, artifacts: [{ path, scope, choice }], gate, at, by }. A merged item's record holds mergedInto, its survivor's merges lists { from, gate, at }, a split item's record holds splitInto, and each part's record holds origin { kind: \"split\", from, gate }. Read the comments as the person's input to the item, and the notes as what people and agents asked of it.",
     inputSchema: GET_WORK_ITEM_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },

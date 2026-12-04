@@ -49,7 +49,8 @@ export interface ContinuationRecord {
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "continuation", gate: key.gate } : { kind: "continuation", initiative: key.initiative, gate: key.gate });
-const targetOf = (key: GateTarget) => (key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
+// A question at a block keeps its record beside the approval gates' and names its own note-gate target.
+const targetOf = (key: GateTarget) => (key.initiative === undefined ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
 
 /** This computer as a continuation record names it: { id, host }, where id is created once in machine.json of the review app folder. */
 export async function thisMachine(env = process.env): Promise<{ id: string; host: string }> {
