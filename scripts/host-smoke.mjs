@@ -81,24 +81,34 @@ function checkClone(name, appFolder, id) {
 
 // A hook or call served apart from the personal server says so in the session's start context or its first tool result, which reach the model or the caller.
 const APART_NOTICE = "Prism runs this session apart from your personal Prism server";
-const personalServerControl = async () => (await import(pathToFileURL(path.join(checkout, "dist/server/review/review-app-client.mjs")).href)).controlRequest;
 const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review-app.json"), "utf8").then(JSON.parse, () => null);
 
-async function checkOneServer(name, appFolder, texts) {
+// Modules the smoke test calls come from the plugin the host installed, which is the package under test, because a release checks a
+// package from a checkout that has no built runtime. Both hosts keep a plugin in <home>/plugins/cache/<marketplace>/<plugin>/<folder>.
+async function installedModule({ pluginHome }, ...relative) {
+  const cache = path.join(pluginHome, "plugins", "cache", "prism", "prism");
+  const folders = await readdir(cache).catch(() => []);
+  const files = folders.map((folder) => path.join(cache, folder, ...relative)).filter((file) => existsSync(file));
+  if (files.length !== 1) throw new Error(`expected one installed ${relative.join("/")} in ${cache}, found ${files.length ? files.join(", ") : "none"}`);
+  return import(pathToFileURL(files[0]).href);
+}
+const personalServerControl = async (host) => (await installedModule(host, "dist", "server", "review", "review-app-client.mjs")).controlRequest;
+
+async function checkOneServer(name, { appFolder, pluginHome }, texts) {
   const apart = texts.find((text) => text.includes(APART_NOTICE));
   if (apart !== undefined) throw new Error(`${name}: the session ran apart from the personal server: ${apart.slice(apart.indexOf(APART_NOTICE), apart.indexOf(APART_NOTICE) + 400)}\n--- personal server log\n${await serverLog(appFolder)}`);
   const discovery = await readServerDiscovery(appFolder);
   if (!(discovery?.protocol >= 2)) throw new Error(`${name}: no personal server of protocol 2 published its discovery file in ${appFolder}`);
-  const controlRequest = await personalServerControl();
+  const controlRequest = await personalServerControl({ pluginHome });
   const health = await controlRequest(discovery, "GET", "/control/health").catch(async (error) => { throw new Error(`${name}: the personal server in ${appFolder} did not answer: ${error.message}\n--- discovery file\n${JSON.stringify({ pid: discovery.pid, port: discovery.port, pluginVersion: discovery.pluginVersion ?? null })}\n--- personal server log\n${await serverLog(appFolder)}`); });
   if (health.startedBy !== "plugin") throw new Error(`${name}: the personal server says it was started by ${health.startedBy}, not by the plugin's relays`);
 }
 
 // The personal server that a check's relays started outlives the host, so the check stops it before it removes the host's folder.
-async function stopServer(appFolder) {
+async function stopServer({ appFolder, pluginHome }) {
   const discovery = await readServerDiscovery(appFolder);
   if (!discovery) return;
-  const controlRequest = await personalServerControl();
+  const controlRequest = await personalServerControl({ pluginHome });
   await controlRequest(discovery, "POST", "/control/shutdown", { handoff: false }).catch(() => {});
 }
 
@@ -172,6 +182,7 @@ async function claude({ project, id }) {
   const bin = process.env.CLAUDE_BIN || "claude";
   const { root, appFolder, env } = hostEnvironment("claude");
   env.CLAUDE_CONFIG_DIR = path.join(root, "config");
+  const host = { appFolder, pluginHome: env.CLAUDE_CONFIG_DIR };
   await mkdir(env.HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
   run(bin, ["plugin", "install", "prism@prism"], { env });
@@ -229,15 +240,15 @@ async function claude({ project, id }) {
       env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
     }, appFolder);
   } catch (error) {
-    await stopServer(appFolder);
+    await stopServer(host);
     throw error;
   } finally {
     model.close();
   }
   try {
-    await checkOneServer("claude", appFolder, bodies);
+    await checkOneServer("claude", host, bodies);
   } finally {
-    await stopServer(appFolder);
+    await stopServer(host);
   }
   if (!announced) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
   if (!offered) throw new Error(`claude: the model was never offered ${tool}, so the plugin's MCP server did not load`);
@@ -297,7 +308,7 @@ function installCodex(name) {
   const bin = process.env.CODEX_BIN || "codex";
   const host = hostEnvironment(name);
   host.env.CODEX_HOME = path.join(host.root, "codex-home");
-  return { bin, ...host };
+  return { bin, ...host, pluginHome: host.env.CODEX_HOME };
 }
 
 async function addCodexPlugin({ bin, env }) {
@@ -321,10 +332,10 @@ async function codex({ project, id }) {
     if (called.isError) throw new Error(`codex: ${TOOL} failed: ${text.slice(0, 1000)}`);
     parseResult("codex", text);
     checkClone("codex", host.appFolder, id);
-    await checkOneServer("codex", host.appFolder, (called.content || []).map((part) => part.text ?? ""));
+    await checkOneServer("codex", host, (called.content || []).map((part) => part.text ?? ""));
   } finally {
     server.close();
-    await stopServer(host.appFolder);
+    await stopServer(host);
   }
 }
 
@@ -399,21 +410,21 @@ async function codexTurn() {
     run(bin, ["login", "--with-api-key"], { env: turnEnv, input: "sk-prism-smoke", stdio: ["pipe", "pipe", "pipe"] });
     await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
   } catch (error) {
-    await stopServer(host.appFolder);
+    await stopServer(host);
     throw error;
   } finally {
     model.close();
   }
   try {
-    await checkOneServer("codex-turn", host.appFolder, [...bodies, ...results]);
+    await checkOneServer("codex-turn", host, [...bodies, ...results]);
   } finally {
-    await stopServer(host.appFolder);
+    await stopServer(host);
   }
   if (!announced) throw new Error("no Prism hook announced the session key, so the hooks did not run");
   const reported = results.map((text) => text.match(/\{"capacity".*\}/s)?.[0]).find(Boolean);
   if (!reported) throw new Error(`the script returned no result: ${results.join("\n").slice(0, 1000)}`);
   const { capacity, consumption } = JSON.parse(reported);
-  const diagnosis = await configReadDiagnosis(project, turnEnv);
+  const diagnosis = await configReadDiagnosis(host, project, turnEnv);
   console.log(`# codex-turn: ${diagnosis}`);
   if (capacity?.status !== "SUPPORTED") throw new Error(`the first call's capacity is ${capacity?.status} (${capacity?.reasonCode}); ${diagnosis}`);
   const targets = consumption?.runMeasures?.attribution?.targets ?? [];
@@ -424,8 +435,8 @@ async function codexTurn() {
 
 // Capacity needs Codex's effective settings, which the server reads from a Codex app server within a short bound.
 // The same read is repeated here with that bound and with a long one and the times are logged, so the log shows how close the read comes to its bound and, when capacity is unavailable, whether the read was too slow or failed.
-async function configReadDiagnosis(project, environment) {
-  const { inspectCodexEffectiveConfig } = await import(pathToFileURL(path.join(checkout, "dist/server/session/host-adapters/codex-config.mjs")).href);
+async function configReadDiagnosis(host, project, environment) {
+  const { inspectCodexEffectiveConfig } = await installedModule(host, "dist", "server", "session", "host-adapters", "codex-config.mjs");
   const attempt = async (timeoutMs) => {
     const started = Date.now();
     const result = timeoutMs ? await inspectCodexEffectiveConfig({ cwd: project, environment, timeoutMs }) : await inspectCodexEffectiveConfig({ cwd: project, environment });

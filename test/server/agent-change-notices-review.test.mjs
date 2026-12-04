@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 import { INITIATIVE, actionProject } from "./fixtures/review-actions.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const { applyAction, listActions } = await import("../../dist/server/workflow/actions.mjs");
 const { NOTICE_FOLDER, noticeValue, personChangesText, startGateWait, takePersonChanges } = await import("../../dist/server/workflow/change-notices.mjs");
@@ -21,7 +21,7 @@ const { readRecord, writeRecord } = await import("../../dist/server/workflow/rec
 
 async function temporaryDirectory(context, prefix) {
   const directory = await mkdtemp(path.join(os.tmpdir(), prefix));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return directory;
 }
 

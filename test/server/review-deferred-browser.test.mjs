@@ -1,7 +1,7 @@
-import { defer } from "./fixtures/teardown.mjs";
+import { removeLast } from "./fixtures/teardown.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -31,7 +31,7 @@ const LOWS = [{ localId: "L1", title: "Help text has a typo", severity: "low" },
 // A project whose root slice reached the review wave limit with two low findings, so Prism recorded its review loop gate.
 async function atLimit(context) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-deferred-browser-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await mkdir(path.join(root, "test"), { recursive: true });
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${process.execPath} check.mjs\n`);

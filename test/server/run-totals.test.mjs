@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -12,7 +12,7 @@ import { readSliceRunTotals } from "../../dist/server/session/run-totals.mjs";
 import { hashSessionTraceValue } from "../../dist/server/session/session-trace.mjs";
 import { appendRecord, listRecordEntries } from "../../dist/server/workflow/record-store.mjs";
 import { BASE, SECOND, runRecord, segment } from "./fixtures/run-records.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 // Requirements: docs/requirements/run-statistics.md §3, §11, §12, §19.
 // Feature: docs/Features/F-run-totals-reads.feature.
@@ -29,7 +29,7 @@ const REVIEW_PATH = ".prism/initiatives/demo/slices/alpha-one/review.json";
 
 async function scratch(context, prefix) {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return realpath(directory);
 }
 
@@ -311,7 +311,7 @@ function waveRecord(runId, schemaVersion) {
 
 test("a wave total is not exact when an entry of its slice key was skipped as invalid", async (context) => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "prism-run-totals-probe-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   const key = { kind: "runs", initiative: "demo", slice: "alpha" };
   await appendRecord(root, key, "a".repeat(64), waveRecord("a".repeat(64), 1));
   // A record from a newer schema, which this reader skips, served the same wave.
@@ -325,7 +325,7 @@ test("a wave total is not exact when an entry of its slice key was skipped as in
 
 test("a slice's verification runs, contract defects, and dependents runs share its runs folder without making its totals partial", async (context) => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "prism-run-totals-verified-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   const key = { kind: "runs", initiative: "demo", slice: "alpha" };
   await appendRecord(root, key, "a".repeat(64), waveRecord("a".repeat(64), 1));
   await appendRecord(root, key, "c".repeat(64), { kind: "verification", startedAt: BASE, finishedAt: BASE, passed: true });
