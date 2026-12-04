@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 export const INITIATIVE = "reports";
 export const AUTHOR = { name: "Ada Reviewer", email: "ada@example.invalid" };
@@ -33,7 +33,7 @@ export async function actionProject(context, { gates = true, components = false 
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-actions-")));
   // A request the page sent may still be writing into the project when the test ends, as a launch records its history entry after
   // the host has started, so the removal retries a folder that gained an entry while it was being emptied.
-  defer(context, () => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await mkdir(path.join(root, "docs/plans", INITIATIVE), { recursive: true });
   const declared = components ? "\n## Workspace\n- Repository: reports-app\n\n## Components\n- api: packages/api\n" : "";

@@ -3,12 +3,13 @@ import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { answerGate, artifactConfig, browserRequest, checkout, cloneOf, closeServers, commitFiles, eventually, git, isolateGit, notes, ok, READ_ONLY, refused, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { launch, openPage, skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { commentOnArtifact } from "../../dist/server/workflow/store-artifacts.mjs";
+import { viewerEvents } from "./fixtures/viewer-events.mjs";
+import { pause } from "./fixtures/wait.mjs";
 
 // Contract clauses 39-42 of the workspace-artifacts design: people review artifact changes against the accepted version and write notes through the store,
 // and the comments people left before notes existed stay readable and move and go with their artifact.
@@ -50,7 +51,6 @@ async function comment(review, { path: file, scope, version: revision, line, tex
   }
 }
 const commentFiles = async (store) => (await readdir(COMMENTS(store)).catch(() => [])).filter((name) => name.endsWith(".json"));
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const entryId = (number) => number.toString(16).padStart(32, "0");
 // A comment file's name as clause 40 writes it, from the comment's at, with which a reader requires the name to begin.
 const commentName = (number, at = "2026-11-07T00:00:00.000Z") => `${at.replace(/[:.]/g, "-")}-${number.toString(16).padStart(8, "0")}.json`;
@@ -121,33 +121,6 @@ test("clause 40: a note is the review app's note.write action, stored in the sto
   assert.deepEqual(await commentFiles(place.store), [], "nor does it store a comment");
 });
 
-// Reads named events from a viewer stream, as a connected tab receives them, until it has seen count of them.
-function viewerEvents(context, url, name, count) {
-  return new Promise((resolve, reject) => {
-    const seen = [];
-    const request = http.get(url, (response) => {
-      context.after(() => response.destroy());
-      let buffer = "";
-      response.on("data", (chunk) => {
-        buffer += chunk.toString("utf8");
-        let end;
-        while ((end = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.+)$/m.exec(block)?.[1];
-          const data = /^data: (.+)$/m.exec(block)?.[1];
-          if (event === name) {
-            seen.push(JSON.parse(data));
-            if (seen.length === count) resolve(seen);
-          }
-        }
-      });
-    });
-    request.once("error", reject);
-    setTimeout(() => reject(new Error(`Saw ${seen.length} ${name} events.`)), 8000).unref();
-  });
-}
-
 const recentComments = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action === "artifact.comment");
 const recentNotes = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action.startsWith("note."));
 // A note's actions, listed and applied on the target note:<scope label>:<location below the scope's folder>#<note id>, against the revision its listing gives.
@@ -161,16 +134,15 @@ test("clause 40: every applied note shows in Attention's recent changes of each 
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const scope = (await artifactView(review)).artifact.scope;
-  const tabs = [viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)];
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  const tabs = await Promise.all([viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)]);
   const first = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await pause(15, "the second note needs a later time than the first, which orders them newest first");
   const second = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const expected = [second, first].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
   assert.deepEqual(await recentNotes(review), expected, "the checkout lists both notes, newest first, read from their files");
-  for (const events of await Promise.all(tabs)) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each note as it is applied");
+  for (const events of await Promise.all(tabs.map((tab) => tab.events))) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each note as it is applied");
   const web = await checkout(place, "web");
   const webReview = await reviewBrowser(context, web);
   assert.deepEqual(await recentNotes(webReview), expected, "another checkout that sees the artifact lists them too");
@@ -282,7 +254,7 @@ test("clause 42: an artifact's comments move with it to another scope, and their
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const first = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  await pause(15);
+  await pause(15, "the second comment needs a later time than the first, which orders them newest first");
   const second = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const before = ok(await prism.call("get_artifact", { path: FILE })).comments;

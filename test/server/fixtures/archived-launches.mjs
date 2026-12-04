@@ -1,11 +1,11 @@
 // Launched sessions written as their supervisors leave them, for the archive tests: no host and no supervisor process runs, so nothing
 // needs stopping. A "running" run names this test process as its supervisor and keeps its heartbeat fresh while the test beats it.
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { actionProject, get, INITIATIVE, pageSession, post, startActionReview } from "./review-actions.mjs";
-import { defer } from "./teardown.mjs";
+import { removeLast } from "./teardown.mjs";
 
 export { get, INITIATIVE, post };
 
@@ -51,7 +51,7 @@ export function runOf(state, { number = 1, endedMinutesAgo = 5, ranMinutes = 3, 
 export async function archiveProject(t) {
   const { root, gateIds } = await actionProject(t, { gates: true });
   const app = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-archive-app-")));
-  defer(t, () => rm(app, { recursive: true, force: true }));
+  removeLast(t, app);
   const saved = process.env.PRISM_REVIEW_APP_DIR;
   process.env.PRISM_REVIEW_APP_DIR = app;
   t.after(() => {

@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { control, RELEASE } from "./personal-server.mjs";
-import { defer } from "./teardown.mjs";
+import { removeLast } from "./teardown.mjs";
 
 // A machine whose harnesses are stubs: fake `claude` and `codex` programs that keep their Prism marketplace and plugin in a state file
 // of a private temporary home, answer the plugin commands that Prism runs in the forms the real hosts print, and log every command, and
@@ -108,7 +108,7 @@ const kept = (inherited) => inherited.split(path.delimiter).filter(Boolean).filt
  */
 export async function harnessMachine(context, { harnesses = ["claude", "codex"], claudeFolder = null, codexFolder = null, dialog = { code: 0 } } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-harness-")));
-  defer(context, () => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  removeLast(context, parent);
   const bin = path.join(parent, "bin");
   const home = path.join(parent, "home");
   const states = path.join(parent, "states");
