@@ -103,8 +103,10 @@ jobs:
   # A Windows shard runs two test files at a time instead of three, because three browser files at once on one runner fail with net::ERR_NO_BUFFER_SPACE.
   # Windows users install the same plugin, and its hooks, MCP server, and Git calls behave differently there.
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
+  # The collected durations only balance the shards, so the shards run without them when that job fails or is cancelled; they balance by the committed tables then.
   server-tests:
     needs: [shard-durations, test-selection]
+    if: ${{ !cancelled() && needs.test-selection.result == 'success' }}
     name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
