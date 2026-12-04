@@ -175,7 +175,14 @@ A Windows shard runs two test files at a time with `--test-concurrency=2`, becau
 CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest Validate run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
-When Validate fails on main, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
+A push to `main`, the nightly Validate run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
+On Windows a pull request runs no browser test file, which is any test file that reaches `test/server/fixtures/kit-browser.mjs` through its imports, because Linux checks the same pages on every pull request.
+On Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
+Add a new whole-app check to `UI_SWEEP_FILES`, and a path that such a check reads to `UI_PATHS`.
+The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
+A browser failure on Windows or a failed whole-app check therefore can show first on `main` or in the nightly run, which `Report main failures` records like any failure on `main`.
+Leave out the same files locally with `--skip browser`, `--skip ui-sweep`, or both, as in `node scripts/test-shard.mjs --shard 2/8 --skip browser,ui-sweep --list`.
+When Validate fails on main, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
 Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a Validate attempt during the last seven days on a commit that later passed Validate, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.

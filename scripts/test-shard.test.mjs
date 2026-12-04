@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { collectDurations, DURATIONS, durationsFile, durationTable, parseShard, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES } from "./test-shard.mjs";
+import { browserFiles, collectDurations, DURATIONS, durationsFile, durationTable, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -107,4 +107,42 @@ test("a recent table replaces the committed durations it names and keeps the oth
   assert.deepEqual(readDurations(root, "missing", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a recent folder without this system's table changes nothing");
   writeFileSync(path.join(root, "recent/durations.linux.json"), "{ broken");
   assert.deepEqual(readDurations(root, "recent", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a table that cannot be read changes nothing");
+});
+
+test("each whole-app check file is a browser test file, and the browser files are those that reach the Playwright fixture", () => {
+  const files = testFiles();
+  const browser = browserFiles();
+  for (const file of UI_SWEEP_FILES) assert.ok(files.includes(file), `${file} is a server test file`);
+  assert.ok(browser.includes("review-kit-everywhere-browser.test.mjs"), "a file that imports the fixture is a browser file");
+  assert.ok(browser.includes("review-places-shell-browser.test.mjs"), "a file that reaches the fixture through another fixture is a browser file");
+  assert.ok(!browser.includes("shipped-history-browser.test.mjs"), "a file that only calls the app over HTTP is no browser file, whatever its name");
+});
+
+test("--skip takes the browser and ui-sweep categories and refuses any other", () => {
+  assert.deepEqual(parseSkip(""), []);
+  assert.deepEqual(parseSkip(undefined), []);
+  assert.deepEqual(parseSkip("browser, ui-sweep,browser"), ["browser", "ui-sweep"]);
+  assert.throws(() => parseSkip("browser,docs"), /not docs/);
+});
+
+test("a skipped category leaves its files out of the shards and the timing run, and the rest still run once", async () => {
+  const files = shardedFiles();
+  const browser = new Set(browserFiles());
+  const kept = withoutSkipped(files, ["browser"]);
+  assert.deepEqual(kept, files.filter((file) => !browser.has(file)));
+  assert.deepEqual(withoutSkipped(files, ["ui-sweep"]), files.filter((file) => !UI_SWEEP_FILES.includes(file)));
+  const durations = JSON.parse(await readFile(path.join(ROOT, DURATIONS), "utf8"));
+  assert.deepEqual(shardFiles(kept, durations, 8).flatMap((shard) => shard.files).sort(), kept);
+  const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--skip", "browser", "--list"]);
+  assert.deepEqual(stdout.trim().split("\n"), TIMING_FILES.filter((file) => !browser.has(file)));
+});
+
+test("a run left with no file starts no test process, since node --test given no file runs every test it finds", async () => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "prism-empty-shard-"));
+  try {
+    const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1000/1000", "--skip", "browser"], { cwd: folder });
+    assert.match(stdout, /Shard 1000 of 1000: 0 files/);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
