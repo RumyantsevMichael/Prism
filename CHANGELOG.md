@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-03)
+## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-04)
 
 
 ### Added
@@ -13,6 +13,7 @@
 
 ### Fixed
 
+* **release:** load the host smoke test's modules from the installed package ([#592](https://github.com/RumyantsevMichael/Prism/issues/592)) ([f6ec12d](https://github.com/RumyantsevMichael/Prism/commit/f6ec12d9cd528a12c9c82f04c921747eb545e3ff)), closes [#591](https://github.com/RumyantsevMichael/Prism/issues/591)
 * **review:** keep Code place pushes and reads moving under load ([#571](https://github.com/RumyantsevMichael/Prism/issues/571)) ([2f38455](https://github.com/RumyantsevMichael/Prism/commit/2f38455a8b89836bedf8f5507111a2b95e799c27))
 * **review:** keep warning while a saved store conflict copy waits ([#568](https://github.com/RumyantsevMichael/Prism/issues/568)) ([f9a8822](https://github.com/RumyantsevMichael/Prism/commit/f9a882289d87a4d774acba1403806a44afd9fb73)), closes [#531](https://github.com/RumyantsevMichael/Prism/issues/531)
 * **review:** read a launch's result marks again after its record is re-read ([#552](https://github.com/RumyantsevMichael/Prism/issues/552)) ([c961cfc](https://github.com/RumyantsevMichael/Prism/commit/c961cfc766f5a3046fa4e9e13e3586910a900f65))
