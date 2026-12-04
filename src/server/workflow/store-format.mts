@@ -238,22 +238,23 @@ export const storeFormatText = (format: number) => `${JSON.stringify({ schemaVer
  * Before Prism writes a file of a store whose last check found an older format, write store-format.json with this process's format and release,
  * unless the disk already holds one, so the sync that commits the write commits both.
  */
-export async function beforeStoreWrite(base: string) {
+export async function beforeStoreWrite(base: string, { renameFile }: { renameFile?: (from: string, to: string) => Promise<void> } = {}) {
   const pending = pendingMarkers.get(base);
   if (!pending) return;
   pending.writing ??= (async () => {
     const marker = path.join(base, STORE_FORMAT_FILE);
-    if (await lstat(marker).catch(() => null)) return;
+    const markerExists = async () => Boolean(await lstat(marker).catch(() => null));
+    if (await markerExists()) return;
     // The temporary name matches the store's ignore rule for temporary files, so no sync takes it.
     const temporary = path.join(base, `.${STORE_FORMAT_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
     try {
       const handle = await open(temporary, "wx", 0o644);
       try { await handle.writeFile(storeFormatText(pending.format), "utf8"); await handle.sync(); } finally { await handle.close(); }
-      if (await lstat(marker).catch(() => null)) return;
-      // Another process of this store can write the same marker in the meantime, and Windows then refuses this rename while that one holds the file.
-      // A marker that is on disk after the refusal stands, as one found before the rename does.
-      try { await renameWhenFree(temporary, marker); }
-      catch (error) { if (!(await lstat(marker).catch(() => null))) throw error; }
+      if (await markerExists()) return;
+      // Another process of this store, possibly of another release and format, can write a marker in the meantime, and Windows then refuses this rename while that one holds the file.
+      // A marker that is on disk before a retry or after the refusal stands, as one found before the rename does, so a retry never replaces it.
+      try { await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists }); }
+      catch (error) { if (!(await markerExists())) throw error; }
     } finally { await rm(temporary, { force: true }).catch(() => {}); }
   })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
   await pending.writing;

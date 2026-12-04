@@ -790,35 +790,73 @@
   overflow-wrap: anywhere;
 }
 
-/* A wake line keeps its icon on its first line and wraps a long reason beside it. */
-.gate-asker-note[data-wake] {
+/* A wake line and a continuation line keep their icon on their first line and wrap a long reason beside it. */
+.gate-asker-note[data-wake],
+.gate-asker-note[data-continuation] {
   display: flex;
   align-items: baseline;
   gap: var(--prism-space-2);
 }
 
-.gate-asker-note[data-wake] > span {
+.gate-asker-note[data-wake] > span,
+.gate-asker-note[data-continuation] > span {
   min-width: 0;
 }
 
-/* Withdraw under the answer and Continue on an answered question hold the shared action renderer's forms. */
+/* Withdraw beside the answer's submit button and Continue on an answered question hold the shared action renderer's forms. */
 .gate-withdraw,
 .gate-continue {
   min-width: 0;
 }
 
-/* Withdraw reads as one line, what it does and then its quiet button at the end, and its button keeps its own width on a phone. */
-.gate-withdraw .action-submit.is-form {
-  flex-wrap: nowrap;
+/* The Deliver group ends the answer, apart from it by a line: its heading, the Goes to line, and then Withdraw and the submit button
+   together at its end, which keep their own widths on a phone and wrap to the next line only when the group is too narrow for both. */
+.gate-deliver {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-4);
+  min-width: 0;
+  padding-top: var(--prism-space-5);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
-.gate-withdraw .action-hint.is-form {
-  flex: 1 1 0;
+.gate-deliver > .label-caps {
+  margin: 0;
+}
+
+.gate-deliver .action-deliver-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--prism-space-3) var(--prism-space-5);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.gate-deliver .action-deliver-label {
+  flex: none;
+  color: var(--prism-color-ink-muted);
+}
+
+.gate-deliver .action-deliver-text {
   min-width: 0;
 }
 
-.gate-withdraw .action-submit.is-form > :last-child {
+.gate-deliver .action-submit.is-form {
+  justify-content: flex-end;
+  gap: var(--prism-space-4);
+}
+
+.gate-deliver .action-submit.is-form > *,
+.gate-deliver .gate-withdraw .action-submit.is-form > :last-child {
   flex: none;
+}
+
+/* Withdraw's own list draws only its button here, so its wrappers take no room of their own. */
+.gate-deliver .gate-withdraw :is(.action-list, .action-row, .action-control) {
+  display: contents;
 }
 
 .gate-body {
@@ -916,21 +954,12 @@
   min-width: 0;
 }
 
-/* The answer's form, between who asked and Withdraw, and the asker beside Send, who receives the answer. */
+/* The answer's form, under who asked, which ends in its Deliver group. */
 .gate-answer-form {
   display: flex;
   flex-direction: column;
   gap: var(--prism-space-5);
   min-width: 0;
-}
-
-.gate-send-to {
-  flex: none;
-}
-
-.gate-answer > .gate-withdraw {
-  padding-top: var(--prism-space-4);
-  border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
 .gate-answer {

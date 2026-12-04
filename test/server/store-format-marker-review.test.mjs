@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { checkout, commitFiles, exists, git, isolateGit, ok, server, workspace }
 // The store format guard's edges: a Git store whose branch Git cannot read, a store-format.json that is no regular file, and writes that only remove records.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
-const { checkStoreFormat } = await import("../../dist/server/workflow/store-format.mjs");
+const { beforeStoreWrite, checkStoreFormat, noteStoreFormat } = await import("../../dist/server/workflow/store-format.mjs");
 const { removeInitiativeRecords, removeRecord } = await import("../../dist/server/workflow/record-store.mjs");
 const RELEASE = JSON.parse(await readFile(new URL("../../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
 const MARKER = "store-format.json";
@@ -68,4 +68,52 @@ test("removing one record from a store of an older format records this process's
   assert.equal(await removeRecord(root, { kind: "initiative", initiative: "reports" }), true);
   assert.deepEqual(await marker(machine.store), { schemaVersion: 1, format: 1, release: RELEASE });
   assert.equal(await exists(path.join(machine.store, "initiatives/reports/initiative.json")), false);
+});
+
+// Windows refuses a rename while another process holds the target, and the marker's rename is then retried; these tests play that refusal on every platform.
+async function asWindows(action) {
+  const saved = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...saved, value: "win32" });
+  try { return await action(); } finally { Object.defineProperty(process, "platform", saved); }
+}
+const busy = () => Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+const lowerCheck = { refused: false, lower: true, storeFormat: 0, format: 1, release: null, heldChanges: 0 };
+
+test("a marker that another release writes while this process retries its busy rename stays as that release wrote it", async (context) => {
+  const store = await mkdtemp(path.join(os.tmpdir(), "prism-format-retry-"));
+  context.after(() => rm(store, { recursive: true, force: true }));
+  const other = { schemaVersion: 1, format: 2, release: "99.0.0" };
+  let renames = 0;
+  noteStoreFormat(store, lowerCheck);
+  await asWindows(() => beforeStoreWrite(store, {
+    renameFile: async (from, to) => {
+      renames += 1;
+      if (renames === 1) {
+        // The other release's process writes its marker and still holds it when this process's first rename runs.
+        await writeFile(path.join(store, MARKER), `${JSON.stringify(other)}\n`);
+        throw busy();
+      }
+      return rename(from, to);
+    },
+  }));
+  assert.equal(renames, 1, "no retry follows once a marker is on disk");
+  assert.deepEqual(await marker(store), other);
+  assert.deepEqual(await readdir(store), [MARKER], "the temporary marker is removed");
+});
+
+test("a busy rename of the marker is retried while no marker appears", async (context) => {
+  const store = await mkdtemp(path.join(os.tmpdir(), "prism-format-retry-"));
+  context.after(() => rm(store, { recursive: true, force: true }));
+  let renames = 0;
+  noteStoreFormat(store, lowerCheck);
+  await asWindows(() => beforeStoreWrite(store, {
+    renameFile: async (from, to) => {
+      renames += 1;
+      if (renames < 3) throw busy();
+      return rename(from, to);
+    },
+  }));
+  assert.equal(renames, 3);
+  assert.deepEqual(await marker(store), { schemaVersion: 1, format: 1, release: RELEASE });
+  assert.deepEqual(await readdir(store), [MARKER]);
 });

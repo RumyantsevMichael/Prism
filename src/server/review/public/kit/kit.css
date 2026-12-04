@@ -2399,6 +2399,55 @@ prism-picker [hidden] {
   color: var(--prism-color-ink);
 }
 
+/* ---------- prism-menu-picker: a label beside one quiet button with an icon, the chosen display, and a chevron, which opens a menu of radio items ---------- */
+
+prism-menu-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-3) var(--prism-space-5);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Until the element is defined its items wait unseen, so the page never shows them as text. */
+prism-menu-picker:not(:defined) > * {
+  display: none;
+}
+
+.prism-menu-picker-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.prism-menu-picker-label[hidden],
+.prism-menu-picker-icon[hidden] {
+  display: none;
+}
+
+.prism-menu-picker-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.prism-menu-picker-icon {
+  display: flex;
+  align-items: center;
+}
+
+.prism-menu-picker-display {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.prism-menu-picker-chevron {
+  color: var(--prism-color-ink-muted);
+}
+
 /* ---------- Run choices: one prism-picker per run choice, a choice of its own purpose across the width and the agents two to a row ---------- */
 
 .prism-run-choices {
