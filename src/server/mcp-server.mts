@@ -11,6 +11,7 @@ import { conservationStore } from "./conservation/conservation-store.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { codexTurnMetadata } from "./workflow/codex-turn-metadata.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
@@ -140,7 +141,7 @@ function contextDecision(plan: any, requestedProvider: any, exclusions = []) {
 }
 
 function taskId(metadata: any = {}) {
-  return metadata["x-codex-turn-metadata"]?.thread_id ?? metadata.threadId ?? "mcp-process";
+  return codexTurnMetadata(metadata)?.thread_id ?? metadata.threadId ?? "mcp-process";
 }
 
 // The project roots that tool calls named in a host that names no project at start; only the first call for a root asks whether to open the browser.
