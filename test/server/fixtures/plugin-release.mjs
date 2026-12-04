@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { hostEnv, readDiscovery } from "./personal-server.mjs";
 import { settled } from "./wait.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 // A Prism plugin of another release: a copy of this checkout's built plugin whose two manifests name that release, so a test can run a
 // personal server, an MCP relay, a hook relay, or the prism command of that release beside the checkout's own.
@@ -18,7 +18,7 @@ const COPIED = ["dist", "bin", "vendor", "skills", ".claude-plugin", ".codex-plu
 /** Copies the built plugin into a private folder, names `release` in both manifests, and adds each hook command of `hooks` by name. */
 export async function pluginCopy(context, release, { hooks = {} } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-release-")));
-  defer(context, () => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  removeLast(context, parent);
   const root = path.join(parent, "prism");
   for (const entry of COPIED) {
     await cp(path.join(CHECKOUT, entry), path.join(root, entry), { recursive: true }).catch((error) => { if (error.code !== "ENOENT") throw error; });

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // A claim names the harness its agent runs in, from the hooks Prism runs in it, and the model of that agent only when Prism can
@@ -24,7 +24,7 @@ const CODEX = { name: "codex-mcp-client", version: "0.147.0" };
 
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return directory;
 }
 
