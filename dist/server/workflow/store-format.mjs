@@ -120,12 +120,13 @@ function noteStoreFormat(base, check) {
 }
 const storeFormatText = (format) => `${JSON.stringify({ schemaVersion: 1, format, release: RELEASE })}
 `;
-async function beforeStoreWrite(base) {
+async function beforeStoreWrite(base, { renameFile } = {}) {
   const pending = pendingMarkers.get(base);
   if (!pending) return;
   pending.writing ??= (async () => {
     const marker = path.join(base, STORE_FORMAT_FILE);
-    if (await lstat(marker).catch(() => null)) return;
+    const markerExists = async () => Boolean(await lstat(marker).catch(() => null));
+    if (await markerExists()) return;
     const temporary = path.join(base, `.${STORE_FORMAT_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
     try {
       const handle = await open(temporary, "wx", 420);
@@ -135,11 +136,11 @@ async function beforeStoreWrite(base) {
       } finally {
         await handle.close();
       }
-      if (await lstat(marker).catch(() => null)) return;
+      if (await markerExists()) return;
       try {
-        await renameWhenFree(temporary, marker);
+        await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists });
       } catch (error) {
-        if (!await lstat(marker).catch(() => null)) throw error;
+        if (!await markerExists()) throw error;
       }
     } finally {
       await rm(temporary, { force: true }).catch(() => {

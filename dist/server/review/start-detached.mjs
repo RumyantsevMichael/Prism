@@ -1,7 +1,9 @@
 // Generated from src/server/review/start-detached.mts by scripts/native-build/compile.mjs.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-const [entry, pidFile] = process.argv.slice(2);
+const entry = process.env.PRISM_LAUNCH_ENTRY;
+const pidFile = process.env.PRISM_LAUNCH_PID_FILE;
+for (const name of Object.keys(process.env)) if (/^PRISM_LAUNCH_/i.test(name)) delete process.env[name];
 const done = (code, signal) => {
   try {
     writeFileSync(`${pidFile}.exit`, JSON.stringify({ code, signal }));

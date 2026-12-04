@@ -22,7 +22,7 @@ import { readReviewRunTotals } from "../session/run-totals.mjs";
 import { gitFingerprint } from "../repository-intelligence/index-progress.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
-import { asWorkspaceView, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
+import { asWorkspaceView, continueAfterSync, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
 import { isQuiet, placeAnswer } from "./code-place.mjs";
 import { ReadFailed, keptAnswers } from "./byte-cache.mjs";
 import { answerKey, fileDiff, fileVersions, listFiles, readSlot, scopeLines, stopping, withVerified } from "./code-versions.mjs";
@@ -43,6 +43,8 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
+import { keepComputerRecord } from "../workflow/computers.mjs";
+import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUIET_DAYS = 30;
 const PUBLIC_DIR = path.join(SERVER_DIR, "public");
@@ -709,6 +711,8 @@ function sendActionError(response, error) {
 function fromPage(request) {
   const origin = request.headers.origin;
   if (String(request.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return false;
+  const site = request.headers["sec-fetch-site"];
+  if (site !== void 0 && !["same-origin", "none"].includes(String(site).trim().toLowerCase())) return false;
   if (!origin) return true;
   try {
     return new URL(origin).host === request.headers.host;
@@ -852,6 +856,8 @@ function createProjectReview({
   rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS }
 }) {
   const hub = sharedHub ?? createViewerHub();
+  const stopComputerRecord = keepComputerRecord(() => projectRoot);
+  const stopSyncContinues = onRecordStoreSynced((base, status) => continueAfterSync(projectRoot, base, status));
   let fingerprint = null;
   function currentFingerprint() {
     if (!fingerprint || Date.now() - fingerprint.at >= rebuildTiming.freshnessMs) fingerprint = { at: Date.now(), value: gitFingerprint(projectRoot).catch(() => null) };
@@ -1546,6 +1552,8 @@ function createProjectReview({
     fingerprint = null;
   }
   function closeViewerStreams() {
+    stopComputerRecord();
+    stopSyncContinues();
     clearViewerOpenLease();
     if (recordsWatch) clearInterval(recordsWatch);
     recordsWatch = null;
@@ -1631,6 +1639,10 @@ function createProjectReview({
     } else if (route === "/api/session" && request.method === "GET") {
       send(response, 200, JSON.stringify(await inSessionOrder(currentSession)), "application/json; charset=utf-8");
     } else if (route === "/api/session" && request.method === "PUT") {
+      if (!fromPage(request)) {
+        sendJson(response, 403, { code: "origin_refused", message: "A session change must come from the review page as JSON." });
+        return;
+      }
       const body = await readJson(request);
       send(response, 200, JSON.stringify(await inSessionOrder(() => updateSession(body))), "application/json; charset=utf-8");
     } else if (route === "/api/actions" && request.method === "GET") {
@@ -1686,7 +1698,7 @@ function createProjectReview({
       try {
         const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
         if (result.applied || result.wake !== void 0) forgetWorkspace();
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {} });
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {} });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...result.artifact ? { artifact: result.artifact } : {} };

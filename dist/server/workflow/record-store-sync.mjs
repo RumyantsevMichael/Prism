@@ -114,9 +114,11 @@ function handOffRecordSyncs() {
 }
 const GENERATED_VIEW = Buffer.from("This file is a generated view of ");
 const isRegistrationFile = (relative) => /^repositories\/[^/]+\.json$/.test(relative);
-const isRecordFile = (relative) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
+const isComputerFile = (relative) => /^computers\/[^/]+\.json$/.test(relative);
+const isRecordFile = (relative) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
 const isClaimFile = (relative) => /^initiatives\/[^/]+\/claims\/[^/]+\.json$/.test(relative);
-const isQuietConflict = (relative) => isClaimFile(relative) || isRegistrationFile(relative);
+const isContinuationFile = (relative) => /^(?:initiatives\/[^/]+\/continuations|approval-continuations)\/[^/]+\.json$/.test(relative);
+const isQuietConflict = (relative) => isClaimFile(relative) || isContinuationFile(relative) || isRegistrationFile(relative) || isComputerFile(relative);
 const isArtifactFile = (relative) => relative.startsWith(`${ARTIFACTS}/`);
 const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
 const isStatusFile = (relative) => STATUS_FOLDERS.some((folder) => relative.startsWith(`${folder}/`));
@@ -692,7 +694,24 @@ function syncRecordStore(base, options = {}) {
   running.set(base, pending);
   if (written.delete(base)) writing.add(base);
   updateWatcher();
+  pending.then((status) => {
+    if (status?.state === "skipped") return;
+    for (const listener of syncListeners) {
+      try {
+        listener(base, status);
+      } catch {
+      }
+    }
+  }, () => {
+  });
   return pending;
+}
+const syncListeners = /* @__PURE__ */ new Set();
+function onRecordStoreSynced(listener) {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
 }
 const headOf = async (base) => {
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -3252,6 +3271,7 @@ export {
   markManagedStore,
   moveUnderSyncLock,
   noLocalRepository,
+  onRecordStoreSynced,
   oversizedStoreEntry,
   prepareStoreFiles,
   pruneArtifactFolders,

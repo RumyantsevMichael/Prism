@@ -830,8 +830,43 @@ async function loadAttention(projectRoot) {
   const [attention, formats, runs, permissions] = await Promise.all([remember(projectRoot, `attention:${projectRoot}`, () => computeAttention(projectRoot)), loadFormats(projectRoot), runItems(projectRoot), launchPermissions(projectRoot)]);
   const items = formats.filter((entry) => entry.count > 0).map((entry) => ({ type: "format-findings", artifactType: entry.type, label: entry.label, count: entry.count, earlier: entry.earlier, artifacts: entry.artifacts }));
   const questions = runs.needsYou.filter((item) => item.type === "migration-question").length;
-  const [launched, answered] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((listed) => withAskers(projectRoot, listed)), withAskers(projectRoot, attention.answered)]);
-  return { ...attention, needsYou: [...runs.needsYou, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + questions + permissions.length };
+  const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
+  continueTargetedInBackground(projectRoot, listed);
+  const failed = listed.filter((item) => item?.type === "gate" && needsPerson(item));
+  const answered = listed.filter((item) => !failed.includes(item));
+  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+}
+function needsPerson(item) {
+  const continuation = item.continuation;
+  if (!continuation) return false;
+  if (continuation.teammate && item.deliver?.own === false) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
+const targetedRuns = /* @__PURE__ */ new Map();
+function continueTargetedInBackground(projectRoot, items) {
+  for (const item of items) {
+    if (item?.type !== "gate" || item.continuation?.state !== "pending" || !item.continuation.target?.thisMachine) continue;
+    const reference = item.kind === "approval" ? `approval:${item.id}` : typeof item.initiative?.id === "string" ? `gate:${item.initiative.id}/${item.id}` : null;
+    if (!reference) continue;
+    const key = `${projectRoot}
+${reference}`;
+    if (targetedRuns.has(key)) continue;
+    const run = import("../workflow/actions.mjs").then(({ continueTargeted }) => continueTargeted({ projectRoot, reference })).catch(() => {
+    }).finally(() => targetedRuns.delete(key));
+    targetedRuns.set(key, run);
+  }
+}
+const syncScans = /* @__PURE__ */ new Set();
+const REACHED_REMOTE = /* @__PURE__ */ new Set(["ok", "conflicts"]);
+function continueAfterSync(projectRoot, base, status) {
+  if (!REACHED_REMOTE.has(status?.state ?? "") || syncScans.has(projectRoot)) return;
+  syncScans.add(projectRoot);
+  import("../workflow/store-artifacts.mjs").then(({ storeSyncBase }) => storeSyncBase(projectRoot)).then(async (store) => {
+    if (!store || path.resolve(store.base) !== path.resolve(base)) return;
+    await loadAttention(projectRoot);
+  }).catch(() => {
+  }).finally(() => syncScans.delete(projectRoot));
 }
 async function withLaunchQuestions(projectRoot, needsYou) {
   if (!needsYou.some((item) => item.type === "gate" && item.kind === "assistance")) return needsYou;
@@ -853,19 +888,27 @@ async function withAskers(projectRoot, items) {
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
+  const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
+  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
   const kept = await readAskerSessions().catch(() => ({}));
+  const machine = await thisMachine().then((own) => own.id, () => null);
+  const account = await thisClaudeAccount().catch(() => null);
   const wakes = await readGateWakes().catch(() => ({}));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
     const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return item;
+    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
     const target = key.initiative === void 0 ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
-    const thisMachine = read.known && own !== null;
-    const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
-    return { ...item, asker };
+    const thisMachine2 = read.known && own !== null;
+    const { state, reason } = await askerState(read, thisMachine2 ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine: thisMachine2, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
+    const view = continuationView(await readContinuation(projectRoot, key), { machineId: machine, account });
+    const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
+    const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null } };
   }));
 }
 async function runItems(projectRoot) {
@@ -1152,9 +1195,10 @@ async function answeredApprovals(projectRoot) {
   const gates = await answeredApprovalGates(projectRoot).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
   const workItem = servedWorkItems(projectRoot);
   const items = await Promise.all(gates.map(async (gate) => {
-    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known) return null;
+    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known && await readContinuation(projectRoot, { gate: gate.id }) === null) return null;
     return {
       type: "gate",
       id: gate.id,
@@ -1166,7 +1210,7 @@ async function answeredApprovals(projectRoot) {
       options: null,
       recommended: null,
       askedAt: gate.askedAt,
-      answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt },
+      answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null },
       initiative: null,
       slice: null,
       artifacts: [],
@@ -1812,6 +1856,7 @@ export {
   SECTION_REFS,
   asWorkspaceView,
   attentionItems,
+  continueAfterSync,
   entityContext,
   entityExists,
   forgetWorkspace,

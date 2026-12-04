@@ -122,13 +122,14 @@ async function withArtifactLock(artifactPath, action) {
     }
   }
 }
-async function renameWhenFree(from, to) {
+async function renameWhenFree(from, to, { renameFile = rename, stopRetry } = {}) {
   for (let delay = 10; ; delay *= 2) {
     try {
-      return await rename(from, to);
+      return await renameFile(from, to);
     } catch (error) {
       if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code) || delay > 2560) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
+      if (await stopRetry?.()) throw error;
     }
   }
 }

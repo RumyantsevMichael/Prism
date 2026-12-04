@@ -518,6 +518,10 @@ async function markingLaunch(env, { projectRoot, initiative, gate }) {
   }
   return null;
 }
+async function gateOfLaunch({ projectRoot, initiative, gate, env = process.env }) {
+  if (typeof gate !== "string" || !GATE_ID_PATTERN.test(gate)) return false;
+  return await markingLaunch(env, { projectRoot, initiative, gate }).catch(() => null) !== null;
+}
 async function answerLaunchGate({ projectRoot, initiative, gate, entry, env = process.env }) {
   if (typeof gate !== "string" || !GATE_ID_PATTERN.test(gate)) return null;
   const found = await markingLaunch(env, { projectRoot, initiative, gate });
@@ -756,6 +760,7 @@ export {
   archiveEndedLaunches,
   archiveLaunch,
   archivedLaunches,
+  gateOfLaunch,
   hostAvailability,
   hostSessionRunning,
   initiativeRunning,

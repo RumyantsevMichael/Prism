@@ -5,11 +5,20 @@ const SLICE_STATUSES = Object.freeze([...LEAF_STATUSES, "split"]);
 const SLUG_PATTERN = /^[A-Za-z0-9_-]+$/;
 const REQUIREMENT_PATTERN = /^[^\s#]+#[^\s#]+$/;
 class InitiativeGraphError extends Error {
-  constructor(message) {
+  constructor(message, coverage) {
     super(message);
     this.name = "InitiativeGraphError";
     this.code = "invalid_initiative";
+    if (coverage) this.coverage = coverage;
   }
+}
+const listed = (references) => references.join(", ");
+function coverageMessage({ slug, unlisted, untaken }) {
+  const reasons = [
+    ...unlisted.length ? [`its parts cite ${listed(unlisted)}, which ${slug} does not list`] : [],
+    ...untaken.length ? [`${slug} lists ${listed(untaken)}, which no part takes`] : []
+  ];
+  return `Incomplete child coverage of ${slug}: ${reasons.join("; and ")}`;
 }
 function requireCondition(condition, message) {
   if (!condition) throw new InitiativeGraphError(message);
@@ -77,8 +86,9 @@ function analyzeInitiative(input) {
     const children = childrenOf[slug];
     requireCondition(slice.status === "split" === children.length > 0, "Split status must match children");
     if (children.length) {
-      const assigned = new Set(children.flatMap((child) => slices[child].requirements));
-      requireCondition(assigned.size === slice.requirements.length && slice.requirements.every((reference) => assigned.has(reference)), "Incomplete child coverage");
+      const assigned = [...new Set(children.flatMap((child) => slices[child].requirements))];
+      const gap = { slug, unlisted: assigned.filter((reference) => !slice.requirements.includes(reference)), untaken: slice.requirements.filter((reference) => !assigned.includes(reference)) };
+      if (gap.unlisted.length || gap.untaken.length) throw new InitiativeGraphError(coverageMessage(gap), gap);
     }
   }
   const root = roots[0];

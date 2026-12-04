@@ -2,9 +2,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/workspace-identity.mjs";
+import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
 import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-const ASKER_FIELDS = ["harness", "machine", "checkout", "cloud", "launched", "askedAt"];
+const ASKER_FIELDS = ["harness", "machine", "machineId", "account", "checkout", "cloud", "launched", "askedAt"];
+const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
 const DEFAULT_HOLD_MS = 15 * 60 * 1e3;
@@ -43,6 +45,12 @@ async function readGateAsker(projectRoot, key, now = Date.now()) {
     cloud: known && isRecord(record.cloud) && typeof record.cloud.id === "string",
     // The cloud session's cse id, which a wake names; the shared record keeps it as the only session id it holds.
     cloudSession: known && isRecord(record.cloud) && typeof record.cloud.id === "string" ? record.cloud.id : null,
+    // The Claude account that started the cloud session, which only a computer signed in to it wakes; a record without one names none.
+    cloudAccount: known && isRecord(record.cloud) ? claudeAccountId(record.cloud.account) : null,
+    // The machine id of the computer that asked, and the asking session's Claude account, which tell whose question it is; a record
+    // that an earlier release wrote names no machine id, and only its cloud session's account.
+    machineId: known && typeof record.machineId === "string" && MACHINE_ID.test(record.machineId) ? record.machineId : null,
+    account: !known ? null : Object.hasOwn(record, "account") ? claudeAccountId(record.account) : isRecord(record.cloud) ? claudeAccountId(record.cloud.account) : null,
     launched: known && record.launched === true,
     askedAt: known ? record.askedAt : null,
     held: Object.values(liveHolds(record, now)).length > 0
@@ -54,7 +62,10 @@ async function recordGateAskers(projectRoot, keys) {
   try {
     const checkout = workspaceLabel(await readWorkspaceIdentity(projectRoot));
     const askedAt = (/* @__PURE__ */ new Date()).toISOString();
-    const shared = { harness: context.harness, machine: hostLabel(), checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id } : null, launched: context.launch !== null, askedAt };
+    const { thisMachine } = await import("./gate-continuations.mjs");
+    const machineId = await thisMachine().then((own) => own.id, () => null);
+    const account = await thisClaudeAccount(process.env);
+    const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);

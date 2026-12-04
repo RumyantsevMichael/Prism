@@ -29,13 +29,17 @@ import { installAgent, removeAgent, updateAgent } from "../session/agent-install
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
-import { sessionLinkView } from "../session/session-links.mjs";
+import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
+import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
+import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } from "../session/launch-records.mjs";
 import { AUTOMATIC, AUTOMATIC_LABEL, PrismRunsError, readPrismRunsChoice, writePrismRunsChoice } from "../session/prism-runs.mjs";
 import { choiceReasons, nameRuleBreach, NAME_RULE_MESSAGES, readRunOptions, RUN_KINDS, validProvider } from "../session/run-options.mjs";
 import {
   answerLaunchGate,
+  gateOfLaunch,
   hostAvailability,
   initiativeRunning,
   launchRunStatus,
@@ -160,10 +164,15 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
   if (parsed.kind === "approval") {
     const pending = await pendingApprovals(projectRoot, parsed.gate);
     const asker = await askerOf(projectRoot, { gate: parsed.gate }, env);
-    const gates = pending.length ? pending : asker.known ? await answeredApprovals(projectRoot, parsed.gate) : [];
+    const listed = pending.length === 0 && (asker.known || await readContinuation(projectRoot, { gate: parsed.gate }) !== null);
+    const gates = pending.length ? pending : listed ? await answeredApprovals(projectRoot, parsed.gate) : [];
     if (!gates.length) throw unknownTarget(parsed.reference);
     const context2 = { ...parsed, gateRecord: gates[0], ambiguous: gates.length > 1 ? ambiguousApprovalMessage(parsed.gate, gates) : null, asker };
-    if (state === void 0) context2.continuation = await continuationOf(projectRoot, context2, env, readOptions);
+    await withContinuationRecord(projectRoot, context2, env);
+    if (state === void 0) {
+      context2.continuation = await continuationOf(projectRoot, context2, env, readOptions);
+      context2.targeting = await targetingOf(projectRoot, context2, env);
+    }
     return context2;
   }
   if (parsed.kind === "launch") {
@@ -191,6 +200,9 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     const status = await Promise.resolve(indexer.status(component.root, component)).catch(() => null);
     return { ...parsed, component, indexState: status?.state ?? null };
   }
+  const running = parsed.kind === "initiative" ? initiativeRunning({ projectRoot, initiative: parsed.initiative, env }) : null;
+  running?.catch(() => {
+  });
   const coordination = state ?? await readCoordinationState({ projectRoot, initiative: parsed.initiative }).then((read) => ({ exists: read.exists, revision: read.revision, state: read.state, valid: read.valid }));
   const { loaded } = await readInitiativeWithClaims(projectRoot, parsed.initiative).catch(() => ({ loaded: { exists: false, record: null } }));
   const record = loaded.exists ? loaded.record : null;
@@ -202,7 +214,7 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     context.readOptions = readOptions ?? runOptionsReader(projectRoot, env);
   }
   if (parsed.kind === "initiative") {
-    context.launchRunning = await initiativeRunning({ projectRoot, initiative: parsed.initiative, env });
+    context.launchRunning = await running;
     const host = launchHostOf(context);
     if (isAcpHost(host) && context.hosts.find((item) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
       context.launchReport = await context.readOptions({ host, purpose: "coordinator" });
@@ -214,7 +226,12 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
-    if (state === void 0) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
+    await withContinuationRecord(projectRoot, context, env);
+    if (state === void 0) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
   }
   return context;
 }
@@ -225,7 +242,13 @@ async function askerOf(projectRoot, key, env) {
   const target = targetOf(key);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, cloud: read.cloud, cloudSession: read.cloudSession, launched: read.launched, kept: own };
+  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+}
+async function withContinuationRecord(projectRoot, context, env) {
+  const key = context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : { gate: context.gate };
+  const [record, machine] = await Promise.all([readContinuation(projectRoot, key), thisMachine(env).catch(() => null)]);
+  context.continuationRecord = record;
+  context.machine = machine;
 }
 async function answeredApprovals(projectRoot, id) {
   const config = await readWorkflowConfig(projectRoot);
@@ -465,7 +488,7 @@ const GATE_ANSWER = {
   group: "Question",
   effect: "Records your answer, and the agent waiting on the question resumes with it.",
   target: (context) => context.reference,
-  fields: (context) => gateFields(context.gateRecord),
+  fields: (context) => [...gateFields(context.gateRecord), ...goesToFields(context)],
   value: () => null,
   context: (context) => typeof context.gateRecord.context === "string" && context.gateRecord.context ? context.gateRecord.context : null,
   recommended: (context) => gateRecommendation(context.gateRecord),
@@ -480,7 +503,7 @@ const APPROVAL_ANSWER = {
   ...GATE_ANSWER,
   kinds: ["approval"],
   effect: "Records your answer; approving sets the file's status, and the agent that asked resumes with it.",
-  fields: () => gateFields({ kind: "approval" }),
+  fields: (context) => [...gateFields({ kind: "approval" }), ...goesToFields(context)],
   context: (context) => context.ambiguous ? null : GATE_ANSWER.context(context),
   recommended: () => null,
   // An id that several pending gates hold names no version to answer against.
@@ -629,13 +652,18 @@ const NO_INITIATIVE = "The question names no initiative, so a new session has no
 const NOT_LISTED = "The roadmap does not list this initiative, so a new session has nothing to resume from.";
 const SUPERSEDED = "The initiative was superseded, so it is history.";
 const LAUNCHED_ASKER = "Prism launched the session that asked, so answering resumes it from its launched session.";
+const NO_ASKER_ACCOUNT = "Prism does not know which Claude account started the cloud session that asked, so no computer wakes it.";
+const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
+const OTHER_ACCOUNT = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
+const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Prism wakes the cloud session that asked, resumes the session that asked, or starts a new orchestration session, whichever applies first.";
 async function continuationOf(projectRoot, context, env, readOptions) {
   const named = context.kind === "gate" ? context.initiative : typeof context.gateRecord.initiative === "string" ? context.gateRecord.initiative : null;
   const hosts = await hostAvailability({ env });
   const remote = env.CLAUDE_CODE_REMOTE === "true" || Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID);
   const sessionId = context.asker?.kept?.sessionId;
   const askerRunning = typeof sessionId === "string" && sessionId ? await hostSessionRunning(env, sessionId).catch(() => false) : false;
-  if (named === null) return { initiative: null, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning };
+  const account = context.asker?.cloud ? await signedInClaudeAccount(env) : null;
+  if (named === null) return { initiative: null, inRoadmap: false, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning, account };
   const [{ entry }, shipped, running] = await Promise.all([
     roadmapEntry(projectRoot, named).catch(() => ({ entry: void 0 })),
     context.kind === "gate" ? context.shipped : shippedDecision(projectRoot, named).catch(() => null),
@@ -648,8 +676,66 @@ async function continuationOf(projectRoot, context, env, readOptions) {
     const target = initiative ? await readTarget(projectRoot, initiative, null, void 0, env, null, readOptions ?? runOptionsReader(projectRoot, env)).catch(() => null) : null;
     launch = target ? { context: target, reason: LAUNCH_RUN.unavailable(target) } : null;
   }
-  return { initiative: named, listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning };
+  return { initiative: named, inRoadmap: Boolean(entry), listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning, account };
 }
+function initiativeReason(c) {
+  if (c.initiative === null) return NO_INITIATIVE;
+  if (c.superseded) return SUPERSEDED;
+  if (c.shipped) return shippedActionReason(c.shipped);
+  return c.inRoadmap ? null : NOT_LISTED;
+}
+async function targetingOf(projectRoot, context, env) {
+  const c = context.continuation;
+  if (!c || !context.asker || !continuesHere(context) || !context.machine) return null;
+  const account = await thisClaudeAccount(env);
+  const asker = context.asker;
+  const owner = gateOwner(asker, { machineId: context.machine.id, account });
+  if (owner === "teammate") return { owner, options: null, preset: null };
+  const computers = await readComputers(projectRoot);
+  const persons = personsComputers(computers, { machineId: context.machine.id, account });
+  const launchContext = c.launch?.context ?? null;
+  const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item) => item.available)?.label ?? "a session host";
+  const options = answerTargets(
+    { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
+    { machine: context.machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: asker.known && !asker.cloud ? resumeReason(context, c) : null, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
+    computers,
+    persons
+  );
+  return { owner, options, preset: presetTarget(options) };
+}
+function goesToFields(context) {
+  const targeting = context.targeting;
+  if (!targeting?.options) return [];
+  return [choice("goesTo", "Goes to", targeting.options, { required: false, preset: targeting.preset })];
+}
+function answerGoal(context, value) {
+  const targeting = context.targeting;
+  if (!targeting) return null;
+  if (targeting.owner === "teammate") return { mode: "teammate" };
+  const chosen = value ?? targeting.preset;
+  const option2 = chosen === null ? null : targeting.options.find((item) => item.value === chosen) ?? null;
+  if (option2 && option2.reason !== null) throw notOffered("Goes to", option2.reason);
+  if (!option2) {
+    const fallback = targeting.options.find((item) => context.asker?.cloud ? item.kind === "wake" : item.kind === "new-session" && item.machine?.thisMachine);
+    return { mode: "none", reason: fallback?.reason ?? nothingReason(context) };
+  }
+  return { mode: "target", option: option2 };
+}
+function claimedGoal(context, targeting, value, here) {
+  const listed = targeting?.options ? answerGoal({ ...context, targeting }, value) : null;
+  if (!continuesHere(context)) return listed;
+  const asker = context.asker ?? { known: false, machineId: null, account: null };
+  if (gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) === "teammate") return { mode: "teammate" };
+  return listed ?? { mode: "deferred" };
+}
+const hereOf = async (context, env) => ({ machineId: context.machine?.id ?? null, account: await thisClaudeAccount(env).catch(() => null) });
+const goalRunsHere = (goal) => goal === null || goal.mode === "deferred" || goal.mode === "target" && Boolean(goal.option.machine?.thisMachine);
+function settledGoal(context, goal) {
+  if (goal?.mode !== "deferred") return goal;
+  if (context.targeting) return answerGoal(context, null);
+  return { mode: "none", reason: context.continuation ? nothingReason(context) : "Prism cannot read how this question continues." };
+}
+const goalTarget = (goal) => goal?.mode === "target" && goal.option.machine ? { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } : null;
 function newSessionReason(c) {
   if (c.initiative === null) return NO_INITIATIVE;
   if (c.superseded) return SUPERSEDED;
@@ -679,89 +765,214 @@ function wakeReason(context, c) {
   if (c.remote) return "A wake must be sent from your own computer, not from a cloud session.";
   const claude = c.hosts.find((item) => item.host === "claude-code");
   if (!claude?.available) return claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
+  if (!context.asker.cloudAccount) return NO_ASKER_ACCOUNT;
+  if (!c.account) return NO_LOCAL_ACCOUNT;
+  if (c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
   return null;
 }
-function continuationOptions(context) {
+const continuesHere = (context) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched && !context.launchedGate;
+const gateKey = (context) => context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : { gate: context.gate };
+const nothingReason = (context) => context.asker?.cloud ? wakeReason(context, context.continuation) : newSessionReason(context.continuation);
+function chooseWay(context) {
   const c = context.continuation;
-  if (!c) return [];
-  return [
-    { value: "new-session", label: "New orchestration session", consequence: "Starts a new orchestration session of the initiative on this computer that acts first on your answer; you confirm it outside the browser.", reason: newSessionReason(c) },
-    { value: "resume", label: "Resume the session that asked", consequence: "Resumes the session that asked, headless on this computer, with a message that your answer is in Prism's records; you confirm it outside the browser.", reason: resumeReason(context, c) },
-    { value: "wake", label: "Wake the cloud session that asked", consequence: "Sends the cloud session that asked a pointer to your answer from this computer; you confirm it outside the browser.", reason: wakeReason(context, c) }
-  ];
+  const own = context.targeting?.owner === "own";
+  if (own && wakeReason(context, c) === null) return { way: "wake" };
+  if (own && resumeReason(context, c) === null) return { way: "resume" };
+  if (newSessionReason(c) === null) return { way: "new-session" };
+  return { state: "none", reason: nothingReason(context) };
 }
+function goalWay(context, goal) {
+  if (goal.mode === "teammate") return { state: "pending", kind: null, reason: TEAMMATE_NOTE };
+  if (goal.mode === "none") return { state: "none", kind: null, reason: goal.reason };
+  const { kind, machine } = goal.option;
+  if (!machine?.thisMachine) return { state: "pending", kind, reason: waitingReason(machine.host, kind) };
+  if (typeof goal.failure === "string") return { state: "failed", kind, reason: goal.failure };
+  const c = context.continuation;
+  const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
+  return reason === null ? { way: kind } : { state: "failed", kind, reason };
+}
+const recordState = (context) => effectiveState(context.continuationRecord ?? null);
 function continueUnavailable(context) {
   const c = context.continuation;
   if (c?.shipped && context.kind === "approval") return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
+  if (!context.gateRecord.answer) return "Answer the question first.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
-  if (!context.gateRecord.answer) return "Answer the question first.";
-  if (context.asker?.launched) return LAUNCHED_ASKER;
-  if (continuationOptions(context).every((item) => item.reason)) return "No way to continue applies to this question.";
+  if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
+  if (context.targeting?.owner === "teammate") return TEAMMATE_CONTINUE;
+  const record = context.continuationRecord ?? null;
+  const state = recordState(context);
+  if (state === "delivered" || state === "started") return `The work already continued on ${record.machine.host}.`;
+  if (state === "claimed" && record.machine.id !== context.machine?.id) return `${record.machine.host} is continuing the work.`;
+  if (context.targeting?.options) {
+    const goal = answerGoal(context, null);
+    return goal?.mode === "none" ? `Nothing continues the work from this computer: ${goal.reason}` : null;
+  }
+  if (!c || chooseWay(context).way === void 0) return `Nothing continues the work from this computer: ${c ? nothingReason(context) : "Prism cannot read how this question continues."}`;
   return null;
+}
+function continuePreset(context) {
+  const targeting = context.targeting;
+  if (!targeting?.options) return null;
+  const target = context.continuationRecord?.target ?? null;
+  const value = target ? `${target.kind}@${target.machine.id}` : null;
+  return targeting.options.some((option2) => option2.value === value && option2.reason === null) ? value : targeting.preset;
+}
+function continueFields(context) {
+  const targeting = context.targeting;
+  if (!targeting?.options || continueUnavailable(context) !== null) return [];
+  return [choice("goesTo", "Goes to", targeting.options, { required: false, preset: continuePreset(context) })];
+}
+function continueGoal(context, value) {
+  if (!context.targeting?.options) return null;
+  return answerGoal(context, value ?? continuePreset(context));
+}
+function continueLabel(context) {
+  const state = recordState(context);
+  if (state === "failed") return "Try again";
+  const target = context.continuationRecord?.target ?? null;
+  if (state === "pending" && target && target.machine.id !== context.machine?.id) return "Send";
+  return "Continue";
+}
+const LOCAL_SYNC = /* @__PURE__ */ new Set(["no_upstream", "not_a_repository"]);
+const CONTINUATION_CHANGED = "The answer's continuation changed since the page read it; read it again.";
+const CLAIM_UNREACHABLE = "The record store's remote could not be reached, so this computer did not continue the work; try again once it is reachable.";
+async function confirmContinuationClaim(projectRoot, key, claim) {
+  const { storeSyncBase } = await import("./store-artifacts.mjs");
+  const store = await storeSyncBase(projectRoot).catch(() => null);
+  if (!store?.sync) return "won";
+  const { syncRecordStoreNow } = await import("./record-store-sync.mjs");
+  const status = await syncRecordStoreNow(store.base).catch(() => ({ state: "git_failed" }));
+  if (LOCAL_SYNC.has(status?.state)) return "won";
+  if (status?.state !== "ok" && status?.state !== "conflicts") {
+    await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {
+    });
+    return "unreachable";
+  }
+  return (await readContinuation(projectRoot, key))?.nonce === claim.record.nonce ? "won" : "lost";
+}
+async function remoteLastReached(projectRoot) {
+  const { storeSyncBase } = await import("./store-artifacts.mjs");
+  const store = await storeSyncBase(projectRoot).catch(() => null);
+  if (!store?.sync) return true;
+  const { readSyncStatus } = await import("./record-store-sync.mjs");
+  const status = await readSyncStatus(store.base);
+  return !status || LOCAL_SYNC.has(status.state) || status.state === "ok" || status.state === "conflicts";
+}
+function answerEntryOf(context) {
+  if (context.continuationRecord?.answer) return context.continuationRecord.answer;
+  if (context.kind === "gate") {
+    const entries = (context.coordination?.state?.history ?? []).filter((item) => item?.action === "gate.answer" && item.target === context.reference);
+    if (entries.length) return entries.at(-1).id;
+  }
+  const answer = context.gateRecord.answer;
+  return isRecord(answer) && (typeof answer.entry === "string" ? answer.entry : isRecord(answer.entry) && typeof answer.entry.id === "string" ? answer.entry.id : null) || context.gate;
 }
 const GATE_CONTINUE = {
   ...launchBase,
   id: "gate.continue",
   kinds: ["gate", "approval"],
-  label: "Continue",
+  label: continueLabel,
   group: "Question",
-  effect: "Continues the work with your answer in the way you pick; nothing starts until you confirm outside the browser.",
+  effect: CONTINUE_EFFECT,
   target: (context) => context.reference,
-  fields: (context) => [choice("continuation", "Continue with", continuationOptions(context), { required: true })],
-  recommended: (context) => context.continuation && newSessionReason(context.continuation) === null ? { value: "new-session", reason: "A new session reads your answer from the records and needs no live session." } : null,
+  fields: continueFields,
   revision: (context) => context.kind === "approval" ? context.ambiguous ? null : context.gateRecord.current : context.coordination.revision,
   unavailable: continueUnavailable,
   unavailableCode: (context) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
-  after: (values) => ({ continuation: values.continuation }),
-  async launch({ projectRoot, context, env, values }) {
-    const picked = continuationOptions(context).find((item) => item.value === values.continuation);
-    if (!picked || picked.reason) throw fail("action_unavailable", picked?.reason ?? "No way to continue applies to this question.", { reason: picked?.reason ?? null });
-    if (picked.value === "resume") return resumeAsker({ projectRoot, context, env });
-    if (picked.value === "wake") return wakeAsker({ projectRoot, context, env });
+  after: () => null,
+  async launch({ projectRoot, context, env, input }) {
+    const key = gateKey(context);
+    const earlier = context.continuationRecord ?? null;
+    const goal = continueGoal(context, input?.goesTo ?? null);
+    const claim = await claimContinuation(projectRoot, key, answerEntryOf(context), env, { ...earlier ? { answeredBy: earlier.answeredBy } : {}, target: goal ? goalTarget(goal) : earlier?.target ?? null, expected: earlier });
+    if (!claim) {
+      const now = await readContinuation(projectRoot, key);
+      const reason = liveClaim(now) && now.machine.id !== context.machine?.id ? `${now.machine.host} is continuing the work.` : CONTINUATION_CHANGED;
+      throw fail("action_unavailable", reason, { reason });
+    }
+    if (goalRunsHere(goal)) {
+      const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
+      if (confirmed === "unreachable") throw fail("action_unavailable", CLAIM_UNREACHABLE, { reason: CLAIM_UNREACHABLE });
+      if (confirmed === "lost") {
+        const winner = await readContinuation(projectRoot, key);
+        const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
+        throw fail("action_unavailable", reason, { reason });
+      }
+    }
+    const record = claim.record;
+    const done = await continueClaimed({ projectRoot, context, env, claimed: record, goal });
+    const initiative = context.continuation.initiative;
+    return {
+      launch: done.launch,
+      after: { continuation: done.continuation.kind, state: done.continuation.state, launch: done.continuation.launch },
+      initiative,
+      started: done.continuation.state === "started" ? done.continuation.launch : null,
+      continuation: done.continuation,
+      ...done.wake ? { wake: done.wake } : {},
+      ...initiative === null ? { record: false } : {}
+    };
+  }
+};
+async function continueClaimed({ projectRoot, context, env, claimed, goal, record = null }) {
+  const chosen = goal && !goalRunsHere(goal) ? goalWay(context, goal) : !context.continuation ? { state: "none", kind: null, reason: "Prism cannot read how this question continues." } : goal ? goalWay(context, goal) : chooseWay(context);
+  let outcome;
+  if (chosen.way === "wake") outcome = await wakeAsker({ projectRoot, context, env });
+  else if (chosen.way === "resume") outcome = await resumeAsker({ context, env });
+  else if (chosen.way === "new-session") outcome = await startAnsweredSession({ projectRoot, context, env });
+  else outcome = { kind: chosen.kind ?? null, state: chosen.state, reason: chosen.reason, launch: null };
+  const at = outcome.wake?.at ?? (/* @__PURE__ */ new Date()).toISOString();
+  const finished = finishContinuation(projectRoot, gateKey(context), claimed, { state: outcome.state, kind: outcome.kind, reason: outcome.reason, at, ...goal ? { target: goalTarget(goal) } : {} }).catch(() => {
+  });
+  if (record) await Promise.all([finished, record(outcome)]);
+  else await finished;
+  return {
+    continuation: { kind: outcome.kind, state: outcome.state, reason: outcome.reason, at, machine: claimed.machine.host, launch: outcome.launch?.id ?? null },
+    launch: outcome.launch ?? null,
+    wake: outcome.wake ?? null
+  };
+}
+const failedWay = (kind, error) => ({ kind, state: "failed", reason: String(error?.message ?? error).slice(0, 300) || "The continuation failed.", launch: null });
+async function startAnsweredSession({ projectRoot, context, env }) {
+  try {
     const target = context.continuation.launch.context;
     const host = launchHostOf(target);
     const coordinator = await checkedLaunchChoices(target, host);
     const checkout = await realpath(projectRoot);
-    await confirmLaunch({ initiative: target.initiative, host, checkout, env });
     const { launch } = await startLaunch({ projectRoot: checkout, initiative: target.initiative, host, coordinator, answeredGate: context.gate, env });
-    const { provider, model, effort } = coordinator;
-    return { launch, after: { continuation: "new-session", launch: launch.id, host, coordinator: { provider, model, effort } }, initiative: target.initiative, started: launch.id };
+    return { kind: "new-session", state: "started", reason: null, launch };
+  } catch (error) {
+    return failedWay("new-session", error);
   }
-};
-async function resumeAsker({ projectRoot, context, env }) {
-  const kept = context.asker.kept;
-  const initiative = context.continuation.initiative;
-  const resume = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
-  await confirmLaunch({ initiative, host: kept.host, checkout: kept.checkout, resume, env });
-  const again = await readTarget(projectRoot, parseTarget(context.reference), null, void 0, env);
-  const reason = continueUnavailable(again) ?? resumeReason(again, again.continuation);
-  if (reason) throw fail("action_unavailable", reason, { reason });
-  const current = again.asker.kept;
-  const { launch } = await startAskerResume({ checkout: current.checkout, host: current.host, hostSessionId: current.sessionId, resume, env });
-  return { launch, after: { continuation: "resume", launch: launch.id, host: current.host }, initiative, started: launch.id, ...initiative === null ? { record: false } : {} };
+}
+async function resumeAsker({ context, env }) {
+  try {
+    const kept = context.asker.kept;
+    const initiative = context.continuation.initiative;
+    const resume = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
+    const { launch } = await startAskerResume({ checkout: kept.checkout, host: kept.host, hostSessionId: kept.sessionId, resume, env });
+    return { kind: "resume", state: "started", reason: null, launch };
+  } catch (error) {
+    return failedWay("resume", error);
+  }
 }
 async function wakeAsker({ projectRoot, context, env }) {
-  const initiative = context.continuation.initiative;
-  const subject = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
-  const cloud = context.asker.cloudSession;
-  const link = isCloudSessionId(cloud) ? sessionLinkView({ kind: "claude-code-web", id: cloud })?.url ?? null : null;
-  if (!link) throw fail("action_unavailable", "The session that asked is not a cloud session.", { reason: "The session that asked is not a cloud session." });
-  const checkout = await realpath(projectRoot);
-  await confirmLaunch({ initiative, host: "claude-code", checkout, wake: { subject, link }, env });
-  const again = await readTarget(projectRoot, parseTarget(context.reference), null, void 0, env);
-  const reason = continueUnavailable(again) ?? wakeReason(again, again.continuation);
-  if (reason) throw fail("action_unavailable", reason, { reason });
-  const claude = await resolveHost("claude-code", env);
-  if (!claude?.available || !claude.command) {
-    const missing = claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
-    throw fail("action_unavailable", missing, { reason: missing });
+  try {
+    const initiative = context.continuation.initiative;
+    const subject = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
+    const cloud = context.asker.cloudSession;
+    if (!isCloudSessionId(cloud)) throw new Error("The session that asked is not a cloud session.");
+    const claude = await resolveHost("claude-code", env);
+    if (!claude?.available || !claude.command) throw new Error(claude?.reason ?? "Claude Code was not found: no claude executable on PATH.");
+    const checkout = await realpath(projectRoot);
+    const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud, pointer: wakePointer(subject), checkout, env });
+    await keepGateWake(context.reference, wake, env).catch(() => {
+    });
+    return { kind: "wake", state: wake.delivered ? "delivered" : "failed", reason: wake.reason, launch: null, wake };
+  } catch (error) {
+    return failedWay("wake", error);
   }
-  const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud, pointer: wakePointer(subject), checkout, env });
-  await keepGateWake(context.reference, wake, env).catch(() => {
-  });
-  return { launch: null, wake, after: { continuation: "wake", delivered: wake.delivered }, initiative, started: null, ...initiative === null ? { record: false } : {} };
 }
 const LAUNCH_STOP = {
   ...launchBase,
@@ -1004,7 +1215,7 @@ function view(definition, context) {
   const reason = context.shipped && !definition.ownsShipped ? shippedActionReason(context.shipped) : definition.unavailable(context);
   return {
     id: definition.id,
-    label: definition.label,
+    label: typeof definition.label === "function" ? definition.label(context) : definition.label,
     group: definition.group,
     target: definition.target(context),
     value: definition.value(context),
@@ -1150,9 +1361,17 @@ async function check(definition, context, { revision, input, confirmed }) {
   if (current.confirm && (current.confirm.field === null || current.confirm.values.includes(values[current.confirm.field] ?? null)) && confirmed !== true) {
     throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
   }
-  return { current, after };
+  return { current, after, values };
 }
-async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }) {
+async function applyAction(request) {
+  const parsed = parseTarget(request.target);
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval") && (request.action === "gate.answer" || request.action === "gate.continue")) {
+    const key = parsed.kind === "gate" ? { initiative: parsed.initiative, gate: parsed.gate } : { gate: parsed.gate };
+    return serializeContinuation(request.projectRoot, key, () => applyActionNow(request));
+  }
+  return applyActionNow(request);
+}
+async function applyActionNow({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }) {
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const refusal = await storeFormatRefusal(projectRoot, parsed);
@@ -1174,6 +1393,8 @@ async function applyAction({ projectRoot, target, action, input, revision, confi
   });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
+  let claim = null;
+  let goal = null;
   let stored = null;
   if (parsed.kind === "approval") {
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
@@ -1189,6 +1410,8 @@ async function applyAction({ projectRoot, target, action, input, revision, confi
       return { applied, actions: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope } };
     }
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who approved; set one with git config user.name and answer again.");
+    goal = definition.id === "gate.answer" ? claimedGoal(read, read.targeting ?? null, checked.values.goesTo ?? null, await hereOf(read, env)) : null;
+    if (continuesHere(read)) claim = await claimContinuation(projectRoot, { gate: parsed.gate }, applied.id, env, { target: goalTarget(goal) });
     await answerArtifactApproval(projectRoot, { path: gate.artifact.path, scope: gate.artifact.scope, id: gate.id, choice: checked.after.choice, note: checked.after.note, by: { name: applied.by.name, host: os.hostname() }, entry: applied }).catch((error) => {
       if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
       if (error?.code === "artifact_changed") throw fail("artifact_changed", APPROVAL_CHANGED);
@@ -1196,6 +1419,10 @@ async function applyAction({ projectRoot, target, action, input, revision, confi
       if (error?.code === "approval_ambiguous") throw fail("approval_ambiguous", error.message, { reason: error.message });
       if (error?.code === "artifact_nonconforming") throw fail("artifact_nonconforming", error.message, { reason: error.message, artifacts: error.artifacts });
       throw storeRefused(error) ? storeRefusal(error) : error;
+    }).catch(async (error) => {
+      if (claim) await restoreContinuation(projectRoot, { gate: parsed.gate }, claim.record, claim.previous).catch(() => {
+      });
+      throw error;
     });
   } else if (parsed.kind === "artifact") {
     const checked = await check(definition, read, request);
@@ -1256,23 +1483,100 @@ async function applyAction({ projectRoot, target, action, input, revision, confi
   } else {
     const record = async (guard) => (await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination) => {
       const context = await readTarget(projectRoot, parsed, indexer, coordination, env, checkouts, readOptions);
+      if (definition.id === "gate.answer") context.targeting = read.targeting ?? null;
       const checked = await check(definition, context, request);
       if (!checked) return null;
       if (guard) await guard(checked.after, coordination);
+      if (definition.id === "gate.answer") goal = claimedGoal(context, read.targeting ?? null, checked.values.goesTo ?? null, await hereOf(context, env));
       const entry = await entryOf(checked, context);
+      if (definition.id === "gate.answer" && continuesHere(context)) {
+        const claimed = await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env, { target: goalTarget(goal) });
+        claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
+      }
       return { entry, ...definition.change(context, checked.after) };
     } })).entry;
-    applied = parsed.kind === "gate" && definition.id === "gate.answer" ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record }) : await record();
+    try {
+      applied = parsed.kind === "gate" && definition.id === "gate.answer" ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record }) : await record();
+    } catch (error) {
+      if (claim) await restoreContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, claim.record, claim.previous).catch(() => {
+      });
+      throw error;
+    }
+    if (claim && !applied) {
+      await restoreContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, claim.record, claim.previous).catch(() => {
+      });
+      claim = null;
+    }
   }
-  if (parsed.kind === "approval") return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope } };
+  const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, goal, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
+  if (parsed.kind === "approval") {
+    return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, ...definition.id === "gate.answer" ? { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null } : {} };
+  }
   if (parsed.kind === "artifact") return { applied, actions: [view(definition, read)], artifact: { path: read.artifact.path, ...read.artifact.path === null ? { location: read.artifact.location } : {}, scope: read.artifact.scope }, comment: stored.id };
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
   const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
   if (parsed.kind === "gate") {
-    const launch = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;
-    return { applied, actions, launch };
+    const asked = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;
+    return { applied, actions, launch: asked ?? continued?.launch ?? null, ...definition.id === "gate.answer" ? { continuation: continued?.continuation ?? null } : {} };
   }
   return { applied, actions };
+}
+function continueHistory({ projectRoot, reference, initiative, by, via }) {
+  return async (outcome) => {
+    if (initiative === null || !["delivered", "started", "failed"].includes(outcome.state)) return;
+    const entry = { id: randomBytes(16).toString("hex"), action: "gate.continue", target: reference, before: null, after: { continuation: outcome.kind, state: outcome.state, launch: outcome.launch?.id ?? null }, at: (/* @__PURE__ */ new Date()).toISOString(), by, via };
+    await recordPersonAction({ projectRoot, initiative, prepare: async () => ({ entry }) }).catch(() => {
+    });
+  };
+}
+async function continueTargeted({ projectRoot, reference, env = process.env }) {
+  const parsed = parseTarget(reference);
+  if (!parsed || parsed.kind !== "gate" && parsed.kind !== "approval") return null;
+  const key = gateKey(parsed);
+  return serializeContinuation(projectRoot, key, async () => {
+    const context = await readTarget(projectRoot, parsed, prismIndexer, void 0, env).catch(() => null);
+    if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    const record = context.continuationRecord ?? null;
+    if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
+    const kind = record.target.kind;
+    const c = context.continuation;
+    const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
+    const sentHere = partyIsHere(record.sentBy, { machineId: context.machine.id, account: await thisClaudeAccount(env).catch(() => null) });
+    if (!sentHere && reason === null) return null;
+    if (!await remoteLastReached(projectRoot)) return null;
+    const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
+    if (!claim || await confirmContinuationClaim(projectRoot, key, claim) !== "won") return null;
+    const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...sentHere ? {} : { failure: reason } };
+    const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
+    return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
+  });
+}
+async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via, readAgain = readTarget }) {
+  let context;
+  let unread = null;
+  if (!goalRunsHere(goal)) {
+    context = { kind: parsed.kind, initiative: parsed.kind === "gate" ? parsed.initiative : void 0, gate: parsed.gate, continuation: read.continuation ?? null };
+  } else if (parsed.kind === "approval") {
+    context = { ...read, gateRecord: { ...read.gateRecord, answer: read.gateRecord.answer ?? { entry: claimed.answer } } };
+  } else {
+    context = await readAgain(projectRoot, parsed, indexer, void 0, env, checkouts, readOptions).catch((error) => {
+      unread = error;
+      return null;
+    });
+  }
+  const initiative = context ? context.continuation?.initiative ?? null : parsed.initiative;
+  const record = continueHistory({ projectRoot, reference: parsed.reference, initiative, by, via });
+  if (!context) return finishUnread({ projectRoot, key: { initiative: parsed.initiative, gate: parsed.gate }, claimed, error: unread, record });
+  return continueClaimed({ projectRoot, context, env, claimed, goal: settledGoal(context, goal), record });
+}
+async function finishUnread({ projectRoot, key, claimed, error, record }) {
+  const detail = withoutCredentials(String(error?.message ?? error ?? "")).trim();
+  const reason = `Prism could not read the question again after the answer${detail ? `: ${detail}` : "."}`.slice(0, 300);
+  const outcome = { kind: null, state: "failed", reason, launch: null };
+  const at = (/* @__PURE__ */ new Date()).toISOString();
+  await Promise.all([finishContinuation(projectRoot, key, claimed, { state: "failed", kind: null, reason, at }).catch(() => {
+  }), record(outcome)]);
+  return { continuation: { kind: null, state: "failed", reason, at, machine: claimed.machine.host, launch: null }, launch: null, wake: null };
 }
 const launchRefusal = (error) => error instanceof LaunchError ? fail(error.code, error.message) : error;
 function wakeHistoryWarning(error) {
@@ -1282,17 +1586,17 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const checked = await check(definition, context, request);
   let outcome;
   try {
-    outcome = await definition.launch({ projectRoot, context, env, values: checked?.after ?? null });
+    outcome = await definition.launch({ projectRoot, context, env, values: checked?.after ?? null, input: checked?.values ?? null });
   } catch (error) {
     throw launchRefusal(error);
   }
   const entry = await entryOf({ ...checked, after: outcome.after }, context);
-  const wake = outcome.wake === void 0 ? {} : { wake: outcome.wake };
+  const wake = { ...outcome.wake === void 0 ? {} : { wake: outcome.wake }, ...outcome.continuation === void 0 ? {} : { continuation: outcome.continuation } };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
     await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }) });
   } catch (error) {
-    if (outcome.wake !== void 0) {
+    if (outcome.wake !== void 0 || outcome.continuation !== void 0 && !outcome.started) {
       const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
       return { applied: null, actions, launch: outcome.launch, ...wake, warnings: [wakeHistoryWarning(error)] };
     }
@@ -1306,7 +1610,11 @@ export {
   ActionError,
   actionEffect,
   applyAction,
+  claimedGoal,
   componentIndexingStatus,
+  continueAnswer,
+  continueTargeted,
+  goalRunsHere,
   listActionTargets,
   listActions,
   parseTarget,

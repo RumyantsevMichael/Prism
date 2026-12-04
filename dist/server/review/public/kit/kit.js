@@ -37,6 +37,7 @@ import { PrismDialog } from "./elements/prism-dialog.js";
 import { PrismPopover } from "./elements/prism-popover.js";
 import { PrismHoverCard } from "./elements/prism-hover-card.js";
 import { PrismPicker } from "./elements/prism-picker.js";
+import { PrismMenuPicker } from "./elements/prism-menu-picker.js";
 import { PrismDisclosure } from "./elements/prism-disclosure.js";
 import { PrismEmptyState } from "./elements/prism-empty-state.js";
 import { PrismBanner } from "./elements/prism-banner.js";
@@ -106,6 +107,7 @@ const KIT_ELEMENTS = [
   PrismPopover,
   PrismHoverCard,
   PrismPicker,
+  PrismMenuPicker,
   PrismDisclosure,
   PrismEmptyState,
   PrismBanner,

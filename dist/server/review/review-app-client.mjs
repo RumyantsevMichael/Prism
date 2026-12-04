@@ -90,7 +90,7 @@ function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIME
     request.end(text || void 0);
   });
 }
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_COMMAND)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_\w+)$/i;
 const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
 function agentHostSettings(env = process.env) {
   return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));
@@ -122,6 +122,15 @@ function removeStaleLaunchFiles() {
   }
 }
 const EXIT_POLL_MS = 500;
+function scriptHostLaunch({ node, starter, entry, pidFile }) {
+  return {
+    PRISM_LAUNCH_COMMAND: '"%PRISM_LAUNCH_NODE%" "%PRISM_LAUNCH_STARTER%"',
+    PRISM_LAUNCH_NODE: node,
+    PRISM_LAUNCH_STARTER: starter,
+    PRISM_LAUNCH_ENTRY: entry,
+    PRISM_LAUNCH_PID_FILE: pidFile
+  };
+}
 function launchWithoutHandles(entry, env, direct) {
   const app = new EventEmitter();
   app.pid = void 0;
@@ -171,7 +180,7 @@ function launchWithoutHandles(entry, env, direct) {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${pluginPath("dist", "server", "review", "start-detached.mjs")}" "${entry}" "${pidFile}"` }
+      env: { ...env, ...scriptHostLaunch({ node: process.execPath, starter: pluginPath("dist", "server", "review", "start-detached.mjs"), entry, pidFile }) }
     });
   } catch {
     fallBack();
@@ -399,5 +408,6 @@ export {
   controlRequest,
   createReviewAppClient,
   launchReviewApp,
-  lockCleared
+  lockCleared,
+  scriptHostLaunch
 };

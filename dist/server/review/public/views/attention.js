@@ -4,7 +4,7 @@ import { recordKind, recordLabel } from "./entities.js";
 import { claimAttributes } from "./claims.js";
 import { isExpired } from "./claim-index.js";
 import { currentPhase } from "./slice.js";
-import { timeLeft } from "../kit/claim-time.js";
+import { agoText, sinceText, timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
 import { POINT_KINDS, rerunRun, scopeWords, whereChip } from "./format-migration.js";
 import { createActionList } from "./actions.js";
@@ -52,25 +52,21 @@ function answerState(item, draft = {}) {
   const optional = { noteRequired: false, noteLabel: "Note", notePlaceholder: "Anything the agent should know" };
   if (REVIEW_KINDS.has(item.kind)) {
     if (choice === "request-changes") {
-      return { choice, ready: hasNote, noteRequired: true, noteLabel: "What should change", notePlaceholder: "Describe what to change; the agent revises from this note", submitLabel: "Request changes", hint: hasNote ? "" : "Write what should change to send this." };
+      return { choice, ready: hasNote, noteRequired: true, noteLabel: "What should change", notePlaceholder: "Describe what to change; the agent revises from this note", submitLabel: "Request changes" };
     }
-    if (choice === "approve") return { choice, ready: true, ...optional, submitLabel: "Approve", hint: "" };
-    return { choice, ready: false, ...optional, notePlaceholder: "Anything the agent should know; required if you request changes", submitLabel: "Send answer", hint: hasNote ? "Pick Approve or Request changes to send your note." : "Pick Approve or Request changes." };
+    if (choice === "approve") return { choice, ready: true, ...optional, submitLabel: "Approve" };
+    return { choice, ready: false, ...optional, notePlaceholder: "Anything the agent should know; required if you request changes", submitLabel: "Send answer" };
   }
-  if (item.kind === "assistance" && item.launch) return { choice, ready: true, ...optional, noteLabel: "Your answer", notePlaceholder: NO_RESULT_PLACEHOLDER, submitLabel: "Answer and resume", hint: "" };
-  if (item.kind === "assistance") return { choice, ready: true, ...optional, submitLabel: "Mark as done", hint: "" };
+  if (item.kind === "assistance" && item.launch) return { choice, ready: true, ...optional, noteLabel: "Your answer", notePlaceholder: NO_RESULT_PLACEHOLDER, submitLabel: "Answer and resume" };
+  if (item.kind === "assistance") return { choice, ready: true, ...optional, submitLabel: "Mark as done" };
   if (options.length) {
-    return { choice, ready: Boolean(choice) || hasNote, ...optional, notePlaceholder: "Add a note, or answer in your own words without picking an option", submitLabel: "Send answer", hint: choice || hasNote ? "" : "Pick an option or write your answer." };
+    return { choice, ready: Boolean(choice) || hasNote, ...optional, notePlaceholder: "Add a note, or answer in your own words without picking an option", submitLabel: "Send answer" };
   }
-  return { choice, ready: hasNote, noteRequired: true, noteLabel: "Your answer", notePlaceholder: "Answer in your own words", submitLabel: "Send answer", hint: hasNote ? "" : "Write your answer to send it." };
+  return { choice, ready: hasNote, noteRequired: true, noteLabel: "Your answer", notePlaceholder: "Answer in your own words", submitLabel: "Send answer" };
 }
 function noteLabel(state) {
   const label = state.noteLabel === "Note" ? "Note for the agent" : state.noteLabel;
   return `${label} \xB7 ${state.noteRequired ? "required" : "optional"}`;
-}
-function readyText(item, words, ready, fallback) {
-  if (!ready) return words.hint || fallback;
-  return liveHolder(item) ? `Ready to send. ${item.claim.label} resumes shortly after.` : "Ready to send.";
 }
 function when(time, className = "attention-time") {
   return liveTime(time, { className });
@@ -129,13 +125,29 @@ function wakeLine(wake) {
   if (wake.delivered) return `<p class="gate-asker-note" data-wake="delivered"><prism-icon name="check-circle" size="xs" tone="ok"></prism-icon><span>Wake sent ${liveTime(wake.at)}</span></p>`;
   return `<p class="gate-asker-note" data-wake="not-delivered"><prism-icon name="warning" size="xs" tone="danger"></prism-icon><span>${escapeHtml(`Wake not delivered: ${wake.reason ?? "Claude Code gave no reason."}`)}</span></p>`;
 }
+const CONTINUED = { wake: "Woke the cloud session that asked", resume: "Resumed the session that asked", "new-session": "Started a new orchestration session" };
+const CONTINUATION_LOOK = {
+  delivered: { icon: "check-circle", tone: "ok" },
+  started: { icon: "check-circle", tone: "ok" },
+  failed: { icon: "warning", tone: "danger" },
+  claimed: { icon: "clock", tone: "neutral" },
+  pending: { icon: "clock", tone: "neutral" },
+  none: { icon: "info", tone: "neutral" }
+};
+function continuationLine(continuation) {
+  const look = CONTINUATION_LOOK[continuation.state];
+  if (!look) return "";
+  const machine = continuation.machine ?? "another computer";
+  const words = continuation.state === "delivered" || continuation.state === "started" ? `Continued ${liveTime(continuation.at)}: ${escapeHtml(`${CONTINUED[continuation.kind] ?? "Continued the work"} on ${machine}`)}` : escapeHtml(continuation.state === "failed" ? `The work did not continue: ${continuation.reason ?? "Prism gave no reason."}` : continuation.state === "claimed" ? `${machine} is continuing the work.` : continuation.state === "pending" ? continuation.reason ?? `Waiting for ${machine} to continue the work.` : `Nothing continues the work: ${continuation.reason ?? "no way to continue applies."}`);
+  return `<p class="gate-asker-note gate-continuation" data-continuation="${escapeHtml(continuation.state)}"><prism-icon name="${look.icon}" size="xs" tone="${look.tone}"></prism-icon><span>${words}</span></p>`;
+}
 function gateAsker(item) {
   const asker = item.asker;
   if (!asker) return "";
   const where2 = asker.known ? `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " \xB7 cloud session" : ""}` : "";
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
   const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(look.label)}" tip="${escapeHtml(look.tip(asker))}" tabindex="0"></prism-icon>`;
-  const wake = asker.wake ? wakeLine(asker.wake) : "";
+  const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
   return `<section class="gate-asker" aria-label="Asked by">
     <p class="label-caps">Asked by</p>
     <div class="gate-asker-line"><prism-avatar kind="agent" size="sm" name="${escapeHtml(askerName(asker))}"${asker.state === "waiting" ? " live" : ""}></prism-avatar><div class="gate-asker-text"><p class="gate-asker-who"><strong>${escapeHtml(askerName(asker))}</strong>${state}</p>${where2 ? `<p class="gate-asker-where">${escapeHtml(where2)}</p>` : ""}</div></div>
@@ -148,10 +160,35 @@ function gateHolder(item) {
   const left = timeLeft(claim.expiresAt).text ? `, ${liveTime(claim.expiresAt, { format: "left" })}` : "";
   return `<p class="gate-holder"><prism-claim variant="avatar"${claimAttributes(claim)}></prism-claim><span><strong>${escapeHtml(claim.label)}</strong> holds this slice for ${claim.activity === "design" ? "design" : "implementation"}${left}.</span></p>`;
 }
-function sendTo(item) {
-  const asker = item.asker;
-  if (!asker?.known) return "";
-  return `<prism-avatar class="gate-send-to" kind="agent" size="sm" name="${escapeHtml(askerName(asker))}" tip="${escapeHtml(`Your answer goes to ${askerName(asker)}`)}"${asker.state === "waiting" ? " live" : ""}></prism-avatar>`;
+const TARGET_GROUPS = [["asker", "The session that asked"], ["new-session", "A new orchestration session"]];
+function targetDetail(option) {
+  if (option.kind === "new-session" && option.seenAt && option.machine && !option.machine.thisMachine) {
+    return option.online ? `Online \xB7 seen ${agoText(option.seenAt)}` : `Offline ${sinceText(option.seenAt)}`;
+  }
+  return option.reason ?? option.detail ?? "";
+}
+function targetIcon(option) {
+  const name = option?.display ?? "Where the answer goes";
+  return `<prism-avatar slot="icon" kind="agent" size="sm" name="${escapeHtml(name)}"${option?.online ? " live" : ""}></prism-avatar>`;
+}
+function deliverText(item) {
+  if (item.deliver && item.deliver.own === false) return item.deliver.note ?? "";
+  if (item.launch || item.asker?.launched) return "The launched session that asked";
+  return item.asker?.known ? askerName(item.asker) : "";
+}
+function deliverOptions(item, { plain = true } = {}) {
+  return {
+    field: "goesTo",
+    title: "Deliver",
+    className: "gate-deliver",
+    label: "Goes to",
+    heading: "Your answer goes to",
+    groups: TARGET_GROUPS,
+    empty: "Only recorded",
+    detail: targetDetail,
+    icon: targetIcon,
+    plain: () => plain ? deliverText(item) : ""
+  };
 }
 function gateContext(item, ctx) {
   if (!item.context) return "";
@@ -226,18 +263,20 @@ function answerSlot(item) {
   return `<div class="gate-answer">${gateAsker(item)}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
 }
 const ARCHIVE_SESSION = (launch) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
-function answerFormOptions(item) {
+function answerFormOptions(item, { beside = null } = {}) {
   return {
     heading: "Your answer",
+    // The answer ends in its Deliver group: where it goes, then Withdraw beside its submit button, with no hint line.
+    hint: false,
+    deliver: deliverOptions(item),
+    beside,
     tone: (option) => option.value === "request-changes" ? "danger" : null,
-    leading: () => item.launch ? "" : sendTo(item),
     trailing: () => item.launch ? ARCHIVE_SESSION(item.launch) : "",
     wording: (_action, form) => {
       const words = answerState(item, { choice: form.input.choice ?? null, note: form.input.note ?? "" });
       return {
         field: { note: { label: noteLabel(words), placeholder: words.notePlaceholder } },
         submit: { label: words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
-        hint: readyText(item, words, form.ready, form.hint),
         ready: form.ready
       };
     }
@@ -356,36 +395,50 @@ function detailSheet({ head = "", title, body = "", className = "" }) {
     ${body ? `<div class="gate-main">${body}</div>` : ""}
   </article>`;
 }
+function answeredState(item) {
+  const state = item.continuation?.state;
+  if (state === "delivered" || state === "started") return "the work continued";
+  if (state === "claimed" || state === "pending") return "waiting for another computer";
+  if (state === "none") return "nothing continues the work";
+  if (state === "failed") return "the work did not continue";
+  return "waiting for the agent";
+}
+function answeredEnd(item) {
+  const state = item.continuation?.state;
+  if (state === "delivered" || state === "started" || state === "failed") return shortTime(item.answer.answeredAt);
+  if (state === "claimed" || state === "pending") return `<prism-spinner label="Waiting for another computer to continue the work"></prism-spinner>`;
+  return `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>`;
+}
 function answeredDetail(item, ctx) {
   const sent = ctx.state.sentAnswers?.[item.id];
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `${sent ? sentBanner(item, item.answer.choice, item.answer.note) : ""}${gateAsker(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`
+    body: `${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`
   });
 }
-function sentBanner(item, choice, note) {
+function sentBanner(item, choice, note, continuation = null) {
   const text = typeof note === "string" ? note.replace(/\s+/g, " ").trim() : "";
   const words = choice && choice !== "done" ? choiceLabel(item, choice) : text ? `\u201C${text.length > 120 ? `${text.slice(0, 119)}\u2026` : text}\u201D` : "Your answer";
   const who = liveHolder(item) ? `${item.claim.label} picks it up shortly` : "The agent picks it up shortly";
-  return `<prism-banner class="gate-sent" tone="success" heading="Answer sent"><p>${escapeHtml(`${words}. ${who}; the question stays under Answered until it does.`)}</p></prism-banner>`;
+  const next = continuation ? continuedToast(continuation) : `${who}; the question stays under Answered until it does.`;
+  return `<prism-banner class="gate-sent" tone="success" heading="Answer sent"><p>${escapeHtml(`${words}. ${next}`)}</p></prism-banner>`;
 }
 function gateContinue(item) {
   const asker = item.asker;
   if (!asker || item.unavailable || asker.state === "waiting" || asker.state === "open" || asker.launched) return "";
   return `<div class="gate-continue" data-gate="${escapeHtml(item.id)}" data-continue-target="${escapeHtml(answerTarget(item))}"></div>`;
 }
-const CONTINUE_DEADLINE_MS = 33e4;
-const CONTINUE_HINT = "Nothing starts until you confirm outside the browser.";
-const CONTINUE_PICK = "Pick a way to continue.";
+const CONTINUE_DEADLINE_MS = 15e4;
 const withdrawFormOptions = {
-  wording: (action, form) => ({ submit: { label: action.label, variant: "ghost" }, hint: form.ready ? action.effect : form.hint, ready: false })
+  hint: false,
+  wording: (action) => ({ submit: { label: action.label, variant: "ghost", tip: action.effect }, ready: false })
 };
 const continueFormOptions = {
-  heading: "Continue the work",
-  wording: (_action, form) => ({ submit: { label: "Continue", variant: "primary" }, hint: form.ready ? CONTINUE_HINT : form.hint && CONTINUE_PICK, ready: form.ready }),
-  unavailable: (action) => (action.fields?.[0]?.options ?? []).filter((option) => option.reason).map((option) => `<p class="action-reason">${escapeHtml(`${option.label}: ${option.reason}`)}</p>`).join("")
+  hint: false,
+  deliver: deliverOptions(null, { plain: false }),
+  wording: (action) => ({ submit: { label: action.label, variant: "primary", tip: action.effect }, ready: true })
 };
 function closedDetail(item, ctx) {
   const outcome = item.answer ? given(item) : badge(item.reason === "The person withdrew this question without an answer." ? "Withdrawn" : "Closed by the agent");
@@ -412,6 +465,7 @@ function mountAnswers(container, ctx, gates) {
     const item = gates.find((gate) => gate.id === slot.dataset.gate && answerTarget(gate) === slot.dataset.answerTarget);
     if (!item) continue;
     const target = slot.dataset.answerTarget;
+    const withdraw = slot.closest(".gate-answer")?.querySelector(".gate-withdraw[data-withdraw-target]") ?? null;
     lists.push(createActionList({
       root: slot,
       targets: [target],
@@ -421,16 +475,17 @@ function mountAnswers(container, ctx, gates) {
       groups: ["Question"],
       actions: ["gate.answer"],
       emptyText: "This question takes no answer here.",
-      form: answerFormOptions(item),
+      form: answerFormOptions(item, { beside: withdraw ? () => withdraw : null }),
       // The card confirms the answer in place at once, so the question never shows its form or a refusal between the send and the redraw;
-      // the redraw then lists it under Answered, still picked, with the same confirmation.
-      onApplied: (_action, input) => {
-        (ctx.state.sentAnswers ??= {})[item.id] = { choice: input?.choice ?? null };
-        ctx.state.selected = `answered:${item.id}`;
+      // the redraw then lists it under Answered, still picked, with the same confirmation, or under Needs you again when its continuation failed.
+      onApplied: (_action, input, result) => {
+        const continuation = result?.continuation ?? null;
+        (ctx.state.sentAnswers ??= {})[item.id] = { choice: input?.choice ?? null, continuation };
+        ctx.state.selected = continuation?.state === "failed" ? `gate:${item.id}` : `answered:${item.id}`;
         const column = slot.closest(".gate-answer");
         if (column) {
-          for (const part of column.querySelectorAll(".gate-answer-form, .gate-withdraw")) part.remove();
-          column.insertAdjacentHTML("beforeend", sentBanner(item, input?.choice ?? null, input?.note ?? null));
+          for (const part of column.querySelectorAll(".gate-answer-form, .gate-withdraw, .gate-deliver")) part.remove();
+          column.insertAdjacentHTML("beforeend", sentBanner(item, input?.choice ?? null, input?.note ?? null, continuation));
         }
         const row = container.querySelector(`prism-inbox-item[value="${CSS.escape(`gate:${item.id}`)}"]`);
         if (row) {
@@ -442,6 +497,7 @@ function mountAnswers(container, ctx, gates) {
           if (description) description.textContent = "Answered";
         }
         if (item.launch) ctx.showToast("Answer recorded. The launched session resumes with it.");
+        else if (continuation) ctx.showToast(`Answer recorded. ${continuedToast(continuation)}`);
         ctx.rerender();
       },
       // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
@@ -484,6 +540,10 @@ function mountGateActions(container, ctx) {
     mount(slot, slot.dataset.withdrawTarget, "gate.withdraw", {
       api: ctx.actionApi,
       form: withdrawFormOptions,
+      // Withdraw shows only while it is available, beside the answer's submit button.
+      onRender: () => {
+        slot.hidden = !slot.querySelector("[data-action-key] [data-apply]");
+      },
       onApplied: () => {
         ctx.showToast("Question withdrawn. No session starts, and a session that comes back to it learns that it was withdrawn.");
         ctx.rerender();
@@ -496,15 +556,25 @@ function mountGateActions(container, ctx) {
     mount(slot, slot.dataset.continueTarget, "gate.continue", {
       api,
       form: continueFormOptions,
+      onRender: () => {
+        slot.hidden = !slot.querySelector("[data-action-key] [data-apply]");
+      },
       onApplied: (_action, _input, result) => {
-        const wake = result?.wake;
-        ctx.showToast(wake ? wake.delivered ? "The wake was sent. The cloud session reads your answer from Prism's records." : `The wake was not delivered: ${wake.reason ?? "Claude Code gave no reason."}` : "The work continues. The new session acts first on your answer.");
+        ctx.showToast(continuedToast(result?.continuation));
         ctx.rerender();
       },
       onRefused: refused("Nothing started.")
     });
   }
   return lists;
+}
+function continuedToast(continuation) {
+  if (!continuation) return "The work continues.";
+  if (continuation.state === "delivered") return "The cloud session that asked was woken. It reads your answer from Prism's records.";
+  if (continuation.state === "started") return continuation.kind === "resume" ? "The session that asked resumes with your answer." : "A new orchestration session acts first on your answer.";
+  if (continuation.state === "failed") return `The work did not continue: ${continuation.reason ?? "Prism gave no reason."}`;
+  if (continuation.state === "pending") return continuation.reason ?? "Another of your computers continues the work.";
+  return `Nothing continues the work: ${continuation.reason ?? "no way to continue applies."}`;
 }
 const continueApis = /* @__PURE__ */ new WeakMap();
 function continueApi(actionApi) {
@@ -930,7 +1000,8 @@ function render(container, entity, ctx) {
     ...timed.map(({ item, index }) => item.type !== "gate" ? { key: `note:${index}`, ...noteEntry(item, ctx) } : {
       key: `gate:${item.id}`,
       row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" \xB7 ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) },
-      detail: gateDetail(item, ctx)
+      // An answered question waits here again only while its continuation failed, so it shows its answer with why and Try again.
+      detail: item.answer ? answeredDetail(item, ctx) : gateDetail(item, ctx)
     }),
     ...notes.map((item) => ({ key: `note:${data.needsYou.indexOf(item)}`, ...noteEntry(item, ctx) }))
   ];
@@ -942,7 +1013,7 @@ function render(container, entity, ctx) {
   const sent = ctx.state.sentAnswers ??= {};
   const waiting = answered.map((item) => ({
     key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 waiting for the agent`), end: `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>` },
+    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 ${answeredState(item)}`), end: answeredEnd(item) },
     detail: answeredDetail(item, ctx)
   }));
   for (const item of answered) if (sent[item.id]) sent[item.id].shown = true;
@@ -1032,6 +1103,8 @@ export {
   answerState,
   changeHtml,
   continueFormOptions,
+  continuedToast,
+  deliverOptions,
   failedReason,
   gateDetail,
   inspectLabel,

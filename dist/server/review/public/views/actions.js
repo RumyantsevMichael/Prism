@@ -196,19 +196,52 @@ function fieldHtml(action, field, input, { disabled, key, layout, form }) {
 }
 function formWords(form, action, state) {
   const words = form.wording?.(action, state) ?? {};
-  return { field: words.field ?? {}, submit: { label: words.submit?.label ?? action.label, variant: words.submit?.variant ?? "primary" }, hint: words.hint ?? state.hint, ready: Boolean(words.ready) && state.ready };
+  return { field: words.field ?? {}, submit: { label: words.submit?.label ?? action.label, variant: words.submit?.variant ?? "primary", tip: words.submit?.tip ?? "" }, hint: words.hint ?? state.hint, ready: Boolean(words.ready) && state.ready };
 }
-function formHintHtml(id, words) {
+function formHintHtml(id, words, form) {
+  if (form.hint === false) return "";
   return `<p class="action-hint is-form${words.ready ? " is-ready" : ""}" id="${id}-hint" aria-live="polite"><prism-icon name="check-circle" size="sm"${words.ready ? "" : " hidden"}></prism-icon><span class="action-hint-text">${escapeHtml(words.hint)}</span></p>`;
+}
+const availableOption = (field, value) => value === null ? null : (field.options ?? []).find((option) => option.value === value && !option.reason) ?? null;
+function deliverPickerHtml(field, input, { disabled, key, deliver }) {
+  const options = field.options ?? [];
+  const chosen = availableOption(field, normalized(input[field.name])) ?? availableOption(field, field.preset ?? null);
+  const groups = (deliver.groups ?? [[null, ""]]).map(([group, label]) => {
+    const own = options.filter((option) => group === null || option.group === group);
+    if (!own.length) return "";
+    const items = own.map((option) => {
+      const detail = deliver.detail?.(option) ?? option.reason ?? option.consequence ?? "";
+      return `<prism-menu-item type="radio" value="${escapeHtml(option.value)}" data-display="${escapeHtml(option.display ?? option.label ?? option.value)}"${option.reason ? " disabled" : ""}>${escapeHtml(option.label ?? option.value)}${detail ? `<span slot="detail">${escapeHtml(detail)}</span>` : ""}</prism-menu-item>`;
+    }).join("");
+    return `<prism-menu-group label="${escapeHtml(label)}">${items}</prism-menu-group>`;
+  }).join("");
+  const none = !options.some((option) => !option.reason);
+  const icon = deliver.icon?.(chosen) ?? "";
+  return `<prism-menu-picker class="action-deliver-picker" label="${escapeHtml(field.label)}" heading="${escapeHtml(deliver.heading ?? "")}" placeholder="${escapeHtml(deliver.empty ?? "")}"${chosen ? ` value="${escapeHtml(chosen.value)}"` : ""} data-select data-field="${escapeHtml(field.name)}" data-focus-key="${escapeHtml(`${key}|${field.name}`)}"${disabled || none ? " disabled" : ""}>${icon}${groups}</prism-menu-picker>`;
+}
+function deliverHtml(action, state, { disabled, key, form, words, ready }) {
+  const deliver = form.deliver;
+  const field = action.fields.find((candidate) => candidate.name === deliver.field && Array.isArray(candidate.options));
+  const plain = field ? "" : deliver.plain?.(action) ?? "";
+  const line = field ? `<div class="action-deliver-line">${deliverPickerHtml(field, state.input, { disabled, key, deliver })}</div>` : plain ? `<p class="action-deliver-line is-plain"><span class="action-deliver-label">${escapeHtml(deliver.label ?? "")}</span><span class="action-deliver-text">${escapeHtml(plain)}</span></p>` : "";
+  const tip = words.submit.tip ? ` tip="${escapeHtml(words.submit.tip)}"` : "";
+  return `<section class="action-deliver${deliver.className ? ` ${escapeHtml(deliver.className)}` : ""}" aria-label="${escapeHtml(deliver.title ?? "Deliver")}">
+    <p class="label-caps">${escapeHtml(deliver.title ?? "Deliver")}</p>${line}
+    <div class="action-submit is-form is-deliver">${form.beside ? "<span data-form-beside hidden></span>" : ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>
+  </section>`;
 }
 function formHtml(action, entry, state, { disabled, layout, renderMarkdown, form, id }) {
   const { key } = entry;
   const words = formWords(form, action, state);
-  const fields = shownFields(action, state.input).map((field) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
+  const own = (field) => !form.hidden?.includes(field.name) && field.name !== form.deliver?.field;
+  const fields = shownFields(action, state.input).filter(own).map((field) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
   const guidance = form.guidance ? `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, null)}` : "";
   const heading = !fields.includes("action-cards") && form.heading ? `<p class="label-caps">${escapeHtml(form.heading)}</p>` : "";
   const ready = !disabled && state.ready;
-  return `${guidance}${heading}${fields ? `<div class="action-fields is-form">${fields}</div>` : ""}<div class="action-submit is-form">${formHintHtml(id, words)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
+  const body = `${guidance}${heading}${fields ? `<div class="action-fields is-form">${fields}</div>` : ""}`;
+  if (form.deliver) return `${body}${formHintHtml(id, words, form)}${deliverHtml(action, state, { disabled, key, form, words, ready })}`;
+  const tip = words.submit.tip ? ` tip="${escapeHtml(words.submit.tip)}"` : "";
+  return `${body}<div class="action-submit is-form">${formHintHtml(id, words, form)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
 }
 function actionHtml(action, entry, { writable, renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form = null, named = false }) {
   const { key, draft, error, sending } = entry;
@@ -245,11 +278,54 @@ function actionHtml(action, entry, { writable, renderMarkdown, heading, submitLa
     <div class="action-control">${control}<p class="action-error" role="alert"${error ? "" : " hidden"}>${escapeHtml(error ?? "")}</p></div>
   </div>`;
 }
+function copyAttributes(element, model, own) {
+  for (const name of element.getAttributeNames()) if (!model.hasAttribute(name) && !own?.has(name)) element.removeAttribute(name);
+  for (const name of model.getAttributeNames()) if (element.getAttribute(name) !== model.getAttribute(name)) element.setAttribute(name, model.getAttribute(name));
+}
+const SELF_SET = /* @__PURE__ */ new Set(["role", "aria-label", "aria-checked", "aria-disabled", "tabindex", "detailed", "checked"]);
+function updatePicker(live, fresh) {
+  const focusedValue = live.menu.contains(document.activeElement) ? document.activeElement?.closest?.("prism-menu-item")?.getAttribute("value") ?? null : null;
+  copyAttributes(live, fresh, SELF_SET);
+  const icon = [...fresh.children].filter((child) => child.getAttribute("slot") === "icon");
+  if (live.iconElement && live.iconElement.innerHTML !== icon.map((child) => child.outerHTML).join("")) live.iconElement.replaceChildren(...icon);
+  const freshGroups = [...fresh.children].filter((child) => child.localName === "prism-menu-group");
+  const liveGroups = [...live.menu.children].filter((child) => child.localName === "prism-menu-group");
+  const label = (group) => group.getAttribute("label") ?? "";
+  const itemsOf = (group) => [...group.querySelectorAll("prism-menu-item")];
+  const values = (group) => itemsOf(group).map((item) => item.getAttribute("value")).join("\n");
+  const kept = freshGroups.length === liveGroups.length && freshGroups.every((group, at) => label(group) === label(liveGroups[at]) && values(group) === values(liveGroups[at]));
+  if (!kept) {
+    for (const group of liveGroups) group.remove();
+    live.menu.append(...freshGroups);
+  } else {
+    freshGroups.forEach((group, at) => {
+      const liveItems = itemsOf(liveGroups[at]);
+      itemsOf(group).forEach((item, index) => {
+        const own = liveItems[index];
+        copyAttributes(own, item, SELF_SET);
+        if (own.innerHTML !== item.innerHTML) own.replaceChildren(...item.childNodes);
+      });
+    });
+  }
+  live.sync?.();
+  live.menu.place?.();
+  if (!live.menu.isOpen) {
+    if (live.contains(document.activeElement)) live.focus({ preventScroll: true });
+    return;
+  }
+  if (focusedValue === null || live.menu.contains(document.activeElement)) return;
+  const enabled = live.menu.enabledItems ?? [];
+  const target = enabled.find((item) => item.getAttribute("value") === focusedValue) ?? enabled[0];
+  if (!target) return;
+  live.menu.rove?.(target);
+  target.focus({ preventScroll: true });
+}
 const panels = /* @__PURE__ */ new Set();
 const ENABLED = "prism-button:not([disabled]), prism-field:not([disabled]), prism-choice-option:not([disabled])";
 const focusKeyOf = (element) => element?.closest?.("[data-focus-key]")?.dataset.focusKey ?? null;
 const nativeOf = (element) => element?.control ?? (element?.localName === "prism-choice-option" ? element.querySelector("input.prism-choice-input") : null) ?? element;
 const isEnabled = (element) => Boolean(element) && !element.hasAttribute("disabled");
+const inRow = (row, selector) => [...row.querySelectorAll(selector)].find((element) => element.closest("[data-action-key]") === row) ?? null;
 function limitFields(root) {
   for (const field of root.querySelectorAll("prism-field[data-max-length]")) if (field.control) field.control.maxLength = Number(field.dataset.maxLength);
 }
@@ -283,8 +359,18 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     const key = keyOf(target, action);
     let entry = entries.get(key);
     if (!entry) entries.set(key, entry = { key, id: ++sequence, target, error: null, sending: false });
+    if (!hostFieldOf(action)) dropStalePick(key, action);
     entry.draft = hostFieldOf(action) ? runDraftOf(target, action) : drafts[key] ?? null;
     return entry;
+  }
+  function dropStalePick(key, action) {
+    const name = form?.deliver?.field;
+    const values = drafts[key]?.values;
+    const field = name && values && Object.hasOwn(values, name) ? (action.fields ?? []).find((candidate) => candidate.name === name && Array.isArray(candidate.options)) : null;
+    const picked = field ? normalized(values[name]) : null;
+    if (picked === null || availableOption(field, picked)) return;
+    delete values[name];
+    if (!Object.keys(values).length) delete drafts[key];
   }
   const actionsOf = () => wanted.flatMap((target) => (listings.get(target)?.actions ?? []).filter((action) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action) => ({ target, action })));
   const writable = () => !readOnly && wanted.length > 0 && wanted.every((target) => listings.get(target)?.writable === true);
@@ -397,6 +483,48 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     });
     return `${readOnly2}<div class="action-list${compact ? " is-compact" : ""}${form ? " is-form" : ""}">${rows.join("")}</div>`;
   }
+  function placeBeside() {
+    const place = root.querySelector("[data-form-beside]");
+    const element = place ? form?.beside?.() : null;
+    if (element) place.replaceWith(element);
+  }
+  function draw(next) {
+    const live = [...root.querySelectorAll("prism-menu-picker")].find((picker) => picker.menu?.isOpen);
+    if (!live) {
+      root.innerHTML = next;
+      return null;
+    }
+    const template = document.createElement("template");
+    template.innerHTML = next;
+    const fresh = [...template.content.querySelectorAll("prism-menu-picker")].find((picker) => picker.dataset.focusKey === live.dataset.focusKey) ?? null;
+    const chain = (node, top) => {
+      const nodes = [];
+      for (let at = node; at && at !== top; at = at.parentNode) nodes.push(at);
+      return nodes;
+    };
+    const liveChain = fresh ? chain(live, root) : [];
+    const freshChain = fresh ? chain(fresh, template.content) : [];
+    const same2 = fresh && liveChain.length === freshChain.length && liveChain.every((node, at) => node.localName === freshChain[at].localName && (at === 0 || !node.localName.includes("-")));
+    if (!same2) {
+      root.innerHTML = next;
+      return null;
+    }
+    for (let at = 0; at < liveChain.length; at += 1) {
+      const kept = liveChain[at];
+      const model = freshChain[at];
+      const parent = at + 1 < liveChain.length ? liveChain[at + 1] : root;
+      for (const node of [...parent.childNodes]) if (node !== kept) node.remove();
+      const before = [];
+      for (let node = model.previousSibling; node; node = node.previousSibling) before.unshift(node);
+      const after = [];
+      for (let node = model.nextSibling; node; node = node.nextSibling) after.push(node);
+      kept.before(...before);
+      kept.after(...after);
+      if (at > 0) copyAttributes(kept, model, null);
+    }
+    updatePicker(live, fresh);
+    return live;
+  }
   function render() {
     const next = html();
     if (next === rendered && root.childElementCount) {
@@ -410,11 +538,13 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     waitingFocus = null;
     const selection = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
     rendered = next;
-    root.innerHTML = next;
+    const kept = draw(next);
+    placeBeside();
     limitFields(root);
     syncRunChoices();
-    if (inRun?.isConnected) inRun.focus({ preventScroll: true });
-    else if (focusKey) {
+    const keeps = Boolean(kept?.contains(document.activeElement));
+    if (inRun?.isConnected && !keeps) inRun.focus({ preventScroll: true });
+    else if (focusKey && !keeps) {
       const target = [...root.querySelectorAll("[data-focus-key]")].find((element) => element.dataset.focusKey === focusKey);
       const fallback = isEnabled(target) ? target : root.querySelector(`[data-action-key="${CSS.escape(focusKey.split("|").slice(0, 2).join("|"))}"] :is(${ENABLED})`);
       if (!isEnabled(target) && target) waitingFocus = focusKey;
@@ -523,12 +653,12 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
   }
   function updateForm(item, state) {
     const words = formWords(form, item.action, state);
-    const apply = item.row.querySelector("[data-apply]");
+    const apply = inRow(item.row, "[data-apply]");
     if (apply) {
       if (apply.textContent !== words.submit.label) apply.textContent = words.submit.label;
       apply.setAttribute("variant", words.submit.variant);
     }
-    const hint = item.row.querySelector(".action-hint");
+    const hint = inRow(item.row, ".action-hint");
     if (hint) {
       const text = hint.querySelector(".action-hint-text");
       if (text.textContent !== words.hint) text.textContent = words.hint;
@@ -544,14 +674,14 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
         if (field.getAttribute("placeholder") !== (own.placeholder ?? "")) field.setAttribute("placeholder", own.placeholder ?? "");
       }
     }
-    item.row.querySelector(".action-error").hidden = true;
+    inRow(item.row, ".action-error").hidden = true;
   }
   root.addEventListener("click", (event) => {
     if (event.target.closest?.("[data-run-choices]")) return;
     const button = event.target.closest("prism-button");
     if (!button || button.disabled || !root.contains(button)) return;
     const item = locate(button);
-    if (!item) return;
+    if (!item || item.entry.sending) return;
     const values = { ...item.entry.draft?.values ?? {} };
     if (button.hasAttribute("data-option")) {
       if (button.hasAttribute("data-many")) {
@@ -591,15 +721,15 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     setDraft(item.entry, { ...item.entry.draft?.values ?? {}, [field.dataset.field]: field.value });
     item.entry.error = null;
     const state = actionFormState(item.action, item.entry.draft);
-    const apply = item.row.querySelector("[data-apply]");
+    const apply = inRow(item.row, "[data-apply]");
     if (apply) apply.toggleAttribute("disabled", !state.ready || item.entry.sending);
     if (form) {
       updateForm(item, state);
       return;
     }
-    const hint = item.row.querySelector(".action-hint");
+    const hint = inRow(item.row, ".action-hint");
     if (hint && hint.textContent !== state.hint) hint.textContent = state.hint;
-    item.row.querySelector(".action-error").hidden = true;
+    inRow(item.row, ".action-error").hidden = true;
     for (const other of item.row.querySelectorAll("prism-field[data-field]")) {
       const required = isRequired(item.action.fields.find((candidate) => candidate.name === other.dataset.field), state.input);
       other.toggleAttribute("required", required);
@@ -611,7 +741,7 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
     }
   });
   root.addEventListener("change", (event) => {
-    const field = event.target.closest?.(":is(prism-field, prism-choice)[data-select]");
+    const field = event.target.closest?.(":is(prism-field, prism-choice, prism-menu-picker)[data-select]");
     const item = field && root.contains(field) ? locate(field) : null;
     if (!item) return;
     item.entry.error = null;
@@ -621,7 +751,7 @@ function createActionList({ root, targets, api, drafts = {}, renderMarkdown = nu
       return;
     }
     const values = { ...item.entry.draft?.values ?? {}, [field.dataset.field]: field.value };
-    if (!batch && appliesOnPick(item.action)) {
+    if (!batch && !form?.deliver && appliesOnPick(item.action)) {
       if (actionFormState(item.action, { values }).ready) void send(item, values);
       else render();
       return;
