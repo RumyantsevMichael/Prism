@@ -222,6 +222,19 @@ A test waits for the event or state it checks, never for a fixed time, because a
 
 Prefer an event the code already gives, such as a locator's `waitFor`, a response, or a pushed event, and add one to the code where that is cheap.
 `npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `checks` job runs it.
+It also counts every other sleep in `test/`, such as a file's own `delay` helper or a Promise around `setTimeout`, against `scripts/test-waits-known.json`.
+A file may not gain a sleep over its known number.
+When a change removes one, `npm run check:test-waits -- --update` lowers the number, and the check fails until it does, so the list only shrinks.
+
+### Cleaning up after tests
+
+A test that starts a server, a browser, or a child process stops it before the folders it works in are removed, because Windows refuses to remove a folder that a running process works in or holds open.
+`test/server/fixtures/teardown.mjs` holds the helpers:
+
+- `defer(context, step)` runs a cleanup step after the test, the last one given first, like a stack.
+- `removeLast(context, folder)` removes a folder that the test made only after every deferred step has run, and retries a file that Windows holds a moment longer.
+
+Give every temporary folder to `removeLast` rather than to `defer` or an after hook, so its removal never depends on the order in which the test made the folder and started the processes.
 
 ### Review app design values
 

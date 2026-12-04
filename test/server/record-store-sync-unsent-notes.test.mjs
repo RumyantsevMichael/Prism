@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { defer } from "./fixtures/teardown.mjs";
-import { pause } from "./fixtures/wait.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
+import { pause, READY_WAIT_MS, settled, WAIT_MS } from "./fixtures/wait.mjs";
 import { notes, prismServer, repository } from "./fixtures/repository-checkouts.mjs";
 
 // A saved version is named by the next tool result that a server writes to its host, so a result that is never written, as for a cancelled call or a wait the session's end aborts,
@@ -25,14 +25,18 @@ const NO_NATIVE_ASSETS = fileURLToPath(new URL("./fixtures/native-manifest-unava
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 const exists = (target) => access(target).then(() => true, () => false);
 
-async function eventually(check, timeoutMs, label) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) assert.fail(`${label} did not hold within ${timeoutMs} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+async function eventually(check, label, timeout = WAIT_MS) {
+  const value = await settled(check, Boolean, { timeout, every: 100 });
+  if (!value) assert.fail(`${label} did not hold within ${timeout} ms`);
+  return value;
+}
+
+// Whether a wait holds the gate in its session's notice record: a wait holds its gates from its first read until it ends.
+async function holding(app, gateId) {
+  const folder = path.join(app, "person-change-notices");
+  const files = await readdir(folder).catch(() => []);
+  const records = await Promise.all(files.filter((name) => name.endsWith(".json")).map((name) => readFile(path.join(folder, name), "utf8").then(JSON.parse, () => ({}))));
+  return records.some((record) => (record.waits ?? []).some((item) => item.gates?.includes(gateId)));
 }
 
 // A Prism server that a Claude Code host started, so wait_for_user_gate waits until it is answered or cancelled.
@@ -54,7 +58,8 @@ function waitingServer(context, root, app) {
   let next = 1;
   const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   const request = (method, params) => { const id = next++; send({ id, method, params }); return id; };
-  const response = (id) => eventually(() => messages.find((message) => message.id === id), 20000, `the response to request ${id}`);
+  // A call on a store whose sync is on runs Git against the store's remote, which a busy Windows runner can stretch well past the usual ceiling.
+  const response = (id) => eventually(() => messages.find((message) => message.id === id), `the response to request ${id}`, READY_WAIT_MS);
   const call = (name, args = {}) => response(request("tools/call", { name, arguments: { projectRoot: root, ...args } }));
   return { root, messages, send, request, response, call, close };
 }
@@ -64,7 +69,7 @@ async function savedDuringWait(context) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-unsent-notes-")));
   // The folder is removed after every server started in it has stopped, since Windows refuses to remove a folder that a running process works in,
   // and the removal retries a file that Windows still holds for a moment after the server and its Git processes ended.
-  defer(context, () => rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+  removeLast(context, parent);
   git(parent, "init", "-q", "--bare", "-b", "main", "remote.git");
   git(parent, "clone", "-q", "remote.git", "store");
   const store = path.join(parent, "store");
@@ -88,7 +93,7 @@ async function savedDuringWait(context) {
   await mkdir(path.dirname(notice), { recursive: true });
   await writeFile(notice, "{}\n");
   const wait = prism.request("tools/call", { name: "wait_for_user_gate", arguments: { projectRoot: root, initiative: "reports", gateIds: [gateId] } });
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  await eventually(() => holding(app, gateId), "the wait holding its gate");
   return { parent, root, app, prism, wait, savedAs, notice };
 }
 
@@ -100,7 +105,7 @@ test("a cancelled wait is never written, so it leaves the saved version pending 
   assert.equal(await exists(notice), true, "the cancelled result cleared no pending notice");
   const named = notes(await prism.call("get_roadmap"));
   assert.ok(named.includes(".prism/roadmap.json") && named.includes(savedAs), named);
-  await eventually(async () => !(await exists(notice)), 5000, "the written result clearing the notice it carried");
+  await eventually(async () => !(await exists(notice)), "the written result clearing the notice it carried");
   assert.equal(notes(await prism.call("get_roadmap")).includes(savedAs), false, "the saved version is named once");
   await prism.close();
 });
@@ -113,7 +118,7 @@ test("a wait that the session's end aborts is never written, so the next server 
   const later = await prismServer(context, root, { appFolder: app });
   const named = notes(await later.call("get_roadmap", {}));
   assert.ok(named.includes(savedAs), named);
-  await eventually(async () => !(await exists(notice)), 5000, "the written result clearing the notice it carried");
+  await eventually(async () => !(await exists(notice)), "the written result clearing the notice it carried");
   assert.deepEqual(await readdir(path.dirname(notice)), []);
   await later.close();
 });
@@ -129,7 +134,7 @@ test("any call that the host cancels before its result is written gets no respon
   }
   const named = notes(await prism.call("get_roadmap"));
   assert.ok(named.includes(savedAs), named);
-  await eventually(async () => !(await exists(notice)), 5000, "the written result clearing the notice it carried");
+  await eventually(async () => !(await exists(notice)), "the written result clearing the notice it carried");
   // A cancel that arrives after a result was written changes nothing for the next call.
   const answered = prism.request("tools/call", { name: "get_roadmap", arguments: { projectRoot: prism.root } });
   await prism.response(answered);

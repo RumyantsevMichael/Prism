@@ -1,14 +1,15 @@
 // Browser helpers for the review app UI kit's acceptance tests.
 // Playwright is not a dependency of this repository, so the browser tests use an installed copy, local or global, and skip with a message that says how to install it.
 import "./no-host-path.mjs";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cp, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHROMIUM_OPTIONS } from "../../../scripts/review-demo/layout-audit.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { repainted, WAIT_MS } from "./wait.mjs";
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -37,7 +38,7 @@ export const skip = playwright ? false : "Playwright is not installed; run npm i
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   // A Git command that the review server started for a page may still be ending in the folder, which Windows reports as busy for a moment.
-  defer(context, () => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  removeLast(context, directory);
   return directory;
 }
 
@@ -60,12 +61,49 @@ async function reviewServer() {
   return import("../../../dist/server/review/review-server.mjs");
 }
 
+// Seeding a demo project runs Prism's tools end to end, which takes seconds on Linux and can take most of a test's time on a busy Windows runner.
+// A test process seeds each demo once into a template, with its own review app folder, and each test gets a copy of the template.
+// The seed records some absolute paths, so the copy names its own folders wherever the template's appear.
+const templates = new Map();
+
+function seedTemplate(seed) {
+  if (!templates.has(seed)) {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "prism-kit-template-"));
+    process.once("exit", () => rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    const template = realpathSync(parent);
+    mkdirSync(path.join(template, "app"));
+    const env = { ...process.env, PLUGIN_DATA: path.join(template, "data"), PRISM_REVIEW_APP_DIR: path.join(template, "app") };
+    templates.set(seed, new Promise((resolve, reject) => {
+      execFile(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), path.join(template, "project")], { env }, (error) => error ? reject(error) : resolve(template));
+    }));
+  }
+  return templates.get(seed);
+}
+
+// Copies a folder of the template and rewrites the template's paths in its text files, in plain and in JSON-escaped spelling.
+async function copyNamed(from, to, names) {
+  await cp(from, to, { recursive: true });
+  const files = (await readdir(to, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && !entry.parentPath.split(path.sep).includes(".git"));
+  for (const entry of files) {
+    const file = path.join(entry.parentPath, entry.name);
+    const text = await readFile(file, "utf8");
+    let changed = text;
+    for (const [before, after] of names) changed = changed.split(before).join(after).split(JSON.stringify(before).slice(1, -1)).join(JSON.stringify(after).slice(1, -1));
+    if (changed !== text) await writeFile(file, changed);
+  }
+}
+
 /** A demo project built by the review demo seed, with initiatives, slices, documents, records, and gates. */
 export async function demoProject(context, seed = "seed.mjs") {
+  const template = await seedTemplate(seed);
   const parent = await temporary(context, "prism-kit-demo-");
-  const root = path.join(parent, "project");
-  execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), root], { stdio: "ignore", env: { ...process.env, PLUGIN_DATA: path.join(parent, "data") } });
-  return root;
+  const app = process.env.PRISM_REVIEW_APP_DIR;
+  const names = [[template, parent], ...(app ? [[path.join(template, "app"), app]] : [])].sort((left, right) => right[0].length - left[0].length);
+  for (const folder of ["project", "project-data", "data"]) {
+    if (existsSync(path.join(template, folder))) await copyNamed(path.join(template, folder), path.join(parent, folder), names);
+  }
+  if (app) await copyNamed(path.join(template, "app"), app, names);
+  return path.join(parent, "project");
 }
 
 /** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
