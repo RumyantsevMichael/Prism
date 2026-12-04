@@ -995,7 +995,7 @@ Type `@` in a note or reply to mention a work item or an agent session: choose t
 The agent sessions you can mention are the sessions the Agents page lists, also those that wrote no note, each with its work, who runs it where, and whether it runs; a tab that can only read lists none.
 Your reply to a note that an agent wrote is sent to that agent's session, and a note or reply that mentions a session is sent to that session; a note that replies to no agent and mentions nothing is sent nowhere.
 A session that waits on a question in Prism, or that runs, reads what you sent with its next Prism call, or with your next prompt there in Claude Code.
-When the session is not running, the page continues it once you confirm outside the browser, as continuing an answered question does: it wakes an idle cloud session, or resumes the session on this computer under its own id, and it never starts a new session for a note.
+When the session is not running, the page continues it once you confirm outside the browser, unlike an answer to a question, which continues its work in the same press: it wakes an idle cloud session, or resumes the session on this computer under its own id, and it never starts a new session for a note.
 A mention of a work item reaches each running session that works on that item, once each, and wakes or starts nothing; with no such session it is kept for the agents that start on it.
 **Sent to** shows each mention with how far it got: delivered, with how and when, waiting for the session, with why, or not reached, with the reason, and the note stays open either way.
 A reply or mention that a teammate wrote on another machine, which a record store sync brings, starts nothing on this computer.
@@ -1004,6 +1004,7 @@ In a note's popover, write in **Reply** and select **Reply** to answer it, selec
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
 An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
 A diagram or a structured view, such as an API view, takes notes on the whole view only, and they show after it; selecting text inside it opens no note.

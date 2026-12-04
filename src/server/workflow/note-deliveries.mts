@@ -313,7 +313,7 @@ export const settledContinuations = () => Promise.allSettled([...continuing]);
 /**
  * Continue each session that a person's own note or reply, applied in this review app, was sent to, apart from the action's response:
  * a session that waits on a gate or runs reads the note itself and stays pending with why; a session that is not running is woken when it is an idle cloud session,
- * or resumed on this machine under its own id, as a gate answer continues its asker, once the person confirmed it outside the page; and never a new session.
+ * or resumed on this machine under its own id, once the person confirmed it outside the page, unlike a gate answer, which continues its asker in the same press; and never a new session.
  * A delivery that no wake or resume can continue, or whose wake or resume fails, or whose session Prism cannot find, is recorded not-reached with the reason.
  * sent lists { note, reply, session } as the store applied them, at the artifact's location, whose checkout path is path or null.
  */
