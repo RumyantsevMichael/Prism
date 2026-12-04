@@ -613,9 +613,11 @@ A moved file leaves the checkout only right before Prism writes the result that 
 An interruption that comes after a file left the checkout but before the result was written can leave that removal unreported, so the first Prism tool call of each later agent session reports such a file as moved earlier, with the tracked files that still name its old path, until you stage or commit its removal.
 Files that a move kept in the checkout, such as an image in a plan folder or a file whose store copy differs, are counted apart beside the store as a plain note, without names, since they stay until a person settles each as the move's report said, and no tool call moves them.
 When the last sync did not succeed, clicking the sync state opens its message, its time, and every saved conflict.
+A copy that a sync saved under `.prism-sync/conflicts/` keeps the sync state in the warning tone, such as `Synced 2 min ago · 1 saved conflict`, after later syncs go through and after an agent's tool result named it, because only you can tell whether the change it holds still matters.
+The warning clears once no saved copy is left under `.prism-sync/conflicts/` in the store, so remove each copy there when you have redone or dropped its change; a failed sync's danger tone still outranks it.
 Each saved conflict shows the saved local copy against the current record as a diff, so you can ask an agent to redo the change that lost.
 A saved copy or current record larger than its kind's limit, or one that is a link, shows its size and where the copy stays instead, because Prism reads none of its bytes.
-The list shows saved records, while a saved artifact is named in the next tool result as described above.
+The list shows saved records with their diffs, and below them names each other saved copy, such as an artifact's, by where it waits, while the next tool result names a saved artifact to the agent as described above.
 
 | State | Meaning | What to do |
 | --- | --- | --- |

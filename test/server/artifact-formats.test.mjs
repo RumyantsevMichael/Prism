@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { mcp } from "./fixtures/shipped-work.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { removeLast } from "./fixtures/teardown.mjs";
 import { ADR, CONFORMING, FEATURE, PATHS, REFERENCES, REQUIREMENT, TYPES, checked, entryOf, exampleOf, formatServer, listedRules, reference, rulesOf, write } from "./fixtures/artifact-formats.mjs";
 
 // The requirement, ADR, and feature formats: their references, their examples, and what check_artifacts reports, through the MCP server.
@@ -199,7 +199,7 @@ test("clauses 14, 15: an artifact that breaks the current version but conforms t
 
 test("clause 11: a configuration that turns a path off skips its artifacts", async (context) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-formats-off-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await write(root, ".prism/workflow.md", "## Paths\n- Requirements: docs/requirements/\n- ADRs: n/a\n- Feature files: n/a\n- Glossary: n/a\n");
   for (const [file, text] of Object.entries(CONFORMING)) await write(root, file, text);
   const call = await mcp(context, root);

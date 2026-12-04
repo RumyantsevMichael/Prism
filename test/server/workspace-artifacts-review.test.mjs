@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { answerGate, artifactConfig, browserRequest, checkout, cloneOf, closeServers, commitFiles, eventually, git, isolateGit, notes, ok, READ_ONLY, refused, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { launch, openPage, skip as noBrowser } from "./fixtures/kit-browser.mjs";
+import { viewerEvents } from "./fixtures/viewer-events.mjs";
+import { pause } from "./fixtures/wait.mjs";
 
 // Contract clauses 39-42 of the workspace-artifacts design: people review artifact changes against the accepted version and comment through the store.
 const environment = await isolateGit();
@@ -30,7 +31,6 @@ const commentTarget = (file = FILE, scope = "workspace") => `artifact:${scope}:$
 const comment = (review, { path: file, scope, version: revision, line, text }, headers = {}) =>
   browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target: commentTarget(file, scope), input: { line: String(line), text }, revision }, headers });
 const commentFiles = async (store) => (await readdir(COMMENTS(store)).catch(() => [])).filter((name) => name.endsWith(".json"));
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const entryId = (number) => number.toString(16).padStart(32, "0");
 // A comment file's name as clause 40 writes it, from the comment's at, with which a reader requires the name to begin.
 const commentName = (number, at = "2026-11-07T00:00:00.000Z") => `${at.replace(/[:.]/g, "-")}-${number.toString(16).padStart(8, "0")}.json`;
@@ -105,49 +105,21 @@ test("clause 40: a comment is the review app's artifact.comment action, stored i
   assert.equal((await commentFiles(place.store)).length, 2, "the old route stores nothing");
 });
 
-// Reads named events from a viewer stream, as a connected tab receives them, until it has seen count of them.
-function viewerEvents(context, url, name, count) {
-  return new Promise((resolve, reject) => {
-    const seen = [];
-    const request = http.get(url, (response) => {
-      context.after(() => response.destroy());
-      let buffer = "";
-      response.on("data", (chunk) => {
-        buffer += chunk.toString("utf8");
-        let end;
-        while ((end = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.+)$/m.exec(block)?.[1];
-          const data = /^data: (.+)$/m.exec(block)?.[1];
-          if (event === name) {
-            seen.push(JSON.parse(data));
-            if (seen.length === count) resolve(seen);
-          }
-        }
-      });
-    });
-    request.once("error", reject);
-    setTimeout(() => reject(new Error(`Saw ${seen.length} ${name} events.`)), 8000).unref();
-  });
-}
-
 const recentComments = async (review) => (await browserRequest(review, "/api/entity?ref=attention")).body.data.recentChanges.filter((entry) => entry.action === "artifact.comment");
 
 test("clause 40: every applied comment shows in Attention's recent changes of each checkout that sees the artifact, and reaches every connected tab as it is applied", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const scope = (await artifactView(review)).artifact.scope;
-  const tabs = [viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)];
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  const tabs = await Promise.all([viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)]);
   const first = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await pause(15, "the second comment needs a later time than the first, which orders them newest first");
   const second = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const expected = [second, first].map((posted) => ({ ...posted.body.applied, initiative: null, artifact: { path: FILE, scope } }));
   assert.deepEqual(await recentComments(review), expected, "the checkout lists both comments, newest first, read from their files");
-  for (const events of await Promise.all(tabs)) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each comment as it is applied");
+  for (const events of await Promise.all(tabs.map((tab) => tab.events))) assert.deepEqual(events, [expected[1], expected[0]], "each connected tab receives each comment as it is applied");
   const web = await checkout(place, "web");
   assert.deepEqual(await recentComments(await reviewBrowser(context, web)), expected, "another checkout that sees the artifact lists them too");
 });
@@ -235,7 +207,7 @@ test("clause 42: an artifact's comments move with it to another scope, and their
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
   const first = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  await pause(15);
+  await pause(15, "the second comment needs a later time than the first, which orders them newest first");
   const second = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 5, text: "Round totals?" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const before = ok(await prism.call("get_artifact", { path: FILE })).comments;

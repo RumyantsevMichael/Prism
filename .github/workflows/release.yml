@@ -88,6 +88,10 @@ jobs:
 
   readiness-validate:
     needs: [release-please, readiness-guard]
+    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.pr_sha }}
@@ -123,6 +127,8 @@ jobs:
           node scripts/release-package.mjs build "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "v$VERSION" "$RUNNER_TEMP/natives"
           node scripts/release-package.mjs serve "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "prism--v$VERSION" "$RUNNER_TEMP/served" > "$RUNNER_TEMP/served.env"
           . "$RUNNER_TEMP/served.env"
+          # The check after the merge runs from a checkout with no built runtime, so this one removes it and calls only what the hosts installed.
+          rm -rf dist
           GIT_CONFIG_GLOBAL="$gitconfig" node scripts/host-smoke.mjs --marketplace "$catalog" claude codex
 
   readiness:
@@ -149,6 +155,10 @@ jobs:
   release-validate:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
+    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}

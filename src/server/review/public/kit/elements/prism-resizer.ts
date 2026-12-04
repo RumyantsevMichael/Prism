@@ -88,7 +88,9 @@ export class PrismResizer extends Base {
     // A pointer can move many times a frame, and each width the page applies lays the page out again, so a drag reports at most one width a frame.
     let frame = 0;
     let latest = startX;
+    let moved = false;
     const move = (next: any) => {
+      moved = true;
       latest = next.clientX;
       if (frame) return;
       frame = requestAnimationFrame(() => {
@@ -103,7 +105,8 @@ export class PrismResizer extends Base {
       this.removeEventListener("pointerup", stop);
       this.removeEventListener("pointercancel", stop);
       this.toggleAttribute("dragging", false);
-      this.report(widthAt(last.clientX), true);
+      // A press that never moved reports no width, so each click of a double click stores nothing that could land after the reset.
+      if (moved) this.report(widthAt(last.clientX), true);
     };
     this.addEventListener("pointermove", move);
     this.addEventListener("pointerup", stop);

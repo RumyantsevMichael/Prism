@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { cloneOf, repository } from "./fixtures/repository-checkouts.mjs";
+import { settled } from "./fixtures/wait.mjs";
 import { cancelRecordSyncs } from "../../dist/server/workflow/record-store-sync.mjs";
 import { forgetMigrations, recordStoreOf } from "../../dist/server/workflow/record-store.mjs";
 import { checkRepositoryName } from "../../dist/server/workflow/repository-names.mjs";
@@ -24,6 +25,9 @@ const fail = (code, message, details) => Object.assign(new Error(message), { cod
 const exists = (target) => access(target).then(() => true, () => false);
 const outcome = (promise) => promise.then((value) => value, (error) => ({ code: error.code, pending: error.pending === true }));
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+// A registering check writes its pending marker and then its registration before its confirming sync starts,
+// so once the registration file shows, the registration is pending to every other check until that sync settles.
+const registering = (value, name) => settled(() => exists(value.registration(name)), true, { every: 20 });
 
 // A path store that is a clone of a bare remote, with the given ignore file, beside a checkout of repository api on github.com.
 async function store(context, { gitignore = null } = {}) {
@@ -50,7 +54,7 @@ test("a checkout without store sync does not accept a registration that a synced
   const unsynced = await cloneOf(value.api, value.parent, "api-unsynced", { remote: "https://github.com/acme/api.git" });
   value.slowRemote();
   const first = outcome(check(value, value.api, "api", true));
-  await pause(500);
+  assert.equal(await registering(value, "api"), true, "the first check registered api and is confirming it");
   const concurrent = await outcome(check(value, unsynced, "api", false));
   assert.deepEqual(await first, { code: "repository_unconfirmed", pending: false });
   assert.equal(await exists(value.registration("api")), false, "the registration was withdrawn");
@@ -64,7 +68,7 @@ test("a check that a pending registration would refuse answers repository_unconf
   const other = await repository(value.parent, "other", { remote: "https://github.com/beta/api.git" });
   value.slowRemote();
   const first = outcome(check(value, value.api, "api", true));
-  await pause(500);
+  assert.equal(await registering(value, "api"), true, "the first check registered api and is confirming it");
   // The same remote under another name, and the same name for another remote, are each decided only by the pending registration.
   assert.deepEqual(await outcome(check(value, web, "web", false)), { code: "repository_unconfirmed", pending: true });
   assert.deepEqual(await outcome(check(value, other, "api", true)), { code: "repository_unconfirmed", pending: true });
@@ -80,7 +84,7 @@ test("a pending refusal is not trusted for the five seconds a refusal is", async
   const unsynced = await cloneOf(value.api, value.parent, "api-plain", { remote: "https://github.com/acme/api.git", ...config });
   value.slowRemote();
   const first = outcome(recordStoreOf(synced));
-  await pause(500);
+  assert.equal(await registering(value, "api"), true, "the first check registered api and is confirming it");
   assert.equal((await outcome(recordStoreOf(unsynced))).code, "repository_unconfirmed");
   assert.equal((await first).code, "repository_unconfirmed");
   assert.equal((await recordStoreOf(unsynced)).repository, "api", "the next operation checks again instead of repeating the pending refusal");
@@ -92,7 +96,7 @@ test("an accepting check never waits for another registration's confirming sync"
   const web = await repository(value.parent, "web", { remote: "https://github.com/acme/web.git" });
   value.slowRemote();
   const confirming = outcome(check(value, web, "web", true));
-  await pause(500);
+  assert.equal(await registering(value, "web"), true, "the first check registered web and is confirming it");
   // A check nested inside a held record lock makes the same call, so it must answer at once while web is still being confirmed.
   const started = Date.now();
   assert.deepEqual(await check(value, value.api, "api", true), { repository: "api", created: false });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -11,7 +11,7 @@ import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { writeOverview } from "./fixtures/overview.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 import { INITIATIVE, actionProject, authorOf } from "./fixtures/review-actions.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const { applyAction, listActions } = await import("../../dist/server/workflow/actions.mjs");
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
@@ -44,7 +44,7 @@ async function person(root, action, input, { confirmed = false, actionTarget = t
 
 async function dataDirectory(context) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notices-data-")));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return directory;
 }
 

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { DURATIONS, durationsFile, parseShard, shardFiles, testFiles } from "./test-shard.mjs";
+import { browserFiles, collectDurations, DURATIONS, durationsFile, durationTable, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -18,6 +19,20 @@ test("every server test file runs in exactly one shard, whatever the shard count
     const listed = shardFiles(files, durations, parts).flatMap((shard) => shard.files);
     assert.deepEqual([...listed].sort(), files, `${parts} shards list each file once`);
   }
+});
+
+test("every server test file runs once, in one shard or in the timing run, and each timing file is a test file", async () => {
+  const files = testFiles();
+  for (const file of TIMING_FILES) assert.ok(files.includes(file), `${file} is a server test file`);
+  const durations = JSON.parse(await readFile(path.join(ROOT, DURATIONS), "utf8"));
+  const sharded = shardFiles(shardedFiles(), durations, 4).flatMap((shard) => shard.files);
+  assert.ok(!sharded.some((file) => TIMING_FILES.includes(file)), "no shard runs a timing file");
+  assert.deepEqual([...sharded, ...TIMING_FILES].sort(), files);
+});
+
+test("--timing lists the timing files and runs nothing else", async () => {
+  const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--list"]);
+  assert.deepEqual(stdout.trim().split("\n"), [...TIMING_FILES]);
 });
 
 test("shards are balanced by duration, so the heavy files go to different shards", () => {
@@ -44,7 +59,7 @@ test("a shard is named k/n with 1 <= k <= n", async () => {
   assert.deepEqual(parseShard("2/3"), { part: 2, parts: 3 });
   for (const text of ["0/3", "4/3", "1/0", "3", "a/b", undefined]) assert.throws(() => parseShard(text), /--shard takes k\/n/);
   const listed = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1/1", "--list"], { cwd: ROOT });
-  assert.deepEqual(listed.stdout.trim().split("\n").sort(), testFiles());
+  assert.deepEqual(listed.stdout.trim().split("\n").sort(), shardedFiles(), "one shard of one lists every file but the timing files");
   const refused = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "5/4"], { cwd: ROOT }).then(() => null, (error) => error);
   assert.ok(refused, "an out-of-range shard fails");
 });
@@ -57,4 +72,77 @@ test("a system balances by its own durations table when there is one, and by the
   assert.equal(durationsFile("win32", root), path.join("test/server", "durations.win32.json"));
   assert.equal(durationsFile("linux", root), DURATIONS);
   assert.equal(durationsFile("darwin", root), DURATIONS);
+});
+
+function folder(t) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "prism-test-shard-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test("a recorded table rounds each file's seconds up to one at least and skips lines it cannot read", () => {
+  const lines = ['{"file":"b.test.mjs","seconds":12.6}', "not json", '{"file":"a.test.mjs","seconds":0.2}', '{"seconds":3}', ""];
+  assert.deepEqual(durationTable(lines), { "a.test.mjs": 1, "b.test.mjs": 13 });
+});
+
+test("collecting a run's shard files gives one table per system", (t) => {
+  const recorded = folder(t);
+  mkdirSync(path.join(recorded, "test-durations-linux-1"));
+  mkdirSync(path.join(recorded, "test-durations-win32-1"));
+  writeFileSync(path.join(recorded, "test-durations-linux-1", "durations-linux-1.jsonl"), '{"file":"a.test.mjs","seconds":4}\n');
+  writeFileSync(path.join(recorded, "durations-linux-2.jsonl"), '{"file":"b.test.mjs","seconds":9}\n');
+  writeFileSync(path.join(recorded, "test-durations-win32-1", "durations-win32-1.jsonl"), '{"file":"a.test.mjs","seconds":30}\n');
+  writeFileSync(path.join(recorded, "notes.txt"), "not a table");
+  assert.deepEqual(collectDurations(recorded), { linux: { "a.test.mjs": 4, "b.test.mjs": 9 }, win32: { "a.test.mjs": 30 } });
+});
+
+test("a recent table replaces the committed durations it names and keeps the others", (t) => {
+  const root = folder(t);
+  mkdirSync(path.join(root, "test/server"), { recursive: true });
+  writeFileSync(path.join(root, "test/server/durations.json"), JSON.stringify({ "a.test.mjs": 5, "b.test.mjs": 7 }));
+  mkdirSync(path.join(root, "recent"));
+  writeFileSync(path.join(root, "recent/durations.linux.json"), JSON.stringify({ "b.test.mjs": 70, "c.test.mjs": 3, "d.test.mjs": -1 }));
+  assert.deepEqual(readDurations(root, "recent", "linux"), { "a.test.mjs": 5, "b.test.mjs": 70, "c.test.mjs": 3 });
+  assert.deepEqual(readDurations(root, undefined, "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "without a recent table the committed one decides");
+  assert.deepEqual(readDurations(root, "missing", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a recent folder without this system's table changes nothing");
+  writeFileSync(path.join(root, "recent/durations.linux.json"), "{ broken");
+  assert.deepEqual(readDurations(root, "recent", "linux"), { "a.test.mjs": 5, "b.test.mjs": 7 }, "a table that cannot be read changes nothing");
+});
+
+test("each whole-app check file is a browser test file, and the browser files are those that reach the Playwright fixture", () => {
+  const files = testFiles();
+  const browser = browserFiles();
+  for (const file of UI_SWEEP_FILES) assert.ok(files.includes(file), `${file} is a server test file`);
+  assert.ok(browser.includes("review-kit-everywhere-browser.test.mjs"), "a file that imports the fixture is a browser file");
+  assert.ok(browser.includes("review-places-shell-browser.test.mjs"), "a file that reaches the fixture through another fixture is a browser file");
+  assert.ok(!browser.includes("shipped-history-browser.test.mjs"), "a file that only calls the app over HTTP is no browser file, whatever its name");
+});
+
+test("--skip takes the browser and ui-sweep categories and refuses any other", () => {
+  assert.deepEqual(parseSkip(""), []);
+  assert.deepEqual(parseSkip(undefined), []);
+  assert.deepEqual(parseSkip("browser, ui-sweep,browser"), ["browser", "ui-sweep"]);
+  assert.throws(() => parseSkip("browser,docs"), /not docs/);
+});
+
+test("a skipped category leaves its files out of the shards and the timing run, and the rest still run once", async () => {
+  const files = shardedFiles();
+  const browser = new Set(browserFiles());
+  const kept = withoutSkipped(files, ["browser"]);
+  assert.deepEqual(kept, files.filter((file) => !browser.has(file)));
+  assert.deepEqual(withoutSkipped(files, ["ui-sweep"]), files.filter((file) => !UI_SWEEP_FILES.includes(file)));
+  const durations = JSON.parse(await readFile(path.join(ROOT, DURATIONS), "utf8"));
+  assert.deepEqual(shardFiles(kept, durations, 8).flatMap((shard) => shard.files).sort(), kept);
+  const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--skip", "browser", "--list"]);
+  assert.deepEqual(stdout.trim().split("\n"), TIMING_FILES.filter((file) => !browser.has(file)));
+});
+
+test("a run left with no file starts no test process, since node --test given no file runs every test it finds", async () => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "prism-empty-shard-"));
+  try {
+    const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1000/1000", "--skip", "browser"], { cwd: folder });
+    assert.match(stdout, /Shard 1000 of 1000: 0 files/);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
