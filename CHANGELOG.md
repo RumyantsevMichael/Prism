@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.41.0](https://github.com/RumyantsevMichael/Prism/compare/v0.40.0...v0.41.0) (2026-12-04)
+
+
+### Added
+
+* **migration:** answer format migration questions one by one ([#564](https://github.com/RumyantsevMichael/Prism/issues/564)) ([8f214c2](https://github.com/RumyantsevMichael/Prism/commit/8f214c2a69f6e90a2919e55acddff4f141120af7)), closes [#563](https://github.com/RumyantsevMichael/Prism/issues/563)
+
+
+### Fixed
+
+* **agents:** read Codex turn metadata the same way in every reader ([#609](https://github.com/RumyantsevMichael/Prism/issues/609)) ([55c38f5](https://github.com/RumyantsevMichael/Prism/commit/55c38f5ffc9e1a9ac9168048a48b093a857cc55b)), closes [#524](https://github.com/RumyantsevMichael/Prism/issues/524)
+* **review:** keep menu arrow keys right when a focused item turns off ([#610](https://github.com/RumyantsevMichael/Prism/issues/610)) ([30bd6bb](https://github.com/RumyantsevMichael/Prism/commit/30bd6bb535d358342807991b5860e131e1ce565c)), closes [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+* **server:** check a call's repository before its tool runs ([#608](https://github.com/RumyantsevMichael/Prism/issues/608)) ([d3d41ca](https://github.com/RumyantsevMichael/Prism/commit/d3d41caca709c8c59ff2ec29839f9b6b6e2bb353)), closes [#543](https://github.com/RumyantsevMichael/Prism/issues/543)
+* wait for a personal server start that is under way before running apart ([#600](https://github.com/RumyantsevMichael/Prism/issues/600)) ([f2609ff](https://github.com/RumyantsevMichael/Prism/commit/f2609ff9ba6b6dc4c83bc7dad4b4eae6dad81185)), closes [#579](https://github.com/RumyantsevMichael/Prism/issues/579) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
 ## [0.40.0](https://github.com/RumyantsevMichael/Prism/compare/v0.39.0...v0.40.0) (2026-12-04)
 
 
