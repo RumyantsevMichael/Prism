@@ -13,6 +13,7 @@ import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
+import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
@@ -1318,21 +1319,25 @@ async function callPersonalSettingsTool(name: string, argumentsValue: any) {
   return readPersonalSettings({ projectRoot });
 }
 
-// A call refused because another check is still confirming a new registration that decides this checkout's repository name was not applied,
-// so it runs again once that check settles: a session's start hooks keep running in the personal server after the host stops waiting for them,
-// and the session's first call would otherwise meet the registration that a hook of its own session is confirming.
-// The call holds no record lock while it waits, and the wait ends at the Git timeout of a store command, after which the refusal stands.
-const REGISTRATION_POLL_MS = 250;
+// A session's start hooks keep running in the personal server after the host stops waiting for them, so a session's first call can meet the new registration of its own repository name that a hook is still confirming.
+// The call's repository name check therefore runs, and waits for such a registration to settle, before the tool does anything, so the tool runs once and only on a settled name.
+// The check holds no record lock while it waits, and the wait ends at the Git timeout of a store command, after which the refusal stands and the tool never runs.
 async function callToolSettled(name: string, argumentsValue: any, metadata: any, requestId: any) {
-  const deadline = Date.now() + gitTimeoutMs();
-  for (;;) {
-    try {
-      return await callTool(name, argumentsValue, metadata, requestId);
-    } catch (error) {
-      if (error?.code !== "repository_unconfirmed" || error?.pending !== true || closing || cancelledCalls.has(requestId) || Date.now() + REGISTRATION_POLL_MS > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, REGISTRATION_POLL_MS));
-    }
-  }
+  return runOnceRegistrationSettles({
+    check: () => checkCallRepository(argumentsValue),
+    run: () => callTool(name, argumentsValue, metadata, requestId),
+    deadline: Date.now() + gitTimeoutMs(),
+    stopped: () => closing || cancelledCalls.has(requestId)
+  });
+}
+
+// The repository name check of the project a call names, which resolves its record store; a call that names no usable project, or that a run's scope refuses, has none to check.
+async function checkCallRepository(argumentsValue: any) {
+  const given = argumentsValue ?? {};
+  if (typeof given !== "object" || given[SCOPE_REFUSAL]) return;
+  let projectRoot;
+  try { projectRoot = await requestedProjectRoot(given); } catch { return; }
+  await recordStoreOf(projectRoot);
 }
 
 async function callTool(name: string, argumentsValue: any = {}, metadata: any, requestId: any) {
