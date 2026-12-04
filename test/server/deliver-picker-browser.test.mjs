@@ -238,6 +238,46 @@ test("a picked Goes to target that goes offline while the menu is open shows the
   assert.deepEqual(page.errors, []);
 });
 
+test("a focused Goes to target that goes offline while the menu is open keeps focus, and the arrow keys reach its enabled neighbours", { skip, timeout: 90000 }, async (t) => {
+  const { s, review, studio } = await cloudGate(t);
+  const page = await writablePage(t, review);
+  const sheet = page.locator(SHEET);
+  await sheet.locator(".gate-deliver prism-menu-picker prism-button").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("prism-menu[open]").waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.match((await focused(page)).text, /On studio/, "the keyboard reached studio");
+  await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 15 });
+  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
+  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
+  await listed;
+  await repainted(page);
+  await settled(() => page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "studio" }).first().getAttribute("disabled"), (value) => value !== null);
+  const during = await focused(page);
+  assert.deepEqual([during.tag, during.inPicker], ["prism-menu-item", true], `focus stays in the menu: ${JSON.stringify(during)}`);
+  assert.match(during.text, /On studio/, `focus stays on studio's item, now unavailable: ${JSON.stringify(during)}`);
+  // studio's neighbours in the menu as it is now drawn, skipping every unavailable item.
+  const rows = await page.locator("prism-menu[open] prism-menu-item").evaluateAll((items) => items.map((item) => ({ text: item.textContent.replace(/\s+/g, " ").trim(), disabled: item.hasAttribute("disabled") })));
+  const at = rows.findIndex((row) => /On studio/.test(row.text));
+  const around = (delta) => {
+    for (let moved = 1; moved <= rows.length; moved += 1) {
+      const row = rows[(((at + delta * moved) % rows.length) + rows.length) % rows.length];
+      if (!row.disabled) return row.text;
+    }
+    return null;
+  };
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).text, around(1), "ArrowDown reaches studio's next enabled item");
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).text, around(-1), "ArrowUp back skips studio to its previous enabled item");
+  await page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "On studio" }).focus();
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).text, around(-1), "ArrowUp from studio reaches its previous enabled item");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(page.errors, []);
+});
+
 test("a double press on Send answer sends the answer once", { skip, timeout: 90000 }, async (t) => {
   const { s, review, studio } = await cloudGate(t);
   const page = await writablePage(t, review);

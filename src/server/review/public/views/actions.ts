@@ -423,13 +423,9 @@ function updatePicker(live: any, fresh: any) {
     if (live.contains(document.activeElement)) live.focus({ preventScroll: true });
     return;
   }
-  // An item that was drawn anew takes the focus its earlier drawing held, or the first enabled item does when its value left.
+  // An item that was drawn anew takes the focus its earlier drawing held, even when it is now disabled, as one kept in place does, or the first enabled item does when its value left.
   if (focusedValue === null || live.menu.contains(document.activeElement)) return;
-  const enabled = live.menu.enabledItems ?? [];
-  const target = enabled.find((item: any) => item.getAttribute("value") === focusedValue) ?? enabled[0];
-  if (!target) return;
-  live.menu.rove?.(target);
-  target.focus({ preventScroll: true });
+  live.menu.focusValue?.(focusedValue);
 }
 
 const panels = new Set();
