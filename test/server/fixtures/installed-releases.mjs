@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { pluginCopy } from "./plugin-release.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 
 // The Prism plugins that a harness has installed on a machine, as each harness keeps them: Claude Code in the release folders of its
 // plugin cache and the install record that names one of them per scope, and Codex in the one release folder of its plugin cache.
@@ -40,7 +40,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
  */
 export async function harnessHome(context, harness) {
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-harness-")));
-  defer(context, () => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  removeLast(context, home);
   const folder = path.join(home, harness === "codex" ? ".codex" : ".claude");
   const cache = path.join(folder, "plugins", "cache", "prism", "prism");
   await mkdir(cache, { recursive: true, mode: 0o755 });

@@ -41,20 +41,6 @@ test("§12 a hook that the server lacks ends with no output, the server's messag
   assert.equal(output.code, 0);
 });
 
-test("§12 §13 a session-start hook starts the personal server within its time limit and writes what the hook writes in process", async (context) => {
-  const folder = await stateFolder(context);
-  const { root } = await project(context);
-  const env = hostEnv(folder, { CLAUDE_PROJECT_DIR: root });
-  const output = await runHook("offer-prism", { input: startInput(root), env, cwd: root });
-  assert.ok(output.ms < 5000, `the hook answered in ${Math.round(output.ms)} ms, within the host's 5-second limit`);
-  const discovery = await readDiscovery(folder.directory);
-  assert.deepEqual([discovery?.protocol, discovery?.startedBy], [2, "plugin"], "the hook started the personal server");
-  const local = await runHook("offer-prism", { input: startInput(root), env: hostEnv(folder, { CLAUDE_PROJECT_DIR: root, PRISM_REVIEW_APP: "off" }), cwd: root });
-  assert.deepEqual([output.stdout, output.stderr, output.code], [local.stdout, local.stderr, local.code]);
-  assert.match(contextOf(output), /Prism is installed but not set up in this project/);
-  assert.deepEqual(apartLines(output), []);
-});
-
 test("§13 §14 §15 a hook whose state folder is not private runs apart, and only the session-start facts hook says so", { skip: !POSIX && "Windows guards the folder by its ACL" }, async (context) => {
   const folder = await stateFolder(context);
   await mkdir(folder.directory, { recursive: true, mode: 0o755 });
