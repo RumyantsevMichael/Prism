@@ -941,6 +941,8 @@ class Controller {
         emptyText: "This question takes no answer here.",
         form: {
           heading: "Your answer",
+          // The popover draws no Goes to picker, so its answer goes where Goes to is preset, as Attention's card shows.
+          hidden: ["goesTo"],
           wording: (_action: any, state: any) => ({
             field: { note: { label: state.input.choice ? "Note, optional" : "Note", placeholder: state.input.choice ? "" : "Your answer in words" } },
             submit: { label: "Send answer", variant: "primary" },
