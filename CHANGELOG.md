@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.42.0](https://github.com/RumyantsevMichael/Prism/compare/v0.41.1...v0.42.0) (2026-12-05)
+
+
+### Added
+
+* **review:** manage a workspace and its repositories in a settings window ([#606](https://github.com/RumyantsevMichael/Prism/issues/606)) ([02f8c84](https://github.com/RumyantsevMichael/Prism/commit/02f8c848f8a75be2946f3c8aefc4ceef0b805743)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+
+
+### Fixed
+
+* **review:** accept '=' in the password of an https code remote ([#618](https://github.com/RumyantsevMichael/Prism/issues/618)) ([44009f7](https://github.com/RumyantsevMichael/Prism/commit/44009f742cadd77bf571b85fe112cea5f6b4cecc)), closes [#534](https://github.com/RumyantsevMichael/Prism/issues/534)
+
 ## [0.41.1](https://github.com/RumyantsevMichael/Prism/compare/v0.41.0...v0.41.1) (2026-12-05)
 
 
