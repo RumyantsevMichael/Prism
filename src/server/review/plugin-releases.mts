@@ -32,7 +32,7 @@ export function alignmentSentence({ plugin, server, startedBy, pluginRoot }: { p
   }
   if (startedBy === "desktop") return `To align them, update the Prism desktop app, which started your personal Prism server, to release ${plugin}.`;
   const root = quotablePluginRoot(pluginRoot);
-  const command = root === null ? `the restart-server command of bin/prism in the Prism plugin of release ${plugin}` : `node "${path.join(root, "bin", "prism")}" restart-server`;
+  const command = root === null ? `the restart-server command of dist/server/cli.mjs in the Prism plugin of release ${plugin}` : `node "${path.join(root, "dist", "server", "cli.mjs")}" restart-server`;
   return `To align them, run ${command}, which restarts your personal Prism server at release ${plugin} once its calls in progress end, and update the Prism plugin of your other harnesses to release ${plugin}.`;
 }
 

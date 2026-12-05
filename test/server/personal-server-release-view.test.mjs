@@ -8,7 +8,7 @@ import { launch, openPage, settle, skip } from "./fixtures/kit-browser.mjs";
 
 const OLDER = "0.0.1";
 const updatePlugin = `To align them, update the Prism plugin of this harness to release ${RELEASE} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, and in Codex run codex plugin marketplace upgrade prism.`;
-const restartAt = (plugin, root) => `To align them, run node "${path.join(root, "bin", "prism")}" restart-server, which restarts your personal Prism server at release ${plugin} once its calls in progress end, and update the Prism plugin of your other harnesses to release ${plugin}.`;
+const restartAt = (plugin, root) => `To align them, run node "${path.join(root, "dist", "server", "cli.mjs")}" restart-server, which restarts your personal Prism server at release ${plugin} once its calls in progress end, and update the Prism plugin of your other harnesses to release ${plugin}.`;
 const page = (discovery, route = "") => `http://127.0.0.1:${discovery.port}/session/${discovery.viewerToken}/${route}`;
 
 async function sessions(context, env = {}) {

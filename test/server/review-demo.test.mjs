@@ -35,7 +35,7 @@ test("the edge-case seed builds its project through the current MCP tools", asyn
 });
 
 test("the review command prints usage for help and rejects unknown arguments without a stack trace", async () => {
-  const cli = path.join(ROOT, "bin/prism");
+  const cli = path.join(ROOT, "dist/server/cli.mjs");
   const help = await run(process.execPath, [cli, "--help"]);
   assert.match(help.stdout, /^Usage: prism review \[artifact-path\]/);
 

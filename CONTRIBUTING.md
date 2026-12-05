@@ -70,7 +70,6 @@ dist/                # generated runtime and browser assets, same layout as src/
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
 vendor/plantuml/     # pinned MIT PlantUML browser runtime
-bin/                 # MCP and standalone review launchers
 .claude-mcp.json     # Claude MCP server definition
 .codex-mcp.json      # native Codex MCP server definition
 ```
@@ -82,6 +81,8 @@ Putting a shared component inside either manifest directory breaks one or both p
 Do not name the Claude MCP definition `.mcp.json`.
 Claude Code also reads a root `.mcp.json` as project config when a session runs in this repository.
 That project server has no `${CLAUDE_PLUGIN_ROOT}` value, so it fails to start.
+Do not add a root `bin/` folder.
+Claude Code puts every file in it on the Bash tool's `PATH`, and claude.ai and Cowork refuse a plugin that has one, so every command the plugin runs is a file under `dist/` that its caller runs by path.
 
 ### Requirements, ADRs, and plans
 
@@ -272,7 +273,7 @@ Every screen is on the kit, so the guard finds nothing, and `test/server/review-
 Run a local human review from the repository root:
 
 ```bash
-./bin/prism review
+node dist/server/cli.mjs review
 ```
 
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
@@ -529,7 +530,7 @@ Release-please computes the version from commit prefixes, so the proposed versio
 Check that the proposed bump matches the actual behavior change before merging.
 
 Users install a package, not this repository.
-A package holds only what runs: both manifests, the marketplace files, the MCP definitions, `skills/`, `hooks/`, `dist/`, `bin/`, `vendor/`, `assets/`, the README, the license and notices, and the changelog.
+A package holds only what runs: both manifests, the marketplace files, the MCP definitions, `skills/`, `hooks/`, `dist/`, `vendor/`, `assets/`, the README, the license and notices, and the changelog.
 Each package is one commit on the `package` line, whose history holds only packages, and its tag is `prism--v<version>`.
 Both catalog entries on `main` pin the package tag and its commit, so a push to `main` changes nothing that users install.
 
