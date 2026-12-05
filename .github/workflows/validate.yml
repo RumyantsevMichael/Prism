@@ -244,10 +244,8 @@ jobs:
       - name: Install Codex
         run: npm install -g @openai/codex@0.147.0
 
-      # Claude Code 2.1.336 warns about files in bin/, which --strict fails, so validation stays on 2.1.335 until they move out of bin/.
-      # The smoke tests below still run the latest Claude Code installed above.
       - name: Validate manifests, skills, and hooks
-        run: npx -y @anthropic-ai/claude-code@2.1.335 plugin validate . --strict
+        run: claude plugin validate . --strict
 
       - name: Validate Skill Definition Markdown
         run: npm run validate:sdm
@@ -357,6 +355,11 @@ jobs:
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
+
+      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
+      # the model turn itself runs on the latest Codex through CODEX_BIN.
+      - name: Install the oldest supported Codex
+        run: npm install -g @openai/codex@0.147.0
 
       # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
       - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex

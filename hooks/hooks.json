@@ -7,39 +7,39 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/record-session-facts.mjs\"",
             "statusMessage": "Prism: recording session facts",
-            "timeout": 5,
+            "timeout": 15,
             "additionalContextLimit": 1500
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/record-session-trace.mjs\"",
             "statusMessage": "Prism: recording the session trace",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/deliver-gate-answers.mjs\"",
             "statusMessage": "Prism: delivering answers to open questions",
-            "timeout": 5,
+            "timeout": 15,
             "additionalContextLimit": 4000
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/keep-orchestrator-role.mjs\"",
             "statusMessage": "Prism: keeping the orchestrator role",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/withdraw-launch-questions.mjs\"",
             "statusMessage": "Prism: closing the question of a launched session that runs again",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/offer-prism.mjs\"",
             "statusMessage": "Prism: checking project setup",
-            "timeout": 5,
+            "timeout": 15,
             "additionalContextLimit": 1500
           }
         ]

@@ -165,6 +165,23 @@ test("§1 a Codex call records the harness codex only when Prism's session-facts
   assert.equal(Object.hasOwn(await storedClaim(space.root), "harness"), false, "metadata of a session no hook saw names no harness");
 });
 
+test("§1 a Codex call records the harness codex when its turn metadata arrives as JSON text", async (context) => {
+  const space = await workspace(context);
+  await codexFacts(space);
+  const tools = await server(context, space, { clientInfo: CODEX });
+  // Without sessionId, as releases before that field send it, so the session comes only from the turn metadata.
+  const textCall = (options) => {
+    const { sessionId, ...meta } = codexCall(options);
+    return { ...meta, "x-codex-turn-metadata": JSON.stringify(meta["x-codex-turn-metadata"]) };
+  };
+  await createInitiative(tools, textCall());
+  await tools.update(textCall(), [{ op: "claim", slug: "reports" }]);
+  assert.equal((await storedClaim(space.root)).harness, "codex");
+  await tools.update(textCall(), [{ op: "release_claim", slug: "reports" }]);
+  await tools.update(textCall({ subagent: true }), [{ op: "claim", slug: "reports" }]);
+  assert.equal((await storedClaim(space.root)).harness, "codex", "a sub-agent thread runs in its session's harness");
+});
+
 test("§1 a session Prism launched records the host of its launch record as the harness", async (context) => {
   const space = await workspace(context);
   await launchRecord(space, { host: "acp-gemini" });

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.41.0](https://github.com/RumyantsevMichael/Prism/compare/v0.40.0...v0.41.0) (2026-12-04)
+
+
+### Added
+
+* **migration:** answer format migration questions one by one ([#564](https://github.com/RumyantsevMichael/Prism/issues/564)) ([8f214c2](https://github.com/RumyantsevMichael/Prism/commit/8f214c2a69f6e90a2919e55acddff4f141120af7)), closes [#563](https://github.com/RumyantsevMichael/Prism/issues/563)
+
+
+### Fixed
+
+* **agents:** read Codex turn metadata the same way in every reader ([#609](https://github.com/RumyantsevMichael/Prism/issues/609)) ([55c38f5](https://github.com/RumyantsevMichael/Prism/commit/55c38f5ffc9e1a9ac9168048a48b093a857cc55b)), closes [#524](https://github.com/RumyantsevMichael/Prism/issues/524)
+* **review:** keep menu arrow keys right when a focused item turns off ([#610](https://github.com/RumyantsevMichael/Prism/issues/610)) ([30bd6bb](https://github.com/RumyantsevMichael/Prism/commit/30bd6bb535d358342807991b5860e131e1ce565c)), closes [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+* **server:** check a call's repository before its tool runs ([#608](https://github.com/RumyantsevMichael/Prism/issues/608)) ([d3d41ca](https://github.com/RumyantsevMichael/Prism/commit/d3d41caca709c8c59ff2ec29839f9b6b6e2bb353)), closes [#543](https://github.com/RumyantsevMichael/Prism/issues/543)
+* wait for a personal server start that is under way before running apart ([#600](https://github.com/RumyantsevMichael/Prism/issues/600)) ([f2609ff](https://github.com/RumyantsevMichael/Prism/commit/f2609ff9ba6b6dc4c83bc7dad4b4eae6dad81185)), closes [#579](https://github.com/RumyantsevMichael/Prism/issues/579) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
+## [0.40.0](https://github.com/RumyantsevMichael/Prism/compare/v0.39.0...v0.40.0) (2026-12-04)
+
+
+### Added
+
+* **review:** continue a question's work with the press that answers it ([#597](https://github.com/RumyantsevMichael/Prism/issues/597)) ([22488c7](https://github.com/RumyantsevMichael/Prism/commit/22488c79eb241ebc5f1f87a3a46f75b4602a359c)), closes [#572](https://github.com/RumyantsevMichael/Prism/issues/572) [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+
+
+### Fixed
+
+* **initiative:** name the requirements a coverage refusal is about ([#570](https://github.com/RumyantsevMichael/Prism/issues/570)) ([314638d](https://github.com/RumyantsevMichael/Prism/commit/314638d2f0b4bff22567811943cb520b6a3ebd07)), closes [#569](https://github.com/RumyantsevMichael/Prism/issues/569)
+* **server:** start the Windows server from folders named with %NAME% ([#596](https://github.com/RumyantsevMichael/Prism/issues/596)) ([23a4d85](https://github.com/RumyantsevMichael/Prism/commit/23a4d855c5a3e048f712607af0ec33d22c064b35)), closes [#541](https://github.com/RumyantsevMichael/Prism/issues/541)
+* **store:** keep a marker another release writes during a busy rename ([#595](https://github.com/RumyantsevMichael/Prism/issues/595)) ([ac2807e](https://github.com/RumyantsevMichael/Prism/commit/ac2807e935f791bfc42dc12ff611020571efebb8))
+
 ## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-04)
 
 

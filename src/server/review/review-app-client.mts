@@ -94,7 +94,7 @@ export function controlRequest(discovery: any, method: string, route: string, bo
 // variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
 // of the starting session, whatever its name, reaches it or a run it launches.
 // Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_COMMAND)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_\w+)$/i;
 
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
@@ -145,6 +145,21 @@ function removeStaleLaunchFiles() {
 }
 const EXIT_POLL_MS = 500;
 
+/**
+ * The variables that have the script host start the starter. Run expands %NAME% in the command it is given, so a path holding %X%, with
+ * X defined, would be rewritten; the command therefore names only these variables, which Run expands once, leaving each path as it is,
+ * and the entry and pid file reach the starter as variables alone, which it removes before it starts the app.
+ */
+export function scriptHostLaunch({ node, starter, entry, pidFile }: { node: string; starter: string; entry: string; pidFile: string }) {
+  return {
+    PRISM_LAUNCH_COMMAND: '"%PRISM_LAUNCH_NODE%" "%PRISM_LAUNCH_STARTER%"',
+    PRISM_LAUNCH_NODE: node,
+    PRISM_LAUNCH_STARTER: starter,
+    PRISM_LAUNCH_ENTRY: entry,
+    PRISM_LAUNCH_PID_FILE: pidFile
+  };
+}
+
 // The app started through the script host, as a stand-in for its child process: it has the app's pid once the starter names it, ends the
 // app on kill, and emits exit with the app's code once the starter writes it, or when the app is gone without one.
 function launchWithoutHandles(entry: string, env: Record<string, string>, direct: () => ChildProcess): ChildProcess {
@@ -183,12 +198,12 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
   const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
   let starter: ChildProcess;
   try {
-    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("bin", "start-hidden.js")], {
+    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("dist", "server", "review", "start-hidden.jscript")], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...env, PRISM_LAUNCH_COMMAND: `"${process.execPath}" "${pluginPath("dist", "server", "review", "start-detached.mjs")}" "${entry}" "${pidFile}"` }
+      env: { ...env, ...scriptHostLaunch({ node: process.execPath, starter: pluginPath("dist", "server", "review", "start-detached.mjs"), entry, pidFile }) }
     });
   } catch {
     fallBack();

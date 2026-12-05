@@ -25,8 +25,8 @@ async function fixture() {
   await write(root, "dist/server/mcp.mjs", "export {};\n");
   await write(root, "dist/native/prism-native-linux-x64.tar.gz", "ignored archive");
   await write(root, "dist/native-runtime/node_modules/helper/index.js", "staged dependency");
-  await write(root, "bin/prism", "#!/usr/bin/env node\n");
-  await chmod(path.join(root, "bin/prism"), 0o755);
+  await write(root, "hooks/run", "#!/usr/bin/env node\n");
+  await chmod(path.join(root, "hooks/run"), 0o755);
   await write(root, "vendor/native-runtime/manifest.json", '{"schemaVersion":1,"assetVersion":"development","bundles":{},"model":{"id":"m","revision":"r","files":[]}}\n');
   await write(root, "src/server.mts", "source\n");
   await write(root, "test/server.test.mjs", "test\n");
@@ -54,10 +54,10 @@ test("the package holds the tracked runtime files and a manifest naming the rele
     const out = path.join(root, "..", `${path.basename(root)}-package`);
     await buildPackage({ checkout: root, out, repository, tag: "v1.2.3", metadata });
     const listed = execFileSync("find", [".", "-type", "f"], { cwd: out, encoding: "utf8" }).split("\n").filter(Boolean).map(file => file.slice(2)).sort();
-    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "bin/prism", "dist/server/mcp.mjs", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
     assert.ok(files(root).includes("src/server.mts"));
     assert.ok(!files(root).includes("dist/server/mcp.mjs"));
-    assert.equal((await stat(path.join(out, "bin/prism"))).mode & 0o111, 0o111);
+    assert.equal((await stat(path.join(out, "hooks/run"))).mode & 0o111, 0o111);
     const manifest = JSON.parse(await readFile(path.join(out, "vendor/native-runtime/manifest.json"), "utf8"));
     assert.equal(manifest.assetVersion, "v1.2.3");
     assert.equal(manifest.modelMirror, `https://github.com/${repository}/releases/download/v1.2.3`);
@@ -110,8 +110,8 @@ test("a package commit continues the package line and leaves the checkout untouc
     const second = commitPackage(root, out, { parent: first, message: "chore: package 1.2.4" });
     assert.equal(git(root, "rev-parse", `${second}^`), first);
     assert.equal(git(root, "status", "--porcelain"), status);
-    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "bin/prism", "dist/server/mcp.mjs", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
-    assert.match(git(root, "ls-tree", first, "bin/prism"), /^100755 /);
+    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.match(git(root, "ls-tree", first, "hooks/run"), /^100755 /);
     await rm(out, { recursive: true, force: true });
   } finally { await cleanup(); }
 });

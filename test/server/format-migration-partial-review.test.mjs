@@ -60,7 +60,7 @@ test("clauses 20, 22, 23: a partly applied run is a failed item on Attention tha
   assert.ok(!rerun.unavailable, `the rerun is available: ${JSON.stringify(rerun)}`);
 });
 
-test("clause 21: the answer action says each file applies once its answers are in, never every file together or none", { skip: posixOnly }, async (context) => {
+test("clause 21: the answer action says each file applies once its last point is answered, never every file together or none", { skip: posixOnly }, async (context) => {
   const { call, base, headers, run } = await served(context);
   const bare = await call("propose_migration", auditProposal(run));
   const asked = bare.value.points.map((point) => ({ point, recommendation: "Leave it unknown until the team decides." }));
@@ -68,7 +68,7 @@ test("clause 21: the answer action says each file applies once its answers are i
   assert.equal((await call("finish_migration_run", { run })).refused, false);
   const action = actionOf(await listing(base, `migration-run:${run}`, headers), "migration-run.answer");
   assert.ok(action);
-  assert.equal(action.effect, "Records your answers, and Prism continues the run with them; it then applies each file whose answers are in, and a file that fails holds back only itself.");
-  assert.equal(action.confirm?.message, "Prism continues the run with your answers and applies each file whose answers are in; a file that fails holds back only itself. You cannot change the answers afterwards.");
+  assert.equal(action.effect, "Records your answer to this one point. Prism applies its file, with the files linked to it, once their last point is answered, and you can change the answer until then.");
+  assert.equal(action.confirm ?? null, null, "a point's answer asks no confirmation");
   assert.doesNotMatch(JSON.stringify(action), ALL_OR_NONE);
 });

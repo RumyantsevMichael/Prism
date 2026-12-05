@@ -23,7 +23,8 @@ const pick = async (page, text) => {
 const SHEET = ".attention-sheet:not([hidden])";
 const answerOf = (page) => page.locator(`${SHEET} .gate-answer-form`);
 const shownText = (locator) => locator.evaluate((element) => element.innerText.replace(/\s+/g, " ").trim());
-const submitOf = (answer) => answer.locator("prism-button[data-apply]");
+// The answer's own submit button at the end of its Deliver group, apart from Withdraw's beside it.
+const submitOf = (answer) => answer.locator(".gate-deliver > .action-submit > prism-button[data-apply]");
 
 async function submitState(answer) {
   const submit = submitOf(answer);
@@ -43,12 +44,11 @@ test("a review gate's answer is the shared renderer's row of its gate.answer lis
   assert.match(await shownText(cards.nth(0)), /The agent goes on with the work as it stands\./, "each option shows its consequence from the listing");
   assert.match(await shownText(cards.nth(1)), /The agent revises the work from your note before it goes on\./);
   assert.deepEqual(await submitState(answer), { label: "Send answer", variant: "primary", disabled: true });
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick Approve or Request changes.");
+  assert.equal(await row.locator(".action-hint").count(), 0, "the form shows no hint line; Send answer stays disabled until an answer is picked");
 
   const note = row.locator('prism-field[data-field="note"]');
   await note.locator("textarea").fill("The arrows point the wrong way.");
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick Approve or Request changes to send your note.", "a note alone never picks an answer");
-  assert.equal((await submitState(answer)).disabled, true);
+  assert.equal((await submitState(answer)).disabled, true, "a note alone never picks an answer");
 
   await cards.nth(1).click();
   await repainted(page);
@@ -56,13 +56,11 @@ test("a review gate's answer is the shared renderer's row of its gate.answer lis
   assert.equal(await note.getAttribute("label"), "What should change · required");
   await row.locator('prism-field[data-field="note"] textarea').fill("   ");
   assert.deepEqual(await submitState(answer), { label: "Request changes", variant: "danger", disabled: true }, "whitespace is no note");
-  assert.equal(await shownText(row.locator(".action-hint")), "Write what should change to send this.");
 
   await cards.nth(0).click();
   await repainted(page);
   assert.deepEqual(await submitState(answer), { label: "Approve", variant: "primary", disabled: false });
   assert.equal(await row.locator('prism-field[data-field="note"]').getAttribute("label"), "Note for the agent · optional");
-  assert.match(await shownText(row.locator(".action-hint")), /^Ready to send\./);
 
   const question = await shownText(page.locator(`${SHEET} .gate-question`));
   await submitOf(answer).click();
@@ -78,7 +76,7 @@ test("a decision's answer takes an option or the note alone, and Clear choice le
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   assert.deepEqual(await submitState(answer), { label: "Send answer", variant: "primary", disabled: true });
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick an option or write your answer.");
+  assert.equal(await row.locator(".action-hint").count(), 0, "no hint asks to pick an option or write an answer");
   const recommended = row.locator("prism-choice-option").filter({ has: page.locator("prism-badge") });
   assert.equal(await recommended.count(), 1, "the recommended option carries its badge");
   await recommended.click();
@@ -143,7 +141,7 @@ test("an answer being written survives another answer of the same initiative: th
     return { tag: active?.localName, value: active?.value, at: active?.selectionStart, field: active?.closest("prism-field")?.dataset.field };
   });
   assert.deepEqual(kept, { tag: "textarea", value: "Split the parser.", at: 5, field: "note" }, "the note keeps its text, its focus, and its cursor");
-  const submit = answerOf(page).locator("prism-button[data-apply]");
+  const submit = submitOf(answerOf(page));
   assert.deepEqual([await shownText(submit), await submit.getAttribute("variant")], ["Request changes", "danger"], "the picked answer is kept too");
   await submit.click();
   await settled(() => page.locator(`.gate-answer-form[data-answer-target="${target}"]`).count(), 0);

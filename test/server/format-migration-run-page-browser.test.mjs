@@ -9,7 +9,7 @@ import { escapes, launch, openPage, skip as noBrowser, waitForView } from "./fix
 import { startActionReview } from "./fixtures/review-actions.mjs";
 import { pause } from "./fixtures/wait.mjs";
 
-// A format migration run's page shows its set, statement maps, and status, words each asked point with its recommendation prefilled, and offers one answer while the run asks
+// A format migration run's page shows its set, statement maps, and status, words each asked point with its recommendation prefilled, and offers a send for each point while the run asks
 // and the rerun once it failed, built from the UI kit with every run and artifact text set as text.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-page-data-")));
@@ -57,7 +57,7 @@ const kitOnly = (page) => page.evaluate(() => {
   return [...view.querySelectorAll("*")].filter((element) => element.tagName.includes("-") && !element.tagName.toLowerCase().startsWith("prism-")).map((element) => element.tagName.toLowerCase());
 });
 
-test("clauses 4, 5, 10, 16, 17: an asking run's page shows its set, summary, and statement map, words each asked point with its recommendation prefilled, and offers one answer", { skip, timeout: 120000 }, async (context) => {
+test("clauses 4, 5, 10, 16, 17: an asking run's page shows its set, summary, and statement map, words each asked point with its recommendation prefilled, and offers a send for each point", { skip, timeout: 120000 }, async (context) => {
   const { page, run, points } = await opened(context, { ...CONFORMING, [AUDIT]: MARKED_SOURCE }, askingRun);
   await page.getByText("Format migration", { exact: false }).first().waitFor();
   const text = await page.locator("body").innerText();
@@ -81,8 +81,10 @@ test("clauses 4, 5, 10, 16, 17: an asking run's page shows its set, summary, and
   assert.equal(await page.evaluate(() => window.__owned ?? null), null, "no run text runs as markup");
   assert.equal(await page.locator("img[src='x']").count(), 0);
   assert.equal(await page.locator("a", { hasText: "docs/requirements/retries.md" }).count(), 0, "a path in an agent's text is no link");
-  assert.equal(await page.getByRole("button", { name: /send answers/i }).count(), 1, "one answer sends the whole run");
-  assert.equal(await page.getByRole("button", { name: /^(accept|decline|keep)/i }).count(), 0, "the page offers no accept, decline, or keep-as-is");
+  assert.equal(await page.getByRole("button", { name: /^send answer$/i }).count(), points.length, "each point has its own send");
+  assert.equal(await page.getByRole("button", { name: /send answers/i }).count(), 0, "no one answer sends the whole run");
+  assert.equal(await page.getByRole("button", { name: /^accept prism's recommendations$/i }).count(), 1, "the file offers to accept Prism's recommendations");
+  assert.equal(await page.getByRole("button", { name: /^(decline|keep)/i }).count(), 0, "the page offers no decline or keep-as-is");
   assert.deepEqual(await kitOnly(page), [], "the page uses UI kit elements only");
   assert.deepEqual(await escapes(page), []);
   assert.deepEqual(page.errors, []);
