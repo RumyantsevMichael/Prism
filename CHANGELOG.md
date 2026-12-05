@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.41.1](https://github.com/RumyantsevMichael/Prism/compare/v0.41.0...v0.41.1) (2026-12-05)
+
+
+### Fixed
+
+* **review:** give ssh remotes of different users separate code clones ([#615](https://github.com/RumyantsevMichael/Prism/issues/615)) ([821fd39](https://github.com/RumyantsevMichael/Prism/commit/821fd397115f1543bc6bf9edbe5cf1391759b34b)), closes [#535](https://github.com/RumyantsevMichael/Prism/issues/535)
+* run Prism's commands by path instead of from bin/ ([#612](https://github.com/RumyantsevMichael/Prism/issues/612)) ([cf66cd7](https://github.com/RumyantsevMichael/Prism/commit/cf66cd721526910ddd2142a3418c26e80498706e)), closes [#601](https://github.com/RumyantsevMichael/Prism/issues/601)
+* **server:** answer Git object reads from one process for each repository ([#614](https://github.com/RumyantsevMichael/Prism/issues/614)) ([38b3942](https://github.com/RumyantsevMichael/Prism/commit/38b3942b918b9f1f5202ebf6682ac3f3e8747101))
+
 ## [0.41.0](https://github.com/RumyantsevMichael/Prism/compare/v0.40.0...v0.41.0) (2026-12-04)
 
 
