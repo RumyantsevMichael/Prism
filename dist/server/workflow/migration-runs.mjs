@@ -168,11 +168,12 @@ async function recordLaunch(root, id, { launch, status = null, reason = null, fr
     return next;
   });
 }
-async function failOpenRun(root, id, reason, { launch = null, endedAt = null, finish = false } = {}) {
+async function failOpenRun(root, id, reason, { launch = null, endedAt = null, finish = false, seen = void 0 } = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !OPEN_STATUSES.has(record.status)) return record;
     if (launch !== null && record.launch?.id && record.launch.id !== launch) return record;
+    if (seen !== void 0 && (record.continuingAt ?? null) !== seen) return record;
     if (typeof endedAt === "string" && typeof record.continuingAt === "string" && Date.parse(record.continuingAt) >= Date.parse(endedAt)) return record;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     if (finish) {
@@ -185,17 +186,17 @@ async function failOpenRun(root, id, reason, { launch = null, endedAt = null, fi
       }
       const failed = failArtifacts(record, unproposed, failureReason(own), now);
       try {
-        const finished = await finishedRecord(root, failed);
+        const finished = await finishedRecord(root, failed, { ended: failureReason(reason) });
         await writeRun(root, finished);
         return finished;
       } catch (error) {
         const progress = await readRun(root, id) ?? failed;
-        const next2 = concluded(failUnsettled(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now), now);
+        const next2 = failKeepingAsked(failArtifacts(progress, unproposed, failureReason(own), now), failureReason(`${reason} Prism could not finish the run: ${error?.message ?? error}`), now);
         await writeRun(root, next2);
         return next2;
       }
     }
-    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
+    const next = failKeepingAsked(record, failureReason(reason), now);
     await writeRun(root, next);
     return next;
   });
@@ -303,16 +304,78 @@ const followedRun = (runs, record) => followingRun(runs, record) !== null;
 function followingRun(runs, record) {
   return runs.find((run) => run.id !== record.id && (run.rerunOf === record.id || run.set.type === record.set.type && String(run.startedAt) > String(record.startedAt) && run.set.artifacts.some((artifact) => record.set.artifacts.some((held) => sameArtifact(artifact, held))))) ?? null;
 }
-async function answerMigrationRun(projectRoot, id, answers, { askedAt = void 0 } = {}) {
+const ANSWERING = /* @__PURE__ */ new Set(["asking", "continuing"]);
+const takesAnswers = (record) => ANSWERING.has(record?.status);
+const hasAnswer = (record, id) => isRecord(record.answers?.[id]);
+const askedPointsOf = (migrations) => migrations.flatMap((migration) => (migration.points ?? []).filter((point) => point.asked !== null && point.asked !== void 0).map((point) => ({ migration, point })));
+const continuingAtOf = (migrations) => migrations.map((migration) => migration.continuingAt).filter((at) => typeof at === "string").sort()[0] ?? null;
+function groupStates(record) {
+  return runGroups(record.migrations ?? []).map((group) => {
+    const outcome = group.migrations.every((migration) => migration.outcome) ? group.migrations[0].outcome.status : null;
+    const continuingAt = continuingAtOf(group.migrations);
+    const asked = askedPointsOf(group.migrations);
+    const continuing = outcome === null && (continuingAt !== null || isRecord(record.question) && asked.length > 0 && asked.every(({ point }) => hasAnswer(record, point.id)));
+    return { ...group, outcome, continuingAt, continuing };
+  });
+}
+function questionPoints(record) {
+  const points = (record.question?.points ?? []).filter((point) => isRecord(point) && typeof point.id === "string");
+  const groups = new Map(groupStates(record).flatMap((group) => group.migrations.map((migration) => [migration.id, group])));
+  return points.map((point, index) => {
+    const group = groups.get(point.migration) ?? null;
+    const answer = hasAnswer(record, point.id) ? record.answers[point.id] : null;
+    const closed2 = group === null || group.outcome !== null || group.continuing;
+    return { point, number: index + 1, group, answer, closed: closed2, open: !closed2 && answer === null, outcome: group?.outcome ?? null };
+  });
+}
+function closedReason(entry) {
+  if (entry.outcome) return `Point ${entry.number} takes no answer: its file already ${entry.outcome}.`;
+  if (entry.answer) return `Point ${entry.number} keeps the answer ${entry.answer.by?.name || "someone"} gave at ${entry.answer.at}: Prism already continues its file with it.`;
+  return `Point ${entry.number} takes no answer: Prism already continues its file.`;
+}
+function askingMigrations(record) {
+  const held = /* @__PURE__ */ new Map();
+  for (const entry of questionPoints(record)) if (entry.open) for (const migration of entry.group.migrations) held.set(migration.id, migration);
+  return [...held.values()];
+}
+function answerRevision(record) {
+  const state = [record.status, record.question?.askedAt ?? null, record.answers ?? null, (record.migrations ?? []).map((migration) => [migration.id, migration.continuingAt ?? null, migration.outcome?.status ?? null])];
+  return `answers-${createHash("sha256").update(JSON.stringify(state)).digest("hex").slice(0, 16)}`;
+}
+async function answerMigrationRun(projectRoot, id, answers, { revision = void 0 } = {}) {
   const root = await realpath(projectRoot);
   await storedRun(root, id);
   return storeRefusing(() => withRunLock(root, id, async () => {
     const current = await storedRun(root, id);
-    if (current.answers !== null && current.answers !== void 0) throw fail("already_answered", `The format migration run ${id} already has its answers.`, { run: id });
-    if (current.status !== "asking" || askedAt !== void 0 && current.question?.askedAt !== askedAt) throw fail("run_not_asking", `The format migration run ${id} is ${current.status}, so it asks nothing to answer.`, { run: id, status: current.status });
-    const next = { ...current, answers, status: "continuing", reason: null, continuingAt: (/* @__PURE__ */ new Date()).toISOString() };
+    if (!takesAnswers(current)) throw fail("run_not_asking", `The format migration run ${id} is ${current.status}, so it asks nothing to answer.`, { run: id, status: current.status });
+    const entries = new Map(questionPoints(current).map((entry) => [entry.point.id, entry]));
+    const named = Object.keys(answers ?? {});
+    if (!named.length) throw fail("invalid_input", "Name at least one point of the run's question to answer.", { run: id });
+    for (const point of named) {
+      const entry = entries.get(point);
+      if (!entry) throw fail("invalid_input", `The format migration run ${id} asks no point ${point}.`, { run: id, point });
+      if (entry.closed) throw fail("answer_closed", closedReason(entry), { run: id, point });
+    }
+    if (revision !== void 0 && revision !== answerRevision(current)) throw fail("stale_revision", `The answers of the format migration run ${id} changed since the page read them.`, { run: id });
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const history = [...Array.isArray(current.answerHistory) ? current.answerHistory : []];
+    for (const point of named) {
+      const replaced = entries.get(point).answer;
+      if (replaced) history.push({ point, choice: replaced.choice ?? null, value: replaced.value ?? null, by: replaced.by ?? null, at: replaced.at ?? null, accepted: replaced.accepted === true, replacedAt: now });
+    }
+    const given = Object.fromEntries(named.map((point) => [point, { ...answers[point], accepted: answers[point].accepted === true }]));
+    let next = { ...current, answers: { ...current.answers ?? {}, ...given }, answerHistory: history };
+    const starting2 = /* @__PURE__ */ new Set();
+    for (const group of runGroups(next.migrations)) {
+      if (group.migrations.some((migration) => migration.outcome || typeof migration.continuingAt === "string")) continue;
+      const asked = askedPointsOf(group.migrations);
+      if (asked.length && asked.every(({ point }) => hasAnswer(next, point.id)) && asked.some(({ point }) => named.includes(point.id))) for (const migration of group.migrations) starting2.add(migration.id);
+    }
+    if (starting2.size) {
+      next = { ...next, status: "continuing", reason: null, continuingAt: now, migrations: next.migrations.map((migration) => starting2.has(migration.id) ? { ...migration, continuingAt: now } : migration) };
+    }
     await writeRun(root, next);
-    return next;
+    return { run: next, continued: starting2.size > 0 };
   }));
 }
 async function failContinuation(projectRoot, id, reason) {
@@ -383,12 +446,13 @@ const START_LEASE_MS = 5 * 60 * 1e3;
 const STARTER_GONE = "The run's session never started: the process that started the run ended before it launched the session.";
 const CONTINUATION_FAILED = "The run could not continue after the answer: ";
 const CONTINUATION_GONE = `${CONTINUATION_FAILED}the process that recorded the answer ended before it continued the run.`;
-async function endRun(root, id, reason, statuses = LIVE_STATUSES) {
+async function endRun(root, id, reason, statuses = LIVE_STATUSES, { keepAsked = false, seen = void 0 } = {}) {
   return withRunLock(root, id, async () => {
     const record = await readRun(root, id);
     if (!record || !statuses.has(record.status)) return null;
+    if (seen !== void 0 && (record.continuingAt ?? null) !== seen) return null;
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = concluded(failUnsettled(record, failureReason(reason), now), now);
+    const next = keepAsked ? failKeepingAsked(record, failureReason(reason), now) : concluded(failUnsettled(record, failureReason(reason), now), now);
     await writeRun(root, next);
     return next;
   });
@@ -433,7 +497,8 @@ async function failOrphanedRuns(root, runs) {
     } else if (run.status === "continuing" && !run.launch?.id && !resuming) {
       reason = CONTINUATION_GONE;
     }
-    const record = reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? /* @__PURE__ */ new Set(["starting"]) : reason === CONTINUATION_GONE ? /* @__PURE__ */ new Set(["continuing"]) : OPEN_STATUSES) : null;
+    const seen = run.continuingAt ?? null;
+    const record = reason && run.status === "continuing" && reason.startsWith(LAUNCH_ENDED) ? await failOpenRun(root, run.id, reason, { finish: true, seen }) : reason ? await endRun(root, run.id, reason, reason === STARTER_GONE ? /* @__PURE__ */ new Set(["starting"]) : reason === CONTINUATION_GONE ? /* @__PURE__ */ new Set(["continuing"]) : OPEN_STATUSES, { keepAsked: true, seen }) : null;
     standing.push(record ?? run);
   }
   return standing;
@@ -529,9 +594,10 @@ async function shownRun(root, record) {
     startedAt: record.startedAt,
     endedAt: record.endedAt ?? null,
     launch: record.launch ?? null,
-    migrations: record.migrations.map((migration) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, outcome: migration.outcome ?? null })),
+    migrations: record.migrations.map((migration) => ({ ...shownMigration(migration), group: groups.get(migration.id) ?? migration.id, continuingAt: migration.continuingAt ?? null, outcome: migration.outcome ?? null })),
     question: record.question ?? null,
     answers: record.answers ?? null,
+    answerHistory: Array.isArray(record.answerHistory) ? record.answerHistory : [],
     result: record.result ?? null,
     failure: record.failure ?? null
   };
@@ -657,6 +723,13 @@ function failUnsettled(record, reason, at) {
   const failed = withOutcome(record, record.migrations.filter((migration) => !migration.outcome), failedOutcome(reason, at));
   return failArtifacts(failed, failed.set.artifacts.filter((artifact) => !artifact.outcome), reason, at);
 }
+function failKeepingAsked(record, reason, at) {
+  const asking = new Set(askingMigrations(record).map((migration) => migration.id));
+  if (!asking.size) return concluded(failUnsettled(record, reason, at), at);
+  const failed = withOutcome(record, record.migrations.filter((migration) => !migration.outcome && !asking.has(migration.id)), failedOutcome(reason, at));
+  const next = failArtifacts(failed, failed.set.artifacts.filter((artifact) => !artifact.outcome && !asking.has(proposalOf(failed, artifact)?.id)), reason, at);
+  return { ...next, status: "asking", reason: null };
+}
 function concluded(record, at) {
   const artifacts = record.set.artifacts;
   if (!artifacts.every((artifact) => artifact.outcome)) return record;
@@ -666,13 +739,31 @@ function concluded(record, at) {
   const reason = reasons.size === 1 ? failed[0].outcome.reason : failed.map((artifact) => `${artifactName(artifact)}: ${artifact.outcome.reason}`).join(" ");
   return { ...record, status, failure: failed.length ? { reason: failureReason(reason), at } : null, endedAt: at, reason: null };
 }
-async function finishedRecord(root, current) {
+async function finishedRecord(root, current, { ended = null } = {}) {
   let record = current;
   const answers = record.answers ?? {};
+  const answered = (point) => isRecord(answers[point.id]);
+  const asked = isRecord(record.question);
+  const questionIds = new Set((record.question?.points ?? []).map((point) => point?.id));
   const pending = runGroups(record.migrations).map((group) => ({ ...group, migrations: group.migrations.filter((migration) => !migration.outcome) })).filter((group) => group.migrations.length);
-  const askedOf = (group) => group.migrations.flatMap((migration) => migration.points.filter((point) => point.asked !== null).map((point) => ({ migration, point })));
-  const waiting = pending.filter((group) => askedOf(group).some(({ point }) => !isRecord(answers[point.id])));
-  const ready = pending.filter((group) => !waiting.includes(group));
+  const ready = [];
+  const waiting = [];
+  const held = [];
+  const failing = [];
+  for (const group of pending) {
+    const points = askedPointsOf(group.migrations);
+    const continuingAt = continuingAtOf(group.migrations);
+    const continuing = continuingAt !== null || asked && points.length > 0 && points.every(({ point }) => answered(point));
+    if (continuing) {
+      if (points.some(({ point }) => !answered(point))) failing.push({ group, reason: ASKED_AGAIN });
+      else if (continuingAt !== null && group.migrations.some((migration) => String(migration.proposedAt) <= continuingAt && askedPointsOf([migration]).some(({ point }) => point.kind === "leftover"))) {
+        if (ended) failing.push({ group, reason: ended });
+        else held.push(group);
+      } else ready.push(group);
+    } else if (points.every(({ point }) => answered(point))) ready.push(group);
+    else if (!asked || points.some(({ point }) => !answered(point) && questionIds.has(point.id))) waiting.push(group);
+    else failing.push({ group, reason: ASKED_AGAIN });
+  }
   const { applyGroup, checkGroupRecords } = await import("./format-migrations.mjs");
   await checkGroupRecords(root, record, ready.flatMap((group) => group.migrations));
   const applied = new Set(record.migrations.filter((migration) => migration.outcome?.status === "applied").map((migration) => migration.id));
@@ -690,18 +781,17 @@ async function finishedRecord(root, current) {
     await writeRun(root, record);
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  if (waiting.length) {
-    if (record.question === null || record.question === void 0) {
-      const points = waiting.flatMap(askedOf).map(({ migration, point }) => {
-        const { id, kind, settled, asked: question, ...detail } = point;
-        return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
-      });
-      record = { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
-    } else {
-      for (const group of waiting) record = withOutcome(record, group.migrations, failedOutcome(ASKED_AGAIN, now));
-    }
+  for (const { group, reason } of failing) record = withOutcome(record, group.migrations, failedOutcome(reason, now));
+  if (waiting.length && !asked) {
+    const points = waiting.flatMap((group) => askedPointsOf(group.migrations)).map(({ migration, point }) => {
+      const { id, kind, settled, asked: question, ...detail } = point;
+      return { id, migration: migration.id, artifact: { path: migration.source.path, scope: migration.source.scope }, kind, ...detail, recommendation: question.recommendation };
+    });
+    return { ...record, status: "asking", question: { points, askedAt: now }, reason: null };
   }
-  return concluded(record, now);
+  record = concluded(record, now);
+  if (ENDED.has(record.status) || held.length) return record;
+  return waiting.length ? { ...record, status: "asking", reason: null } : record;
 }
 const unsettledArtifacts = (record) => record.set.artifacts.filter((artifact) => !artifact.outcome && !proposalOf(record, artifact));
 async function finishMigrationRun(input) {
@@ -798,20 +888,26 @@ export {
   RUN_STATUSES,
   allRuns,
   answerMigrationRun,
+  answerRevision,
   appliedMigrationIds,
   artifactName,
+  askingMigrations,
+  closedReason,
   continueMigrationRun,
   failContinuation,
   failMigrationRun,
+  failOrphanedRuns,
   findMigrationSets,
   finishMigrationRun,
   followedRun,
   followingRun,
   getMigrationRun,
+  groupStates,
   launchMigrationRun,
   launchRunSession,
   migrationRunHost,
   migrationStates,
+  questionPoints,
   readRun,
   recordRefusal,
   requireOpen,
@@ -828,6 +924,7 @@ export {
   startMigrationRuns,
   storeRefusing,
   storedRun,
+  takesAnswers,
   withProposalLock,
   withRunLock,
   writeRun

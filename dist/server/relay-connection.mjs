@@ -56,27 +56,49 @@ async function folderProblem(folder) {
   }
   return null;
 }
-const LAUNCH_CLAIM_MS = 2e3;
+const START_CLAIM_MS = 30 * 1e3;
 const claimFile = (directory) => path.join(tmpdir(), `prism-start-${createHash("sha256").update(path.resolve(directory).toLowerCase()).digest("hex").slice(0, 16)}.claim`);
-function claimLaunch(directory, now = Date.now()) {
-  if (process.platform !== "win32") return true;
-  const file = claimFile(directory);
+const processRuns = (pid) => {
+  if (!(Number.isSafeInteger(pid) && pid > 0)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
+const readClaim = (file) => {
+  const [relay, server] = readFileSync(file, "utf8").trim().split(/\s+/).map(Number);
+  return { relay, server: Number.isSafeInteger(server) && server > 0 ? server : null };
+};
+function claimLaunch(directory, { platform = process.platform, now = Date.now(), file = claimFile(directory), alive = processRuns } = {}) {
+  if (platform !== "win32") return true;
   try {
     writeFileSync(file, String(process.pid), { flag: "wx" });
     return true;
   } catch {
   }
   try {
-    if (readFileSync(file, "utf8") !== String(process.pid) && Math.abs(now - statSync(file).mtimeMs) < LAUNCH_CLAIM_MS) return false;
+    const claim = readClaim(file);
+    const age = Math.abs(now - statSync(file).mtimeMs);
+    const holds = claim.relay !== process.pid && age < START_CLAIM_MS && (alive(claim.relay) || claim.server !== null && alive(claim.server));
+    if (holds) return false;
     writeFileSync(file, String(process.pid));
   } catch {
   }
   return true;
 }
-function releaseLaunch(directory) {
-  if (process.platform !== "win32") return;
+function noteLaunched(directory, server, { platform = process.platform, file = claimFile(directory) } = {}) {
+  if (platform !== "win32") return;
   try {
-    rmSync(claimFile(directory), { force: true });
+    if (readClaim(file).relay === process.pid) writeFileSync(file, `${process.pid} ${server}`);
+  } catch {
+  }
+}
+function releaseLaunch(directory, { platform = process.platform, file = claimFile(directory) } = {}) {
+  if (platform !== "win32") return;
+  try {
+    if (readClaim(file).relay === process.pid) rmSync(file, { force: true });
   } catch {
   }
 }
@@ -87,24 +109,44 @@ async function running(directory) {
   return health && Number.isSafeInteger(health.protocol) && health.protocol >= RELAY_PROTOCOL ? { discovery } : null;
 }
 async function reach(directory, until, { onStopping = () => {
-} } = {}) {
+}, startingUntil = until, waited = { starting: false }, start = launchReviewApp } = {}) {
   let launched = 0;
   let exited = true;
+  let claimedElsewhere = false;
   let replaced = null;
+  let pending = null;
   const launch = () => {
-    if (!claimLaunch(directory)) return;
+    if (!claimLaunch(directory)) {
+      claimedElsewhere = true;
+      return;
+    }
+    claimedElsewhere = false;
     launched += 1;
     exited = false;
-    const child = launchReviewApp({ directory });
-    if (!child) exited = true;
-    child?.once?.("exit", () => {
+    const child = start({ directory });
+    if (!child) {
       exited = true;
+      releaseLaunch(directory);
+      return;
+    }
+    pending = () => {
+      if (!child.pid) return;
+      noteLaunched(directory, child.pid);
+      pending = null;
+    };
+    pending();
+    child.once?.("exit", () => {
+      exited = true;
+      releaseLaunch(directory);
     });
   };
-  while (Date.now() < until()) {
+  const starting = () => launched > 0 && !exited || claimedElsewhere;
+  const deadline = () => starting() ? Math.max(until(), startingUntil()) : until();
+  while (Date.now() < deadline()) {
+    pending?.();
     const discovery = await readDiscovery(directory);
     if (discovery && discovery.controlToken !== replaced) {
-      const health = await controlRequest(discovery, "GET", "/control/health", void 0, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => null);
+      const health = await controlRequest(discovery, "GET", "/control/health", void 0, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, deadline() - Date.now()))).catch(() => null);
       if (health && Number.isSafeInteger(health.protocol)) {
         if (health.protocol >= RELAY_PROTOCOL) {
           if (launched > 0) releaseLaunch(directory);
@@ -115,9 +157,9 @@ async function reach(directory, until, { onStopping = () => {
         log.info("personal_server_replaced", { protocol: health.protocol });
         replaced = discovery.controlToken;
         onStopping();
-        await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, until() - Date.now()))).catch(() => {
+        await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, Math.max(1, Math.min(HEALTH_TIMEOUT_MS, deadline() - Date.now()))).catch(() => {
         });
-        await lockCleared(directory, until());
+        await lockCleared(directory, deadline());
         launch();
         continue;
       }
@@ -126,9 +168,10 @@ async function reach(directory, until, { onStopping = () => {
         continue;
       }
     }
-    if (exited && launched < 2 && !(replaced && discovery?.controlToken === replaced)) launch();
+    if (exited && (launched < 2 || claimedElsewhere) && !(replaced && discovery?.controlToken === replaced)) launch();
     await sleep(POLL_MS);
   }
+  waited.starting = starting();
   return null;
 }
 function apartFolder(env = process.env) {
@@ -147,13 +190,17 @@ const untrustedApartMessage = (directory, reason, folder) => `Prism cannot serve
 export {
   DESKTOP_REASON,
   RELAY_PROTOCOL,
+  START_CLAIM_MS,
   apartFolder,
   apartNotice,
+  claimLaunch,
   folderProblem,
   helloEnvironment,
+  noteLaunched,
   prepareApartFolder,
   reach,
   relayHello,
+  releaseLaunch,
   running,
   sleep,
   timeoutReason,

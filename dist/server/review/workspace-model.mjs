@@ -26,7 +26,7 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
-import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
+import { RUN_ID, allRuns, followedRun, followingRun, questionPoints, readRun, shownRun, takesAnswers } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
 import { relativeLinkTargets } from "./artifact-links.mjs";
 import { shippedActionReason, shippedDecision, shippedHistory, shippedHistoryLabel } from "../workflow/shipped-history.mjs";
@@ -917,8 +917,8 @@ async function runItems(projectRoot) {
   const watch = [];
   for (const run of [...runs].reverse()) {
     const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null, files: run.set.artifacts.length };
-    if (run.status === "asking") {
-      const points = (run.question?.points ?? []).filter((point) => isRecord(point));
+    const points = takesAnswers(run) ? openPoints(run) : [];
+    if (points.length) {
       const byFile = /* @__PURE__ */ new Map();
       for (const point of points) {
         const key = JSON.stringify([point.artifact?.path, point.artifact?.scope?.label ?? null]);
@@ -938,17 +938,18 @@ async function runItems(projectRoot) {
   }
   return { needsYou, watch };
 }
+const openPoints = (run) => questionPoints(run).filter((entry) => entry.open).map((entry) => entry.point);
 const FORMAT_LABELS = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const RUN_ATTENTION_PAGES = Object.freeze({ asking: "questions", failed: "failed", "partly-applied": "failed", "waiting-for-host": "problems" });
 const migrationRunTitle = (record) => `Format migration \xB7 ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
 async function migrationRunContext(projectRoot, ref, id) {
   const record = await readRun(projectRoot, id).catch(() => null);
-  const page = record ? RUN_ATTENTION_PAGES[record.status] : null;
+  const page = record ? takesAnswers(record) && openPoints(record).length ? "questions" : RUN_ATTENTION_PAGES[record.status] : null;
   const trail = [placeCrumb("attention", "attention"), ...page ? [{ ref: `attention:${page}`, label: PLACE_PAGE_LABELS.attention[page] }] : [], { ref, label: record ? migrationRunTitle(record) : "Format migration" }];
   return { trail, scope: { kind: "global" }, place: "attention" };
 }
-function runPoint(point, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines }) {
+function runPoint(point, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines, open, history }) {
   const { id, kind, settled, asked, ...detail } = point;
   const recommendation = asked?.recommendation ?? null;
   const extra = {};
@@ -970,7 +971,8 @@ function runPoint(point, { number, answers, conflicts, sourceEntries, contentEnt
     number: number ?? null,
     settled: settled ? { reason: settled.reason } : null,
     asked: asked ? { recommendation, recommended: recommendedChoice(kind, recommendation) } : null,
-    answer: answers?.[id] ?? null
+    answer: answers?.[id] ?? null,
+    ...asked ? { open: open.has(id), history: history.filter((entry) => entry.point === id) } : {}
   };
 }
 async function loadMigrationRunView(projectRoot, id) {
@@ -981,6 +983,8 @@ async function loadMigrationRunView(projectRoot, id) {
   const asked = record.migrations.flatMap((migration) => (migration.points ?? []).filter((point) => point.asked));
   const numbers = new Map(asked.map((point, index) => [point.id, index + 1]));
   const groups = new Map(shown.migrations.map((migration) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
+  const open = new Set(takesAnswers(record) ? openPoints(record).map((point) => point.id) : []);
+  const history = Array.isArray(record.answerHistory) ? record.answerHistory.filter((entry) => isRecord(entry)) : [];
   const migrations = record.migrations.map((migration) => {
     const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
     const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
@@ -996,10 +1000,11 @@ async function loadMigrationRunView(projectRoot, id) {
       summary: migration.summary,
       status: headerStatus(migration.content),
       proposedAt: migration.proposedAt ?? null,
+      continuingAt: migration.continuingAt ?? null,
       group: groups.get(migration.id)?.group ?? migration.id,
       outcome: groups.get(migration.id)?.outcome ?? null,
       map,
-      points: (migration.points ?? []).map((point) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines }))
+      points: (migration.points ?? []).map((point) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines, open, history }))
     };
   });
   const ended = record.status === "failed" || record.status === "partly-applied";
@@ -1025,6 +1030,7 @@ async function loadMigrationRunView(projectRoot, id) {
     artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
     askedAt: record.question?.askedAt ?? null,
     points: asked.length,
+    open: open.size,
     answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
     migrations
   };

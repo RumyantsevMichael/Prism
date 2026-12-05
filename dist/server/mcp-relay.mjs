@@ -15,6 +15,7 @@ import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-
 import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_DRAIN_SECONDS, readServerSettings } from "./workflow/personal-settings.mjs";
 const REACH_MS = 5e3;
+const STARTING_MS = 30 * 1e3;
 const POLL_MS = 50;
 const HEALTH_TIMEOUT_MS = 2e3;
 const SESSION_TIMEOUT_MS = 10 * 1e3;
@@ -101,18 +102,25 @@ const sawStopping = () => {
 const refusedByStopping = (error) => error?.reachable === true && error.status === 503;
 async function connect(until) {
   const limit = () => Math.max(until(), stoppingUntil);
-  while (Date.now() < limit()) {
-    const reached = await reach(directory, limit, { onStopping: sawStopping });
-    if (!reached || "apart" in reached) return reached;
+  const from = Date.now();
+  const startingUntil = () => Math.max(limit(), from + STARTING_MS);
+  let starting = false;
+  const deadline2 = () => starting ? startingUntil() : limit();
+  while (Date.now() < deadline2()) {
+    const waited = { starting: false };
+    const reached = await reach(directory, deadline2, { onStopping: sawStopping, startingUntil, waited });
+    if (!reached) return starting || waited.starting ? { apart: timeoutReason(STARTING_MS) } : null;
+    starting ||= Date.now() >= limit();
+    if ("apart" in reached) return reached;
     try {
-      return { session: await openSession(reached.discovery, limit) };
+      return { session: await openSession(reached.discovery, deadline2) };
     } catch (error) {
       if (refusedByStopping(error)) sawStopping();
       else log.info("relay_hello_failed", errorFields(error));
       await sleep(refusedByStopping(error) ? REFUSED_POLL_MS : POLL_MS);
     }
   }
-  return null;
+  return starting ? { apart: timeoutReason(STARTING_MS) } : null;
 }
 let mode = null;
 const held = [];

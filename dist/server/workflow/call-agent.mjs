@@ -5,6 +5,7 @@ import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { claimHolder } from "./slice-claims.mjs";
+import { codexTurnMetadata } from "./codex-turn-metadata.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const DIRECTORY = "call-agents";
 const CALL_AGENT_TTL_MS = 24 * 60 * 6e4;
@@ -46,18 +47,8 @@ async function recordedUse(session, toolUseId, directory, now) {
     return null;
   }
 }
-function turnMetadata(meta) {
-  const value = meta?.["x-codex-turn-metadata"];
-  if (typeof value !== "string") return value && typeof value === "object" ? value : null;
-  try {
-    const parsed = parseStoreJson(value);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 async function callAgent(meta, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() } = {}) {
-  const turn = turnMetadata(meta);
+  const turn = codexTurnMetadata(meta);
   const thread = text(turn?.thread_id) ?? text(meta?.threadId);
   if (turn && thread && (text(turn.parent_thread_id) || turn.thread_source === "subagent")) return threadAgent(thread);
   if (turn || text(meta?.threadId)) return MAIN_AGENT;
@@ -66,7 +57,7 @@ async function callAgent(meta, { session = claimHolder(), directory = callAgentD
   return agentId ? `agent:${agentId}` : MAIN_AGENT;
 }
 async function callAgentRole(meta, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() } = {}) {
-  const turn = turnMetadata(meta);
+  const turn = codexTurnMetadata(meta);
   if (turn) {
     if (text(turn.parent_thread_id) || turn.thread_source === "subagent") return "subagent";
     return text(turn.thread_id) ? "main" : "unknown";

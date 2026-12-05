@@ -652,7 +652,7 @@ const ACTION_STATUS = {
   artifact_nonconforming: 409,
   author_unknown: 409,
   comment_limit: 409,
-  already_answered: 409,
+  answer_closed: 409,
   // A store of a newer format than this process understands refuses every store action.
   store_format_newer: 409,
   // A format migration run's answer and rerun are refused by the run's state.

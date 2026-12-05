@@ -10,7 +10,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -459,6 +459,10 @@ async function proposed(input) {
   return storeRefusing(() => withProposalLock(root, () => withRunLock(root, known.id, async () => {
     const run2 = await storedRun(root, known.id);
     requireOpen(run2);
+    const keyOf = (artifact) => JSON.stringify([artifact.scope?.label ?? null, artifact.path]);
+    const proposing = /* @__PURE__ */ new Set([keyOf(source), keyOf(target)]);
+    const asking = askingMigrations(run2).find((migration2) => [migration2.source, migration2.target].some((artifact) => proposing.has(keyOf(artifact))));
+    if (asking) throw fail("migration_asking", `The format migration ${asking.id} of ${label(asking.source)} still asks the person in the run ${run2.id}, so ${label(source)} takes no new proposal until the person answers its last point.`, { run: run2.id, migration: asking.id });
     settledSource(run2, source);
     if (separateSource) settledTarget(run2, target);
     const holds = (migration2) => migration2.target.path === target.path && sameScope(migration2.target.scope, target.scope);
@@ -616,6 +620,7 @@ async function proposed(input) {
       points: shownPoints,
       status: "proposed",
       proposedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      continuingAt: earlier?.continuingAt ?? null,
       content,
       sourceText: source.text,
       versions: { source: source.version, target: target.version },

@@ -1,6 +1,7 @@
 // Generated from src/server/workflow/slice-claims.mts by scripts/native-build/compile.mjs.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
+import { codexTurnMetadata } from "./codex-turn-metadata.mjs";
 import { runGit } from "./record-store-sync.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -51,7 +52,7 @@ async function callHarness(root, initiative) {
 }
 const callSession = new AsyncLocalStorage();
 function callSessionId(metadata) {
-  for (const value of [metadata?.sessionId, metadata?.["x-codex-turn-metadata"]?.session_id]) if (typeof value === "string" && value.trim()) return value;
+  for (const value of [metadata?.sessionId, codexTurnMetadata(metadata)?.session_id]) if (typeof value === "string" && value.trim()) return value;
   return null;
 }
 function withCallSession(metadata, run) {

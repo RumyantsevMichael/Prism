@@ -314,11 +314,7 @@ function updatePicker(live, fresh) {
     return;
   }
   if (focusedValue === null || live.menu.contains(document.activeElement)) return;
-  const enabled = live.menu.enabledItems ?? [];
-  const target = enabled.find((item) => item.getAttribute("value") === focusedValue) ?? enabled[0];
-  if (!target) return;
-  live.menu.rove?.(target);
-  target.focus({ preventScroll: true });
+  live.menu.focusValue?.(focusedValue);
 }
 const panels = /* @__PURE__ */ new Set();
 const ENABLED = "prism-button:not([disabled]), prism-field:not([disabled]), prism-choice-option:not([disabled])";

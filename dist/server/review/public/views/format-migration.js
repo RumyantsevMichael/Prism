@@ -54,10 +54,10 @@ async function rerunRun(ctx, run) {
   ctx.showToast("Prism started the format migration again. Its new run appears on Attention.");
   return true;
 }
-function head(container, run, ctx) {
+function head(container, run, ctx, answering) {
   const [words, tone] = STATUS[run.status] ?? [run.status, "neutral"];
   setPageHead(container, { eyebrow: "Format migration", end: `${badge(words, tone)}${whereChip(run.scope)}` }, ctx);
-  const by = run.answeredBy;
+  const by = answering ? null : run.answeredBy;
   const subs = [
     pageSub(`Run ${code(run.id)} \xB7 started ${liveTime(run.startedAt)} \xB7 ${e(CAUSE[run.cause] ?? CAUSE.findings)}`),
     by ? pageSub(`Answered by <b>${e(by.name ?? by.email ?? "an unknown person")}</b> \xB7 ${liveTime(by.at)}${by.checkout ? ` \xB7 ${e(by.checkout)}` : ""}`, { detail: true }) : "",
@@ -113,16 +113,30 @@ function control(point, migration, value) {
       return "";
   }
 }
-function pointBlock(point, migration, total, drafts) {
+const byName = (answer) => answer?.by?.name ?? answer?.by?.email ?? "an unknown person";
+const givenWords = (point, answer) => answerWords({ ...point, answer }).given;
+function answeredLine(point) {
+  if (!point.answer) return "";
+  const replaced = (point.history ?? []).map((entry) => `<li>Replaced <b>${e(givenWords(point, entry))}</b> from ${e(byName(entry))} \xB7 ${liveTime(entry.at)}</li>`).join("");
+  return `<p class="run-answered-by">Answered by <b>${e(byName(point.answer))}</b> \xB7 ${liveTime(point.answer.at)}</p>${replaced ? `<ul class="run-replaced muted" aria-label="Replaced answers">${replaced}</ul>` : ""}`;
+}
+function pointActions(point, errors) {
+  const error = errors[`point:${point.id}`];
+  return `<div class="run-point-actions"><p class="error run-error" role="alert" data-point-error${error ? "" : " hidden"}>${e(error ?? "")}</p><prism-button variant="${point.answer ? "secondary" : "primary"}" data-send-point="${e(point.id)}">${point.answer ? "Change answer" : "Send answer"}</prism-button></div>`;
+}
+function pointBlock(point, migration, total, drafts, errors = {}) {
   const subject = subjectOf(point);
-  const value = Object.hasOwn(drafts, point.id) ? drafts[point.id] : recommendationOf(point);
+  const value = Object.hasOwn(drafts, point.id) ? drafts[point.id] : point.answer ? answerValue(point) : recommendationOf(point);
   const subjectHtml = point.kind === "remove-source" ? ` ${code(migration.source.path)}` : point.kind === "leftover" ? "" : subject ? ` <span class="run-point-subject">${e(subject)}</span>` : "";
   return `<section class="run-point" id="point-${e(point.id)}" data-point="${e(point.id)}" aria-labelledby="point-${e(point.id)}-question">
     <div class="run-point-head"><span class="label-caps">Point ${point.number ?? "?"} of ${total}</span>${chip(e(POINT_KINDS[point.kind] ?? point.kind))}<prism-chip tone="accent" data-changed hidden>Changed from Prism's recommendation</prism-chip></div>
     <h4 class="run-point-question" id="point-${e(point.id)}-question">${e(POINT_QUESTIONS[point.kind] ?? point.kind)}${subjectHtml}</h4>
     ${control(point, migration, value)}
+    ${answeredLine(point)}
+    ${pointActions(point, errors)}
   </section>`;
 }
+const answerValue = (point) => point.kind === "entry" || point.kind === "conflict" || point.kind === "remove-source" ? point.answer.choice ?? "" : point.answer.value ?? "";
 function answerWords(point) {
   const answer = point.answer;
   if (!answer) return { given: "", changed: false };
@@ -130,13 +144,13 @@ function answerWords(point) {
   if (point.kind === "entry" || point.kind === "conflict") return { given: CHOICE_WORDS[answer.choice] ?? String(answer.choice ?? ""), changed: answer.choice !== point.asked?.recommended };
   return { given: String(answer.value ?? ""), changed: answer.value !== point.asked?.recommendation };
 }
-function answeredRows(migration) {
-  return `<div class="prism-rows" role="list" aria-label="Answered by you">${askedOf(migration).map((point) => {
+function answeredRows(migration, continuing = false) {
+  return `<div class="prism-rows" role="list" aria-label="${continuing ? "Your answers" : "Answered by you"}">${askedOf(migration).map((point) => {
     const { given, changed } = answerWords(point);
     const subject = point.kind === "remove-source" ? "The source document" : subjectOf(point);
     const by = point.answer?.by?.name ?? point.answer?.by?.email ?? "you";
     const advised = point.kind === "entry" || point.kind === "conflict" ? CHOICE_WORDS[point.asked.recommended] : point.asked.recommendation;
-    return `<prism-row wrap icon="${changed ? "forward" : "check-circle"}" tone="${changed ? "accent" : "success"}">${e(POINT_QUESTIONS[point.kind] ?? point.kind)} <span class="run-point-subject">${e(subject ?? "")}</span><span slot="description">${e(POINT_KINDS[point.kind] ?? point.kind)} \xB7 answered by ${e(by)}</span><span slot="detail"><b>${e(given)}</b>${changed ? `<br><span class="muted">Prism recommended: ${e(advised ?? "")}</span>` : ""}</span><prism-chip slot="kind" tone="${changed ? "accent" : "success"}">${changed ? "Changed" : "As recommended"}</prism-chip>${point.answer?.at ? `<prism-time slot="time" format="short" datetime="${e(point.answer.at)}"></prism-time>` : ""}</prism-row>`;
+    return `<prism-row wrap icon="${changed ? "forward" : "check-circle"}" tone="${changed ? "accent" : "success"}">${e(POINT_QUESTIONS[point.kind] ?? point.kind)} <span class="run-point-subject">${e(subject ?? "")}</span><span slot="description">${e(POINT_KINDS[point.kind] ?? point.kind)} \xB7 ${continuing ? "Answered" : "answered"} by ${e(by)}</span><span slot="detail"><b>${e(given)}</b>${changed ? `<br><span class="muted">Prism recommended: ${e(advised ?? "")}</span>` : ""}</span><prism-chip slot="kind" tone="${changed ? "accent" : "success"}">${changed ? "Changed" : "As recommended"}</prism-chip>${point.answer?.at ? `<prism-time slot="time" format="short" datetime="${e(point.answer.at)}"></prism-time>` : ""}</prism-row>`;
   }).join("")}</div>`;
 }
 function settledRows(migration) {
@@ -177,21 +191,24 @@ function statementMap(migration, asking) {
   </prism-lib-table>`;
 }
 const mapSummary = (migration) => migration.map ? `Statement map \xB7 ${plural(migration.map.statements.length, "statement")}${migration.map.added.length ? `, ${migration.map.added.length} added by the format` : ""}` : "Statement map";
-function fileHead(migration) {
+function fileHead(migration, extra = "") {
   const paths = migration.separateSource ? `${code(migration.source.path)} <span class="muted">into</span> ${code(migration.target.path)}` : code(migration.target.path);
   const decided = migration.status === "Approved" || migration.status === "Accepted";
   const status = migration.status ? chip(`${e(migration.status)}${decided ? `<span slot="meta">stays ${e(migration.status)}</span>` : ""}`, { tone: decided ? "success" : "warning" }) : "";
-  return `<header class="run-file-head"><h3 class="run-file-path">${paths}</h3><div class="run-file-chips">${status}</div></header>`;
+  return `<header class="run-file-head"><h3 class="run-file-path">${paths}</h3><div class="run-file-chips">${status}${extra}</div></header>`;
 }
-function fileCard(migration, run, mode, { openMap = false, drafts = {} } = {}) {
+function fileCard(migration, run, mode, { openMap = false, drafts = {}, errors = {} } = {}) {
   const asked = askedOf(migration);
-  const points = mode === "ask" && asked.length ? `<div class="run-points">${asked.map((point) => pointBlock(point, migration, run.points, drafts)).join("")}</div>` : "";
-  const answered = mode === "result" && asked.length && asked.some((point) => point.answer) ? `<div class="run-answered"><p class="label-caps">Answered by you</p>${answeredRows(migration)}</div>` : "";
+  const points = mode === "ask" && asked.length ? `<div class="run-points">${asked.map((point) => pointBlock(point, migration, run.points, drafts, errors)).join("")}</div>` : "";
+  const answered = mode === "result" && asked.length && asked.some((point) => point.answer) ? `<div class="run-answered"><p class="label-caps">Answered by you</p>${answeredRows(migration)}</div>` : mode === "continuing" && asked.length ? `<div class="run-answered">${answeredRows(migration, true)}</div>` : "";
+  const error = errors[`file:${migration.id}`];
+  const accept = mode === "ask" && asked.some((point) => point.open) ? `<div class="run-file-accept"><p class="error run-error" role="alert" data-file-error${error ? "" : " hidden"}>${e(error ?? "")}</p><prism-button data-accept="${e(migration.id)}" data-accept-path="${e(migration.source.path)}">Accept Prism's recommendations</prism-button></div>` : "";
   const settledOpen = mode === "result" && openMap && settledOf(migration).length > 0;
   return `<section class="run-file" aria-label="${e(migration.target.path)}">
-    ${fileHead(migration)}
+    ${fileHead(migration, mode === "continuing" ? chip("Prism applies your answers", { tone: "info" }) : "")}
     <p class="run-file-summary">${e(migration.summary)}</p>
     ${points}
+    ${accept}
     ${answered}
     <prism-disclosure class="run-map-toggle" summary="${e(mapSummary(migration))}"${openMap ? " open" : ""}>${statementMap(migration, mode === "ask")}</prism-disclosure>
     ${settledOf(migration).length ? `<prism-disclosure summary="${e(`Settled by Prism \xB7 ${plural(settledOf(migration).length, "point")}`)}"${settledOpen ? " open" : ""}>${settledRows(migration)}</prism-disclosure>` : ""}
@@ -211,27 +228,39 @@ function setRows(run, { artifacts = run.artifacts, title = "Files in the run", r
   }).join("")}</div></section>`;
 }
 const appliedOf = (run) => run.migrations.filter((migration) => migration.outcome?.status === "applied");
-function askingPage(run, drafts) {
-  const withPoints = run.migrations.filter((migration) => !migration.outcome && askedOf(migration).length);
+function continuingGroups(run) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const migration of run.migrations) groups.set(migration.group, [...groups.get(migration.group) ?? [], migration]);
+  const continuing = /* @__PURE__ */ new Set();
+  for (const [group, migrations] of groups) {
+    const asked = migrations.flatMap(askedOf);
+    if (migrations.some((migration) => migration.outcome)) continue;
+    if (migrations.some((migration) => migration.continuingAt) || asked.length && asked.every((point) => point.answer)) continuing.add(group);
+  }
+  return continuing;
+}
+function answeringPage(run, drafts, errors) {
+  const continuing = continuingGroups(run);
+  const withPoints = run.migrations.filter((migration) => !migration.outcome && !continuing.has(migration.group) && askedOf(migration).length);
+  const goingOn = run.migrations.filter((migration) => !migration.outcome && continuing.has(migration.group));
+  const openFiles = withPoints.filter((migration) => askedOf(migration).some((point) => point.open));
   const applied = appliedOf(run);
   const settled = run.migrations.reduce((sum, migration) => sum + settledOf(migration).length, 0);
   const single = run.migrations.length === 1;
   return `${figures([
     [single ? "file in the run" : "files in the run", run.migrations.length, "", "layers"],
     [applied.length === 1 ? "file already applied" : "files already applied", applied.length, "success", "check"],
-    [`${run.points === 1 ? "point asks" : "points ask"} you, in ${plural(withPoints.length, "file")}`, run.points, "accent", "question"],
+    [`${run.open === 1 ? "point asks" : "points ask"} you, in ${plural(openFiles.length, "file")}`, run.open, "accent", "question"],
     [settled === 1 ? "point Prism settled itself" : "points Prism settled itself", settled, "", "check-circle"]
   ])}
-    <prism-banner tone="info" heading="One answer settles the rest of the run"><p>Prism could not settle the points below on its own. Each already holds Prism's recommendation, so you change only what you disagree with. Prism then applies each file once its answers are in, and a file that fails holds back only itself.</p></prism-banner>
-    <section class="run-section" aria-labelledby="run-asks"><h2 class="run-section-title" id="run-asks">Asks you <prism-badge tone="accent">${run.points}</prism-badge></h2>
-      <div class="run-files">${withPoints.map((migration) => fileCard(migration, run, "ask", { openMap: single, drafts })).join("")}</div>
+    <prism-banner tone="info" heading="Answer each point on its own"><p>Prism could not settle the points below on its own. Each holds Prism's recommendation. Send each answer on its own, or accept Prism's recommendations for a whole file. Prism applies a file once its last point is answered, and you can change an answer until then.</p></prism-banner>
+    <section class="run-section" aria-labelledby="run-asks"><h2 class="run-section-title" id="run-asks">Asks you <prism-badge tone="accent">${run.open}</prism-badge></h2>
+      <div class="run-files">${withPoints.map((migration) => fileCard(migration, run, "ask", { openMap: single, drafts, errors })).join("")}</div>
     </section>
-    ${quietGroup(run, applied, "result", `${plural(applied.length, "file")} already applied`, "Prism settled everything in these files itself and already applied them.")}
-    <div class="run-answer-bar" data-answer-bar>
-      <p class="gate-hint" aria-live="polite"><prism-icon name="check-circle" size="sm"></prism-icon><span class="gate-hint-text" data-hint></span></p>
-      <p class="error run-error" role="alert" data-answer-error hidden></p>
-      <prism-button variant="primary" data-send>Send answers</prism-button>
-    </div>`;
+    ${goingOn.length ? `<section class="run-section" aria-labelledby="run-continuing"><h2 class="run-section-title" id="run-continuing">Prism applies your answers <prism-badge tone="info">${goingOn.length}</prism-badge></h2>
+      <div class="run-files">${goingOn.map((migration) => fileCard(migration, run, "continuing")).join("")}</div>
+    </section>` : ""}
+    ${quietGroup(run, applied, "result", `${plural(applied.length, "file")} already applied`, "Prism settled everything in these files itself and already applied them.")}`;
 }
 function appliedPage(run) {
   const single = run.migrations.length === 1;
@@ -283,13 +312,9 @@ function workingPage(run) {
     ${setRows(run)}`;
 }
 const fieldValue = (field) => String(field.value ?? field.getAttribute("value") ?? "");
-function bindAnswer(container, run, ctx, drafts) {
-  const bar = container.querySelector("[data-answer-bar]");
-  if (!bar) return;
+function bindAnswer(container, run, ctx, drafts, errors) {
   const fields = [...container.querySelectorAll("[data-answer-field]")];
-  const send = bar.querySelector("[data-send]");
-  const hint = bar.querySelector("[data-hint]");
-  const failure = bar.querySelector("[data-answer-error]");
+  const target = `migration-run:${run.id}`;
   let sending = false;
   for (const field of fields) if (field.control) field.control.maxLength = TEXT_MAX;
   const problemOf = (field) => {
@@ -302,80 +327,84 @@ function bindAnswer(container, run, ctx, drafts) {
     if (field.dataset.allowsUnknown === "true" && /[\r\n]/.test(value)) return "Write the value on one line.";
     return null;
   };
+  const sendOf = (id) => container.querySelector(`[data-send-point="${CSS.escape(id)}"]`);
   const refresh = () => {
-    let changed = 0;
-    let missing = 0;
     for (const field of fields) {
       const value = fieldValue(field).trim();
-      const differs = value !== field.dataset.recommended;
-      if (differs) changed += 1;
       const problem = problemOf(field);
-      if (problem) missing += 1;
       if (field.tagName === "PRISM-FIELD") {
         field.toggleAttribute("invalid", Boolean(problem));
         if (problem) field.setAttribute("error", problem);
         else field.removeAttribute("error");
       }
       const mark = field.closest("[data-point]")?.querySelector("[data-changed]");
-      if (mark) mark.hidden = !differs;
+      if (mark) mark.hidden = value === field.dataset.recommended;
+      sendOf(field.dataset.answerField)?.toggleAttribute("disabled", Boolean(problem) || sending);
     }
-    const ready = !missing && !sending;
-    const count = run.points;
-    hint.textContent = missing ? missing === 1 ? "One value is missing before you can send." : `${missing} values are missing before you can send.` : `${plural(count, "point")}, ${changed ? `${changed} changed from Prism's recommendation.` : "all as Prism recommends."}`;
-    const line = hint.closest(".gate-hint");
-    line.classList.toggle("is-ready", !missing);
-    line.querySelector("prism-icon").hidden = Boolean(missing);
-    send.toggleAttribute("disabled", !ready);
+    for (const button of container.querySelectorAll("[data-accept]")) button.toggleAttribute("disabled", sending);
   };
   const remember = (event) => {
     const field = event.target.closest?.("[data-answer-field]");
     if (!field) return;
     drafts[field.dataset.answerField] = fieldValue(field);
-    failure.hidden = true;
+    delete errors[`point:${field.dataset.answerField}`];
+    const shown = field.closest("[data-point]")?.querySelector("[data-point-error]");
+    if (shown) shown.hidden = true;
     refresh();
   };
   container.addEventListener("input", remember);
   container.addEventListener("change", remember);
   void customElements.whenDefined("prism-choice").then(() => requestAnimationFrame(refresh));
   refresh();
-  send.addEventListener("click", async () => {
-    if (sending || send.hasAttribute("disabled")) return;
-    const target = `migration-run:${run.id}`;
-    const fail = (message) => {
-      failure.textContent = message;
-      failure.hidden = false;
-      sending = false;
-      refresh();
-    };
+  const act = async (id, key, input, done) => {
+    if (sending) return;
     sending = true;
     refresh();
+    const refused = (message) => {
+      errors[key] = message;
+      sending = false;
+      ctx.rerender();
+    };
     let action;
     try {
-      action = ((await ctx.actionApi.list(target)).actions ?? []).find((item) => item.id === "migration-run.answer");
+      action = ((await ctx.actionApi.list(target)).actions ?? []).find((item) => item.id === id);
     } catch (error) {
-      fail(error.message);
+      refused(error.message);
       return;
     }
     if (!action?.available) {
-      fail(action?.reason ?? "The run takes no answer now.");
-      ctx.rerender();
+      refused(action?.reason ?? "The run takes no answer now.");
       return;
     }
-    if (!await ctx.actionApi.confirm({ title: "Send your answers?", message: action.confirm?.message ?? action.effect })) {
-      sending = false;
-      refresh();
-      return;
-    }
-    const names = new Set((action.fields ?? []).map((field) => field.name));
-    const input = Object.fromEntries(fields.filter((field) => names.has(field.dataset.answerField)).map((field) => [field.dataset.answerField, fieldValue(field).trim()]));
-    const answer = await ctx.actionApi.apply({ action: action.id, target, input, revision: action.revision, confirmed: true });
+    const answer = await ctx.actionApi.apply({ action: action.id, target, input: input(), revision: action.revision, confirmed: true });
     if (answer.status !== 200) {
-      fail(answer.json?.reason ?? answer.json?.message ?? "The answers were not recorded.");
+      refused(answer.json?.reason ?? answer.json?.message ?? "The answer was not recorded.");
       return;
     }
-    for (const key of Object.keys(drafts)) delete drafts[key];
-    ctx.showToast("Answers recorded. Prism continues the run with them and applies each file whose answers are in.");
+    delete errors[key];
+    done();
+    sending = false;
     ctx.rerender();
+  };
+  container.addEventListener("click", (event) => {
+    const send = event.target.closest?.("[data-send-point]");
+    if (send && !send.hasAttribute("disabled")) {
+      const point = send.dataset.sendPoint;
+      const field = container.querySelector(`[data-answer-field="${CSS.escape(point)}"]`);
+      void act("migration-run.answer", `point:${point}`, () => ({ [point]: field ? fieldValue(field).trim() : "remove" }), () => {
+        delete drafts[point];
+        ctx.showToast("Answer recorded.");
+      });
+      return;
+    }
+    const accept = event.target.closest?.("[data-accept]");
+    if (accept && !accept.hasAttribute("disabled")) {
+      const migration = accept.dataset.accept;
+      void act("migration-run.accept", `file:${migration}`, () => ({ migration }), () => {
+        for (const point of run.migrations.find((item) => item.id === migration)?.points ?? []) delete drafts[point.id];
+        ctx.showToast(`Prism's recommendations recorded for ${accept.dataset.acceptPath}.`);
+      });
+    }
   });
 }
 function bindPointLinks(container) {
@@ -390,14 +419,15 @@ function bindPointLinks(container) {
 }
 function render(container, entity, ctx) {
   const run = entity.data;
-  head(container, run, ctx);
+  const asking = (run.status === "asking" || run.status === "continuing") && run.open > 0;
+  head(container, run, ctx, asking);
   const drafts = ctx.state.answers ??= {};
-  const asking = run.status === "asking" && !run.answeredBy;
-  const body = asking ? askingPage(run, drafts) : run.status === "applied" ? appliedPage(run) : run.status === "failed" ? failedPage(run, ctx) : run.status === "partly-applied" ? partlyAppliedPage(run, ctx) : run.status === "waiting-for-host" ? waitingPage(run) : workingPage(run);
+  const errors = ctx.state.answerErrors ??= {};
+  const body = asking ? answeringPage(run, drafts, errors) : run.status === "applied" ? appliedPage(run) : run.status === "failed" ? failedPage(run, ctx) : run.status === "partly-applied" ? partlyAppliedPage(run, ctx) : run.status === "waiting-for-host" ? waitingPage(run) : workingPage(run);
   container.innerHTML = `<div class="run-view" data-run="${e(run.status)}">${body}</div>`;
   bindLinks(container, ctx);
   bindPointLinks(container);
-  if (asking) bindAnswer(container, run, ctx, drafts);
+  if (asking) bindAnswer(container, run, ctx, drafts, errors);
   container.querySelector("[data-rerun]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.toggleAttribute("disabled", true);

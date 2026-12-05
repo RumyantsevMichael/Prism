@@ -12,8 +12,10 @@ import { conservationStore } from "./conservation/conservation-store.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { codexTurnMetadata } from "./workflow/codex-turn-metadata.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
+import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
@@ -128,7 +130,7 @@ function contextDecision(plan, requestedProvider, exclusions = []) {
   };
 }
 function taskId(metadata = {}) {
-  return metadata["x-codex-turn-metadata"]?.thread_id ?? metadata.threadId ?? "mcp-process";
+  return codexTurnMetadata(metadata)?.thread_id ?? metadata.threadId ?? "mcp-process";
 }
 const namedRoots = /* @__PURE__ */ new Set();
 const projectRootRefusal = (message) => Object.assign(new Error(message), { refusal: true });
@@ -839,12 +841,12 @@ async function callMigrationTool(name, argumentsValue) {
     const input2 = { ...argumentsValue, projectRoot };
     const value = name === "propose_migration" ? await proposeMigration(input2) : name === "get_migration_run" ? await getMigrationRun(input2) : name === "finish_migration_run" ? await finishMigrationRun(input2) : await failMigrationRun(input2);
     const text = name === "propose_migration" ? `Proposed format migration ${value.migration.id} in run ${value.migration.run}: once every artifact of the run's set has a proposal, call finish_migration_run.
-${JSON.stringify(value)}` : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its question in the review app." : "."}
+${JSON.stringify(value)}` : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its open points in the review app, and Prism continues each file once its last point is answered." : value.run.status === "continuing" ? ": propose again each migration with continuingAt that holds an answered leftover, then finish the run again." : "."}
 ${JSON.stringify(value)}` : JSON.stringify(value);
     return { content: [{ type: "text", text }], structuredContent: value };
   } catch (error) {
     if (error?.name !== "FormatMigrationError") throw error;
-    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]]));
+    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "migration", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== void 0).map((key) => [key, error[key]]));
     const value = { code: error.code, message: error.message, ...details };
     return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
   }
@@ -1183,17 +1185,24 @@ async function callPersonalSettingsTool(name, argumentsValue) {
   });
   return readPersonalSettings({ projectRoot });
 }
-const REGISTRATION_POLL_MS = 250;
 async function callToolSettled(name, argumentsValue, metadata, requestId) {
-  const deadline = Date.now() + gitTimeoutMs();
-  for (; ; ) {
-    try {
-      return await callTool(name, argumentsValue, metadata, requestId);
-    } catch (error) {
-      if (error?.code !== "repository_unconfirmed" || error?.pending !== true || closing || cancelledCalls.has(requestId) || Date.now() + REGISTRATION_POLL_MS > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, REGISTRATION_POLL_MS));
-    }
+  return runOnceRegistrationSettles({
+    check: () => checkCallRepository(argumentsValue),
+    run: () => callTool(name, argumentsValue, metadata, requestId),
+    deadline: Date.now() + gitTimeoutMs(),
+    stopped: () => closing || cancelledCalls.has(requestId)
+  });
+}
+async function checkCallRepository(argumentsValue) {
+  const given = argumentsValue ?? {};
+  if (typeof given !== "object" || given[SCOPE_REFUSAL]) return;
+  let projectRoot;
+  try {
+    projectRoot = await requestedProjectRoot(given);
+  } catch {
+    return;
   }
+  await recordStoreOf(projectRoot);
 }
 async function callTool(name, argumentsValue = {}, metadata, requestId) {
   if (MIGRATION_SCOPE !== null) {

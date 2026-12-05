@@ -6,6 +6,7 @@ import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, rel
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { controlRequest } from "./review/review-app-client.mjs";
 const REACH_MS = 3e3;
+const STARTING_MS = 10 * 1e3;
 const ANSWER_LIMIT = 64 * 1024 * 1024;
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this hook, so it cannot tell whether the hook finished.";
 let apart = null;
@@ -16,6 +17,14 @@ async function readInput() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks).toString("utf8");
+}
+function eventOf(input) {
+  try {
+    const value = JSON.parse(input);
+    return typeof value?.hook_event_name === "string" ? value.hook_event_name : null;
+  } catch {
+    return null;
+  }
 }
 function hostSessionOf(input) {
   try {
@@ -46,7 +55,9 @@ async function runHookCommand(hook, main) {
   const input = await readInput();
   const directory = reviewAppDirectory();
   const problem = await folderProblem(directory);
-  const reached = problem ? { apart: problem.reason } : await reach(directory, () => started + REACH_MS);
+  const waited = { starting: false };
+  const startingUntil = eventOf(input) === "SessionStart" ? () => started + STARTING_MS : void 0;
+  const reached = problem ? { apart: problem.reason } : await reach(directory, () => started + REACH_MS, { startingUntil, waited });
   if (reached && "discovery" in reached) {
     const body = { hello: relayHello({ release: pluginVersion(), hostSession: hostSessionOf(input) }), hook, input };
     try {
@@ -60,7 +71,7 @@ async function runHookCommand(hook, main) {
     }
     return;
   }
-  const reason = reached?.apart ?? timeoutReason(REACH_MS);
+  const reason = reached?.apart ?? timeoutReason(waited.starting && startingUntil ? STARTING_MS : REACH_MS);
   const folder = apartFolder();
   if (!await prepareApartFolder(folder)) {
     await finish("", `${untrustedApartMessage(directory, reason, folder)}

@@ -775,7 +775,7 @@ function runEntry(item, ctx) {
     const files2 = item.asking ?? [];
     const title2 = escapeHtml(runTitle(item));
     const rows2 = `<div class="prism-rows" role="list" aria-label="Files that ask you">${files2.map((file) => `<prism-row icon="document" tone="accent">${runCode(file.path)}<span slot="description">${escapeHtml(file.kinds.map((kind) => POINT_KINDS[kind] ?? kind).join(", "))}</span><prism-badge slot="kind" tone="accent">${file.points}</prism-badge></prism-row>`).join("")}</div>`;
-    const note = `Prism could not settle ${plural(item.points, "point")} in ${files2.length} of the run's ${plural(item.files, "file")}. One answer on the run's page settles all of them, each prefilled with Prism's recommendation.`;
+    const note = `Prism could not settle ${plural(item.points, "point")} in ${files2.length} of the run's ${plural(item.files, "file")}. Answer each point on its own on the run's page, or accept Prism's recommendations for a whole file; Prism applies each file once its last point is answered.`;
     return {
       row: { icon: "layers", tone: "accent", unread: true, title: title2, meta: escapeHtml(`${plural(item.points, "point")} in ${files2.length} of ${plural(item.files, "file")} \xB7 Format migration`), end: shortTime(item.askedAt) },
       detail: detailSheet({ className: "note-migration-question", head: `${badge("Format migration asks you", "accent")}${where2}${when(item.askedAt, "attention-time gate-time")}`, title: title2, body: `<p class="attention-note">${escapeHtml(note)}</p>${rows2}<div class="gate-actions">${openRun(item, "Answer on the run's page", "primary")}</div>` })

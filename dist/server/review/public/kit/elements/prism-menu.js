@@ -19,7 +19,7 @@ class PrismMenu extends Base {
       { name: "sheet", values: ["boolean"], default: "false", description: "At --prism-sheet-width and below, the menu spans the window's width inside its margins, as a sheet over its button." }
     ],
     states: ["closed", "actions", "groups", "titled", "sheet"],
-    keyboard: ["Enter, Space, or ArrowDown on the button opens the menu on its first item, and ArrowUp on its last item.", "ArrowUp, ArrowDown, Home, and End move between items; in a group of tiles or segments ArrowLeft and ArrowRight move between its items.", "Enter, Space, or a click chooses an item, sends prism-select, closes the menu, and returns focus to the button.", "Escape closes the menu and returns focus; Tab or a click outside closes it."]
+    keyboard: ["Enter, Space, or ArrowDown on the button opens the menu on its first item, and ArrowUp on its last item.", "ArrowUp, ArrowDown, Home, and End move between enabled items; in a group of tiles or segments ArrowLeft and ArrowRight move between its enabled items.", "An item that turns disabled while it holds focus keeps focus, and ArrowDown and ArrowUp move from it to its next and previous enabled items.", "Enter, Space, or a click chooses an item, sends prism-select, closes the menu, and returns focus to the button.", "Escape closes the menu and returns focus; Tab or a click outside closes it."]
   };
   constructor() {
     super();
@@ -97,6 +97,25 @@ class PrismMenu extends Base {
   }
   get enabledItems() {
     return this.items.filter((item) => !item.hasAttribute("disabled"));
+  }
+  // The enabled item `delta` steps from `from` among `items`, wrapping at the ends and skipping disabled items.
+  // It counts from where `from` stands even when `from` itself is disabled, as an item that turned disabled while it held focus is, and from before the first item, or after the last for a step back, when `from` is none of them.
+  step(items, from, delta) {
+    const count = items.length;
+    let at = items.indexOf(from);
+    if (at < 0) at = delta > 0 ? -1 : count;
+    for (let moved = 1; moved <= count; moved += 1) {
+      const item = items[((at + delta * moved) % count + count) % count];
+      if (!item.hasAttribute("disabled")) return item;
+    }
+    return null;
+  }
+  /** Moves focus to the item with `value`, even a disabled one, so a refresh that redraws or disables it keeps the person's place, or to the first enabled item when no item has it. */
+  focusValue(value) {
+    const target = (value === null || value === void 0 ? null : this.items.find((item) => item.getAttribute("value") === value)) ?? this.enabledItems[0];
+    if (!target) return;
+    this.rove(target);
+    target.focus({ preventScroll: true });
   }
   bind() {
     const id = this.getAttribute("for");
@@ -228,22 +247,20 @@ class PrismMenu extends Base {
   onKey(event) {
     const items = this.enabledItems;
     const current = this.itemFrom(event);
-    const index = current ? items.indexOf(current) : -1;
     let next = null;
     switch (event.key) {
       case "ArrowDown":
-        next = items[(index + 1) % items.length];
+        next = this.step(this.items, current, 1);
         break;
       case "ArrowUp":
-        next = items[(index - 1 + items.length) % items.length];
+        next = this.step(this.items, current, -1);
         break;
       case "ArrowRight":
       case "ArrowLeft": {
         const group = current?.closest("prism-menu-group[layout]");
         if (!group || !["tiles", "segmented"].includes(group.getAttribute("layout"))) return;
-        const row = items.filter((item) => item.closest("prism-menu-group") === group);
-        const at = row.indexOf(current);
-        next = row[(at + (event.key === "ArrowRight" ? 1 : -1) + row.length) % row.length];
+        const row = this.items.filter((item) => item.closest("prism-menu-group") === group);
+        next = this.step(row, current, event.key === "ArrowRight" ? 1 : -1);
         break;
       }
       case "Home":
