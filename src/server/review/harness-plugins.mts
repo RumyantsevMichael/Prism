@@ -91,7 +91,8 @@ export const HARNESSES: readonly Harness[] = Object.freeze([
       interface: { displayName: "Prism" },
       plugins: [{ name: "prism", source: { source: "url", url: `https://github.com/${REPOSITORY}.git`, ref: catalogRef(release) }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Engineering" }]
     }),
-    lists: [["plugin", "list", "--json"], ["plugin", "marketplace", "list", "--json"]],
+    // Without a marketplace name, Codex also lists its remote marketplaces, which can take over a minute, so the list names prism.
+    lists: [["plugin", "list", "--json", "--marketplace", "prism"], ["plugin", "marketplace", "list", "--json"]],
     read: ([list, markets]: string[]) => {
       const plugins = json(list);
       const listed = json(markets);

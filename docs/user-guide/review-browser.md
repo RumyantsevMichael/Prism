@@ -1438,7 +1438,7 @@ It sets up only each harness's default folder in your home, `~/.claude` and `~/.
 The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
 
 `GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
-It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
+It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, and `codex plugin marketplace list --json`, and changes nothing.
 A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
 A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
 
