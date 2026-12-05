@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -14,6 +14,7 @@ import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-
 import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
+import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage } from "./store-format.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
@@ -328,7 +329,8 @@ const GIT_ERRORS_MAX = 64 * 1024;
 async function git(base: string, args: string[], { env = {}, input, connects = false }: GitOptions = {}): Promise<GitResult> {
   const environment = await commandEnvironment(base, args, env, connects);
   return new Promise<GitResult>((resolve) => {
-    const child = execFile("git", [...FIXED_CONFIG, "-C", base, ...args], { env: environment, timeout: SETTINGS.gitTimeoutMs, maxBuffer: GIT_OUTPUT_MAX, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
+    execGit([...FIXED_CONFIG, "-C", base, ...args], { env: environment, timeout: SETTINGS.gitTimeoutMs, maxBuffer: GIT_OUTPUT_MAX, encoding: "buffer", input }, (error, output, errorOutput) => {
+      const stdout = output as Buffer, stderr = errorOutput as Buffer;
       // Nothing here may throw, since a throw in this callback would end the process rather than the sync.
       try {
         const over = error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
@@ -338,8 +340,6 @@ async function git(base: string, args: string[], { env = {}, input, connects = f
         resolve({ ok: false, code: -1, missing: false, stdout: Buffer.alloc(0), text: "", stderr: `git ${args[0]} failed: ${failure.message}` });
       }
     });
-    child.stdin?.on("error", () => {});
-    if (input !== undefined) child.stdin!.end(input);
   });
 }
 
@@ -355,7 +355,7 @@ async function git(base: string, args: string[], { env = {}, input, connects = f
 async function gitRecords(base: string, args: string[], { separator, limit = Infinity, maxBytes = Infinity, maxRecord = Infinity, digestLong = false, take, input, env = {} }: { separator: number | null; limit?: number; maxBytes?: number; maxRecord?: number; digestLong?: boolean; take: (bytes: Buffer) => unknown; input?: string | Buffer; env?: NodeJS.ProcessEnv }): Promise<GitRecordsResult> {
   const environment = await commandEnvironment(base, args, env, false);
   return new Promise<GitRecordsResult>((resolve) => {
-    const child = spawn("git", [...FIXED_CONFIG, "-C", base, ...args], { env: environment, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawnGit([...FIXED_CONFIG, "-C", base, ...args], { env: environment, stdio: ["pipe", "pipe", "pipe"] });
     let count = 0, bytes = 0, over: string | null = null, long: Buffer | null = null, stopped = false, failure: string | null = null as string | null, done = false;
     const errors: Buffer[] = [];
     let errorBytes = 0;
@@ -497,7 +497,7 @@ export function gitTooOld() {
   const key = process.env.PATH ?? "";
   if (!versionChecks.has(key)) {
     versionChecks.set(key, new Promise<string | null>((resolve) => {
-      execFile("git", ["--version"], { env: gitEnvironment(), timeout: SETTINGS.gitTimeoutMs, windowsHide: true }, (error, stdout) => {
+      execGit(["--version"], { env: gitEnvironment(), timeout: SETTINGS.gitTimeoutMs }, (error, stdout) => {
         const found = /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(error ? "" : String(stdout).trim());
         if (!found) return resolve(null);
         const [major, minor] = GIT_MINIMUM.split(".").map(Number);
@@ -1523,6 +1523,7 @@ async function commitLocal(base: string, author: any, run: any) {
  */
 async function refusedObjects(base: string, tip: any, known: any, { pushing = true } = {}) {
   const folder = syncPath(base, "object-check");
+  closeGitReaders(folder);
   await rm(folder, { recursive: true, force: true });
   await mkdir(folder, { recursive: true });
   try {
@@ -1541,6 +1542,7 @@ async function refusedObjects(base: string, tip: any, known: any, { pushing = tr
     const reasons = checked.stderr.split("\n").filter((line: string) => line.startsWith("error: ")).map((line: string) => line.slice("error: ".length));
     return refusal(reasons.length ? reasons : [checked.stderr]);
   } finally {
+    closeGitReaders(folder);
     await rm(folder, { recursive: true, force: true });
   }
 }
@@ -2312,6 +2314,7 @@ async function heldIn(base: string, run: any, conflicts: any[], status: any) {
   if (copies.length || removals.length) {
     const { rootFile } = await storeLayout();
     const folder = syncPath(base, "saving", `held-${Date.now()}-${process.pid}`);
+    closeGitReaders(folder);
     await rm(folder, { recursive: true, force: true });
     await mkdir(path.join(folder, "files"), { recursive: true });
     for (const [file, entry] of copies) {
@@ -2321,6 +2324,7 @@ async function heldIn(base: string, run: any, conflicts: any[], status: any) {
     }
     const undone = removals.map((file) => isArtifactFile(file) ? { removal: file.slice(ARTIFACTS.length + 1) } : isRecordFile(file) ? { record: file } : rootFile(file) ? { file } : null).filter(Boolean);
     const stamp = await publishCopies(base, path.join(folder, "files"), undone.length ? { theirs: [], tooLong: [], surplus: [], bothChanged: [], overBound: [], undone } : null);
+    closeGitReaders(folder);
     await rm(folder, { recursive: true, force: true });
     for (const [file] of copies) saved.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}/${file}`, reason: UPSTREAM_CHANGED });
     for (const file of removals) saved.push({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${stamp}`, reason: UPSTREAM_CHANGED });
@@ -2885,6 +2889,7 @@ async function lineMerge(base: string, file: string, original: any, local: any, 
   const contents = read.map((bytes: any, index: number) => index === 1 && bytes === null ? Buffer.alloc(0) : bytes);
   if (!contents.every((bytes: any) => Buffer.isBuffer(bytes) && isText(bytes))) return null;
   const folder = syncPath(base, "merge-files");
+  closeGitReaders(folder);
   await rm(folder, { recursive: true, force: true });
   await mkdir(folder, { recursive: true });
   try {
@@ -2894,6 +2899,7 @@ async function lineMerge(base: string, file: string, original: any, local: any, 
     if (!merged.ok || (limit !== null && merged.stdout.length > limit)) return null;
     return (await required(base, ["hash-object", "-w", "--no-filters", "--stdin"], { input: merged.stdout })).text;
   } finally {
+    closeGitReaders(folder);
     await rm(folder, { recursive: true, force: true });
   }
 }
@@ -2927,6 +2933,7 @@ function conflictCopies(local: any, upstream: any, conflicted: any) {
  */
 async function stageLocal(base: string, copies: any, { from, to, theirs = new Set(), tooLong = new Map(), surplus = new Set(), bothChanged = new Set(), undone = [] }: { from: any; to: any; theirs?: any; tooLong?: any; surplus?: any; bothChanged?: any; undone?: any }) {
   const folder = syncPath(base, "saving", `${Date.now()}-${process.pid}`);
+  closeGitReaders(folder);
   await rm(folder, { recursive: true, force: true });
   const conflicts = [];
   for (const [file, entry] of copies) {
@@ -3085,6 +3092,7 @@ async function publishSaved(base: string, { folder, conflicts, undone = [] }: { 
   const overBound = conflicts.filter((conflict: any) => conflict.saved && conflict.overBound && !conflict.theirs && !conflict.surplus && !conflict.bothChanged).map((conflict: any) => conflict.path);
   const about = theirs.length || tooLong.length || surplus.length || bothChanged.length || overBound.length || undone.length ? { theirs, tooLong, surplus, bothChanged, overBound, undone } : null;
   const stamp = conflicts.some((conflict: any) => conflict.saved) || undone.length ? await publishCopies(base, path.join(folder, "files"), about) : null;
+  closeGitReaders(folder);
   await rm(folder, { recursive: true, force: true });
   // A saved copy of the other machine's change carries theirs true, and one whose path would be too long at its artifact's new location carries that location as tooLongAt, so the status message names whose copy it is and why.
   return conflicts.map(({ path: file, saved, theirs: other, tooLong: at }: { path: any; saved: any; theirs: any; tooLong: any }) => ({ path: file, savedAs: saved ? `${SYNC_DIRECTORY}/conflicts/${stamp}/${file}` : null, ...(saved && other ? { theirs: true } : {}), ...(saved && noteLocation(at) ? { tooLongAt: at } : {}) }));
@@ -3092,6 +3100,7 @@ async function publishSaved(base: string, { folder, conflicts, undone = [] }: { 
 
 // Drop a stage whose merge replaced none of its files, so the merge that runs again saves its copies once.
 async function dropSaved({ folder }: { folder: string }) {
+  closeGitReaders(folder);
   await rm(folder, { recursive: true, force: true });
   return [];
 }

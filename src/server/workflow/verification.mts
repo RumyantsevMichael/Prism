@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +17,7 @@ import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 
 export { publicRemote };
 
@@ -475,7 +476,7 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
 // Git answers about the checkout are optional, so any error is an unknown value rather than a failed run.
 function gitValue(root: string, args: string[]) {
   return new Promise<string | null>((resolve) => {
-    execFile("git", ["-C", root, ...args], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
+    execGit(["-C", root, ...args], { timeout: 10000 }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
   });
 }
 

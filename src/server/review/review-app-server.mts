@@ -8,7 +8,7 @@ import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
 import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
 import { addressWithoutCredentials, remoteLabel } from "../workflow/remote-url.mjs";
-import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
+import { withRecordReads, describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
 import {
   APP_LOCK_STALE_MS,
@@ -878,7 +878,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   // A project folder that is gone or records that cannot be read give an unknown count rather than a misleading zero.
   async function gateCount(root: string) {
     if (!(await stat(root).then((info) => info.isDirectory(), () => false))) return null;
-    return loadAttention(root).then((attention: any) => attention.gateCount, () => null);
+    // A count read in the background is one burst of reads, so the store is brought in and synced once, not once for each record it reads.
+    return withRecordReads(() => loadAttention(root)).then((attention: any) => attention.gateCount, () => null);
   }
 
   // The slow parts of one project's entry in the project list, each kept as PROJECT_SUMMARY_MS says.

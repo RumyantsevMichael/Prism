@@ -6,6 +6,7 @@ import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, sto
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { execGit } from "../git.mjs";
 
 // Format migration runs: Prism starts one run by itself for each set of nonconforming requirement files, ADRs, or glossaries of one type in one scope,
 // the run's session proposes one format migration per artifact of the set, and finishing the run applies each ready group of linked migrations on its own and asks the person once about the rest,
@@ -855,9 +856,8 @@ async function artifactHistory(root: string, artifact: any) {
     file = null;
   }
   if (!file) return [];
-  const { execFile } = await import("node:child_process");
   const output: string = await new Promise((resolve) => {
-    execFile("git", ["-C", path.dirname(file!), "log", "--follow", `--max-count=${HISTORY_MAX}`, "--format=%aI%x1f%s", "--", path.basename(file!)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout));
+    execGit(["-C", path.dirname(file!), "log", "--follow", `--max-count=${HISTORY_MAX}`, "--format=%aI%x1f%s", "--", path.basename(file!)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : stdout));
   });
   return output.split("\n").filter(Boolean).slice(0, HISTORY_MAX).map((line) => {
     const [date, ...subject] = line.split("\u001f");

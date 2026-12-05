@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execGit } from "../git.mjs";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -45,7 +45,7 @@ async function git(root: string, args: string[], { input, connects = false, env 
   const fixed = ["-c", `core.hooksPath=${await hooksFolder(env)}`, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "--literal-pathspecs", "-C", root];
   const environment = await gitCommandEnvironment(root, args, { connects });
   return new Promise<Result>((resolve) => {
-    const child = execFile("git", [...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: OUTPUT_MAX, encoding: "buffer", windowsHide: true }, (error, stdout, stderr) => {
+    execGit([...fixed, ...args], { env: environment, timeout: GIT_TIMEOUT_MS, maxBuffer: OUTPUT_MAX, encoding: "buffer", input: input ?? "" }, (error, stdout, stderr) => {
       try {
         const errors = withoutCredentials(stderr.subarray(0, ERRORS_MAX).toString("utf8").trim());
         resolve({ ok: !error, stdout, text: stdout.toString("utf8").trim(), stderr: errors || (error ? withoutCredentials(String(error.message ?? "")).split("\n")[0] : "") });
@@ -53,8 +53,6 @@ async function git(root: string, args: string[], { input, connects = false, env 
         resolve({ ok: false, stdout: Buffer.alloc(0), text: "", stderr: `git ${args[0]} failed: ${failure.message}` });
       }
     });
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(input ?? "");
   });
 }
 

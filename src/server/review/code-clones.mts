@@ -12,6 +12,7 @@ import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/work
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
 import { readRegistrations as readStoreRegistrations } from "./workspaces.mjs";
 import { gitReason } from "./workspace-sync.mjs";
+import { closeGitReaders } from "../git.mjs";
 
 // Code content: a bare blobless clone of each code repository that a listed workspace's store registers, which Prism keeps in the app folder's code/ without anyone asking,
 // holding every branch of the remote as its own branch, so the app shows the files and component declarations of every pushed branch.
@@ -599,6 +600,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     const folder = path.join(codeDirectory, clone);
     const removal = serial(clone, async () => {
       if (entries.some((item) => item.clone === clone)) return;
+      closeGitReaders(folder);
       await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       for (const key of defaultFiles.keys()) if (key.startsWith(`${folder}\0`)) defaultFiles.delete(key);
       heldCommits.delete(folder);

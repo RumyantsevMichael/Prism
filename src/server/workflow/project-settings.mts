@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
+import { execGitAsync } from "../git.mjs";
 import { createHash } from "node:crypto";
 import { lstat, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { ConversionError, conversionText, convertConfiguration, planConversion } from "./config-conversion.mjs";
@@ -139,7 +139,7 @@ function markdownLine(config: WorkflowConfig, definition: SettingDefinition): st
 // The branch the checkout is on, or null on a detached HEAD or outside Git.
 async function currentBranch(projectRoot: string) {
   try {
-    const { stdout } = await promisify(execFile)("git", ["-c", "core.hooksPath=/dev/null", "symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: projectRoot, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 10000, windowsHide: true });
+    const { stdout } = await execGitAsync(["-c", "core.hooksPath=/dev/null", "symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: projectRoot, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 10000 });
     return stdout.trim() || null;
   } catch {
     return null;

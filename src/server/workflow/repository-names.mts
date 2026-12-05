@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rm, utimes } from "node:fs/promises";
@@ -11,6 +10,7 @@ import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 
 // A checkout names its repository to its record store, which registers each name with the remotes and root commit that prove which repository it is.
 // The registrations live in a folder of their own at the store root, never under a .prism address, so no record path can collide with them.
@@ -27,7 +27,7 @@ export const REPOSITORY_REFUSALS = Object.freeze(["repository_name_missing", "re
 const CONFIRMING = new Set(["ok", "conflicts", "no_upstream", "not_a_repository"]);
 
 const git = (root: string, args: string[]) => new Promise<string | null>((resolve) => {
-  execFile("git", ["-C", root, ...args], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim()));
+  execGit(["-C", root, ...args], { timeout: 10000 }, (error, stdout) => resolve(error ? null : stdout.trim()));
 });
 
 /** The identity every full clone of one repository shares, its first root commit in sorted order, or null outside Git, before the first commit, or in a shallow clone, whose oldest fetched commits only look like roots. */
