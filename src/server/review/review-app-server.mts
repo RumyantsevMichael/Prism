@@ -409,7 +409,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         settings: {
           address: () => (view.kind === "store" && view.urls[0] ? addressWithoutCredentials(view.urls[0]) : null),
           registrations: () => followRegistrations(view),
-          state: async (repository: string) => (await followRegistrations(view)).has(repository)
+          state: async (repository: string) => (await registrationsNaming(view, repository)).has(repository)
             ? code.state(view.id, repository)
             : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.` },
           clone: (repository: string) => code.settingsClone(view.id, repository),
@@ -427,7 +427,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
             return view.registrationsKept ? [...registrations.keys()] : null;
           },
           // A repository that the store does not register has no clone, which its state says; every other read first follows the registrations when no fetch did within the fetch interval.
-          state: async (repository: string) => (await followRegistrations(view)).has(repository)
+          state: async (repository: string) => (await registrationsNaming(view, repository)).has(repository)
             ? code.state(view.id, repository)
             : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
           tree: async (repository: string, folder: string) => { await followRegistrations(view); return code.tree(view.id, repository, folder); },
@@ -756,6 +756,14 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       view.registrations = following;
     }
     return view.registrations;
+  }
+
+  // The registrations followed, read again at once when they lack the repository and were read over a second ago,
+  // so a repository whose registration a store sync just brought in is not answered as unregistered until the next fetch interval.
+  async function registrationsNaming(view: any, repository: string) {
+    const registrations = await followRegistrations(view);
+    if (registrations.has(repository) || Date.now() - view.registrationsAt < 1000) return registrations;
+    return followRegistrations(view, { now: true });
   }
 
   // The remotes that the store of a workspace registers for each repository, as the registrations followed now give them, the earlier ones while repositories/ cannot be read,
