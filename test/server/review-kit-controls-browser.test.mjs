@@ -548,10 +548,15 @@ test("a shown tooltip is warm: the next element under the pointer shows its tool
   // The kit shows a warm tooltip in the pointer's own event, so it reads as shown as soon as the hover lands, with no wait.
   await page.locator("#second").hover();
   assert.equal(await shownTooltip(page), "Opens the library", "moving to another element while a tooltip shows shows its tooltip at once");
+  // The grace is a design value read when the tooltip hides, so a long grace keeps a slow runner's next hover within it,
+  // and a short one lets the test wait it out.
+  const grace = (value) => page.evaluate((value) => document.documentElement.style.setProperty("--prism-tooltip-grace", value), value);
+  await grace("10s");
   await page.mouse.move(700, 700);
   assert.equal(await shownTooltip(page), null, "leaving hides the tooltip");
   await page.locator("#third").hover();
   assert.equal(await shownTooltip(page), "Opens the settings", "an element hovered within the grace shows its tooltip at once");
+  await grace("200ms");
   await page.mouse.move(700, 700);
   await pause(900, "the grace after hiding is a span of time with no event, so the test waits it out");
   await page.locator("#first").hover();
