@@ -165,7 +165,16 @@
   list-style: none;
 }
 
-.row-list {
+/* A requirements file's chip and the chips of the requirements it cites stay together, closer to each other than to the next file. */
+.requirement-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
   display: grid;
   min-width: 0;
   margin: 0;
@@ -1390,7 +1399,7 @@
   flex: 1 1 auto;
 }
 
-/* The view, the grouping, and the archive toggle sit in one toolbar above what they change; the archive toggle keeps to the end of the row. */
+/* The view, the grouping, and the Show filter sit in one toolbar above what they change. */
 .roadmap-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1412,11 +1421,16 @@
   white-space: nowrap;
 }
 
-.roadmap-toolbar-archive {
-  margin-left: auto;
+/* A card's signals share one row of chips under its slice bar, apart from its holders, so neither crowds the other. */
+.roadmap-item-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
 }
 
-/* The card's footer keeps its signals and holders at the start and the dependency icons at its end. */
+/* The card's footer keeps its holders at the start and the dependency icons at its end. */
 .roadmap-item-foot-start {
   display: flex;
   flex: 1 1 auto;
