@@ -243,7 +243,7 @@ The module answers a command that only reads objects, such as `cat-file blob`, `
 So a read for each record or file costs one message to that process instead of one new process.
 A new process takes several milliseconds, and on Windows far longer.
 Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
-Before code removes or renames a repository folder that a reader may hold open on Windows, call `closeGitReaders(folder)`.
+Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
 
 ### Review app design values
 

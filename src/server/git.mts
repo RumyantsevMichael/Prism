@@ -27,9 +27,12 @@ type Output = string | Buffer;
 type Callback = (error: ExecFileException | null, stdout: Output, stderr: Output) => void;
 
 const MAX_BUFFER = 1024 * 1024;
-// A reader with no request for this long ends, so it holds no repository's files open longer than its reads need,
-// which Windows needs before it removes or renames a folder or Git repacks it. Windows ends it sooner for the same reason.
-const IDLE_MS = process.platform === "win32" ? 250 : 2000;
+// A reader with no request for this long ends, so it holds no repository's files open longer than its reads need.
+const IDLE_MS = 2000;
+// Windows refuses to remove or rename a folder that a running process works in or holds a file of, and Git cannot repack it then.
+// So on Windows a reader takes only the requests made before the event loop turns, ends its input, and answers them once its process has exited:
+// reads made together share one process, and no process outlives the reads it answers.
+const ONE_BATCH = process.platform === "win32";
 // The object answers kept, by the bytes they hold, for each repository: an object id names the same content in each,
 // but whether a repository holds the object is its own, as cat-file -e asks.
 const CACHE_BYTES = 16 * 1024 * 1024;
@@ -125,11 +128,14 @@ class Reader {
   private buffer: Buffer = Buffer.alloc(0);
   private idle: NodeJS.Timeout | null = null;
   private ended = false;
+  // With ONE_BATCH: whether the reader takes no more requests, and the requests answered while it waits for its process to exit.
+  sealed = false;
+  private answered: Pending[] = [];
   constructor(readonly key: string, readonly location: string, private readonly cwd: string | undefined, private readonly args: string[], private readonly env: NodeJS.ProcessEnv, private readonly contents: boolean, private readonly onEnd: (reader: Reader) => void) {}
 
   /** The answer lines and bytes of the input lines, or null when the reader failed or took longer than timeoutMs. */
   ask(lines: string[], timeoutMs: number): Promise<Buffer[] | null> {
-    if (this.ended || (!this.child && !this.start())) return Promise.resolve(null);
+    if (this.ended || this.sealed || (!this.child && !this.start())) return Promise.resolve(null);
     if (this.idle) { clearTimeout(this.idle); this.idle = null; }
     this.hold(true);
     return new Promise((resolve) => {
@@ -137,6 +143,7 @@ class Reader {
       if (timeoutMs > 0) pending.timer = setTimeout(() => this.end(), timeoutMs);
       this.queue.push(pending);
       this.child!.stdin!.write(lines.map((line) => `${line}\n`).join(""));
+      if (ONE_BATCH && this.queue.length === 1 && this.answered.length === 0) setImmediate(() => this.seal());
       if (lines.length === 0) this.settle();
     });
   }
@@ -151,6 +158,14 @@ class Reader {
     }
   }
 
+  /** Takes no more requests and ends the process's input, so it exits once it has answered the requests it has. */
+  private seal() {
+    if (this.sealed || this.ended || !this.child) return;
+    this.sealed = true;
+    this.onEnd(this);
+    try { this.child.stdin!.end(); } catch { this.end(); }
+  }
+
   private start() {
     let child: ChildProcess;
     try {
@@ -162,7 +177,8 @@ class Reader {
     this.child = child;
     const failed = () => { if (this.child === child) this.end(); };
     child.on("error", failed);
-    child.on("exit", failed);
+    // close comes after exit and after the last of the output, so every answer the process wrote is read before the reader ends.
+    child.on("close", failed);
     child.stdin!.on("error", failed);
     child.stdout!.on("data", (chunk: Buffer) => {
       if (this.child !== child) return;
@@ -199,16 +215,17 @@ class Reader {
       }
       this.queue.shift();
       if (pending.timer) clearTimeout(pending.timer);
-      pending.resolve(pending.answers);
+      if (ONE_BATCH) this.answered.push(pending);
+      else pending.resolve(pending.answers);
     }
-    if (this.queue.length === 0 && this.child) {
+    if (this.queue.length === 0 && this.child && !ONE_BATCH) {
       this.hold(false);
       this.idle ??= setTimeout(() => this.end(), IDLE_MS);
       this.idle.unref();
     }
   }
 
-  /** Ends the process, and answers every request still waiting with null, so each runs as its own process. */
+  /** Ends the process, gives each answered request its answers, and answers every request still waiting with null, so each runs as its own process. */
   end() {
     this.ended = true;
     if (this.idle) { clearTimeout(this.idle); this.idle = null; }
@@ -219,6 +236,7 @@ class Reader {
       try { child.stdin?.end(); } catch {}
       if (child.exitCode === null && child.signalCode === null) child.kill();
     }
+    for (const pending of this.answered.splice(0)) pending.resolve(pending.answers);
     const waiting = this.queue.splice(0);
     for (const pending of waiting) {
       if (pending.timer) clearTimeout(pending.timer);

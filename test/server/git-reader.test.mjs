@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,7 +10,11 @@ import { defer, removeLast } from "./fixtures/teardown.mjs";
 // The Git module answers a command that only reads objects from one cat-file process that stays open for the repository,
 // and each answer must be the one that a new Git process for the command gives: its output, exit code, and error text.
 
-const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull };
+// Git for Windows cannot read os.devNull as a configuration file, so an empty file stands for the global configuration.
+const EMPTY_CONFIG = path.join(mkdtempSync(path.join(os.tmpdir(), "prism-git-reader-config-")), "config");
+writeFileSync(EMPTY_CONFIG, "");
+test.after(() => rmSync(path.dirname(EMPTY_CONFIG), { recursive: true, force: true }));
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: EMPTY_CONFIG };
 
 function repository(context) {
   const root = mkdtempSync(path.join(os.tmpdir(), "prism-git-reader-"));
@@ -78,6 +82,14 @@ test("a command that writes, and a read the reader does not find, run as their o
   await execGitAsync(["update-ref", "refs/heads/copy", "HEAD"], { cwd: root, env: GIT_ENV });
   assert.equal((await execGitAsync(["rev-parse", "--verify", "--quiet", "copy"], { cwd: root, env: GIT_ENV })).stdout, direct(root, ["rev-parse", "HEAD"]).stdout);
   await assert.rejects(execGitAsync(["cat-file", "-s", "HEAD:missing.txt"], { cwd: root, env: GIT_ENV }), (error) => error.code === 128 && /missing\.txt/.test(error.stderr));
+});
+
+test("a folder that reads have finished with can be removed at once, as Windows allows only when no Git process holds it", async (context) => {
+  const { root } = repository(context);
+  const reads = Array.from({ length: 20 }, () => execGitAsync(["cat-file", "blob", "HEAD:file.txt"], { cwd: root, env: GIT_ENV }));
+  for (const { stdout } of await Promise.all(reads)) assert.equal(stdout, "one\n");
+  rmSync(root, { recursive: true, force: true });
+  assert.equal(existsSync(root), false);
 });
 
 test("reads start one Git process for each reader, not one for each read", { skip: process.platform === "win32" && "the counting shim is a POSIX shell script" }, async (context) => {
