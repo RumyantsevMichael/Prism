@@ -38,9 +38,27 @@ const sha16 = (value: any) => createHash("sha256").update(value).digest("hex").s
 // The ports that Git reaches a network remote on when its URL names none, so a URL that spells its scheme's default port shares a clone with one that leaves it out.
 const DEFAULT_PORTS: Record<string, string> = { "http:": "80", "https:": "443", "ssh:": "22", "git:": "9418" };
 
+// The user that forges such as GitHub, GitLab, and Bitbucket serve every repository to over SSH, telling accounts apart by key, so a remote that names it reaches the repository that its HTTPS spelling names.
+// A remote that names no user shares that clone too, since Prism records SSH remotes without their user.
+const SHARED_SSH_USER = "git";
+
+// The user that an SSH remote, an ssh:// URL or the scp form [user@]host:path, signs in as, or "" for any other remote or an SSH remote that names none.
+function sshUser(remote: string) {
+  if (/^ssh:\/\//i.test(remote)) {
+    try {
+      const { username } = new URL(remote);
+      // The URL parser percent-encodes a user that the scp form spells as it is, so the decoded user gives both spellings one key.
+      try { return decodeURIComponent(username); } catch { return username; }
+    } catch { return ""; }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) return "";
+  return /^([^@/\\\s]+)@/.exec(remote)?.[1] ?? "";
+}
+
 /**
  * The key of a remote's code clone: its store identity, with the port when a network URL names one other than its scheme's default,
- * since two ports of one host can serve two repositories, while a store identity leaves the port out; null when the remote names no network store.
+ * since two ports of one host can serve two repositories, and with the user of an SSH remote other than the shared git user,
+ * since a host can serve each SSH account the repositories in its own home folder, while a store identity leaves both out; null when the remote names no network store.
  */
 async function cloneKey(remote: any) {
   const identity = await storeIdentity(remote);
@@ -52,7 +70,8 @@ async function cloneKey(remote: any) {
       port = parsed.port === DEFAULT_PORTS[parsed.protocol] ? "" : parsed.port;
     } catch { /* storeIdentity already parsed it, so this never fails. */ }
   }
-  return port ? `${identity}\0port ${port}` : identity;
+  const user = sshUser(remote);
+  return `${identity}${port ? `\0port ${port}` : ""}${user && user !== SHARED_SSH_USER ? `\0user ${user}` : ""}`;
 }
 
 const byText = (left: any, right: any) => (left < right ? -1 : left > right ? 1 : 0);
