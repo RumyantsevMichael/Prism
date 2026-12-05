@@ -178,13 +178,15 @@ const envOf = async (folder: string, extra: Record<string, string> = {}, transpo
 // a URL <scheme>://[<user>[:<password>]@]<host>[:<port>]/<path> whose scheme is https, http, ssh, or git in lower case, as Git reads only those spellings as its own transports,
 // with no user in a git URL, whose whole authority Git looks up as its host,
 // or the scp form [<user>@]<host>:<path>, which holds no '://' and whose host is two or more characters, so Git splits it at its only ':'.
-// A user or password is letters, digits, '.', '_', '~', '+', and '-', a host is letters, digits, dots, and hyphens starting with a letter or digit, a port is digits,
+// A user or password is letters, digits, '.', '_', '~', '+', and '-', and the password of an https or http URL may also hold '=', as the checksum of a Bitbucket Cloud token does,
+// since Git and curl send it to the host as spelled and the URL parser reads it back from its escape, while the host and path stay the same for all three; a host is letters, digits, dots, and hyphens starting with a letter or digit, a port is digits,
 // and a path is those of a user and '/', none of whose segments is '.' or '..', which Git sends to the host as spelled while the URL parser removes them;
 // so no '%', bracket, second '@', control character, whitespace, or character outside ASCII appears in a network remote.
 const USER = "[A-Za-z0-9._~+-]+";
+const HTTP_PASSWORD = "[A-Za-z0-9._~+=-]+";
 const HOST = "[A-Za-z0-9][A-Za-z0-9.-]*";
 const PATH = "[A-Za-z0-9._~+/-]+";
-const URL_FORM = new RegExp(`^(?:(?:https?|ssh)://(?:${USER}(?::${USER})?@)?|git://)${HOST}(?::[0-9]+)?/(${PATH})$`);
+const URL_FORM = new RegExp(`^(?:https?://(?:${USER}(?::${HTTP_PASSWORD})?@)?|ssh://(?:${USER}(?::${USER})?@)?|git://)${HOST}(?::[0-9]+)?/(${PATH})$`);
 const SCP_FORM = new RegExp(`^(?:${USER}@)?[A-Za-z0-9][A-Za-z0-9.-]+:(${PATH})$`);
 const networkRemote = (remote: unknown): remote is string => {
   if (typeof remote !== "string") return false;
