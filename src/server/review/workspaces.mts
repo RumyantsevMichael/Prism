@@ -45,6 +45,11 @@ export async function storeFolder(identity: string, env = process.env) {
 const REGISTRATIONS_KEPT = 1024;
 // How many registration files a read of a store folder has open at once.
 const REGISTRATION_READS = 16;
+// A registration that a store sync is writing as it is read, which Git writes in place, can read as empty or cut short, or, on Windows, be refused while Git holds it open,
+// so such a read is tried again after a short wait, up to twice, before the registration counts as one that cannot be read.
+const REGISTRATION_RETRIES = 2;
+const REGISTRATION_RETRY_MS = 100;
+const TRANSIENT_READ_ERRORS = new Set(["EBUSY", "EPERM", "EACCES"]);
 const keptRegistrations = new Map<string, { version: string; removed: boolean; unreadable: boolean; remotes: string[] }>();
 
 /**
@@ -78,7 +83,7 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
   const files = names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort();
   const read: ([string, string[]] | [string, null] | null)[] = new Array(files.length);
   let next = 0;
-  const readOne = async (file: string): Promise<[string, string[]] | [string, null] | null> => {
+  const readOne = async (file: string, attempt = 0): Promise<[string, string[]] | [string, null] | null> => {
     const name = file.slice(0, -".json".length);
     let listed: string[] = [];
     const target = path.join(folder, REPOSITORIES, file);
@@ -114,14 +119,21 @@ export async function readRegistrations(folder: string): Promise<{ remotes: Map<
         keptRegistrations.set(target, { version: version(opened.info), removed, unreadable, remotes: listed });
         while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
       }
+      if (unreadable && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
       if (unreadable) return [name, null] as [string, null];
       if (removed) return null;
     } catch (error) {
       // A registration that left the folder since it was listed is gone; one that is there but cannot be read now is unreadable.
       if (error?.code === "ENOENT") return null;
+      if (TRANSIENT_READ_ERRORS.has(error?.code) && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
       return [name, null] as [string, null];
     }
     return [name, listed] as [string, string[]];
+  };
+  // A read whose file changes before the next one is read afresh, while one whose file stays as it was answers the unreadable registration that the first read kept.
+  const again = async (file: string, attempt: number) => {
+    await new Promise((resolve) => setTimeout(resolve, REGISTRATION_RETRY_MS));
+    return readOne(file, attempt + 1);
   };
   await Promise.all(Array.from({ length: Math.min(REGISTRATION_READS, files.length) }, async () => {
     while (next < files.length) {
