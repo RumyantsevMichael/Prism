@@ -13,7 +13,7 @@ import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.m
 import { getWorkItem } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
-import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
+import { withRecordReads, RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
@@ -87,7 +87,9 @@ async function remember(projectRoot: string, raw: any, compute: any) {
   let hit = memo.get(key);
   if (!hit || hit.version !== version || now >= hit.until) {
     const entry: any = { version, until: now + MAX_AGE_MS, value: null };
-    entry.value = collectValidity(compute).then(({ value, until }) => {
+    // The view reads as one burst of its own, which brings the store in and syncs it once, whichever request or background count asked for it first,
+    // and which ends with the view rather than with the request that started it.
+    entry.value = collectValidity(() => withRecordReads(compute)).then(({ value, until }) => {
       entry.until = Math.min(entry.until, until);
       return value;
     });

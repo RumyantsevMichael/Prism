@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { openBrowser } from "./browser-opener.mjs";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -44,6 +43,7 @@ import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
 import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
+import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 // A line of work is quiet after this many days without a commit, unless a Code request names another threshold.
@@ -151,7 +151,7 @@ const BINARY_EXTENSION = /\.(png|jpe?g|gif|webp|ico|bmp|pdf|zip|gz|tgz|bz2|xz|7z
 
 function gitListFiles(projectRoot: string) {
   return new Promise<any>((resolve) => {
-    execFile("git", ["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execGit(["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
       resolve(error ? [] : stdout.split("\0").filter(Boolean));
     });
   });
