@@ -250,7 +250,10 @@ test("clause 16: get_project_settings answers the same through the Codex launche
   const root = await checkout(machine, "api", { "workflow.yaml": YAML_CONFIG });
   const { answer } = await settingsOf(context, machine, root);
   const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT ?? "", HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: process.env.PLUGIN_DATA, CODEX_VERSION: "0.147.0", PRISM_REVIEW_APP: "off", PRISM_REVIEW_BROWSER_ON_START: "off", PRISM_LOG_LEVEL: "off", PRISM_STORE_HANDOFF: "off", PRISM_NATIVE_ASSET_MANIFEST: NATIVE_MANIFEST, PRISM_REVIEW_APP_DIR: machine.app };
-  const child = spawn(process.execPath, [CODEX_LAUNCHER], { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] });
+  // The person's application folders reach the server as they do from Codex, so it finds the same personal server the test's other servers use.
+  for (const name of ["USERPROFILE", "LOCALAPPDATA", "XDG_STATE_HOME"]) if (process.env[name]) env[name] = process.env[name];
+  // Codex starts a plugin's server in the plugin's folder, so the server holds no handle on the checkout that the test removes afterwards.
+  const child = spawn(process.execPath, [CODEX_LAUNCHER], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   context.after(() => new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once("exit", resolve); child.stdin.end(); } }));
   const responses = new Map();
   readline.createInterface({ input: child.stdout }).on("line", (line) => { try { const message = JSON.parse(line); responses.get(message.id)?.(message); } catch { /* not a message */ } });
