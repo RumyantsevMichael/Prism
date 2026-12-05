@@ -1,8 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { renameWhenFree, writeAtomically } from "./artifact-store.mjs";
 import { ARTIFACT_FORMATS, ARTIFACT_TYPES, PATTERNS, corresponds, inspectArtifact } from "./artifact-formats.mjs";
 import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
@@ -14,6 +12,7 @@ import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
+import { execGitAsync } from "../git.mjs";
 
 export { appliedMigrationIds };
 
@@ -21,7 +20,6 @@ export { appliedMigrationIds };
 // accounting for every statement of its source, and the run applies each group of linked proposals on its own, without a person when nothing is lost or invented.
 // They live in their run's record under format-migrations/, apart from the move of a checkout's files into a record store, which artifact-migration.mjs performs.
 
-const run = promisify(execFile);
 const CONTENT_MAX = 1024 * 1024;
 const SUMMARY_MAX = 2000;
 const HOME_MAX = 500;
@@ -168,7 +166,7 @@ async function checkoutFile(root: any, file: any) {
 // The dates of a checkout path's Git history, as author and committer dates; a path Git does not know has none.
 async function historyDates(root: any, file: any) {
   try {
-    const { stdout } = await run("git", ["log", "--follow", "--format=%as%n%cs", "--", file], { cwd: root, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    const { stdout } = await execGitAsync(["log", "--follow", "--format=%as%n%cs", "--", file], { cwd: root, maxBuffer: 4 * 1024 * 1024 });
     return new Set(stdout.split("\n").map((line) => line.trim()).filter((line) => DATE.test(line)));
   } catch {
     return new Set();

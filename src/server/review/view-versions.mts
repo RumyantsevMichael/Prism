@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { lstatSync, readdirSync, watch } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { execGit } from "../git.mjs";
 
 // The folders inside a watched tree that hold no file a view reads: Git's own data, which every git command can touch, and the store's sync state.
 const SKIPPED = new Set([".git", ".prism-sync"]);
@@ -54,7 +55,7 @@ export const transient = (name: string) => name.endsWith(".lock") || (name.start
 const skipped = (relative: string) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
 
 const gitHead = (root: string) => new Promise<string>((resolve) => {
-  execFile("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+  execGit(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 10000 }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 });
 
 // One line per file and folder below a folder: its path, kind, size, and modification time, so any added, removed, or rewritten file changes the listing.

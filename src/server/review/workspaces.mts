@@ -9,6 +9,7 @@ import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.m
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { workspaceTitle } from "./workspace-identity.mjs";
 import { loadAttention } from "./workspace-model.mjs";
+import { withRecordReads } from "../workflow/record-store.mjs";
 
 // A workspace is one record store on this machine: every registered checkout whose configuration names a store of one identity belongs to it,
 // and a checkout that names no store is a workspace of its own.
@@ -49,7 +50,8 @@ export async function registeredRepositories(folder: string) {
 // A checkout folder that is gone or records that cannot be read give an unknown count rather than a misleading zero.
 async function gateCount(root: string) {
   if (!root || !(await stat(root).then((info) => info.isDirectory(), () => false))) return null;
-  return loadAttention(root).then((attention: any) => attention.gateCount, () => null);
+  // A count read in the background is one burst of reads, so the store is brought in and synced once, not once for each record it reads.
+  return withRecordReads(() => loadAttention(root)).then((attention: any) => attention.gateCount, () => null);
 }
 
 /** A workspace's name: the workspace name its store's roadmap record holds, else its store's last segment, else its checkout's folder. */

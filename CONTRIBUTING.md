@@ -237,6 +237,15 @@ A test that starts a server, a browser, or a child process stops it before the f
 
 Give every temporary folder to `removeLast` rather than to `defer` or an after hook, so its removal never depends on the order in which the test made the folder and started the processes.
 
+### Starting Git
+
+Server code starts Git only through `execGit`, `execGitAsync`, or `spawnGit` in `src/server/git.mts`, and a test fails on any other start of Git.
+The module answers a command that only reads objects, such as `cat-file blob`, `cat-file -s`, `rev-parse --verify`, or a `cat-file --batch` listing, from one `cat-file` process that stays open for the repository.
+So a read for each record or file costs one message to that process instead of one new process.
+A new process takes several milliseconds, and on Windows far longer.
+Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
+Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
+
 ### Review app design values
 
 Every design value of the review app, such as a color, size, radius, shadow, blur, layer, font, or motion duration, lives in `src/server/review/public/kit/tokens.css`.

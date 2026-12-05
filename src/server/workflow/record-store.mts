@@ -1458,8 +1458,15 @@ export async function seenScopes(projectRootPath: string) {
   // A folder that stands for a store without a checkout names no store in a configuration of its own, and reads the store's artifacts with Prism's default paths.
   if ((config.workspace?.store ?? null) === null && !checkoutlessRoots.has(root)) throw fail("store_not_configured", "This project's .prism/workflow.md names no record store under ## Workspace, so its descriptive artifacts stay in the checkout: read and edit them there with your own file tools.");
   const store = await recordStoreOf(root);
-  await ensureRecords(store.root);
-  await synced(store);
+  // Within one burst of reads the store is brought in and synced once, not once for each artifact that the burst reads.
+  const scope = currentScope();
+  const ready = async () => { await ensureRecords(store.root); await synced(store); };
+  if (!scope) await ready();
+  else {
+    const key = `scopes\0${store.base}`;
+    if (!scope.synced.has(key)) scope.synced.set(key, ready());
+    await scope.synced.get(key);
+  }
   return scopesOf(root, config, store);
 }
 
