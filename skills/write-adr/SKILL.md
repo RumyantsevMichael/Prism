@@ -12,7 +12,7 @@ In a project with a store, ADRs are [store artifacts](../workflow/SKILL.md#commo
 
 ## 1. Prepare
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read the glossary, applicable Approved requirements, and related ADRs.
 3. If the decision conflicts with requirements, stop and return the conflict.
 4. If the decision contradicts an Accepted ADR without an authorized supersession, stop and return the required decision.

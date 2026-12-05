@@ -7,7 +7,7 @@ import { ConservationStore, conservationStore } from "../conservation/conservati
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
 import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
-import { remoteLabel } from "../workflow/remote-url.mjs";
+import { addressWithoutCredentials, remoteLabel } from "../workflow/remote-url.mjs";
 import { withRecordReads, describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
 import {
@@ -40,7 +40,7 @@ import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
-import { codeFolder, createCodeClones, registeredRemotes } from "./code-clones.mjs";
+import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
@@ -175,9 +175,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   const stores = new Map();
   // The workspaces a person added from a store URL, which stay listed until the person removes them, and when each one's own page was last opened.
   const added = await createAddedWorkspaces({ directory });
-  // The repositories whose code content a person turned on, each with a blobless clone in the app folder's code/, which every workspace fetch also fetches.
+  // A blobless clone of each repository that a listed workspace's store registers, in the app folder's code/, which every workspace fetch also fetches.
   // Any fetch that moves a clone's branch tips, whether the workspace's own or one that a Code request started, changes the Code place's answers,
-  // so the open pages of each workspace with that clone's code content on hear of it and redraw.
+  // so the open pages of each workspace whose store registers that clone's repository hear of it and redraw.
   const code = await createCodeClones({ directory, onTipsMoved: (id: any) => workspaces.get(id)?.review?.notify("code", {}) });
   const addedUsage = new Map();
   let openGrantedAt = -Infinity;
@@ -363,6 +363,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
 
   function dropView(view: any) {
     view.review.closeViewers();
+    // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
+    void code.dropWorkspace(view.id).catch(() => {});
     void view.watch.stop();
     workspaces.delete(view.id);
     pendingNotices.delete(view.id);
@@ -380,7 +382,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   function makeView({ id, kind, identity, urls, root }: { id: string; kind: any; identity: string; urls: any; root: string }) {
     const view: any = { id, kind, identity, urls, usedAt: addedUsage.get(id) ?? 0, review: null, watch: null, storeRoot: null, get root() { return this.review!.projectRoot; } };
     view.watch = watchWorkspace({ base: () => syncedClone(view), label: () => remoteLabel(view.urls[0]) ?? view.identity, intervalMs: workspaceFetchMs, maxMs: workspaceFetchMaxMs, fetchCode: async () => {
-      // A fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
+      // Each fetch follows the store's registrations, after the store's own sync, and then fetches every clone that no fetch holds now, without waiting on a remote;
+      // a fetch that moves a branch tip raises the code event through the clones' onTipsMoved.
+      // A first clone runs on its own from the registrations, and the fetch leaves out a clone that a fetch or clone holds now, so a remote that answers late holds no other repository.
+      await followRegistrations(view, { now: true });
       await code.fetchAll(view.id);
     } });
     view.review = createProjectReview({ projectRoot: root, baseUrl: `http://127.0.0.1:${port}${viewerPrefix()}/w/${view.id}`, instance, appVersion: pluginVersion,
@@ -400,22 +405,45 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       evidenceStore: () => evidenceStoreOf(currentProject(view)), intelligenceDirectories: () => intelligenceDirectoriesOf(currentProject(view)), writeSessions, hub,
       openWriteTab: (url: string, reason: string | null) => openWriteTab(url, reason),
       workspace: { id: view.id, describe: () => describeWorkspace(view), sync: async () => await syncedClone(view) ? view!.watch.state() : null, viewers: (count: number) => view!.watch.viewers(count),
+        // The workspace settings window reads and saves through the store's address the app lists the workspace by, its registrations, and the clones Prism keeps of them.
+        settings: {
+          address: () => (view.kind === "store" && view.urls[0] ? addressWithoutCredentials(view.urls[0]) : null),
+          registrations: () => followRegistrations(view),
+          state: async (repository: string) => (await registrationsNaming(view, repository)).has(repository)
+            ? code.state(view.id, repository)
+            : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.` },
+          clone: (repository: string) => code.settingsClone(view.id, repository),
+          // Adding a repository clones it before its registration exists, and an add or a removal follows the registrations it wrote at once.
+          add: (repository: string, remote: string) => code.add(view.id, repository, remote),
+          follow: () => followRegistrations(view, { now: true }),
+          directory
+        },
         checkouts: () => membersOf(view).map(({ root: member, repository }) => ({ root: member, repository: repository ?? null })),
         code: {
           folder: codeFolder,
-          state: (repository: string) => code.state(view.id, repository),
-          tree: (repository: string, folder: string) => code.tree(view.id, repository, folder),
-          branches: (repository: string, owned: Iterable<string>, { waitMs = 0 }: { waitMs?: number } = {}) => code.branches(view.id, repository, owned, { freshMs: workspaceFetchMs, waitMs }),
-          file: (repository: string, at: any) => code.file(view.id, repository, at),
-          defaultFile: (repository: string, file: string) => code.defaultFile(view.id, repository, file),
-          defaultFiles: (repository: string) => code.defaultFiles(view.id, repository),
-          reachable: (repository: string, commit: string) => code.reachable(view.id, repository, commit),
-          branchesHolding: (repository: string, commit: string) => code.branchesHolding(view.id, repository, commit),
-          blobs: (repository: string, commit: string, paths: string[]) => code.blobs(view.id, repository, commit, paths),
-          components: (repository: string) => code.components(view.id, repository),
-          contents: (repository: string) => code.contents(view.id, repository)
+          // The repositories that the registrations followed last give, while the latest read could not read repositories/ and so kept them, else null, when the store's own folder answers.
+          keptRepositories: async () => {
+            const registrations = await followRegistrations(view);
+            return view.registrationsKept ? [...registrations.keys()] : null;
+          },
+          // A repository that the store does not register has no clone, which its state says; every other read first follows the registrations when no fetch did within the fetch interval.
+          state: async (repository: string) => (await registrationsNaming(view, repository)).has(repository)
+            ? code.state(view.id, repository)
+            : { state: "unreachable", message: `${repository} has no registration in this workspace's record store, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
+          tree: async (repository: string, folder: string) => { await followRegistrations(view); return code.tree(view.id, repository, folder); },
+          branches: async (repository: string, owned: Iterable<string>, { waitMs = 0 }: { waitMs?: number } = {}) => { await followRegistrations(view); return code.branches(view.id, repository, owned, { freshMs: workspaceFetchMs, waitMs }); },
+          file: async (repository: string, at: any) => { await followRegistrations(view); return code.file(view.id, repository, at); },
+          defaultFile: async (repository: string, file: string) => { await followRegistrations(view); return code.defaultFile(view.id, repository, file); },
+          defaultFiles: async (repository: string) => { await followRegistrations(view); return code.defaultFiles(view.id, repository); },
+          reachable: async (repository: string, commit: string) => { await followRegistrations(view); return code.reachable(view.id, repository, commit); },
+          branchesHolding: async (repository: string, commit: string) => { await followRegistrations(view); return code.branchesHolding(view.id, repository, commit); },
+          blobs: async (repository: string, commit: string, paths: string[]) => { await followRegistrations(view); return code.blobs(view.id, repository, commit, paths); },
+          components: async (repository: string) => { await followRegistrations(view); return code.components(view.id, repository); },
+          contents: async (repository: string) => { await followRegistrations(view); return code.contents(view.id, repository); }
         } } });
     workspaces.set(view.id, view);
+    // A workspace that is listed follows its store's registrations at once, so each registered repository's clone starts without any page or request.
+    void followRegistrations(view, { now: true }).catch(() => {});
     return view;
   }
 
@@ -631,18 +659,22 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (refuseChange(request, response)) return;
     let body;
     try { body = await readJson(request); } catch (error) { sendJson(response, 400, { code: "invalid_request", message: error.message }); return; }
-    if (!body || typeof body !== "object" || Array.isArray(body) || (body.confirmEmpty !== undefined && typeof body.confirmEmpty !== "boolean")) {
-      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of url and, optionally, confirmEmpty true or false." });
+    const create = body?.create;
+    if (!body || typeof body !== "object" || Array.isArray(body) || (body.confirmEmpty !== undefined && typeof body.confirmEmpty !== "boolean")
+      || (create !== undefined && (!create || typeof create !== "object" || Array.isArray(create)))) {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of url and, optionally, confirmEmpty true or false, or create, an object of name." });
       return;
     }
     try {
-      const { identity, merged } = await added.add(body.url, { confirmEmpty: body.confirmEmpty === true, keptStores, seenUrls: (identity: string) => workspaces.get(storeWorkspaceId(identity))?.urls ?? [] });
+      const { identity, merged, created } = await added.add(body.url, { confirmEmpty: body.confirmEmpty === true, create: create === undefined ? null : { name: create.name }, keptStores, seenUrls: (identity: string) => workspaces.get(storeWorkspaceId(identity))?.urls ?? [] });
       const id = storeWorkspaceId(identity);
       addedUsage.set(id, ++sequence);
       const view = await addedView(added.list().find((entry: any) => entry.id === id)).catch(() => workspaces.get(id) ?? null);
       if (view) view.usedAt = addedUsage.get(id);
+      // Adding fetched the store, so the workspace's clones follow the registrations it holds now.
+      if (view) void followRegistrations(view, { now: true }).catch(() => {});
       const workspace = (await workspaceList()).find((entry) => entry.id === id);
-      sendJson(response, 200, { workspace, merged });
+      sendJson(response, 200, { workspace, merged, ...(create === undefined ? {} : { created }) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
       sendJson(response, error.status, { code: error.code, message: error.message });
@@ -663,21 +695,87 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     await forgetAddedView(id);
     const removed = await added.remove(id, { checkoutsNaming });
     addedUsage.delete(id);
-    // A workspace that leaves the list has no page left to turn its code content off from, so its code content goes with it.
-    if (!(await workspaceList()).some((entry) => entry.id === id)) await code.disableWorkspace(id);
+    // A workspace that leaves the list takes its clones with it, but for those another listed workspace's registration still names.
+    if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
     sendJson(response, 200, { removed: true, clone: removed.clone, message: removed.message });
   }
 
   const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
 
-  // The remotes that the store of a workspace registers for each repository, with an empty list for a repository that only a registered checkout names.
+  // The registrations of a workspace's store that its clones follow: remotes, each registered repository without removedAt, by name, with its remotes, and none without a store,
+  // and unreadable, the repositories whose registration could not be read now; null while the store's folder in this app's folder is not there or its repositories/ cannot be read,
+  // so a store that this machine has not cloned yet, or a read that failed, deletes no clone. The folder is this app's own,
+  // whatever the environment names later, so a second app in the same process never makes this one read another app's stores.
+  const ownStoreFolder = (view: any) => storeFolder(view.identity, { ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  async function storeRegistrationsOf(view: any): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
+    if (view.kind !== "store") return { remotes: new Map(), unreadable: new Set() };
+    const folder = await ownStoreFolder(view);
+    if (!(await stat(folder).then((info) => info.isDirectory(), () => false))) return null;
+    return readRegistrations(folder);
+  }
+
+  // Whether the app has made the review of every workspace it listed at its start, before which no workspace's registrations stand for all of them.
+  let listedAtStart = false;
+  // Once every listed workspace has followed its registrations, a clone in code/ that no entry names is one whose registration or workspace left, as while the app was stopped, and goes.
+  // While any listed workspace's latest read found a registration that cannot be read, no clone goes, since that registration may name a clone that no entry names after a restart.
+  function sweepWhenFollowed() {
+    if (!listedAtStart || closing) return;
+    const listed = workspaceViews().map((entry) => workspaces.get(entry.id));
+    if (!listed.every((view) => view?.followed && view.unreadable?.size === 0)) return;
+    void code.sweep().catch(() => {});
+  }
+
+  /**
+   * Give a workspace's registrations to its clones, which starts the clone of each new one in the background and deletes the clone of one that left, answering the registrations:
+   * at each workspace fetch, with now, and at a Code request when none did within the fetch interval, so a workspace that no page has open still follows its store.
+   * A registration that cannot be read now keeps its entry and clone, and is answered without remotes.
+   */
+  function followRegistrations(view: any, { now = false }: { now?: boolean } = {}): Promise<Map<string, string[]>> {
+    if (now || !view.registrations || Date.now() - view.registrationsAt > workspaceFetchMs) {
+      view.registrationsAt = Date.now();
+      const kept = view.registrations;
+      const following = storeRegistrationsOf(view).then(async (read) => {
+        // A repositories/ that cannot be read, or is a link, which is never followed, keeps the registrations read before, which the index lists in its place.
+        if (read === null) {
+          view.registrationsKept = true;
+          return kept ? await kept.catch((): Map<string, string[]> => new Map()) : new Map<string, string[]>();
+        }
+        view.registrationsKept = false;
+        // A view that left the list while its registrations were read changes no clone, so a late read never brings back a clone that the removal deleted.
+        if (workspaces.get(view.id) !== view) return read.remotes;
+        await code.sync(view.id, read.remotes, { keep: read.unreadable });
+        view.unreadable = read.unreadable;
+        view.followed = true;
+        sweepWhenFollowed();
+        const registrations = new Map(read.remotes);
+        for (const name of read.unreadable) if (!registrations.has(name)) registrations.set(name, []);
+        return registrations;
+      });
+      // A read that failed is not kept, so the next request reads the registrations again.
+      following.catch(() => { if (view.registrations === following) view.registrations = null; });
+      view.registrations = following;
+    }
+    return view.registrations;
+  }
+
+  // The registrations followed, read again at once when they lack the repository and were read over a second ago,
+  // so a repository whose registration a store sync just brought in is not answered as unregistered until the next fetch interval.
+  async function registrationsNaming(view: any, repository: string) {
+    const registrations = await followRegistrations(view);
+    if (registrations.has(repository) || Date.now() - view.registrationsAt < 1000) return registrations;
+    return followRegistrations(view, { now: true });
+  }
+
+  // The remotes that the store of a workspace registers for each repository, as the registrations followed now give them, the earlier ones while repositories/ cannot be read,
+  // with an empty list for a repository whose registration cannot be read, or that only a registered checkout names.
   async function repositoryRemotes(view: any) {
-    const remotes = view.kind === "store" ? await registeredRemotes(await storeFolder(view.identity)) : new Map();
+    const remotes = view.kind === "store" ? new Map(await followRegistrations(view, { now: true })) : new Map<string, string[]>();
     for (const member of membersOf(view)) if (member.repository && !remotes.has(member.repository)) remotes.set(member.repository, []);
     return remotes;
   }
 
-  // Turning a repository's code content on clones its first registered remote, and turning it off deletes the clone; both change only the app's own state on this machine.
+  // Prism keeps a clone of every registered repository, so turning a repository's code content on clones or fetches it now, and turning it off is refused and keeps the clone;
+  // both change only the app's own state on this machine.
   // The repository's name is decoded only after the origin and write-session checks, so a malformed escape never answers a request those checks refuse.
   async function setCode(request: any, response: any, view: any, encodedRepository: any) {
     if (refuseChange(request, response)) return;
@@ -699,15 +797,17 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       return;
     }
     if (!body.enabled) {
-      sendJson(response, 200, { repository, code: await code.disable(view.id, repository) });
+      sendJson(response, 409, { code: "code_always_on", message: `Prism keeps a clone of every repository that the workspace's store registers, so the code content of ${repository} cannot be turned off.` });
       return;
     }
-    if (!remotes.length) {
+    // A registration that cannot be read lists no remote that Prism reads, and the clones answer it, as registration_unreadable when it had no entry.
+    if (!remotes.length && !view.unreadable?.has(repository)) {
       sendJson(response, 409, { code: "no_remote", message: `The store's registration of ${repository} lists no remote, so Prism has nothing to clone its code from.` });
       return;
     }
     try {
-      sendJson(response, 200, { repository, code: await code.enable(view.id, repository, remotes[0]) });
+      // The registrations were followed now, so a repository registered since the latest follow has its entry, and one whose remote changed clones from its new remote.
+      sendJson(response, 200, { repository, code: await code.enable(view.id, repository) });
     } catch (error) {
       if (!error.status || !error.code) throw error;
       sendJson(response, error.status, { code: error.code, message: error.message });
@@ -1184,6 +1284,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   // Every added workspace has its page from the start, read through a checkout of it or through its store's clone alone.
   for (const entry of added.list()) await addedView(entry).catch(() => null);
   pruneWorkspaces();
+  listedAtStart = true;
+  sweepWhenFollowed();
   sequence = restored.length;
   const saved = savedProjects();
   persisted = JSON.stringify([saved.roots, saved.directories]);

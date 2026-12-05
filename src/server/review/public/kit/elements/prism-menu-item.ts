@@ -1,4 +1,4 @@
-// prism-menu-item: one item of a prism-menu, an action, a radio choice, or a checkbox.
+// prism-menu-item: one item of a prism-menu, an action, a radio choice, or a checkbox, which may end with a trailing action button of its own.
 import { Base, setAttribute, shadow } from "./base.js";
 import { unwatchShortening, watchShortening } from "../shorten.js";
 
@@ -18,21 +18,23 @@ export class PrismMenuItem extends Base {
       { name: "disabled", values: ["boolean"], default: "false", description: "The item cannot be chosen and arrow keys skip it." },
       { name: "slot=\"hint\"", values: ["children"], default: "", description: "Quieter text at the end of the item, such as a shortcut." },
       { name: "span.prism-advised", values: ["kit class"], default: "", description: "A round accent dot in slot=\"hint\" that marks a suggested change in the item, with the role=\"img\", aria-label, and tip its author gives it." },
+      { name: "slot=\"action\"", values: ["prism-button"], default: "", description: "A trailing action of the item, a prism-button with a value and a label, such as a settings gear: it shows at the item's end at all times, the item's text shortens before it, and choosing it sends prism-action with { value, action }, the item's value and the button's, instead of prism-select." },
       { name: "slot=\"detail\"", values: ["children"], default: "", description: "A second, quieter line under the item's text, such as a folder path; it ends with an ellipsis when it does not fit." },
       { name: "variant", values: ["row", "tile", "segment"], default: "row", description: "row is a line of the menu; tile draws a choice as a preview over its name, and segment as one option of a segmented switch, both inside a prism-menu-group of that layout." },
       { name: "preview", values: ["system", "light", "dark"], default: "", description: "A tile's preview: a small window drawn in that theme's own tokens, or light and dark side by side for system." }
     ],
     states: ["action", "radio", "checked", "checkbox", "disabled", "hint", "advised", "detail", "tile", "segment"],
-    keyboard: ["Inside an open menu, arrow keys move between items and Enter or Space chooses one.", "In a group of tiles or segments, ArrowLeft and ArrowRight also move between its items."]
+    keyboard: ["Inside an open menu, arrow keys move between items and Enter or Space chooses one.", "In a group of tiles or segments, ArrowLeft and ArrowRight also move between its items.", "ArrowRight on an item with a trailing action moves focus to the action, ArrowLeft returns it to the item, and Enter or Space on the action chooses the action."]
   };
 
   constructor() {
     super();
-    this.root = shadow(this, PrismMenuItem.styles, `<span class="item" part="item"><slot name="preview"></slot><span class="check" aria-hidden="true"><prism-icon name="check" size="sm"></prism-icon></span><span class="body"><span class="text"><slot></slot></span><span class="detail"><slot name="detail"></slot></span></span><span class="hint"><slot name="hint"></slot></span></span>`);
+    this.root = shadow(this, PrismMenuItem.styles, `<span class="item" part="item"><slot name="preview"></slot><span class="check" aria-hidden="true"><prism-icon name="check" size="sm"></prism-icon></span><span class="body"><span class="text"><slot></slot></span><span class="detail"><slot name="detail"></slot></span></span><span class="hint"><slot name="hint"></slot></span><span class="action"><slot name="action"></slot></span></span>`);
   }
 
   connectedCallback() {
     this.root.querySelector('slot[name="detail"]').addEventListener("slotchange", () => this.sync());
+    this.root.querySelector('slot[name="action"]').addEventListener("slotchange", () => this.sync());
     this.sync();
     if (!this.hasAttribute("tabindex")) this.setAttribute("tabindex", "-1");
     watchShortening((this as any), this.root.querySelector(".text"), { focusable: () => true });
@@ -67,6 +69,11 @@ export class PrismMenuItem extends Base {
     return this.hasAttribute("disabled");
   }
 
+  /** The item's trailing action button, in slot="action", or null. */
+  get action(): any {
+    return this.querySelector(":scope > [slot=action]");
+  }
+
   // A tile's preview is light-DOM content, so the theme it names applies to it through the page's tokens.
   syncPreview() {
     const theme = this.getAttribute("variant") === "tile" ? this.getAttribute("preview") : null;
@@ -99,6 +106,7 @@ export class PrismMenuItem extends Base {
   sync() {
     this.syncPreview();
     this.toggleAttribute("detailed", Boolean(this.querySelector(":scope > [slot=detail]")));
+    this.toggleAttribute("actioned", Boolean(this.action));
     const type = this.type;
     setAttribute(this, "role", (ROLES as any)[(type as any)]);
     setAttribute(this, "aria-checked", type === "action" ? null : String(this.checked));

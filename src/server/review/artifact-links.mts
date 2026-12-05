@@ -67,7 +67,7 @@ export function parseCodeRef(ref: any) {
  * location is the artifact's location below artifacts/, kinds the configured artifact kinds of a checkout of its repository, or Prism's default paths, and has(location) whether the store holds an artifact there;
  * scopes lists every scope the store holds, or null to look only in the artifact's own scope and the scopes above it;
  * repository is the code repository of the artifact's scope, or null when the page reads through no checkout for the workspace scope, sources the review sources that registered checkouts of it list, or null when none is registered,
- * and cloned the files that the repository's code clone holds at the remote's default branch, without secrets, or null while its code content is off or it has no clone.
+ * and cloned the files that the repository's code clone holds at the remote's default branch, without secrets, or null while it has no clone.
  * A link resolves against the location first, and then through the artifact's checkout path, to a location of the artifact's own scope or the nearest scope above it,
  * else to the one other scope that holds it, while one that several other scopes hold is unresolved with reason ambiguous and candidates listing their locations,
  * or, for a path the kinds give no artifact kind, to a code file, which with files true also carries file, its path in the repository: resolved when a checkout lists it or the clone holds it,

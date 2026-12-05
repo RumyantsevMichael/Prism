@@ -1,4 +1,4 @@
-// prism-menu: a glass menu that the kit button named by `for` opens, with keyboard movement, radio and checkbox items, and placement inside the window.
+// prism-menu: a glass menu that the kit button named by `for` opens, with keyboard movement, radio and checkbox items, items' trailing actions, and placement inside the window.
 // A menu without `for` shows in place, as the catalog shows an open menu.
 import { Base, deepActiveElement, emit, setAttribute } from "./base.js";
 
@@ -55,7 +55,10 @@ export class PrismMenu extends Base {
     this.addEventListener("keydown", (event) => this.onKey(event));
     this.addEventListener("click", (event) => {
       const item = this.itemFrom(event);
-      if (item) this.choose(item);
+      if (!item) return;
+      const action = this.actionFrom(event, item);
+      if (action) this.act(item, action);
+      else this.choose(item);
     });
   }
 
@@ -267,6 +270,20 @@ export class PrismMenu extends Base {
     return item && item.closest("prism-menu") === this ? item : null;
   }
 
+  // The item's trailing action that an event came through, or null.
+  actionFrom(event: any, item: any) {
+    const action = item.querySelector(":scope > [slot=action]");
+    return action && event.composedPath().includes(action) ? action : null;
+  }
+
+  /** Sends prism-action with the item's value and its action's, without choosing the item, and closes the menu. */
+  act(item: any, action: any) {
+    if (item.hasAttribute("disabled") || action.hasAttribute("disabled")) return;
+    const returnFocus = this.contains(deepActiveElement(this.ownerDocument)) || deepActiveElement(this.ownerDocument) === this.ownerDocument.body;
+    this.close({ focus: returnFocus });
+    emit(this, "prism-action", { value: item.getAttribute("value") ?? "", action: action.getAttribute("value") ?? "" });
+  }
+
   /** Checks a radio item and unchecks the others of its group, toggles a checkbox, sends prism-select, and closes the menu. */
   choose(item: any) {
     if (item.hasAttribute("disabled")) return;
@@ -285,6 +302,20 @@ export class PrismMenu extends Base {
   onKey(event: any) {
     const items = this.enabledItems;
     const current = this.itemFrom(event);
+    // An item's trailing action takes focus with ArrowRight and gives it back with ArrowLeft; Enter and Space on it reach its own button, whose click acts.
+    const action = current ? this.actionFrom(event, current) : null;
+    const trailing = current?.querySelector(":scope > [slot=action]:not([disabled])");
+    if (action && (event.key === "Enter" || event.key === " ")) return;
+    if (action && event.key === "ArrowLeft") {
+      event.preventDefault();
+      current.focus();
+      return;
+    }
+    if (!action && trailing && event.key === "ArrowRight") {
+      event.preventDefault();
+      trailing.focus();
+      return;
+    }
     let next = null;
     switch (event.key) {
       case "ArrowDown":

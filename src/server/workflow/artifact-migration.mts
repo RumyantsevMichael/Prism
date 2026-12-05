@@ -819,7 +819,7 @@ async function pruneCheckoutFolders(access: any, kinds: any, removed: any) {
  * Each tracked file left in the checkout, apart from the workflow configuration, whose text names the former path of a moved file or a file moved earlier, or the configured folder of a kind that lost either, as { file, lines, more },
  * with at most REFERENCE_LINES_MAX line numbers and the number of its other matching lines, at most REFERENCE_FILES_MAX files, with the count of the rest.
  */
-const WORKFLOW_CONFIG = ".prism/workflow.md";
+const WORKFLOW_CONFIGS = new Set([".prism/workflow.md", ".prism/workflow.yaml"]);
 async function referencesOf(access: any, kinds: any, tracked: any, movedFiles: any) {
   const none = { references: [], moreReferences: 0 };
   if (!movedFiles.length) return none;
@@ -830,7 +830,7 @@ async function referencesOf(access: any, kinds: any, tracked: any, movedFiles: a
   let more = 0;
   for (const file of tracked) {
     // The workflow configuration names the configured folders as the artifacts' addresses, which stay after the move, so its lines are no reference to update.
-    if (file === WORKFLOW_CONFIG) continue;
+    if (WORKFLOW_CONFIGS.has(file)) continue;
     const bytes = (await access.read(file, REFERENCE_BYTES_MAX).catch(() => null))?.bytes ?? null;
     if (bytes === null || bytes.includes(0)) continue;
     const lines: any[] = [];

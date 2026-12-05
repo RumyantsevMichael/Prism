@@ -137,16 +137,21 @@ test("clauses 42 and 43: files show their versions, New, or Removed with the mar
   assert.match(await waitFor(() => shownTooltip(page), 10000, "the tooltip of the charts badge"), /feature\/charts/);
 });
 
-test("clause 44: a repository with code content off says so and offers to turn it on to a page that can write", TIMEOUT, async () => {
+test("clause 44 and settings clause 7: no repository row says Off or offers to turn code content on, and mobile's files open from Prism's clone", TIMEOUT, async () => {
   const { browser, base, grant } = await workspace();
   const page = await openPage(browser, `${reviewUrl(base, "code")}#write=${grant}`, { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
   await tree(page).waitFor({ timeout: 20000 });
+  assert.equal(await page.getByRole("button", { name: "Turn code content on" }).count(), 0, "no row offers a switch");
+  // Nobody turned mobile's code content on, and Prism clones it all the same, so its row opens like every other repository's.
   const mobile = treeRow(page, "mobile");
-  assert.match(await text(mobile), /Off/);
-  assert.equal(await mobile.getByRole("button", { name: "Turn code content on" }).count(), 1);
-  const reader = await codePage();
-  assert.equal(await treeRow(reader, "mobile").getByRole("button", { name: "Turn code content on" }).count(), 0, "a page that cannot write offers no switch");
+  await waitFor(async () => (/Off|Preparing/.test(await text(mobile)) ? null : true), 30000, "mobile's clone");
+  assert.doesNotMatch(await text(mobile), /\bOff\b/);
+  await mobile.locator(":scope > a").first().click();
+  await treeRow(page, "app.swift").waitFor({ timeout: 20000 });
+  await treeRow(page, "app.swift").locator(":scope > a").first().click();
+  await page.getByText("app", { exact: true }).first().waitFor({ timeout: 20000 });
+  assert.equal(await page.getByText(/code content is off/i).count(), 0, "the file view shows no note about code content");
 });
 
 test("clauses 45 and 46: a file shows its base and versions in a picker, opens its first owned version as a difference, and a base as the file", TIMEOUT, async () => {

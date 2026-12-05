@@ -27,10 +27,11 @@ async function place(context, query = "") {
 
 const line = (repository, branch, base, files) => ({ repository, branch, base, files });
 
-test("clause 13: the answer lists the repositories with their states and counts the lines of work it lists", { timeout: 600000 }, async (context) => {
-  const got = await place(context);
+test("clause 13 and settings clause 1: the answer lists every repository as cloned with its state and counts the lines of work it lists", { timeout: 600000 }, async (context) => {
+  // Nobody turned mobile's code content on, and Prism clones it all the same.
+  const got = await eventually(async () => { const answer = await place(context); return answer.repositories.find((item) => item.name === "mobile")?.state === "on" ? answer : null; }, 30000, "mobile's clone");
   assert.deepEqual(Object.keys(got).sort(), ["branches", "lines", "preparing", "quiet", "repositories", "work"]);
-  assert.deepEqual(got.repositories.map(({ name, state }) => [name, state]), [["api", "on"], ["infra", "on"], ["mobile", "off"], ["web", "on"]]);
+  assert.deepEqual(got.repositories.map(({ name, state }) => [name, state]), [["api", "on"], ["infra", "on"], ["mobile", "on"], ["web", "on"]]);
   assert.deepEqual(got.preparing, []);
   const pairs = new Set([
     ...got.work.flatMap((item) => [...item.branches, ...item.slices.flatMap((slice) => slice.branches)]).map((entry) => `${entry.repository}\0${entry.branch}`),

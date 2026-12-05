@@ -9,6 +9,7 @@ import { codeWorkspace } from "./fixtures/code-place.mjs";
 // Requirements: docs/requirements/code-place.md §7, §20, §25.
 // Contract: docs/plans/code-place/slice.md clauses 8 and 12, through GET ./api/code/branches of a workspace page,
 // for repositories whose branch count anyone who can push to a registered remote sets.
+// Prism clones every registered repository, as docs/plans/workspace-management/project-settings-screen/slice.md clauses 1 and 4 say, so infra is cloned too and answers its reads.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -48,14 +49,15 @@ function importBranches(bare, items) {
   execFileSync("git", ["-C", bare, "fast-import", "--quiet"], { input: commands.join(""), maxBuffer: 64 * 1024 * 1024 });
 }
 
-// The branches answer of web once it lists `count` branches, waiting up to five minutes, while another Code request of the same app is timed every 20 ms.
+// The branches answer of web once it lists `count` branches, waiting up to five minutes, while another Code request of the same app, a read of infra's top folder, is timed every 20 ms.
+// The tree read asks Git for no commit counts, so it adds no pairs to the ones that a test counts.
 async function settled(workspace, count) {
   const slowest = { ms: 0 };
   let reading = true;
   const probe = (async () => {
     while (reading) {
       const started = performance.now();
-      assert.equal((await workspace.api("branches?repository=infra")).status, 404);
+      assert.equal((await workspace.api("tree?repository=infra&folder=")).status, 200);
       slowest.ms = Math.max(slowest.ms, performance.now() - started);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -75,8 +77,9 @@ async function settled(workspace, count) {
 }
 
 test("clause 12: a read of 2000 branches that each start from main counts commits apart for a bounded number of pairs per branch, and other requests answer meanwhile", { timeout: 400000 }, async (context) => {
-  const workspace = await codeWorkspace(context, { repositories: [WEB, INFRA], on: ["web"] });
+  const workspace = await codeWorkspace(context, { repositories: [WEB, INFRA] });
   await workspace.ready("branches?repository=web");
+  await workspace.ready("tree?repository=infra&folder=");
   const count = 2000;
   importBranches(workspace.remotes.web.bare, Array.from({ length: count }, (_, index) => ({ name: `b${String(index).padStart(5, "0")}`, parent: "main", seconds: count - index })));
   const from = (await traced()).length;
@@ -89,8 +92,9 @@ test("clause 12: a read of 2000 branches that each start from main counts commit
 });
 
 test("clauses 8 and 12: in a chain of 1500 branches, each built on the tip of the one before, each takes the one before as its base within the same bounds", { timeout: 400000 }, async (context) => {
-  const workspace = await codeWorkspace(context, { repositories: [WEB, INFRA], on: ["web"] });
+  const workspace = await codeWorkspace(context, { repositories: [WEB, INFRA] });
   await workspace.ready("branches?repository=web");
+  await workspace.ready("tree?repository=infra&folder=");
   const count = 1500;
   const name = (index) => `c${String(index).padStart(5, "0")}`;
   importBranches(workspace.remotes.web.bare, Array.from({ length: count }, (_, index) => ({ name: name(index), parent: index === 0 ? "main" : name(index - 1), seconds: count - index })));

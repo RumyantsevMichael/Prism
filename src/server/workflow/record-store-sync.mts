@@ -143,11 +143,11 @@ export function handOffRecordSyncs() {
 const GENERATED_VIEW = Buffer.from("This file is a generated view of ");
 // A repository registration syncs as a record, so a registration made on two machines keeps the upstream one instead of failing the merge.
 const isRegistrationFile = (relative: string) => /^repositories\/[^/]+\.json$/.test(relative);
-// Format migrations and reported format findings are workspace records, so they sync as the roadmap does: a conflict keeps the upstream version and saves this machine's.
+// Format migrations, reported format findings, and the project-wide settings are workspace records, so they sync as the roadmap does: a conflict keeps the upstream version and saves this machine's.
 // An approval gate's continuation record syncs as an initiative's does, so the first one that reaches the remote is the one every machine keeps.
 // A computer's record, in which it says it can run sessions, syncs as a record too; only that computer writes it.
 const isComputerFile = (relative: string) => /^computers\/[^/]+\.json$/.test(relative);
-const isRecordFile = (relative: string) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
+const isRecordFile = (relative: string) => relative === "roadmap.json" || relative === "project-settings.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
 const isClaimFile = (relative: string) => /^initiatives\/[^/]+\/claims\/[^/]+\.json$/.test(relative);
 const isContinuationFile = (relative: string) => /^(?:initiatives\/[^/]+\/continuations|approval-continuations)\/[^/]+\.json$/.test(relative);
 // A claim, a continuation, or a registration that lost a race is its holder's news, reported through the refusal or acceptance it causes, so no conflict list shows it.
@@ -302,6 +302,11 @@ type GitOptions = { env?: Record<string, string | undefined>; input?: string | B
 
 export function runGit(base: string, args: string[], options?: GitOptions) {
   return git(base, args, options);
+}
+
+/** The sanitized environment of one Git command in base, with no terminal prompt and SSH in batch mode, as every store command runs with; connects says the command may reach a remote. */
+export function gitCommandEnvironment(base: string, args: string[], { env = {}, connects = false }: { env?: Record<string, string | undefined>; connects?: boolean } = {}) {
+  return commandEnvironment(base, args, env, connects);
 }
 
 /**

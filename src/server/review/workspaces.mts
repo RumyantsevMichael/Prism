@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listComponents } from "../workflow/components.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { managedStoresDirectory, remoteLabel, storeIdentity } from "../workflow/remote-url.mjs";
-import { REPOSITORIES, REPOSITORY_NAME } from "../workflow/repository-names.mjs";
+import { REPOSITORIES, REPOSITORY_NAME, portableRepositoryName, readRegistrationFile } from "../workflow/repository-names.mjs";
 import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.mjs";
+import { parseStoreJson } from "../workflow/store-json.mjs";
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { workspaceTitle } from "./workspace-identity.mjs";
 import { loadAttention } from "./workspace-model.mjs";
@@ -41,10 +42,130 @@ export async function storeFolder(identity: string, env = process.env) {
   return real(path.join(managedStoresDirectory(env), sha16(identity)));
 }
 
-// The repository names that the store registers, in name order, or none while it cannot be read.
+// The registrations read last, by file path, with the version of the file they were read from, so a request reads again only a registration that changed.
+const REGISTRATIONS_KEPT = 1024;
+// How many registration files a read of a store folder has open at once.
+const REGISTRATION_READS = 16;
+// A registration that a store sync is writing as it is read, which Git writes in place, can read as empty or cut short, or, on Windows, be refused while Git holds it open,
+// so such a read is tried again after a short wait, up to twice, before the registration counts as one that cannot be read.
+const REGISTRATION_RETRIES = 2;
+const REGISTRATION_RETRY_MS = 100;
+const TRANSIENT_READ_ERRORS = new Set(["EBUSY", "EPERM", "EACCES"]);
+const keptRegistrations = new Map<string, { version: string; removed: boolean; unreadable: boolean; remotes: string[] }>();
+
+/**
+ * The registrations of a store folder as read now: remotes, the registered remotes of each repository that holds no removedAt, by name in name order,
+ * the remotes its registration lists, in order, or none when it lists none; and unreadable, the names whose registration is there but could not be read now or is one the store's own reader sets aside, such as a file over its size limit or one without a remotes array.
+ * Null when the folder's repositories/ is there but cannot be read, or is a link or no folder, which is never followed, so a caller keeps what it read before rather than reading every registration as gone.
+ */
+export async function readRegistrations(folder: string): Promise<{ remotes: Map<string, string[]>; unreadable: Set<string> } | null> {
+  const remotes = new Map<string, string[]>();
+  const unreadable = new Set<string>();
+  if (!folder) return { remotes, unreadable };
+  const registrations = path.join(folder, REPOSITORIES);
+  // The store's own reader refuses a repositories/ that is a link or no folder, so it is never followed and reads as a folder that cannot be read.
+  const location = async () => {
+    const info = await lstat(registrations, { bigint: true });
+    return info.isDirectory() && !info.isSymbolicLink() ? `${info.dev}:${info.ino}` : null;
+  };
+  let names: string[];
+  let at: string | null;
+  try {
+    at = await location();
+    if (at === null) return null;
+    names = await readdir(registrations);
+  } catch (error) {
+    // A store that registers nothing has no repositories/ folder.
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { remotes, unreadable };
+    return null;
+  }
+  // The registrations are read REGISTRATION_READS at a time rather than one after another, since every Code request reads them and a busy machine makes each file read wait,
+  // while a store with many registrations holds no more than that many files open at once.
+  const files = names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort();
+  const read: ([string, string[]] | [string, null] | null)[] = new Array(files.length);
+  let next = 0;
+  const readOne = async (file: string, attempt = 0): Promise<[string, string[]] | [string, null] | null> => {
+    const name = file.slice(0, -".json".length);
+    let listed: string[] = [];
+    const target = path.join(folder, REPOSITORIES, file);
+    try {
+      // The store's own reader opens the file: a link, a FIFO, or a device is no registration Prism reads, and no more than its size limit is read.
+      const version = (info: any) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      const kept = keptRegistrations.get(target);
+      // A file whose identity, size, and change times are the ones read before holds the same registration, so it is not read again.
+      const opened = await readRegistrationFile(target, (info) => kept?.version === version(info));
+      if (!opened) return [name, null] as [string, null];
+      if (kept?.version === version(opened.info)) {
+        if (kept.unreadable) return [name, null] as [string, null];
+        if (kept.removed) return null;
+        return [name, [...kept.remotes]] as [string, string[]];
+      }
+      const portable = portableRepositoryName(name);
+      // The store's own reader sets aside a registration larger than its size limit, one that is no JSON or nests too deep, and one that gives no object with a remotes array,
+      // so such a file is unreadable here too, never one that lists no network remote, and a removedAt it holds removes nothing.
+      // A name that is no portable repository name stays outside the clones whatever its file holds.
+      let unreadable = portable && !opened.bytes;
+      let removed = false;
+      if (opened.bytes) {
+        let parsed: any = null;
+        try { parsed = parseStoreJson(opened.bytes.toString("utf8")); }
+        catch (error) { if (portable) unreadable = true; else throw error; }
+        const valid = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.remotes);
+        if (portable && !unreadable && !valid) unreadable = true;
+        removed = !unreadable && Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== undefined && parsed.removedAt !== null);
+        if (!removed && !unreadable && portable) listed = parsed.remotes.filter((remote: any) => typeof remote === "string" && remote);
+      }
+      if (opened.bytes || unreadable) {
+        keptRegistrations.delete(target);
+        keptRegistrations.set(target, { version: version(opened.info), removed, unreadable, remotes: listed });
+        while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value!);
+      }
+      if (unreadable && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
+      if (unreadable) return [name, null] as [string, null];
+      if (removed) return null;
+    } catch (error) {
+      // A registration that left the folder since it was listed is gone; one that is there but cannot be read now is unreadable.
+      if (error?.code === "ENOENT") return null;
+      if (TRANSIENT_READ_ERRORS.has(error?.code) && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
+      return [name, null] as [string, null];
+    }
+    return [name, listed] as [string, string[]];
+  };
+  // A read whose file changes before the next one is read afresh, while one whose file stays as it was answers the unreadable registration that the first read kept.
+  const again = async (file: string, attempt: number) => {
+    await new Promise((resolve) => setTimeout(resolve, REGISTRATION_RETRY_MS));
+    return readOne(file, attempt + 1);
+  };
+  await Promise.all(Array.from({ length: Math.min(REGISTRATION_READS, files.length) }, async () => {
+    while (next < files.length) {
+      const at = next++;
+      read[at] = await readOne(files[at]);
+    }
+  }));
+  // A repositories/ that became a link or another folder while it was read may have given registrations the store does not hold, so the read stands for none of them.
+  if (await location().catch((): null => null) !== at) return null;
+  for (const item of read) {
+    if (!item) continue;
+    if (item[1] === null) unreadable.add(item[0]);
+    else remotes.set(item[0], item[1]);
+  }
+  return { remotes, unreadable };
+}
+
+/**
+ * The registered remotes of each repository of a store folder that holds no removedAt, by name in name order: the remotes its registration lists, in order,
+ * or none when it lists none or cannot be read; a registration that gains removedAt leaves the store's repositories, and a folder that cannot be read lists none.
+ */
+export async function registeredRemotes(folder: string) {
+  const read = await readRegistrations(folder);
+  if (!read) return new Map<string, string[]>();
+  for (const name of read.unreadable) read.remotes.set(name, []);
+  return new Map([...read.remotes].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
+}
+
+// The repository names that the store registers without removedAt, in name order, or none while it cannot be read.
 export async function registeredRepositories(folder: string) {
-  const names = await readdir(path.join(folder, REPOSITORIES)).catch(() => []);
-  return names.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).filter((name) => REPOSITORY_NAME.test(name));
+  return [...(await registeredRemotes(folder)).keys()];
 }
 
 // A checkout folder that is gone or records that cannot be read give an unknown count rather than a misleading zero.

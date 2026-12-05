@@ -11,6 +11,7 @@ import { createLinkPreview } from "./views/preview.js";
 import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
+import { openWorkspaceSettings } from "./views/workspace-settings.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
 import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
@@ -344,7 +345,8 @@ function workspaceForms() {
     canWrite: () => Boolean(writeSession()),
     confirm: confirmAction,
     toast: (message: any, options: any) => showToast(message, options),
-    open: (url: string, notice: any) => openWithNotice(url, notice)
+    open: (url: string, notice: any) => openWithNotice(url, notice),
+    added: () => void (projectPoller ? projectPoller.now() : refreshProjects())
   });
   return forms;
 }
@@ -392,6 +394,10 @@ function watchWorkspaceMenu() {
     if (url === "workspace:add") workspaceForms().openAdd();
     else if (url === "workspace:remove") void removeCurrentWorkspace();
     else if (url && url !== location.href) location.href = url;
+  });
+  projectMenu!.addEventListener("prism-action", (event) => {
+    const detail = (event as any).detail;
+    if (detail?.action === "settings") openSettingsOf(detail.value);
   });
 }
 
@@ -1101,7 +1107,30 @@ function workspaceItem(entry: any, current: any) {
   const hint = stateHint(entry);
   if (hint) item.append(hint);
   item.append(detailLine(workspaceDetail(entry)));
+  item.append(settingsGear(entry));
   return item;
+}
+
+// Each workspace's settings gear, at the end of its item, opens that workspace's settings window over the page without leaving it.
+function settingsGear(entry: any) {
+  const gear = document.createElement("prism-button");
+  gear.slot = "action";
+  gear.setAttribute("value", "settings");
+  gear.setAttribute("variant", "ghost");
+  gear.setAttribute("size", "sm");
+  gear.setAttribute("shape", "square");
+  gear.setAttribute("label", `Settings of ${entry.name}`);
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "settings");
+  icon.setAttribute("size", "sm");
+  gear.append(icon);
+  return gear;
+}
+
+function openSettingsOf(url: string) {
+  const entry = listedWorkspaces.find((item) => item.url === url);
+  if (!entry) return;
+  openWorkspaceSettings({ id: entry.id, name: entry.name }, { appRoot, writeHeaders, canWrite: () => Boolean(writeSession()), toast: (message, options) => showToast(message, options) });
 }
 
 // A session server has no list of workspaces, so its menu holds the one project it serves.
@@ -1536,10 +1565,6 @@ function startSettings() {
   for (const choice of settingsDialog!.querySelectorAll<HTMLElement>("prism-segmented[data-setting]")) {
     choice.addEventListener("change", (event) => savePersonalSetting(choice.dataset.setting, (event as any).detail?.value));
   }
-  document!.getElementById("settings-store-open")!.addEventListener("click", () => {
-    (settingsDialog! as any).close();
-    document!.getElementById("store-status")!.click();
-  });
   document!.getElementById("about-catalog")!.addEventListener("click", () => {
     (settingsDialog! as any).close();
     openCatalog();
@@ -1548,10 +1573,6 @@ function startSettings() {
 
 // Opens Settings on its list of sections, or, with `section`, at that section, also on a phone.
 function openSettings(section: string | null = null) {
-  const store = document.getElementById("store-status");
-  document!.getElementById("settings-store-name")!.textContent = store!.hidden ? "No record store" : store!.getAttribute("data-name") || "Record store";
-  document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
-  document!.getElementById("settings-store-open")!.hidden = store!.hidden;
   // The quiet-branch threshold belongs to the Code place, so Settings offers it in a workspace that has one.
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));
@@ -3357,9 +3378,8 @@ async function showEntity(path: any, { check = false }: any = {}) {
   container.className = "structured-view";
   memory.stage.appendChild(container);
   await renderEntity(container, entity, { ...viewContext(path, state), renderMarkdown: (source: any, basePath = null) => renderText("document.md", source, markdownOptions(basePath)),
-    // The Code page turns a repository's code content on or off with the tab's write session, and then reads the page again.
+    // Whether the tab holds a write session, which the views that offer a change read; the Code page offers none, since Prism keeps every repository's code.
     canWrite: () => Boolean(writeSession()),
-    setCode: (repository: string, enabled: any) => setCodeContent(repository, enabled),
     // The Code page reads the narrowing the place shows, the person's quiet-branch preferences, the place's work and branches, and opens a file's address.
     codeNarrowing: () => codeNarrowed,
     codeQuery,
@@ -3531,15 +3551,6 @@ async function showArtifact(path: any, { check = false }: any = {}) {
     await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section);
   }
   endRebuild(memory);
-}
-
-// Turn a repository's code content on or off, answering { message } when the app refused it.
-async function setCodeContent(repository: string, enabled: any) {
-  if (!requireApp()) return null;
-  const response = await fetch(`./api/code/${encodeURIComponent(repository)}`, { method: "PUT", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify({ enabled }) });
-  const answer = await response.json().catch(() => ({ message: "The review app returned an unreadable answer." }));
-  if (!response.ok) return { message: answer.message ?? "The review app could not change the code content." };
-  return answer.code?.state === "unreachable" ? { message: answer.code.message } : null;
 }
 
 // A code file read from a repository's code clone names its path below the repository and its branch, so the page shows it as a read-only source file by its ref.

@@ -41,6 +41,9 @@ import { listArtifacts } from "./review/review-server.mjs";
 import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
+import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { SettingError } from "./workflow/setting-rules.mjs";
+import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { agentHostSettings } from "./review/review-app-client.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
@@ -443,6 +446,17 @@ function stateErrorData(error: any) {
   }
   if (error instanceof RepositoryIntelligenceSelectionError) {
     return { code: error.code, provider: error.provider, recoverable: error.recoverable };
+  }
+  // A configuration file that breaks its format names the file and the line and column of the first problem, each null when unknown.
+  if (error instanceof ConfigError) {
+    return { code: error.code, file: error.file, line: error.line, column: error.column };
+  }
+  // A refused project setting names the key, the rule, the line, or the current revision it is about.
+  if (error instanceof ProjectSettingsError) {
+    return { code: error.code, ...error.data };
+  }
+  if (error instanceof SettingError) {
+    return { code: error.code, key: error.key, rule: error.rule };
   }
   // A refused personal setting names the first setting it refuses, or null when the change names none.
   if (error instanceof PersonalSettingsError) {
@@ -1435,6 +1449,18 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   }
   if (["propose_migration", "get_migration_run", "finish_migration_run", "fail_migration_run"].includes(name)) {
     return callMigrationTool(name, argumentsValue);
+  }
+  if (name === "get_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "update_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot", "expectedRevision", "operations"], ["expectedRevision", "operations"], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {
     const value = await callPersonalSettingsTool(name, argumentsValue);

@@ -143,6 +143,48 @@ export const tools = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
+  {
+    name: "get_project_settings",
+    description: "Read the project's settings, the ones its repository's configuration keeps and the project-wide ones, whichever file gives them: .prism/workflow.yaml when the checkout holds it, else .prism/workflow.md, else the defaults. It answers format (yaml, markdown, or none), file (the project-relative file read, or null), branch (the checkout's current branch, or null), revision { repository, store } (the sha256 revision of the file read and of the store's project-wide record, each null when there is none), settings, every setting in a fixed order as { key, label, description, value, kept, source }, where description is one or two sentences on what the setting is for, value is the effective value, project.tracker.kind is github, gitlab, jira, linear, other, or null and is read from a legacy project.tracker.system text by its first word while no kind is held, project.tracker.address is the tracker project's https address or null, and project.tracker.labels and project.commits.scopes are lists of strings or null, kept is repository or store (where a change of it is written), and source is file, store, or default, notes and unknownKeys (a YAML file's notes entries and its top-level keys that Prism does not read as settings), diagnostics [{ code, message }], and conversion, the preview of converting a Markdown configuration to YAML, or null. With invalid components, components and sharedPaths are null and diagnostics holds the component refusal. A configuration file that breaks its format is refused with config_invalid, or config_unsupported for another schemaVersion, with data.file, data.line, and data.column of the first problem. It names no absolute path of this machine and changes nothing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectRoot: { type: "string", description: "The absolute path to the project checkout whose settings to read." }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  },
+  {
+    name: "update_project_settings",
+    description: "Change the project's settings, all or none, and answer as get_project_settings does after the change plus written { repository, store }, two booleans. expectedRevision is the revision { repository, store } that get_project_settings last answered. operations is one or more { op: \"set\", key, value }, or exactly one { op: \"convert\" } that converts a Markdown configuration: it writes .prism/workflow.yaml with every code-bound setting .prism/workflow.md gives a value, writes each project-wide value to the record store when the store holds none for it and keeps the store's value when it holds another, or writes them under project in the file without a store, copies the ## Interaction values into interaction and adopts them as the person's own, keeps every line it cannot map verbatim in notes by section, the repository's line of a value the store keeps under <Section> (this repository's value before conversion), and removes .prism/workflow.md, leaving both changes uncommitted; get_project_settings' conversion previews it. A set writes a setting kept repository into the checkout's .prism/workflow.yaml, changing only the bytes of that value and leaving the file uncommitted, and creates the file with schemaVersion 1 when the checkout has no configuration; it writes a setting kept store into the workspace's record store, which every repository and machine of the workspace shares. value is a string, null to clear the setting so its default applies, a list of strings for sharedPaths, project.tracker.labels, and project.commits.scopes, where a list setting also takes a string that it splits at commas and line breaks, n/a or free-form reading as null and the empty list as null, or for components a list of { name, folder, testCommand, dependsOn }. project.tracker.kind is github, gitlab, jira, linear, other, or null, and project.tracker.address must be an https URL without user name, password, query, or fragment that fits the kind: github /<owner>/<repository> with an optional /issues, gitlab a path of two or more segments with an optional /-/issues, jira /browse/<KEY>, /projects/<KEY>, or /jira/software/projects/<KEY>, linear on linear.app /<workspace>/team/<KEY> or /<workspace>/project/<slug>, other any such URL. Refusals change nothing: settings_changed with data.revision, the current revision, when the settings changed since they were read; setting_unknown with data.key; setting_invalid with data.key and data.rule (type, enum, single_line, path_absolute, path_outside_project, repository_name, store_credentials, list_item for a list item that is empty, over 100 characters, not one line, padded with spaces, or listed twice, tracker_address for an address that does not fit the kind or has no kind, or a component rule); conversion_required for a set on a Markdown configuration; conversion_not_needed for a convert of a configuration that is not Markdown; a component refusal such as component_overlap for a convert of a Markdown configuration whose ## Components is invalid; and config_edit_unsupported with data.key and data.line for a value written in flow style, behind an anchor or alias, or with a tag. It names no absolute path of this machine.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectRoot: { type: "string", description: "The absolute path to the project checkout whose settings to change." },
+        expectedRevision: {
+          type: "object",
+          description: "The revision that get_project_settings last answered.",
+          properties: { repository: { type: ["string", "null"] }, store: { type: ["string", "null"] } },
+          required: ["repository", "store"],
+          additionalProperties: false
+        },
+        operations: {
+          type: "array",
+          minItems: 1,
+          items: {
+            oneOf: [
+              { type: "object", properties: { op: { const: "set" }, key: { type: "string", description: "A setting key that get_project_settings lists." }, value: {} }, required: ["op", "key", "value"], additionalProperties: false },
+              { type: "object", description: "Convert the Markdown configuration to .prism/workflow.yaml, the record store, and the person's own settings; it stands alone in its update.", properties: { op: { const: "convert" } }, required: ["op"], additionalProperties: false }
+            ]
+          }
+        }
+      },
+      required: ["expectedRevision", "operations"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+  },
   ...CONSERVATION_TOOLS,
   ...NATIVE_INTELLIGENCE_TOOLS,
   {
