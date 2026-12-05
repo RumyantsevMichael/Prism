@@ -15,6 +15,17 @@
   min-width: calc(var(--prism-space-8) * 2);
 }
 
+/* A segment's pointer target reaches above and below its thin bar, so its tooltip is easy to reach; the bar keeps its drawn height. */
+.bar {
+  margin-block: calc(-1 * var(--prism-space-2));
+}
+
+.bar > prism-status {
+  box-sizing: content-box;
+  padding-block: var(--prism-space-2);
+  background-clip: content-box;
+}
+
 .label {
   flex: 0 1 auto;
   min-width: 0;

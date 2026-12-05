@@ -108,7 +108,8 @@ export function sliceBar(item: any) {
   const counts = new Map();
   for (const slice of slices) counts.set(slice.status, (counts.get(slice.status) ?? 0) + 1);
   const tip = [...counts].map(([value, count]) => `${count} ${value.replace(/-/g, " ")}`).join(" · ");
-  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
+  const titles = slices.map((slice: any) => String(slice.title ?? slice.slug ?? "").replace(/\s+/g, " ")).join("&#10;");
+  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
 }
 
 // The card's footer: its signals and who holds its slices, or that nobody does yet once it has slices to hold, with the dependency icons at its end.

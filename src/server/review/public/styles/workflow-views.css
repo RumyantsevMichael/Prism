@@ -439,11 +439,20 @@
 
 /* The list and the detail run to the island's edges below the page head, as an inbox does, so Attention's page drops its padding and only its head keeps it. */
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
-.artifact-view:has(.attention-inbox) {
+/* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
+   since a percentage height alone leaves some browsers room to scroll the workspace as well. */
+.workspace:has(> .artifact-view .attention-inbox) {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.artifact-view:has(.attention-inbox) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   max-width: none;
-  height: 100%;
+  min-height: 0;
   padding: 0;
 }
 

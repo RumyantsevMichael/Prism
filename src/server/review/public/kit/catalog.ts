@@ -739,6 +739,7 @@ const third = 3;</code></pre></prism-code>`,
     default: `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started" label="1 of 5 done"></prism-slice-bar>`,
     "not-started": `<prism-slice-bar statuses="not-started,not-started,not-started" label="0 of 3 started"></prism-slice-bar>`,
     done: `<prism-slice-bar statuses="done,done" label="2 of 2 done"></prism-slice-bar>`,
+    titled: `<prism-slice-bar statuses="done,in-progress,blocked" titles="Retry timed-out requests&#10;Emit retry metrics&#10;Retry dropped connections" label="1 of 3 done"></prism-slice-bar>`,
     "long-text": `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started,deferred" label="${LONG}"></prism-slice-bar>`,
     "unbroken-name": `<prism-slice-bar statuses="done,in-progress" label="${UNBROKEN}"></prism-slice-bar>`
   },

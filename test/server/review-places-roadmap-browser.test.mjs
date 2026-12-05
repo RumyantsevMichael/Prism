@@ -126,6 +126,17 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   assert.deepEqual(page.errors, []);
 });
 
+test("a roadmap card's state badge says what the state means, and each slice segment names its slice and status", { skip, timeout: 60000 }, async (context) => {
+  const { base, browser } = await placesDemo(context);
+  const page = await open(browser, base, "roadmap");
+  const retries = card(page, "Harden request retries");
+  assert.equal(await retries.locator(".roadmap-item-top prism-status").getAttribute("tip"), "In progress: at least one slice has started");
+  const tips = await retries.locator("prism-slice-bar").evaluate((bar) => [...bar.shadowRoot.querySelectorAll("prism-status")].map((segment) => segment.getAttribute("tip")));
+  assert.equal(tips.length, 4);
+  assert.ok(tips.includes("Retry dropped connections · Blocked"), `a segment names its slice and status: ${tips.join(" | ")}`);
+  assert.deepEqual(page.errors, []);
+});
+
 test("the roadmap graph shows its whole zoom level and selects no text while it is dragged", { skip, timeout: 60000 }, async (context) => {
   const { base, browser } = await placesDemo(context);
   await fetch(`${base}/api/preferences`, { method: "PUT", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ "roadmap.view": "graph" }) });
