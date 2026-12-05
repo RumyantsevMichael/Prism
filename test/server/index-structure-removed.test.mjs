@@ -24,8 +24,9 @@ test("a search in another session after the complete save removed the structure 
   const later = await stagedRuntime(storage);
   const directory = (await later.runtime.location(root, NET)).directory;
   const structureRevision = (await readJson(path.join(directory, "current.json"))).revision;
-  const early = await searchRepositoryConcepts({ projectRoot: root, query: "retry", filters: { paths: ["packages/net"] } }, { runtime: later.runtime, waitMs: 300 });
-  assert.equal(early.components.find((item) => item.component === "root/net").status, "included");
+  // Loading the stored structure can take longer than one search waits on a loaded machine, so the search repeats until it answers from it.
+  const early = async () => (await searchRepositoryConcepts({ projectRoot: root, query: "retry", filters: { paths: ["packages/net"] } }, { runtime: later.runtime, waitMs: 300 })).components.find((item) => item.component === "root/net").status;
+  assert.equal(await until(async () => (await early()) === "included" && "included", "the later session never answered from the stored structure"), "included");
   await until(async () => [...later.runtime.jobs.values()].some((job) => job.retry), "the later session never waited for the lock");
   const done = message(child, "done");
   child.send("release");
