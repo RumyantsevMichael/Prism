@@ -244,10 +244,8 @@ jobs:
       - name: Install Codex
         run: npm install -g @openai/codex@0.147.0
 
-      # Claude Code 2.1.336 warns about files in bin/, which --strict fails, so validation stays on 2.1.335 until they move out of bin/.
-      # The smoke tests below still run the latest Claude Code installed above.
       - name: Validate manifests, skills, and hooks
-        run: npx -y @anthropic-ai/claude-code@2.1.335 plugin validate . --strict
+        run: claude plugin validate . --strict
 
       - name: Validate Skill Definition Markdown
         run: npm run validate:sdm

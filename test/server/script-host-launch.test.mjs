@@ -71,7 +71,7 @@ test("the script host starts Node and the starter from folders whose names hold 
   const pidFile = path.join(folder, "launch.pid");
   const env = { ...appEnvironment(path.join(folder, "app")), ...scriptHostLaunch({ node, starter, entry, pidFile }) };
   const host = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cscript.exe");
-  const run = spawn(host, ["//nologo", "//B", "//E:jscript", path.join(PLUGIN, "bin", "start-hidden.js")], { stdio: "ignore", windowsHide: true, env });
+  const run = spawn(host, ["//nologo", "//B", "//E:jscript", path.join(PLUGIN, "dist", "server", "review", "start-hidden.js")], { stdio: "ignore", windowsHide: true, env });
   const [hostCode] = await once(run, "close");
   assert.equal(hostCode, 0, "the script host ran the command");
   const exit = await settled(() => readFile(`${pidFile}.exit`, "utf8").then(JSON.parse), Boolean, { timeout: 3 * WAIT_MS });

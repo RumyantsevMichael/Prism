@@ -12,8 +12,8 @@ Ask the agent to open the viewer at any time during an active session.
 Start a review from a Prism checkout when no agent session is active:
 
 ```bash
-./bin/prism review
-./bin/prism review docs/requirements/reports.md
+node dist/server/cli.mjs review
+node dist/server/cli.mjs review docs/requirements/reports.md
 ```
 
 The browser opens on Attention, or on the artifact you name, and later visits restore the tabs you left open.
@@ -65,7 +65,7 @@ When the chosen host is no longer found, or the stored choice cannot be read, a 
 **Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [The Prism plugin of each harness](#the-prism-plugin-of-each-harness) describes.
 **About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
 While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
-For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `bin/prism`.
+For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `dist/server/cli.mjs`.
 With every session on the server's release, the list and its heading are absent, and About Prism reads the list again each time you open it.
 **Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
 The catalog's own toolbar changes its theme, density, and width for that tab only, and stores nothing.
@@ -173,7 +173,7 @@ Claims are read-only in the browser.
 
 A banner appears when the review server stops responding, and it clears when the connection returns.
 When the server stays silent for about 15 seconds, the banner says that the review app stopped and the page is no longer live, and actions that need the server say so instead of failing silently.
-A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `./bin/prism review` from a Prism checkout.
+A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `node dist/server/cli.mjs review` from a Prism checkout.
 Opening an old link after a restart, or the app's port without a link, shows a page that says the link no longer works; it cannot list your projects, because the link is what keeps other users of the computer from reading them.
 The app's own address opens the workspace an agent session used most recently, and a link to a workspace or checkout the app no longer lists opens that workspace too, with a notice to choose another from the workspace switcher; with no workspace yet, it opens the page that offers to add one.
 The page keeps checking and recovers on its own when the same app or its upgraded successor answers.
@@ -1249,8 +1249,9 @@ A call that the stopping app refused, that reached an ended session, or whose co
 A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
 An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
 
-Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
-Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
+Run `node "<plugin folder>/dist/server/cli.mjs" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
+Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `node dist/server/cli.mjs restart-server` runs the same command.
+A personal Prism server of release 0.41.0 or earlier names the command as `<plugin folder>/bin/prism`, which a plugin of a later release no longer has, so run `dist/server/cli.mjs` of that plugin folder in its place.
 It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
 It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.

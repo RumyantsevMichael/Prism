@@ -24,7 +24,7 @@ test("uses host-specific portable MCP launch paths", async () => {
   assert.deepEqual(codexMcp.mcpServers["prism-review"], {
     // Windows cannot run a script by its #! line, so Codex starts the launcher through Node on every platform.
     command: "node",
-    args: ["./bin/prism-mcp"],
+    args: ["./dist/server/mcp.mjs"],
     cwd: ".",
     env: { NODE_USE_ENV_PROXY: "1" },
     // Codex passes a plugin's MCP server only basic variables, so the app folder settings, the launch, and a migration run's scope must be forwarded by name.
