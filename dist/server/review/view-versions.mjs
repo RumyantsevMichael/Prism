@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { lstatSync, readdirSync, watch } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { execGit } from "../git.mjs";
 const SKIPPED = /* @__PURE__ */ new Set([".git", ".prism-sync"]);
 const VERIFY_MS = 5e3;
 const WATCHED_VERIFY_MS = 3e4;
@@ -35,7 +36,7 @@ function reasonOf(type, target) {
 const transient = (name) => name.endsWith(".lock") || name.startsWith(".") && name.endsWith(".tmp");
 const skipped = (relative) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
 const gitHead = (root) => new Promise((resolve) => {
-  execFile("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 1e4, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+  execGit(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 1e4 }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 });
 async function listing(folder, lines, relative = "") {
   let entries;

@@ -10,6 +10,7 @@ import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.m
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { workspaceTitle } from "./workspace-identity.mjs";
 import { loadAttention } from "./workspace-model.mjs";
+import { withRecordReads } from "../workflow/record-store.mjs";
 const sha16 = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 const storeWorkspaceId = (identity) => sha16(`store:${identity}`);
 const projectWorkspaceId = (root) => sha16(`project:${root}`);
@@ -32,7 +33,7 @@ async function registeredRepositories(folder) {
 }
 async function gateCount(root) {
   if (!root || !await stat(root).then((info) => info.isDirectory(), () => false)) return null;
-  return loadAttention(root).then((attention) => attention.gateCount, () => null);
+  return withRecordReads(() => loadAttention(root)).then((attention) => attention.gateCount, () => null);
 }
 async function nameOfWorkspace(view, env = process.env) {
   const workspaceName = view.kind !== "store" ? null : view.root ? await readWorkspaceName(view.root) : await readStoreWorkspaceName(await storeFolder(view.identity, env));

@@ -1,9 +1,7 @@
 // Generated from src/server/workflow/format-migrations.mts by scripts/native-build/compile.mjs.
 import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { renameWhenFree, writeAtomically } from "./artifact-store.mjs";
 import { ARTIFACT_FORMATS, ARTIFACT_TYPES, PATTERNS, corresponds, inspectArtifact } from "./artifact-formats.mjs";
 import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
@@ -15,7 +13,7 @@ import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
-const run = promisify(execFile);
+import { execGitAsync } from "../git.mjs";
 const CONTENT_MAX = 1024 * 1024;
 const SUMMARY_MAX = 2e3;
 const HOME_MAX = 500;
@@ -146,7 +144,7 @@ async function checkoutFile(root, file) {
 }
 async function historyDates(root, file) {
   try {
-    const { stdout } = await run("git", ["log", "--follow", "--format=%as%n%cs", "--", file], { cwd: root, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    const { stdout } = await execGitAsync(["log", "--follow", "--format=%as%n%cs", "--", file], { cwd: root, maxBuffer: 4 * 1024 * 1024 });
     return new Set(stdout.split("\n").map((line) => line.trim()).filter((line) => DATE.test(line)));
   } catch {
     return /* @__PURE__ */ new Set();
@@ -290,13 +288,13 @@ function unifiedDiff(before, after, { from = "a", to = "b", context = 3 } = {}) 
         end += 1;
         continue;
       }
-      let run2 = end;
-      while (run2 < edits.length && edits[run2].op === " ") run2 += 1;
-      if (run2 === edits.length || run2 - end > 2 * context) {
+      let run = end;
+      while (run < edits.length && edits[run].op === " ") run += 1;
+      if (run === edits.length || run - end > 2 * context) {
         end = Math.min(edits.length, end + context);
         break;
       }
-      end = run2;
+      end = run;
     }
     let oldStart = 1, newStart = 1;
     for (const edit of edits.slice(0, start)) {
@@ -457,25 +455,25 @@ async function proposed(input) {
   const existing = separateSource && target.text !== null ? target : null;
   const content = given.content;
   return storeRefusing(() => withProposalLock(root, () => withRunLock(root, known.id, async () => {
-    const run2 = await storedRun(root, known.id);
-    requireOpen(run2);
+    const run = await storedRun(root, known.id);
+    requireOpen(run);
     const keyOf = (artifact) => JSON.stringify([artifact.scope?.label ?? null, artifact.path]);
     const proposing = /* @__PURE__ */ new Set([keyOf(source), keyOf(target)]);
-    const asking = askingMigrations(run2).find((migration2) => [migration2.source, migration2.target].some((artifact) => proposing.has(keyOf(artifact))));
-    if (asking) throw fail("migration_asking", `The format migration ${asking.id} of ${label(asking.source)} still asks the person in the run ${run2.id}, so ${label(source)} takes no new proposal until the person answers its last point.`, { run: run2.id, migration: asking.id });
-    settledSource(run2, source);
-    if (separateSource) settledTarget(run2, target);
+    const asking = askingMigrations(run).find((migration2) => [migration2.source, migration2.target].some((artifact) => proposing.has(keyOf(artifact))));
+    if (asking) throw fail("migration_asking", `The format migration ${asking.id} of ${label(asking.source)} still asks the person in the run ${run.id}, so ${label(source)} takes no new proposal until the person answers its last point.`, { run: run.id, migration: asking.id });
+    settledSource(run, source);
+    if (separateSource) settledTarget(run, target);
     const holds = (migration2) => migration2.target.path === target.path && sameScope(migration2.target.scope, target.scope);
-    const ownOther = run2.migrations.find((migration2) => holds(migration2) && !(migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope)));
-    if (ownOther) throw fail("migration_pending", `The format migration ${ownOther.id} of ${label(ownOther.source)} in this run already writes ${label(target)}, so another source cannot be migrated into it in the same run.`, { id: ownOther.id, run: run2.id });
+    const ownOther = run.migrations.find((migration2) => holds(migration2) && !(migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope)));
+    if (ownOther) throw fail("migration_pending", `The format migration ${ownOther.id} of ${label(ownOther.source)} in this run already writes ${label(target)}, so another source cannot be migrated into it in the same run.`, { id: ownOther.id, run: run.id });
     const isSource = (migration2, artifact) => migration2.source.path === artifact.path && sameScope(migration2.source.scope, artifact.scope);
-    const others = run2.migrations.filter((migration2) => !isSource(migration2, source));
+    const others = run.migrations.filter((migration2) => !isSource(migration2, source));
     const removed = others.find((migration2) => migration2.separateSource && isSource(migration2, target));
-    if (removed) throw fail("migration_pending", `The format migration ${removed.id} in this run migrates ${label(target)} into ${label(removed.target)} and removes it, so ${label(target)} cannot also be the target of another migration in the same run.`, { id: removed.id, run: run2.id });
+    if (removed) throw fail("migration_pending", `The format migration ${removed.id} in this run migrates ${label(target)} into ${label(removed.target)} and removes it, so ${label(target)} cannot also be the target of another migration in the same run.`, { id: removed.id, run: run.id });
     const into = separateSource ? others.find((migration2) => migration2.target.path === source.path && sameScope(migration2.target.scope, source.scope)) : null;
-    if (into) throw fail("migration_pending", `The format migration ${into.id} of ${label(into.source)} in this run writes ${label(source)}, so ${label(source)} cannot also be migrated into another file and removed in the same run.`, { id: into.id, run: run2.id });
+    if (into) throw fail("migration_pending", `The format migration ${into.id} of ${label(into.source)} in this run writes ${label(source)}, so ${label(source)} cannot also be migrated into another file and removed in the same run.`, { id: into.id, run: run.id });
     for (const other of await allRuns(root)) {
-      if (other.id === run2.id || !OPEN_STATUSES.has(other.status) && other.status !== "asking" && other.status !== "waiting-for-host") continue;
+      if (other.id === run.id || !OPEN_STATUSES.has(other.status) && other.status !== "asking" && other.status !== "waiting-for-host") continue;
       const holding = other.migrations.find((migration2) => holds(migration2) && !migration2.outcome);
       if (holding) throw fail("migration_pending", `The format migration ${holding.id} of the open run ${other.id} writes ${label(target)}, so this run cannot propose another one until that run ends.`, { id: holding.id, run: other.id });
     }
@@ -565,9 +563,9 @@ async function proposed(input) {
       throw fail("migration_invented", `${invented.length === 1 ? "A statement" : `${invented.length} statements`} of the content ${invented.length === 1 ? "occurs" : "occur"} in neither ${label(source)} nor the target: ${invented.map((statement) => `line ${statement.line}: ${JSON.stringify(statement.text)}`).join("; ")}. Write only what the source says, and mark a value that neither the source nor its Git history gives as unknown.`, { statements: invented.map(({ text, line }) => ({ text, line })) });
     }
     const answered = /* @__PURE__ */ new Map();
-    const before = run2.migrations.find((migration2) => migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope));
+    const before = run.migrations.find((migration2) => migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope));
     for (const point of before?.points ?? []) {
-      const answer = run2.answers?.[point.id];
+      const answer = run.answers?.[point.id];
       if (point.kind === "leftover" && isRecord(answer) && typeof answer.value === "string" && answer.value.trim()) answered.set(normalizeStatement(point.statement), answer.value.replace(/^#+\s*/, ""));
     }
     const misplaced = misplacedStatements(type, source.text, content, statements.filter((statement) => !inEntryPoint(statement)), { named: answered });
@@ -596,8 +594,8 @@ async function proposed(input) {
     if (unsettled.length) {
       throw fail("migration_unsettled", `${unsettled.length === 1 ? "A point" : `${unsettled.length} points`} of the proposal for ${label(source)} ${unsettled.length === 1 ? "is" : "are"} neither settled nor asked: ${unsettled.map((point) => JSON.stringify(point)).join(", ")}. Settle a leftover or an entry under settled with the reason it loses nothing, or ask the person under asked with your recommendation; an unknown value, a conflict, and a separate source's removal are always asked.`, { points: unsettled });
     }
-    const earlier = run2.migrations.find((migration2) => migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope));
-    let nextPoint = Number.isInteger(run2.nextPoint) && run2.nextPoint > 0 ? run2.nextPoint : 1;
+    const earlier = run.migrations.find((migration2) => migration2.source.path === source.path && sameScope(migration2.source.scope, source.scope));
+    let nextPoint = Number.isInteger(run.nextPoint) && run.nextPoint > 0 ? run.nextPoint : 1;
     const earlierIds = new Map((earlier?.points ?? []).map((point) => [pointKey(point), point.id]));
     const shownPoints = points.map((point) => {
       const key = pointKey(point);
@@ -606,7 +604,7 @@ async function proposed(input) {
     });
     const migration = {
       id: earlier?.id ?? `migration-${randomBytes(8).toString("hex")}`,
-      run: run2.id,
+      run: run.id,
       type,
       source: named(source),
       target: named(target),
@@ -628,22 +626,22 @@ async function proposed(input) {
       targetStore: target.store
     };
     migration.digest = proposedDigest(migration);
-    const migrations = earlier ? run2.migrations.map((item) => item === earlier ? migration : item) : [...run2.migrations, migration];
-    await writeRun(root, { ...run2, migrations, nextPoint, refusal: null });
+    const migrations = earlier ? run.migrations.map((item) => item === earlier ? migration : item) : [...run.migrations, migration];
+    await writeRun(root, { ...run, migrations, nextPoint, refusal: null });
     return { migration: shownMigration(migration) };
   })));
 }
-function settledSource(run2, source) {
-  const applied = run2.migrations.find((migration) => migration.outcome?.status === "applied" && migration.source.path === source.path && sameScope(migration.source.scope, source.scope));
-  if (applied) throw fail("migration_applied", `The format migration ${applied.id} of ${label(source)} already applied in the run ${run2.id}, so the run takes no further proposal of it.`, { id: applied.id, run: run2.id });
-  const failed = run2.set.artifacts.find((artifact) => artifact.outcome?.status === "failed" && artifact.path === source.path && sameScope(artifact.scope, source.scope));
-  if (failed) throw fail("migration_failed", `${label(source)} failed in the format migration run ${run2.id}: ${failed.outcome.reason} The run takes no further proposal of it.`, { run: run2.id, path: source.path });
+function settledSource(run, source) {
+  const applied = run.migrations.find((migration) => migration.outcome?.status === "applied" && migration.source.path === source.path && sameScope(migration.source.scope, source.scope));
+  if (applied) throw fail("migration_applied", `The format migration ${applied.id} of ${label(source)} already applied in the run ${run.id}, so the run takes no further proposal of it.`, { id: applied.id, run: run.id });
+  const failed = run.set.artifacts.find((artifact) => artifact.outcome?.status === "failed" && artifact.path === source.path && sameScope(artifact.scope, source.scope));
+  if (failed) throw fail("migration_failed", `${label(source)} failed in the format migration run ${run.id}: ${failed.outcome.reason} The run takes no further proposal of it.`, { run: run.id, path: source.path });
 }
-function settledTarget(run2, target) {
-  const held = run2.set.artifacts.find((artifact) => artifact.outcome && artifact.path === target.path && sameScope(artifact.scope, target.scope));
+function settledTarget(run, target) {
+  const held = run.set.artifacts.find((artifact) => artifact.outcome && artifact.path === target.path && sameScope(artifact.scope, target.scope));
   if (!held) return;
-  if (held.outcome.status === "applied") throw fail("migration_applied", `${label(target)} already applied in the format migration run ${run2.id}${held.outcome.migration ? ` through the format migration ${held.outcome.migration}` : ""}, so no other source can be migrated into it in the run.`, { id: held.outcome.migration ?? null, run: run2.id });
-  throw fail("migration_failed", `${label(target)} failed in the format migration run ${run2.id}: ${held.outcome.reason} No other source can be migrated into it in the run.`, { run: run2.id, path: target.path });
+  if (held.outcome.status === "applied") throw fail("migration_applied", `${label(target)} already applied in the format migration run ${run.id}${held.outcome.migration ? ` through the format migration ${held.outcome.migration}` : ""}, so no other source can be migrated into it in the run.`, { id: held.outcome.migration ?? null, run: run.id });
+  throw fail("migration_failed", `${label(target)} failed in the format migration run ${run.id}: ${held.outcome.reason} No other source can be migrated into it in the run.`, { run: run.id, path: target.path });
 }
 const storeKindOfPath = (config, file) => artifactAddress(artifactKinds(config), file)?.kind ?? null;
 const proposedDigest = (migration) => versionOf(Buffer.from(JSON.stringify([migration.type, migration.source, migration.target, migration.separateSource, migration.content, migration.conflicts, migration.leftovers, migration.points.map(pointDetail), migration.versions]), "utf8"));
@@ -744,16 +742,16 @@ function placed(config, migration) {
   if (migration.separateSource !== separate) throw fail("record_invalid", `The format migration ${migration.id} does not say whether its source is separate as its paths do.`, { id: migration.id });
   return { sourceStore, targetStore };
 }
-async function checkGroupRecords(root, run2, migrations) {
+async function checkGroupRecords(root, run, migrations) {
   const config = await readWorkflowConfig(root);
   for (const migration of migrations) {
     placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run2.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
+    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
   }
 }
-async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ new Set()) {
+async function applyGroup(root, run, migrations, at, applied = /* @__PURE__ */ new Set()) {
   const config = await readWorkflowConfig(root);
-  const answers = run2.answers ?? {};
+  const answers = run.answers ?? {};
   const own = new Set(migrations.map((migration) => migration.id));
   const appliedBefore = await appliedMigrationIds(root);
   const decided = (id) => own.has(id) || applied.has(id) || appliedBefore.has(id);
@@ -761,7 +759,7 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
   const stale = [];
   for (const migration of migrations) {
     const { sourceStore, targetStore } = placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run2.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
+    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
     const readOf = (entry, store2) => readArtifact(root, config, { path: entry.path, ...store2 ? scopeInputOf(entry.scope) : {} }, { store: store2 });
     const source = await readOf(migration.source, sourceStore);
     const target = migration.separateSource ? await readOf(migration.target, targetStore) : source;
@@ -777,7 +775,7 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
     const removeSource = migration.separateSource && removal !== void 0 && answers[removal.id]?.choice === "remove";
     plans.push({ migration, source, target, content, removeSource });
   }
-  if (stale.length) throw fail("migration_stale", `${stale.map(label).join(" and ")} changed since ${stale.length === 1 ? "its" : "their"} format migration was proposed, so Prism did not apply ${stale.length === 1 ? "it" : "them"} in the run ${run2.id}.`, { paths: stale.map(named) });
+  if (stale.length) throw fail("migration_stale", `${stale.map(label).join(" and ")} changed since ${stale.length === 1 ? "its" : "their"} format migration was proposed, so Prism did not apply ${stale.length === 1 ? "it" : "them"} in the run ${run.id}.`, { paths: stale.map(named) });
   const { checkArtifactContent, checkoutSourceLookup } = await import("./artifact-check.mjs");
   const refused = [];
   for (const plan of plans.filter((item) => !item.target.store)) {
@@ -791,7 +789,7 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
     });
     if (!result.conforms) refused.push({ ...named(plan.target), type: plan.migration.type, findings: result.findings });
   }
-  if (refused.length) throw nonconforming(run2, refused);
+  if (refused.length) throw nonconforming(run, refused);
   const restore = [];
   const storePlans = plans.filter((plan) => plan.target.store || plan.removeSource && plan.source.store);
   const store = storePlans.length ? await storeSyncBase(root) : null;
@@ -799,7 +797,7 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
   try {
     for (const plan of plans.filter((item) => !item.target.store)) {
       restore.push({ path: plan.target.path, bytes: plan.target.bytes });
-      await writeCheckoutTarget(root, run2.id, plan.target.path, plan.content);
+      await writeCheckoutTarget(root, run.id, plan.target.path, plan.content);
     }
     if (storePlans.length) {
       if (store?.sync) await syncRecordStoreNow(store.base);
@@ -812,10 +810,10 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
       }));
       const removes = plans.filter((plan) => plan.removeSource && plan.source.store).map((plan) => ({ path: plan.source.path, scope: plan.source.scope, expectedVersion: plan.source.version }));
       try {
-        ({ files } = await applyStoreRun(root, { writes, removes, appliedMigration: decided, acceptedFrom: { migration: run2.id, at } }));
+        ({ files } = await applyStoreRun(root, { writes, removes, appliedMigration: decided, acceptedFrom: { migration: run.id, at } }));
       } catch (error) {
-        if (error?.code === "version_conflict") throw fail("migration_stale", `A store artifact of the run ${run2.id} changed since its format migration was proposed, so Prism did not apply ${[...writes, ...removes].map((entry) => label(entry)).join(" and ")}.`, { paths: [...writes, ...removes].map(({ path: file, scope }) => ({ path: file, scope })) });
-        if (error?.code === "artifact_nonconforming") throw nonconforming(run2, error.artifacts ?? [], error.message);
+        if (error?.code === "version_conflict") throw fail("migration_stale", `A store artifact of the run ${run.id} changed since its format migration was proposed, so Prism did not apply ${[...writes, ...removes].map((entry) => label(entry)).join(" and ")}.`, { paths: [...writes, ...removes].map(({ path: file, scope }) => ({ path: file, scope })) });
+        if (error?.code === "artifact_nonconforming") throw nonconforming(run, error.artifacts ?? [], error.message);
         throw error;
       }
     }
@@ -828,7 +826,7 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
     if (await checkoutFile(root, plan.source.path)) await rm(path.join(root, plan.source.path), { force: true });
   }
   if (store && files.length) {
-    const commit = { message: `prism: format migration ${run2.id}`, files: files.filter((file) => !file.startsWith("artifact-accepted/")) };
+    const commit = { message: `prism: format migration ${run.id}`, files: files.filter((file) => !file.startsWith("artifact-accepted/")) };
     if (store.sync) await syncRecordStoreNow(store.base, { commit });
     else await commitStoreFiles(store.base, commit).catch(() => false);
   }
@@ -846,9 +844,9 @@ async function applyGroup(root, run2, migrations, at, applied = /* @__PURE__ */ 
     answered: migration.points.filter((point) => point.asked && isRecord(answers[point.id])).map((point) => ({ point: point.id, choice: answers[point.id].choice ?? null, value: answers[point.id].value ?? null, by: answers[point.id].by ?? null, at: answers[point.id].at ?? null }))
   }));
 }
-function nonconforming(run2, artifacts, message = null) {
+function nonconforming(run, artifacts, message = null) {
   const lines = artifacts.map((artifact) => `${label(artifact)} breaks ${[...new Set(artifact.findings.map((finding) => finding.rule))].join(", ")}: ${artifact.findings.map((finding) => finding.message).join(" ")}`);
-  return fail("artifact_nonconforming", `The write check refuses what the run ${run2.id} would write, so Prism did not apply it: ${message ?? lines.join(" ")}`, { artifacts });
+  return fail("artifact_nonconforming", `The write check refuses what the run ${run.id} would write, so Prism did not apply it: ${message ?? lines.join(" ")}`, { artifacts });
 }
 async function restoreCheckoutFile(root, { path: file, bytes }) {
   if (bytes === null) await rm(path.join(root, file), { force: true });

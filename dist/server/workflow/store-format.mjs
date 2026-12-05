@@ -1,5 +1,5 @@
 // Generated from src/server/workflow/store-format.mts by scripts/native-build/compile.mjs.
-import { lstat, open, rm } from "node:fs/promises";
+import { lstat, open, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -51,15 +51,27 @@ async function diskFormat(base) {
     await handle.close();
   }
 }
+const upstreams = /* @__PURE__ */ new Map();
+async function upstreamOf(base, runGit) {
+  const folder = path.join(base, ".git");
+  const [config, head] = await Promise.all([lstat(path.join(folder, "config")).catch(() => null), readFile(path.join(folder, "HEAD"), "utf8").catch(() => null)]);
+  const key = config?.isFile() && head !== null ? `${config.mtimeMs}\0${config.size}\0${head}` : null;
+  const kept = upstreams.get(base);
+  if (key !== null && kept?.key === key) return kept.name;
+  const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
+  if (!upstream.ok && (upstream.missing || upstream.code === -1)) return void 0;
+  const name = upstream.ok && upstream.text ? upstream.text : null;
+  if (name === null || key === null) upstreams.delete(base);
+  else upstreams.set(base, { key, name });
+  return name;
+}
 async function branchFormats(base) {
   if (!await lstat(path.join(base, ".git")).catch(() => null)) return [];
   const { runGit } = await import("./record-store-sync.mjs");
   const unknown = [{ format: null, release: null }];
-  if (!(await runGit(base, ["rev-parse", "--git-dir"])).ok) return unknown;
-  const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
-  if (!upstream.ok && (upstream.missing || upstream.code === -1)) return unknown;
-  const revisions = ["HEAD", ...upstream.ok && upstream.text ? [upstream.text] : []];
-  const listed = await runGit(base, ["cat-file", "--batch-check"], { input: revisions.map((revision) => `${revision}:${STORE_FORMAT_FILE}
+  const upstream = await upstreamOf(base, runGit);
+  if (upstream === void 0) return unknown;
+  const listed = await runGit(base, ["cat-file", "--batch-check"], { input: ["HEAD", ...upstream ? [upstream] : []].map((revision) => `${revision}:${STORE_FORMAT_FILE}
 `).join("") });
   if (!listed.ok) return unknown;
   const found = [];

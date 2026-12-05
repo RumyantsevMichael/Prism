@@ -1247,8 +1247,17 @@ async function seenScopes(projectRootPath) {
   const config = await readWorkflowConfig(root);
   if ((config.workspace?.store ?? null) === null && !checkoutlessRoots.has(root)) throw fail("store_not_configured", "This project's .prism/workflow.md names no record store under ## Workspace, so its descriptive artifacts stay in the checkout: read and edit them there with your own file tools.");
   const store = await recordStoreOf(root);
-  await ensureRecords(store.root);
-  await synced(store);
+  const scope = currentScope();
+  const ready = async () => {
+    await ensureRecords(store.root);
+    await synced(store);
+  };
+  if (!scope) await ready();
+  else {
+    const key = `scopes\0${store.base}`;
+    if (!scope.synced.has(key)) scope.synced.set(key, ready());
+    await scope.synced.get(key);
+  }
   return scopesOf(root, config, store);
 }
 async function scopesOf(root, config, store) {

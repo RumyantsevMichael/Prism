@@ -1,18 +1,15 @@
 // Generated from src/server/workflow/slice-gate.mts by scripts/native-build/compile.mjs.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, realpath, rm, stat, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { checkReviewGate } from "../review/review-ledger.mjs";
 import { RECORD_DIRECTORY } from "./record-store.mjs";
 import { acceptedDesign, checkFrozenTests, latestVerification, SliceDesignError, unfinishedFrozenTestsOfOthers } from "./slice-design.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
-const execFileAsync = promisify(execFile);
-const run = (command, args, options = {}) => execFileAsync(command, args, { ...options, windowsHide: true });
+import { execGitAsync } from "../git.mjs";
 async function git(root, args, env, timeout = 0) {
-  const { stdout } = await run("git", args, { cwd: root, env, maxBuffer: 16 * 1024 * 1024, timeout });
+  const { stdout } = await execGitAsync(args, { cwd: root, env, maxBuffer: 16 * 1024 * 1024, timeout });
   return stdout.trim();
 }
 async function contentTree(projectRoot, config, { commit = null, timeoutMs = 0 } = {}) {
@@ -49,8 +46,8 @@ async function changedPaths(projectRoot, from, to, { timeoutMs = 0 } = {}) {
   try {
     const root = await realpath(projectRoot);
     const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-    const prefix = (await run("git", ["rev-parse", "--show-prefix"], { cwd: root, env, timeout: timeoutMs })).stdout.trim();
-    const { stdout } = await run("git", ["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...prefix ? [`--relative=${prefix}`] : [], "--end-of-options", from, to], { cwd: root, env, maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs });
+    const prefix = (await execGitAsync(["rev-parse", "--show-prefix"], { cwd: root, env, timeout: timeoutMs })).stdout.trim();
+    const { stdout } = await execGitAsync(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...prefix ? [`--relative=${prefix}`] : [], "--end-of-options", from, to], { cwd: root, env, maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs });
     return stdout.split("\0").filter(Boolean);
   } catch {
     return null;
@@ -59,7 +56,7 @@ async function changedPaths(projectRoot, from, to, { timeoutMs = 0 } = {}) {
 async function treeReadable(projectRoot, tree) {
   if (!treeId(tree)) return false;
   try {
-    await run("git", ["cat-file", "-e", `${tree}^{tree}`], { cwd: await realpath(projectRoot), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    await execGitAsync(["cat-file", "-e", `${tree}^{tree}`], { cwd: await realpath(projectRoot), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
     return true;
   } catch {
     return false;
@@ -71,7 +68,7 @@ async function setSliceRef(projectRoot, initiative, slice, name, tree) {
   if (!treeId(tree)) return false;
   try {
     const root = await realpath(projectRoot);
-    await run("git", ["update-ref", `${sliceRefs(root, initiative, slice)}${name}`, tree], { cwd: root });
+    await execGitAsync(["update-ref", `${sliceRefs(root, initiative, slice)}${name}`, tree], { cwd: root });
     return true;
   } catch {
     return false;
@@ -80,8 +77,8 @@ async function setSliceRef(projectRoot, initiative, slice, name, tree) {
 async function dropSliceRefs(projectRoot, initiative, slice) {
   try {
     const root = await realpath(projectRoot);
-    const { stdout } = await run("git", ["for-each-ref", "--format=%(refname)", sliceRefs(root, initiative, slice)], { cwd: root });
-    for (const name of stdout.split("\n").filter(Boolean)) await run("git", ["update-ref", "-d", name], { cwd: root });
+    const { stdout } = await execGitAsync(["for-each-ref", "--format=%(refname)", sliceRefs(root, initiative, slice)], { cwd: root });
+    for (const name of stdout.split("\n").filter(Boolean)) await execGitAsync(["update-ref", "-d", name], { cwd: root });
   } catch {
   }
 }

@@ -13,6 +13,7 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 import { parseWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
 import { gitReason } from "./workspace-sync.mjs";
+import { closeGitReaders } from "../git.mjs";
 const CODE = "code";
 const SAVED = "code-content.json";
 const REGISTRATION_MAX_BYTES = 64 * 1024;
@@ -21,6 +22,23 @@ const FETCH_WAIT_MS = 3e3;
 const BRANCHES_SHOWN = 5;
 const sha16 = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 const DEFAULT_PORTS = { "http:": "80", "https:": "443", "ssh:": "22", "git:": "9418" };
+const SHARED_SSH_USER = "git";
+function sshUser(remote) {
+  if (/^ssh:\/\//i.test(remote)) {
+    try {
+      const { username } = new URL(remote);
+      try {
+        return decodeURIComponent(username);
+      } catch {
+        return username;
+      }
+    } catch {
+      return "";
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) return "";
+  return /^([^@/\\\s]+)@/.exec(remote)?.[1] ?? "";
+}
 async function cloneKey(remote) {
   const identity = await storeIdentity(remote);
   if (!identity || identity.startsWith("file:")) return null;
@@ -32,7 +50,8 @@ async function cloneKey(remote) {
     } catch {
     }
   }
-  return port ? `${identity}\0port ${port}` : identity;
+  const user = sshUser(remote);
+  return `${identity}${port ? `\0port ${port}` : ""}${user && user !== SHARED_SSH_USER ? `\0user ${user}` : ""}`;
 }
 const byText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const exists = (target) => stat(target).then(() => true, () => false);
@@ -364,7 +383,10 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     entries = entries.filter((item) => item !== entry);
     await save();
     if (entries.some((item) => item.clone === entry.clone)) return;
-    await serial(entry.clone, () => rm(folderOf(entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    await serial(entry.clone, () => {
+      closeGitReaders(folderOf(entry));
+      return rm(folderOf(entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
     for (const key of defaultFiles.keys()) if (key.startsWith(`${folderOf(entry)}\0`)) defaultFiles.delete(key);
     heldCommits.delete(folderOf(entry));
     keptRefs.delete(folderOf(entry));

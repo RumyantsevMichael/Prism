@@ -1,5 +1,4 @@
 // Generated from src/server/workflow/repository-names.mts by scripts/native-build/compile.mjs.
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rm, utimes } from "node:fs/promises";
@@ -12,6 +11,7 @@ import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 const REPOSITORIES = "repositories";
 const REPOSITORY_NAME = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const NAME_MAX = 64;
@@ -20,7 +20,7 @@ const REGISTRATION_MAX_BYTES = 64 * 1024;
 const REPOSITORY_REFUSALS = Object.freeze(["repository_name_missing", "repository_name_invalid", "repository_remote_registered", "repository_name_taken", "repository_unconfirmed"]);
 const CONFIRMING = /* @__PURE__ */ new Set(["ok", "conflicts", "no_upstream", "not_a_repository"]);
 const git = (root, args) => new Promise((resolve) => {
-  execFile("git", ["-C", root, ...args], { timeout: 1e4, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim()));
+  execGit(["-C", root, ...args], { timeout: 1e4 }, (error, stdout) => resolve(error ? null : stdout.trim()));
 });
 const repositoryIds = /* @__PURE__ */ new Map();
 async function rootCommit(root, shallow) {

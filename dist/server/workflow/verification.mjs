@@ -1,6 +1,6 @@
 // Generated from src/server/workflow/verification.mts by scripts/native-build/compile.mjs.
 import { createHash, randomBytes } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
@@ -18,6 +18,7 @@ import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 const APPROVALS_FILE = "verification-approvals.json";
 const OUTPUT_TAIL_BYTES = 64 * 1024;
 const RECORDED_TAIL_CHARS = 4e3;
@@ -416,7 +417,7 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
 }
 function gitValue(root, args) {
   return new Promise((resolve) => {
-    execFile("git", ["-C", root, ...args], { timeout: 1e4, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
+    execGit(["-C", root, ...args], { timeout: 1e4 }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
   });
 }
 const DIRTY_TIMEOUT_MS = 3e4;

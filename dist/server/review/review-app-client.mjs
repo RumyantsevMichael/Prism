@@ -175,7 +175,7 @@ function launchWithoutHandles(entry, env, direct) {
   const host = path.join(env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? "C:\\Windows", "System32", "cscript.exe");
   let starter;
   try {
-    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("bin", "start-hidden.js")], {
+    starter = spawn(host, ["//nologo", "//B", "//E:jscript", pluginPath("dist", "server", "review", "start-hidden.jscript")], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",

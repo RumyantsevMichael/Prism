@@ -9,7 +9,7 @@ import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
 import { markManagedStore, recordSyncsEnded } from "../workflow/record-store-sync.mjs";
 import { remoteLabel } from "../workflow/remote-url.mjs";
-import { describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
+import { withRecordReads, describeRecordStore, forgetStoreWithoutCheckout, isStoreWithoutCheckout, outsideToolCall, recordStoreOf, useStoreWithoutCheckout, withFetchlessReads } from "../workflow/record-store.mjs";
 import { readWorkspaceName } from "../workflow/roadmap.mjs";
 import {
   APP_LOCK_STALE_MS,
@@ -705,7 +705,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
   async function gateCount(root2) {
     if (!await stat(root2).then((info) => info.isDirectory(), () => false)) return null;
-    return loadAttention(root2).then((attention) => attention.gateCount, () => null);
+    return withRecordReads(() => loadAttention(root2)).then((attention) => attention.gateCount, () => null);
   }
   function projectSummary(project) {
     return {

@@ -1,9 +1,9 @@
 // Generated from src/server/repository-intelligence/index-progress.mts by scripts/native-build/compile.mjs.
 import path from "node:path";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
+import { execGit } from "../git.mjs";
 const PROGRESS_FILE = /^progress-(\d+)\.json$/;
 const WRITE_INTERVAL_MS = 500;
 const HEARTBEAT_MS = 5e3;
@@ -142,7 +142,7 @@ async function lockHolder(directory, self) {
 }
 function git(root, args) {
   return new Promise((resolve) => {
-    execFile("git", ["--no-optional-locks", ...args], { cwd: root, timeout: 5e3, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout));
+    execGit(["--no-optional-locks", ...args], { cwd: root, timeout: 5e3, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout));
   });
 }
 async function gitFingerprint(root) {

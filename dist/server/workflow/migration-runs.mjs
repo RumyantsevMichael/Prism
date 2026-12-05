@@ -7,6 +7,7 @@ import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, sto
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { execGit } from "../git.mjs";
 const RUN_ID = /^run-[0-9a-f]{16}$/;
 const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed", "partly-applied"]);
 const OPEN_STATUSES = /* @__PURE__ */ new Set(["starting", "running", "continuing"]);
@@ -640,9 +641,8 @@ async function artifactHistory(root, artifact) {
     file = null;
   }
   if (!file) return [];
-  const { execFile } = await import("node:child_process");
   const output = await new Promise((resolve) => {
-    execFile("git", ["-C", path.dirname(file), "log", "--follow", `--max-count=${HISTORY_MAX}`, "--format=%aI%x1f%s", "--", path.basename(file)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout));
+    execGit(["-C", path.dirname(file), "log", "--follow", `--max-count=${HISTORY_MAX}`, "--format=%aI%x1f%s", "--", path.basename(file)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : stdout));
   });
   return output.split("\n").filter(Boolean).slice(0, HISTORY_MAX).map((line) => {
     const [date, ...subject] = line.split("");

@@ -1,5 +1,5 @@
 // Generated from src/server/review/record-changes.mts by scripts/native-build/compile.mjs.
-import { execFile } from "node:child_process";
+import { execGit } from "../git.mjs";
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1e3;
 const GIT_TIMEOUT_MS = 1e4;
 const GIT_BUFFER = 64 * 1024 * 1024;
@@ -10,7 +10,7 @@ const UNAVAILABLE = Object.freeze({
 });
 function git(root, args) {
   return new Promise((resolve) => {
-    execFile("git", ["-c", "core.quotePath=false", ...args], { cwd: root, env: { ...process.env, LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" }, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_BUFFER, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
+    execGit(["-c", "core.quotePath=false", ...args], { cwd: root, env: { ...process.env, LC_ALL: "C", LANGUAGE: "C", GIT_OPTIONAL_LOCKS: "0" }, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_BUFFER, encoding: "utf8" }, (error, stdout, stderr) => {
       resolve(error ? { ok: false, code: error.killed || typeof error.code !== "number" ? null : error.code, stderr: String(stderr ?? ""), stdout: "" } : { ok: true, stdout });
     });
   });

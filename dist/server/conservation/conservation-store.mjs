@@ -3,18 +3,17 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { realpath, lstat, readlink } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { NativeRepositoryIntelligence, contentFingerprint, openNativeRepositoryIntelligence } from "../repository-intelligence/native-repository-intelligence.mjs";
 import { privateDirectory, regularBytes, semanticError } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "../workflow/artifact-store.mjs";
 import { resolveProjectFile } from "../workflow/project-file-path.mjs";
 import { isManagedRecordFile, keyOfPath, recordPath, sliceDocumentFolder } from "../workflow/record-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { execGitAsync } from "../git.mjs";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 async function trackedIgnored(root) {
   try {
-    return (await promisify(execFile)("git", ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], { cwd: root, maxBuffer: 64 * 1024 * 1024, windowsHide: true })).stdout.split("\0").filter(Boolean);
+    return (await execGitAsync(["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], { cwd: root, maxBuffer: 64 * 1024 * 1024 })).stdout.split("\0").filter(Boolean);
   } catch {
     return [];
   }

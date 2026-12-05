@@ -1,9 +1,7 @@
 // Generated from src/server/workflow/roadmap.mts by scripts/native-build/compile.mjs.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
@@ -26,6 +24,7 @@ import { proposeComponents } from "./workspace-manifests.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { checkCitations } from "./artifact-citations.mjs";
 import { documentDigests, entryShippedDecision, hasOpenWork, openWork, openWorkMessage, readSliceDocuments, recordEarlierShips, ShippedHistoryError, writeHistoryMarks } from "./shipped-history.mjs";
+import { execGitAsync } from "../git.mjs";
 const BANDS = Object.freeze(["Now", "Next", "Later", "Parked"]);
 const DISPLAY_BANDS = Object.freeze([...BANDS, "Shipped"]);
 const ROADMAP_STATES = Object.freeze(["envisioned", "planned", "in-progress", "shipped", "superseded", "killed", "merged", "split"]);
@@ -252,13 +251,12 @@ async function dependentsBlockers(projectRoot, config, initiative, record) {
   }
   return { scopes };
 }
-const execute = promisify(execFile);
 const SHIP_HISTORY_MAX = 1e3;
 const SHIP_FETCH_TIMEOUT_MS = 12e4;
 const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" });
 async function gitOutput(root, args, options = {}) {
   try {
-    return (await execute("git", args, { cwd: root, env: gitEnv(), maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options })).stdout;
+    return (await execGitAsync(args, { cwd: root, env: gitEnv(), maxBuffer: 64 * 1024 * 1024, ...options })).stdout;
   } catch {
     return null;
   }
@@ -276,9 +274,8 @@ const COMMIT_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 async function changesOf(root, commits, paths, firstParent) {
   const changes = /* @__PURE__ */ new Map();
   if (!commits.length || !paths.length) return changes;
-  const running = execute("git", ["--literal-pathspecs", "diff-tree", "--stdin", "-r", "-m", ...firstParent ? ["--first-parent"] : [], "--raw", "-z", "--no-abbrev", "--no-renames", "--relative", "--", ...paths], { cwd: root, env: gitEnv(), maxBuffer: 256 * 1024 * 1024, windowsHide: true });
-  running.child.stdin.end(`${commits.join("\n")}
-`);
+  const running = execGitAsync(["--literal-pathspecs", "diff-tree", "--stdin", "-r", "-m", ...firstParent ? ["--first-parent"] : [], "--raw", "-z", "--no-abbrev", "--no-renames", "--relative", "--", ...paths], { cwd: root, env: gitEnv(), maxBuffer: 256 * 1024 * 1024, input: `${commits.join("\n")}
+` });
   let output;
   try {
     output = (await running).stdout;
