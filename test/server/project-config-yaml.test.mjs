@@ -15,7 +15,7 @@ import { git, isolateGit, ok, refused, server, workspace } from "./fixtures/work
 await isolateGit();
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const CODEX_LAUNCHER = path.join(ROOT, "bin/prism-mcp");
+const CODEX_LAUNCHER = path.join(ROOT, "dist/server/mcp.mjs");
 const NATIVE_MANIFEST = fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url));
 const revision = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
