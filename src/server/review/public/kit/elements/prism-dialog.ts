@@ -107,6 +107,7 @@ export class PrismDialog extends Base {
     const subheading = this.getAttribute("subheading") ?? "";
     this.subheadingElement.textContent = subheading;
     this.subheadingElement.hidden = !subheading;
+    setAttribute(this.subheadingElement.parentElement, "data-subheading", subheading ? "" : null);
     setAttribute(this.surface, "role", this.hasAttribute("alert") ? "alertdialog" : "dialog");
     if (!PLACEMENTS.includes((this.getAttribute("placement") as any))) setAttribute(this.surface, "data-placement", "center");
     else setAttribute(this.surface, "data-placement", this.getAttribute("placement"));

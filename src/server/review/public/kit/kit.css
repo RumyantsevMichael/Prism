@@ -1959,7 +1959,8 @@ prism-list-item mark {
   display: none;
 }
 
-.prism-dialog-head:has(> .prism-dialog-subheading:not([hidden])) > .prism-dialog-heading {
+/* The dialog marks its header while a subheading shows, since a :has() rule on it makes every attribute change in the page restyle it, which slows a page full of elements. */
+.prism-dialog-head[data-subheading] > .prism-dialog-heading {
   flex: 0 1 auto;
 }
 
