@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { adrFile, artifactConfig, checkout, closeServers, commitFiles, eventually, exists, git, isolateGit, ok, refused, requirementFile, server, text, version, writeArtifact } from "./workspace-artifacts.mjs";
+import { settled } from "./wait.mjs";
 
 // The review app started in the test process, the checkouts it serves, and Git remotes that HTTPS and SSH spellings reach through insteadOf.
 // A test file calls isolateGit before anything else, so every Git command and every Prism server shares one private Git configuration.
 export { adrFile, artifactConfig, checkout, closeServers, commitFiles, eventually, exists, git, isolateGit, ok, refused, requirementFile, server, text, version, writeArtifact };
+
+// Windows refuses to rename a folder while a running Git process holds a file in it, as a server's background fetch of a remote does for a moment,
+// so a test that moves a remote away or back tries the rename again until that process lets go; any other failure is thrown at once.
+const LOCKED = new Set(["EBUSY", "EPERM", "EACCES"]);
+export async function moveFolder(from, to) {
+  const failed = await settled(() => rename(from, to).then(() => null, (error) => { if (LOCKED.has(error.code)) throw error; return error; }), () => true, { timeout: 30000 });
+  if (failed) throw failed;
+}
 
 export const sha16 = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 /** The managed clone folder name of a store identity, and the workspace id of a store identity or of a checkout without a store. */

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { rename, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { createInitiative } from "./fixtures/repository-checkouts.mjs";
-import { alias, bareRemote, eventually, exists, git, isolateGit, pushToRemote, server, sha16 } from "./fixtures/workspace-view.mjs";
+import { alias, bareRemote, eventually, exists, git, isolateGit, moveFolder, pushToRemote, server, sha16 } from "./fixtures/workspace-view.mjs";
 import { settingsWorkspace } from "./fixtures/workspace-settings.mjs";
 
 // Requirements: docs/requirements/project-settings.md §28, §29.
@@ -21,8 +21,8 @@ const cloneOf = (where, identity) => path.join(where.app, "code", `${sha16(ident
 // The store's remote stays unreachable while action runs, as when this computer is offline, and comes back after it.
 async function offline(store, action) {
   const away = `${store.bare}.away`;
-  await rename(store.bare, away);
-  try { return await action(); } finally { await rename(away, store.bare); }
+  await moveFolder(store.bare, away);
+  try { return await action(); } finally { await moveFolder(away, store.bare); }
 }
 
 async function withSliceIn(context, opened, repository, initiative = "exports") {

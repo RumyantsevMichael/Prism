@@ -11,8 +11,6 @@
   "test/server/background-preparation.test.mjs": 1,
   "test/server/code-place-branch-bounds.test.mjs": 1,
   "test/server/code-place-file-reads.test.mjs": 1,
-  "test/server/code-place-page-browser.test.mjs": 1,
-  "test/server/code-place-versions.test.mjs": 1,
   "test/server/component-index-preparation-review.test.mjs": 2,
   "test/server/component-index-preparation.test.mjs": 1,
   "test/server/component-index-rebuild.test.mjs": 1,
