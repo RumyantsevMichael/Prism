@@ -15,6 +15,8 @@ import { storeFormatMessage } from "../workflow/store-format.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
+import { readProjectSettingsView } from "./project-settings-view.mjs";
+import { readWorkspaceSettings } from "./workspace-settings.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -32,7 +34,7 @@ import { TouchedError, touchedRecords } from "./touched-records.mjs";
 import { applyAction, componentIndexingStatus, listActions, listActionTargets, parseTarget } from "../workflow/actions.mjs";
 import { archiveEndedLaunches, archiveLaunch, listLaunches, unarchiveLaunch } from "../session/launched-sessions.mjs";
 import { readRunOptions, runOptionsQuery } from "../session/run-options.mjs";
-import { listAgents } from "./agents.mjs";
+import { listAgents, listMentionSessions } from "./agents.mjs";
 import { listCodingAgents } from "../session/coding-agents.mjs";
 import { readWorkspaceIdentity } from "./workspace-identity.mjs";
 import { readStoredPreferences, writePreferences } from "./review-preferences.mjs";
@@ -49,6 +51,8 @@ const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUIET_DAYS = 30;
 const PUBLIC_DIR = path.join(SERVER_DIR, "public");
 const VENDOR_DIR = path.join(PLUGIN_ROOT, "vendor", "plantuml");
+const CONFIG_SCHEMA_ROUTE = "/schemas/workflow-config.schema.json";
+const CONFIG_SCHEMA_FILE = path.join(SERVER_DIR, "..", "workflow", "workflow-config.schema.json");
 const VIEWS_DIR = path.join(PUBLIC_DIR, "views");
 const KIT_DIR = path.join(PUBLIC_DIR, "kit");
 const ASSET_TYPES = /* @__PURE__ */ new Map([[".css", "text/css; charset=utf-8"], [".js", "text/javascript; charset=utf-8"], [".html", "text/html; charset=utf-8"], [".txt", "text/plain; charset=utf-8"], [".woff2", "font/woff2"]]);
@@ -459,12 +463,14 @@ async function readReviewed(projectRoot, file) {
 async function reviewedStoreArtifact(projectRoot, file, options) {
   const stored = await reviewStoreArtifact(projectRoot, file, options);
   if (stored === null) throw Object.assign(new Error(`${file} is not in the record store.`), { code: "ENOENT" });
-  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = stored;
-  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } };
+  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
+  const location = await artifactStoreLocation(projectRoot, { path: file, scope }).catch(() => null);
+  const target = typeof location === "string" ? { target: `artifact:${scope.label}:${location.slice(scopePrefix(scope).length)}` } : {};
+  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, ...target } };
 }
-async function loadArtifact(projectRoot, artifactPath, { commentOffset = 1 } = {}) {
+async function loadArtifact(projectRoot, artifactPath, { commentOffset = 1, noteOffset = 1 } = {}) {
   if (await inArtifactStore(projectRoot, artifactPath)) {
-    const { content: content2, modifiedAt, artifact } = await reviewedStoreArtifact(projectRoot, artifactPath, { commentOffset });
+    const { content: content2, modifiedAt, artifact } = await reviewedStoreArtifact(projectRoot, artifactPath, { commentOffset, noteOffset });
     if (path.extname(artifactPath).toLowerCase() === ".json") return { path: artifactPath, content: content2, diagrams: [], modifiedAt, artifact, ...await loadJsonArtifact(projectRoot, artifactPath, content2) };
     return { path: artifactPath, content: content2, diagrams: await linkedDiagrams(projectRoot, artifactPath, content2), modifiedAt, artifact };
   }
@@ -536,6 +542,10 @@ async function sendUnavailable(response, reason) {
   send(response, 404, page.replace("{{reason}}", UNAVAILABLE_REASONS.has(reason) ? reason : "expired"), "text/html; charset=utf-8");
 }
 async function serveOutsideSession(request, response, pathname) {
+  if (pathname === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
+    return;
+  }
   if (pathname === "/favicon.svg" || pathname === "/prism-mark.svg") {
     await serveFile(response, path.join(PUBLIC_DIR, pathname.slice(1)), "image/svg+xml");
     return;
@@ -624,12 +634,12 @@ function checkGroups(value, openTabs, follow = (tab) => tab, openers = /* @__PUR
     return { name, tabs, collapsed: group.collapsed === true, ...opener ? { opener } : {} };
   });
 }
-async function readBody(request) {
+async function readBody(request, limit = 64 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 64 * 1024) {
+    if (size > limit) {
       throw new Error("The request body is too large.");
     }
     chunks.push(chunk);
@@ -652,6 +662,16 @@ const ACTION_STATUS = {
   artifact_nonconforming: 409,
   author_unknown: 409,
   comment_limit: 409,
+  // A note's block, words, text, or mentions that the artifact or the roadmap does not take are the person's input to fix;
+  // an edit of another author's text, or a note past an artifact's or a note's limit, conflicts with the store as it is.
+  block_not_found: 400,
+  words_not_found: 400,
+  text_invalid: 400,
+  mention_unknown: 400,
+  not_author: 409,
+  note_limit: 409,
+  note_open_on_block: 409,
+  agent_mention_session: 409,
   answer_closed: 409,
   // A store of a newer format than this process understands refuses every store action.
   store_format_newer: 409,
@@ -692,9 +712,40 @@ const ACTION_STATUS = {
   install_running: 409,
   install_refused: 409,
   install_failed: 500,
-  agent_running: 409
+  agent_running: 409,
+  // The refusals of the settings actions: a change of another form, a setting or value the rules refuse, and a configuration that cannot be read or edited.
+  invalid_request: 400,
+  setting_unknown: 400,
+  setting_invalid: 409,
+  validation_failed: 400,
+  config_changed: 409,
+  config_file_unsafe: 409,
+  config_edit_unsupported: 409,
+  config_invalid: 409,
+  config_unsupported: 409,
+  conversion_required: 409,
+  conversion_not_needed: 409,
+  component_invalid: 409,
+  component_overlap: 409,
+  component_dependency_unknown: 409,
+  component_cycle: 409,
+  project_settings_invalid: 409,
+  settings_changed: 409,
+  git_identity_missing: 409,
+  git_hooks_unsafe: 409,
+  push_failed: 409,
+  // The refusals of adding and removing a repository of a workspace.
+  address_invalid: 400,
+  name_invalid: 400,
+  repository_exists: 409,
+  repository_registered: 409,
+  clone_failed: 409,
+  repository_in_use: 409,
+  repository_unknown: 404,
+  store_unreachable: 409
 };
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts"];
+const ACTION_BODY_MAX = 2 * 1024 * 1024;
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "repository", "key", "rule", "line", "count", "commits", "initiatives"];
 const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 function sendJson(response, statusCode, body) {
   send(response, statusCode, JSON.stringify(body), "application/json; charset=utf-8");
@@ -720,8 +771,8 @@ function fromPage(request) {
     return false;
   }
 }
-async function readJson(request) {
-  const text = await readBody(request);
+async function readJson(request, limit) {
+  const text = await readBody(request, limit);
   try {
     return parseStoreJson(text);
   } catch {
@@ -805,6 +856,8 @@ async function servePageRoute(request, response, route) {
     await serveFile(response, path.join(VENDOR_DIR, "viz-global.js"), "text/javascript; charset=utf-8");
   } else if (route === "/c4.min.js" || route === "/vendor/c4.min.js") {
     await serveFile(response, path.join(VENDOR_DIR, "c4.min.js"), "text/javascript; charset=utf-8");
+  } else if (route === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
   } else if (route === "/kit/catalog") {
     await serveFile(response, path.join(KIT_DIR, "catalog.html"), "text/html; charset=utf-8");
   } else if (route.startsWith("/kit/") || route.startsWith("/styles/")) {
@@ -1093,8 +1146,8 @@ function createProjectReview({
     const names = await storeRepositories();
     const owners = await branchOwners(projectRoot);
     const read = await Promise.all(names.map(async (name) => {
-      const code = workspace?.code ? await workspace.code.state(name) : { state: "off" };
-      const model = workspace?.code && code.state !== "off" ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
+      const code = await codeStateOf(name);
+      const model = code.state === "preparing" ? { state: "preparing" } : workspace?.code ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
       return { repository: { name, state: code.state, message: code.message ?? null }, model };
     }));
     const models = /* @__PURE__ */ new Map();
@@ -1146,6 +1199,7 @@ function createProjectReview({
       throw error;
     }
   };
+  const unreachable = (state, repository) => ({ status: 404, code: "code_unreachable", message: state.answer.repositories.find((each) => each.name === repository)?.message ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
   async function serveCodeFiles(response, route, url, shown) {
     const state = await codePlaceState(shown);
     if (!state) {
@@ -1160,7 +1214,7 @@ function createProjectReview({
       if (!repository2 || !state.answer.repositories.some((each) => each.name === repository2)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
       if (state.answer.preparing.includes(repository2)) return sendJson(response, 202, { state: "preparing" });
       const contents2 = state.models.has(repository2) ? await contentsOf(repository2) : null;
-      if (!contents2) return fail({ status: 404, code: "code_off", message: `The code content of ${repository2} is off or not fetched yet, so this machine keeps no clone of it.` });
+      if (!contents2) return fail(unreachable(state, repository2));
       if (!file2) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
       const answer2 = await fileDiff(state, repository2, file2, url.searchParams.get("branch") ?? "", contents2).catch((error) => {
         if (error instanceof ReadFailed) return { error };
@@ -1193,7 +1247,7 @@ function createProjectReview({
     if (!repository || !state.answer.repositories.some((each) => each.name === repository)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
     if (state.answer.preparing.includes(repository)) return sendJson(response, 202, { state: "preparing" });
     const contents = state.models.has(repository) ? await contentsOf(repository) : null;
-    if (!contents) return fail({ status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    if (!contents) return fail(unreachable(state, repository));
     if (!file) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
     const key = JSON.stringify(["versions", repository, file, answerKey(state, lines)]);
     const answer = await readAnswer(key, (signal) => fileVersions(state, lines, repository, file, stopping(contents, signal)), readSlot("versions", scope, shown, repository, file));
@@ -1249,12 +1303,16 @@ function createProjectReview({
       sendJson(response, 404, { code: "repository_unknown", message: "The workspace has no repository of that name." });
       return;
     }
-    const off = () => sendJson(response, 404, { code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    const off = async () => {
+      const code = await codeStateOf(repository);
+      if (code.state === "preparing") sendJson(response, 202, { state: "preparing" });
+      else sendJson(response, 404, { code: "code_unreachable", message: code.message ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
+    };
     if (route === "/api/code/branches") {
       const owners = await branchOwners(projectRoot);
       const owned = (branch) => owners.get(ownerKey(repository, branch)) ?? [];
       const model = await workspace.code.branches(repository, ownedIn(owners, repository));
-      if (model === null) off();
+      if (model === null) await off();
       else if (model.state === "preparing") sendJson(response, 202, { state: "preparing" });
       else {
         const now = Date.now();
@@ -1273,16 +1331,17 @@ function createProjectReview({
         return;
       }
       const entries = await workspace.code.tree(repository, folder);
-      if (entries === null) off();
+      if (entries === null) await off();
       else sendJson(response, 200, { repository, folder, entries });
     } else if (route === "/api/code/file") {
       const read = await workspace.code.file(repository, { branch: url.searchParams.get("branch"), commit: url.searchParams.get("commit"), path: url.searchParams.get("path") });
       if (read?.withheld) sendJson(response, 404, withheldAnswer(read));
       else if (read) sendJson(response, 200, read);
+      else if (!await workspace.code.contents(repository)) await off();
       else sendJson(response, 404, { code: "file_unavailable", message: "The clone holds no such file to show: the branch or commit is unknown, the path is no file there, or the file is a secret, binary, or over 512 KiB." });
     } else {
       const components = await workspace.code.components(repository);
-      if (components === null) off();
+      if (components === null) await off();
       else sendJson(response, 200, { repository, ...components });
     }
   }
@@ -1348,23 +1407,28 @@ function createProjectReview({
   }
   async function storeRepositories() {
     const store = await recordStoreOf(projectRoot).catch(() => null);
-    const names = new Set(store?.external ? await registeredRepositories(store.base) : []);
+    const kept = await workspace?.code?.keptRepositories?.() ?? null;
+    const names = new Set(kept ?? (store?.external ? await registeredRepositories(store.base) : []));
     for (const member of await workspace?.checkouts?.() ?? []) if (member.repository) names.add(member.repository);
     if (store?.repository) names.add(store.repository);
     return [...names].sort();
+  }
+  async function codeStateOf(repository) {
+    if (workspace?.code) return workspace.code.state(repository);
+    return { state: "unreachable", message: `This page shows one checkout, and Prism keeps clones of a repository's code only for a workspace's page, so it keeps none of ${repository}.`, branches: [], fetchedAt: null };
   }
   async function sliceCode() {
     if (!workspace?.code) return null;
     const known = new Set(await storeRepositories());
     return {
-      state: async (repository) => known.has(repository) ? workspace.code.state(repository) : { state: "off" },
+      state: async (repository) => known.has(repository) ? workspace.code.state(repository) : { state: "unreachable", message: `The workspace has no repository ${repository}, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
       reachable: async (repository, commit) => known.has(repository) ? workspace.code.reachable(repository, commit) : null,
       branchesHolding: async (repository, commit) => known.has(repository) ? workspace.code.branchesHolding(repository, commit) : null,
       blobs: async (repository, commit, paths) => known.has(repository) ? workspace.code.blobs(repository, commit, paths) : null
     };
   }
   async function codeRepositories() {
-    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: workspace?.code ? await workspace.code.state(name) : { state: "off" } })));
+    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: await codeStateOf(name) })));
   }
   async function linkContext(scope) {
     const members = await workspace?.checkouts?.() ?? [];
@@ -1376,11 +1440,11 @@ function createProjectReview({
     const cloned = repository === null || !workspace?.code ? null : await workspace.code.defaultFiles(repository);
     return { kinds: artifactKinds(config ?? parseWorkflowConfig("")), repository, sources, cloned };
   }
-  async function serveStoreArtifact(response, ref, commentOffset) {
+  async function serveStoreArtifact(response, ref, commentOffset, noteOffset) {
     const location = ref.startsWith(STORE_REF) ? ref.slice(STORE_REF.length) : null;
     let read = null;
     try {
-      read = location ? await reviewStoreArtifactAt(projectRoot, location, { commentOffset }) : null;
+      read = location ? await reviewStoreArtifactAt(projectRoot, location, { commentOffset, noteOffset }) : null;
     } catch (error) {
       if (recordsUnavailable(error) || error?.code === "store_unavailable") {
         send(response, 503, await artifactStoreRefusal(projectRoot) ?? withoutCredentials(error.message));
@@ -1396,9 +1460,9 @@ function createProjectReview({
     const held = new Set((stored?.entries ?? []).map((entry) => entry.location));
     const content = read.bytes.toString("utf8");
     const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate) => held.has(candidate) }) : [];
-    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset } = read;
+    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
     const below = location.slice(scopePrefix(scope).length);
-    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, target: `artifact:${scope.label}:${below}` };
+    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
     const answer = { ref, path: ref, location, scope, content, modifiedAt: read.modifiedAt, artifact, links, unresolvedLinks: links.filter((link) => link.resolved === false).length };
     if (path.posix.extname(location).toLowerCase() === ".json") Object.assign(answer, { diagrams: [] }, await loadJsonArtifact(projectRoot, location, content));
     else answer.diagrams = await storeDiagrams(location, content, links, held);
@@ -1647,7 +1711,7 @@ function createProjectReview({
       send(response, 200, JSON.stringify(await inSessionOrder(() => updateSession(body))), "application/json; charset=utf-8");
     } else if (route === "/api/actions" && request.method === "GET") {
       try {
-        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads });
+        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads, workspace: workspace?.settings ?? null });
         sendJson(response, 200, { target: listed.target, writable: writableRequest(request), actions: listed.actions });
       } catch (error) {
         sendActionError(response, error);
@@ -1669,6 +1733,15 @@ function createProjectReview({
       sendJson(response, 200, await listCodingAgents({ env: process.env }));
     } else if (route === "/api/agents" && request.method === "GET") {
       sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+    } else if (route === "/api/mention-sessions" && request.method === "GET") {
+      if (!writableRequest(request)) {
+        sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+        return;
+      }
+      sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
+    } else if (route === "/api/project-settings" && request.method === "GET") {
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
     } else if (route === "/api/personal-settings" && request.method === "PUT") {
@@ -1690,19 +1763,25 @@ function createProjectReview({
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      const body = await readJson(request);
+      let body;
+      try {
+        body = await readJson(request, ACTION_BODY_MAX);
+      } catch (error) {
+        sendJson(response, 400, { code: "invalid_request", message: error.message });
+        return;
+      }
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
       try {
-        const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
+        const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
         if (result.applied || result.wake !== void 0) forgetWorkspace();
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {} });
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {} });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...result.artifact ? { artifact: result.artifact } : {} };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), comment: result.comment ?? null })).catch(() => {
+          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {
           });
           else notify("action", event);
         }
@@ -1761,6 +1840,11 @@ function createProjectReview({
         send(response, 400, "commentOffset names the 1-based position of the first comment to read, a whole number of at least 1 in ASCII digits.");
         return;
       }
+      const noteOffset = url.searchParams.has("noteOffset") ? url.searchParams.get("noteOffset") : "1";
+      if (!/^[0-9]+$/.test(noteOffset) || !Number.isSafeInteger(Number(noteOffset)) || Number(noteOffset) < 1) {
+        send(response, 400, "noteOffset names the 1-based position of the first note to read, a whole number of at least 1 in ASCII digits.");
+        return;
+      }
       const ref = url.searchParams.get("ref") ?? (artifactPath?.startsWith(STORE_REF) || parseCodeRef(artifactPath) ? artifactPath : null);
       if (internalRecord(ref ?? artifactPath)) {
         send(response, 404, "Prism keeps this record for its own work, so the review app does not show it.");
@@ -1770,7 +1854,7 @@ function createProjectReview({
         const code = parseCodeRef(ref);
         if (!workspace) send(response, 404, "Only a workspace's page reads a store artifact or a code file by its ref.");
         else if (code) await serveCodeFile(response, ref, code);
-        else await serveStoreArtifact(response, ref, Number(commentOffset));
+        else await serveStoreArtifact(response, ref, Number(commentOffset), Number(noteOffset));
         return;
       }
       await resolveProjectFile(projectRoot, artifactPath).catch((error) => {
@@ -1788,7 +1872,7 @@ function createProjectReview({
       }
       let loaded;
       try {
-        loaded = await loadArtifact(projectRoot, artifactPath, { commentOffset: Number(commentOffset) });
+        loaded = await loadArtifact(projectRoot, artifactPath, { commentOffset: Number(commentOffset), noteOffset: Number(noteOffset) });
       } catch (error) {
         if (recordsUnavailable(error)) {
           send(response, 503, await artifactStoreRefusal(projectRoot) ?? withoutCredentials(error.message));

@@ -178,6 +178,9 @@ function serializeRoadmap(record) {
   return `${JSON.stringify(record, null, 2)}
 `;
 }
+function firstRoadmapBytes(workspaceName) {
+  return serializeRoadmap({ ...emptyRoadmap(), workspaceName });
+}
 function mergeRoadmapRecord(versions) {
   try {
     const { base, local, upstream } = parseVersions(versions, emptyRoadmap);
@@ -930,6 +933,7 @@ export {
   applyWorkItemDecision,
   dependentsBlockers,
   deriveInitiative,
+  firstRoadmapBytes,
   getRoadmap,
   mergeRoadmapRecord,
   readRoadmap,
@@ -940,5 +944,6 @@ export {
   roadmapComponents,
   roadmapViewOf,
   updateRoadmap,
-  withWorkItems
+  withWorkItems,
+  workspaceNameProblem
 };

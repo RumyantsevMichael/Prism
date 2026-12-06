@@ -95,6 +95,8 @@ function fencedBlock(html, language) {
   return `<pre><code${language ? ` class="language-${language}"` : ""}>${html}</code></pre>`;
 }
 const FENCE = /^(`{3,}|~{3,})/;
+const LIST_ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
+const QUOTE = /^\s{0,3}&gt;\s?/;
 function renderText(path, content, options = {}) {
   const escaped = escapeHtml(content);
   if (!path.toLowerCase().endsWith(".md")) {
@@ -104,28 +106,31 @@ function renderText(path, content, options = {}) {
   const lines = escaped.split(/\r?\n/);
   const output = [];
   const slugs = /* @__PURE__ */ new Map();
+  const numbered = options.blocks === true;
+  let blockCount = 0;
+  const blockAttribute = () => numbered ? ` data-block="${blockCount++}"` : "";
+  const wrapped = (html) => numbered ? `<div class="md-block"${blockAttribute()}>${html}</div>` : html;
   let fence = null;
   const lists = [];
   const closeLists = (indent = -1) => {
     while (lists.length && lists.at(-1).indent > indent) output.push(`</li></${lists.pop().type}>`);
   };
   const closeList = () => closeLists();
-  const LIST_ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
+  let filled = -1;
   const listContinues = (from) => {
-    let next = from;
-    while (next < lines.length && !lines[next].trim()) next += 1;
-    if (next >= lines.length || !lists.length) return false;
-    return LIST_ITEM.test(lines[next]) || /^\s{2,}\S/.test(lines[next]);
+    if (!lists.length) return false;
+    if (filled < from) for (filled = from; filled < lines.length && !lines[filled].trim(); ) filled += 1;
+    if (filled >= lines.length) return false;
+    return LIST_ITEM.test(lines[filled]) || /^\s{2,}\S/.test(lines[filled]);
   };
   let paragraph = null;
   let quote = null;
   const flush = () => {
-    if (paragraph) output.push(`<p>${inlineLines(paragraph, options)}</p>`);
-    if (quote) output.push(`<blockquote>${quoteParagraphs(quote).map((lines2) => `<p>${inlineLines(lines2, options)}</p>`).join("\n")}</blockquote>`);
+    if (paragraph) output.push(`<p${blockAttribute()}>${inlineLines(paragraph, options)}</p>`);
+    if (quote) output.push(`<blockquote${blockAttribute()}>${quoteParagraphs(quote).map((lines2) => `<p>${inlineLines(lines2, options)}</p>`).join("\n")}</blockquote>`);
     paragraph = null;
     quote = null;
   };
-  const QUOTE = /^\s{0,3}&gt;\s?/;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const item = line.match(LIST_ITEM);
@@ -133,7 +138,7 @@ function renderText(path, content, options = {}) {
     if (paragraph && (fence || !line.trim() || startsBlock(line, lines[index + 1]))) flush();
     if (quote && !QUOTE.test(line) && (!line.trim() || startsBlock(line, lines[index + 1]) || !quote.at(-1).trim())) flush();
     if (fence && marker?.[0] === fence.marker) {
-      output.push(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language));
+      output.push(wrapped(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language)));
       fence = null;
     } else if (fence) {
       fence.lines.push(line);
@@ -154,7 +159,7 @@ function renderText(path, content, options = {}) {
         index += 1;
       }
       index -= 1;
-      output.push(`<div class="table-wrap"><table><thead><tr>${headers.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      output.push(wrapped(`<div class="table-wrap"><table><thead><tr>${headers.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`));
     } else if (EXPLICIT_ANCHOR.test(line)) {
       closeList();
       output.push(`<span class="md-anchor" id="${HEADING_PREFIX}${line.match(EXPLICIT_ANCHOR)[1]}"></span>`);
@@ -165,7 +170,7 @@ function renderText(path, content, options = {}) {
       const slug = headingSlug(text);
       const seen = slugs.get(slug) ?? 0;
       slugs.set(slug, seen + 1);
-      output.push(`<h${level} id="${HEADING_PREFIX}${escapeHtml(seen ? `${slug}-${seen}` : slug)}">${inlineMarkdown(text, options)}</h${level}>`);
+      output.push(`<h${level}${blockAttribute()} id="${HEADING_PREFIX}${escapeHtml(seen ? `${slug}-${seen}` : slug)}">${inlineMarkdown(text, options)}</h${level}>`);
     } else if (item) {
       const indent = item[1].replace(/\t/g, "    ").length;
       const type = item[3] === void 0 ? "ul" : "ol";
@@ -179,7 +184,7 @@ function renderText(path, content, options = {}) {
         output.push(`<${type}${start}>`);
         lists.push({ type, indent });
       }
-      output.push(`<li>${inlineMarkdown(item[4], options)}`);
+      output.push(`<li${lists.length === 1 ? blockAttribute() : ""}>${inlineMarkdown(item[4], options)}`);
     } else if (lists.length && /^\s{2,}\S/.test(line)) {
       output.push(`${lines[index - 1]?.trim() ? "" : "<br>"}${inlineMarkdown(line.trim(), options)}`);
     } else if (QUOTE.test(line)) {
@@ -193,7 +198,7 @@ function renderText(path, content, options = {}) {
     }
   }
   flush();
-  if (fence) output.push(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language));
+  if (fence) output.push(wrapped(fencedBlock(highlight(decode(fence.lines.join("\n")), fence.language), fence.language)));
   closeList();
   return output.join("\n");
 }
@@ -303,8 +308,12 @@ function markCurrentSection(root, viewportTop) {
   }
 }
 export {
+  EXPLICIT_ANCHOR,
+  FENCE,
   HEADING_PREFIX,
   LINE_RANGE,
+  LIST_ITEM,
+  QUOTE,
   anchorTarget,
   decorateDocuments,
   decorateFolds,
@@ -312,5 +321,6 @@ export {
   linkTargets,
   markCurrentSection,
   renderText,
-  revealInDocument
+  revealInDocument,
+  startsBlock
 };

@@ -19,7 +19,7 @@ const CONTINUATION_STATES = ["claimed", "delivered", "started", "failed", "pendi
 const CONTINUATION_KINDS = ["wake", "resume", "new-session"];
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const recordKey = (key) => key.initiative === void 0 ? { kind: "continuation", gate: key.gate } : { kind: "continuation", initiative: key.initiative, gate: key.gate };
-const targetOf = (key) => key.initiative === void 0 ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
+const targetOf = (key) => key.initiative === void 0 ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
 async function thisMachine(env = process.env) {
   const file = path.join(reviewAppDirectory(env), MACHINE_FILE);
   const read = async () => {

@@ -11,7 +11,7 @@ Guide pages use the configured user-guide directory, defaulting to `docs/user-gu
 
 ## 1. Select the guidance
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read the verified interface, affected guide pages, their index entries, and any supplied slice `runbook-draft.md`.
 3. Read requirements or ADRs that govern the guidance, and the runbook draft, through `get_artifact` for [store artifacts](../workflow/SKILL.md#common-terms).
 4. If no installation, interface, configuration, capability, failure, or operator behavior changed, return the reason no update is needed.

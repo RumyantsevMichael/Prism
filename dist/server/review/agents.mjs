@@ -1,4 +1,5 @@
 // Generated from src/server/review/agents.mts by scripts/native-build/compile.mjs.
+import { hostname } from "node:os";
 import { archivedLaunches, listLaunches } from "../session/launched-sessions.mjs";
 import { readRun } from "../workflow/migration-runs.mjs";
 import { loadHeldClaims, loadRoadmapView, migrationRunTitle } from "./workspace-model.mjs";
@@ -99,6 +100,52 @@ async function listAgents({ projectRoot, env = process.env, now = Date.now() }) 
   };
   return { agents, counts };
 }
+async function listMentionSessions({ projectRoot, env = process.env, now = Date.now() }) {
+  const [{ launches }, { claims }, roadmap] = await Promise.all([
+    listLaunches({ projectRoot, env, now }),
+    loadHeldClaims(projectRoot).catch(() => ({ claims: [] })),
+    loadRoadmapView(projectRoot).catch(() => ({ items: [] }))
+  ]);
+  const titles = new Map((roadmap.items ?? []).map((item) => [item.id, item.title ?? item.id]));
+  const lapsed = (claim) => claim.expired || time(claim.expiresAt) <= now;
+  const sessions = /* @__PURE__ */ new Map();
+  const add = (entry) => {
+    const known = sessions.get(entry.id);
+    if (!known || !known.running && entry.running) sessions.set(entry.id, entry);
+  };
+  const machine = hostname();
+  for (const launch of launches) {
+    if (typeof launch.holder !== "string" || !launch.holder || launch.migrationRun) continue;
+    const live = claims.find((claim) => claim.holder === launch.holder && claim.initiative === launch.initiative && !lapsed(claim)) ?? null;
+    add({
+      id: launch.holder,
+      name: live?.client ?? launch.hostLabel ?? launch.host ?? "Agent session",
+      harness: launch.hostLabel ?? launch.host ?? null,
+      label: live?.label ?? null,
+      activity: live?.activity ?? null,
+      workItem: { id: launch.initiative, title: titles.get(launch.initiative) ?? launch.initiative },
+      machine,
+      running: launch.state === "running" || launch.state === "waiting",
+      state: launch.state ?? null
+    });
+  }
+  for (const claim of claims) {
+    if (typeof claim.holder !== "string" || !claim.holder) continue;
+    add({
+      id: claim.holder,
+      name: claim.client ?? claim.host ?? claim.label ?? "Agent session",
+      harness: claim.host ?? null,
+      label: claim.label ?? null,
+      activity: claim.activity ?? null,
+      workItem: { id: claim.initiative, title: titles.get(claim.initiative) ?? claim.initiativeTitle ?? claim.initiative },
+      machine: null,
+      running: !lapsed(claim),
+      state: lapsed(claim) ? "expired" : "working"
+    });
+  }
+  return { sessions: [...sessions.values()].sort((left, right) => Number(right.running) - Number(left.running) || String(left.name).localeCompare(String(right.name)) || left.id.localeCompare(right.id)) };
+}
 export {
-  listAgents
+  listAgents,
+  listMentionSessions
 };

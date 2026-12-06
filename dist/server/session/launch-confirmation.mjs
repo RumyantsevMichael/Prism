@@ -44,9 +44,11 @@ function confirmationText({ label, initiative, checkout }) {
   return `Start a ${label} session on this computer that runs Prism's orchestrate skill for the initiative ${initiative} in ${checkout}? Further launches in the next 30 minutes will start without asking.`;
 }
 function resumeConfirmationText({ label, resume, checkout }) {
+  if (resume.gate === null) return `Resume the ${label} session that your note ${resume.note} on ${resume.artifact} is sent to, in ${checkout}? Further launches in the next 30 minutes will start without asking.`;
   return `Resume the ${label} session that asked question ${resume.gate} of ${askerSubject(resume)} in ${checkout}? Further launches in the next 30 minutes will start without asking.`;
 }
 function wakeConfirmationText({ subject, link: link2 }) {
+  if (subject.gate === null) return `Wake the Claude Code cloud session ${link2} about your note ${subject.note} on ${subject.artifact}? Prism sends it only a pointer to the note in Prism's records, nothing else of it. Further launches in the next 30 minutes will start without asking.`;
   return `Wake the Claude Code cloud session ${link2} about question ${subject.gate} of ${askerSubject(subject)}? Prism sends it only a pointer to your answer in Prism's records, nothing else of the question. Further launches in the next 30 minutes will start without asking.`;
 }
 function approvalText({ initiative, artifact = null, host, action, reason }) {

@@ -124,12 +124,12 @@ const query = (current, params) => `${new URLSearchParams({ ...params })}&${curr
 const filesUrl = (current, folder) => `./api/code/files?${query(current, folder ? { scope: current.scope, folder } : { scope: current.scope })}`;
 const chosenVersion = (current) => memory.versions.get(`${current.file.repository}:${current.file.path}`) ?? "first";
 const versionsUrl = (current) => `./api/code/versions?${query(current, { scope: current.scope, repository: current.file.repository, path: current.file.path, diff: chosenVersion(current) })}`;
-const checkoutUrl = (current) => `./api/artifact?ref=${encodeURIComponent(`code:${current.file.repository}:${current.file.path}`)}`;
 const filesChoice = (current) => current.unknown ? "all" : memory.files.get(current.scope) ?? (current.scope === "all" ? "all" : "touched");
 const answered = (entry) => entry?.status === 200 ? entry.json : null;
 const failed = (entry) => entry?.status === 503;
 const preparing = (entry) => entry?.status === 202 || entry?.status === 0;
-const browsable = (entry) => entry.state !== "off" && !entry.error;
+const browsable = (entry) => entry.state !== "preparing" && entry.cloned !== false && !entry.error;
+const cloning = (cache, current) => (answered(cache.get(filesUrl(current, null)))?.entries ?? []).some((entry) => entry.state === "preparing");
 function neededListings(current, cache) {
   const top = answered(cache.get(filesUrl(current, null)));
   if (!top) return [];
@@ -162,7 +162,6 @@ function neededUrls(current, cache) {
   if (current.file) {
     const url = versionsUrl(current);
     urls.push(url);
-    if (cache.get(url)?.json?.code === "code_off") urls.push(checkoutUrl(current));
   }
   return urls;
 }
@@ -200,9 +199,10 @@ async function sync(current, { fresh = false } = {}) {
     if (generation !== current.generation) return;
     current.cache = cache;
     draw(current);
-    if ([...cache.values()].some(preparing)) {
+    if ([...cache.values()].some(preparing) || cloning(cache, current)) {
       current.retry = setTimeout(() => {
         for (const [url, entry] of current.cache) if (preparing(entry)) current.cache.delete(url);
+        if (cloning(current.cache, current)) current.cache.delete(filesUrl(current, null));
         void sync(current);
       }, RETRY_MS);
     }
@@ -247,7 +247,6 @@ function treeHtml(current) {
     const href = current.ctx.pageHref?.(ref);
     return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-file="${escapeHtml(ref)}"${href ? ` href="${escapeHtml(href)}"` : ""}>${icon("file")}${word}${marks(entry.people)}</prism-tree-item>`;
   };
-  const writable = current.ctx.canWrite?.() ?? false;
   const rows = answered(top).entries.map((entry) => {
     const name = entry.path;
     const root = browsable(entry) ? cache.get(filesUrl(current, name)) : null;
@@ -258,8 +257,13 @@ function treeHtml(current) {
     let children = "";
     let tip = "";
     if (entry.error) end = quietNote(`Prism could not read ${name} just now.`, `repository:${name}`);
-    else if (entry.state === "off") end = `${flag("Off", "is-muted")}${writable ? `<prism-button slot="end" size="sm" variant="ghost" data-code-on="${escapeHtml(name)}">Turn code content on</prism-button>` : ""}`;
-    else {
+    else if (entry.state === "preparing") {
+      end = flag("Preparing", "is-muted");
+      tip = [name, "Preparing", `Prism is cloning the code of ${name}.`].join(" \xB7 ");
+    } else if (!browsable(entry)) {
+      end = flag("Unreachable");
+      tip = [name, "Unreachable", entry.message].filter(Boolean).join(" \xB7 ");
+    } else {
       end = badges(entry.components, name);
       if (entry.state === "unreachable") {
         end += flag("Unreachable");
@@ -368,16 +372,6 @@ function notesOf(versions, open) {
   const own = entry.with.flatMap((other) => other.lines.own ?? []);
   return { html: html ? `<div class="code-place-notes">${html}</div>` : "", own };
 }
-function checkoutHtml(current) {
-  const entry = current.cache.get(checkoutUrl(current));
-  if (!entry || preparing(entry)) return message(`<prism-spinner label="Reading the file"></prism-spinner>`);
-  const read2 = answered(entry);
-  const off = `The code content of ${current.file.repository} is off, so Prism shows no versions of this file.`;
-  if (typeof read2?.content !== "string") return message(emptyState("No versions to show", `${off} Turn code content on from the repository's row to see them.`));
-  const content = read2.content.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  const rows = content.split("\n").map((text) => ({ text }));
-  return `${message(`<prism-inline-note tone="info">${icon("info", "start", "xs")}<span>${escapeHtml(`${off} This is the file as a checkout on this machine holds it.`)}</span></prism-inline-note>`)}${codeRowsHtml(read2, rows, current.file.path)}`;
-}
 function shownVersions(current) {
   const entry = current.cache.get(versionsUrl(current));
   const key = `${current.file.repository}:${current.file.path}`;
@@ -398,7 +392,7 @@ function fileHtml(current) {
   let body;
   if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
   else if (failed(entry)) body = `${head()}${message(quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', ""))}`;
-  else if (entry.json?.code === "code_off") body = `${head()}${checkoutHtml(current)}`;
+  else if (entry.json?.code === "code_unreachable") body = `${head()}${message(emptyState("Unreachable", entry.json.message ?? `Prism could not clone the code of ${current.file.repository}.`))}`;
   else if (!versions) body = `${head()}${message(notShown(entry, "The review app could not read this file."))}`;
   else {
     const open = openVersion(versions) ?? { id: versions.diff?.version ?? null, base: true };
@@ -520,7 +514,7 @@ function bind(current) {
   }
   container.addEventListener("click", (event) => {
     keep = Boolean(event.ctrlKey || event.metaKey);
-    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back]");
+    const target = event.target.closest?.("[data-code-retry], [data-code-back]");
     if (!target || !page) return;
     if (target.dataset.codeRetry !== void 0) {
       event.preventDefault();
@@ -531,16 +525,6 @@ function bind(current) {
         page.cache.delete(filesUrl(page, which));
         void sync(page);
       }
-    } else if (target.dataset.codeOn !== void 0) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (target.hasAttribute("disabled")) return;
-      target.setAttribute("disabled", "");
-      void Promise.resolve(page.ctx.setCode?.(target.dataset.codeOn, true)).catch((error) => ({ message: error.message })).then((answer) => {
-        if (answer?.message) page.ctx.showToast?.(answer.message);
-        page.ctx.refresh?.();
-        refreshCodePage();
-      });
     } else if (target.dataset.codeBack !== void 0) {
       memory.screen = "tree";
       draw(page);

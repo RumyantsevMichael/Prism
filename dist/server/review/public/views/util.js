@@ -91,13 +91,19 @@ function setPageSub(container, html, ctx) {
   bindLinks(node, ctx);
   return true;
 }
-function setPageHead(container, { eyebrow = "", end = "" } = {}, ctx = null) {
+function hasPageHead(container) {
+  return Boolean(container.parentElement?.querySelector?.(".artifact-header > div:first-child"));
+}
+function setPageHead(container, { eyebrow = "", status: status2 = "", end = "" } = {}, ctx = null) {
   const header = container.parentElement?.querySelector?.(".artifact-header");
   const head = header?.querySelector(":scope > div:first-child");
   if (!head) return null;
+  head.querySelector(":scope > [data-page-eyebrow-row]")?.remove();
   head.querySelector(":scope > [data-page-eyebrow]")?.remove();
   header.querySelector(":scope > [data-page-end]")?.remove();
-  if (eyebrow) head.insertAdjacentHTML("afterbegin", `<p class="eyebrow" data-page-eyebrow>${escapeHtml(eyebrow)}</p>`);
+  const line = eyebrow ? `<p class="eyebrow" data-page-eyebrow>${escapeHtml(eyebrow)}</p>` : "";
+  if (status2) head.insertAdjacentHTML("afterbegin", `<div class="page-eyebrow-row" data-page-eyebrow-row>${line}${status2}</div>`);
+  else if (line) head.insertAdjacentHTML("afterbegin", line);
   if (!end) return null;
   header.insertAdjacentHTML("beforeend", `<div class="artifact-meta page-end" data-page-end>${end}</div>`);
   const holder = header.querySelector(":scope > [data-page-end]");
@@ -173,13 +179,15 @@ function requirementGroups(references, ctx) {
   for (const reference of references) {
     const [file, anchor] = reference.split("#");
     if (!files.has(file)) files.set(file, []);
-    if (anchor) files.get(file).push(anchor);
+    if (anchor && !files.get(file).includes(anchor)) files.get(file).push(anchor);
   }
   return [...files].map(([file, anchors]) => {
     const title = documentTitle(file, ctx);
-    const numbers = anchors.length ? `<span slot="meta">${escapeHtml(anchors.join(", "))}</span>` : "";
-    const tip = anchors.length ? `${anchors.length === 1 ? "Requirement" : "Requirements"} ${anchors.join(", ")} of ${title}` : title;
-    return ctx.hasArtifact(file) ? `<prism-chip interactive tone="accent" data-artifact="${escapeHtml(file)}"${anchors[0] ? ` data-doc-anchor="${escapeHtml(anchors[0])}"` : ""} tip="${escapeHtml(tip)}">${escapeHtml(title)}${numbers}</prism-chip>` : `<prism-chip tip="${escapeHtml(tip)}">${escapeHtml(title)}${numbers}</prism-chip>`;
+    const linked = ctx.hasArtifact(file);
+    const attributes = (anchor) => linked ? ` interactive tone="accent" data-artifact="${escapeHtml(file)}"${anchor ? ` data-doc-anchor="${escapeHtml(anchor)}"` : ""}` : "";
+    const head = `<prism-chip${attributes(null)} tip="${escapeHtml(title)}">${escapeHtml(title)}</prism-chip>`;
+    const numbers = anchors.map((anchor) => `<prism-chip${attributes(anchor)} class="requirement-number" label="${escapeHtml(`Requirement ${anchor} of ${title}`)}">\xA7${escapeHtml(anchor)}</prism-chip>`).join("");
+    return `<span class="requirement-group">${head}${numbers}</span>`;
   }).join(" ");
 }
 function linkTarget(element, keep) {
@@ -238,6 +246,7 @@ export {
   formatReference,
   formatSelector,
   formatTime,
+  hasPageHead,
   keyValues,
   messageHtml,
   pageSub,

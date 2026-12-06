@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { initiativeDirectory, parseWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
+import { initiativeDirectory, parseWorkflowConfig, parseYamlWorkflowConfig, runStatisticsCollection, withProjectValues } from "../workflow/workflow-config.mjs";
 import { isRemoteStore, managedStoreId, managedStoresDirectory } from "../workflow/remote-url.mjs";
 const CONFIG_MAX_BYTES = 256 * 1024;
 const RECORD_MAX_BYTES = 8 * 1024 * 1024;
@@ -82,6 +82,23 @@ async function recordRoot(toolInput, hookProjectRoot) {
 }
 async function readProjectConfig(root, deadline) {
   if (typeof root !== "string" || !path.isAbsolute(root)) return { collection: "unknown", config: null };
+  const yamlRecord = await readBoundedRecord(path.join(root, ".prism", "workflow.yaml"), CONFIG_MAX_BYTES, deadline);
+  if (yamlRecord.status !== "read" && yamlRecord.status !== "absent") return { collection: "unknown", config: null };
+  if (yamlRecord.status === "read") {
+    let config2;
+    try {
+      config2 = parseYamlWorkflowConfig(yamlRecord.text ?? "");
+    } catch {
+      return { collection: "unknown", config: null };
+    }
+    if (config2.workspace.store !== null) {
+      const base = await recordBase(root, config2);
+      const stored = base === null ? { status: "partial", value: null } : await readJsonRecord(path.join(base, "project-settings.json"), deadline);
+      if (stored.status === "partial") return { collection: "unknown", config: config2 };
+      config2 = withProjectValues(config2, stored.value?.settings);
+    }
+    return { collection: runStatisticsCollection(config2), config: config2 };
+  }
   const configRecord = await readBoundedRecord(path.join(root, ".prism", "workflow.md"), CONFIG_MAX_BYTES, deadline);
   if (configRecord.status !== "read" && configRecord.status !== "absent") return { collection: "unknown", config: null };
   const config = parseWorkflowConfig(configRecord.status === "read" ? configRecord.text : "");

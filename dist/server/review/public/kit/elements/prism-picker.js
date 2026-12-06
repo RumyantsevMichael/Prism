@@ -3,7 +3,7 @@ import { Base, distribute, emit, make, setAttribute, toggleAttribute, uniqueId }
 const NOTHING = "Nothing matches.";
 class PrismPicker extends Base {
   static tag = "prism-picker";
-  static observedAttributes = ["label", "value", "display", "detail", "hint", "heading", "filter-label", "invalid", "error", "busy", "disabled"];
+  static observedAttributes = ["label", "value", "display", "detail", "hint", "heading", "filter-label", "invalid", "error", "busy", "disabled", "combobox"];
   static catalog = {
     purpose: "A field-like value control: one button shows the chosen value and a detail, and opens a popover with a filter, a list of options, and extra controls such as an effort.",
     options: [
@@ -18,6 +18,7 @@ class PrismPicker extends Base {
       { name: "error", values: ["text"], default: "", description: "The message an invalid picker shows below the button in place of its hint." },
       { name: "busy", values: ["boolean"], default: "false", description: "The picker reads its options: the button shows a spinner and its display, is exposed as aria-busy, and opens nothing." },
       { name: "disabled", values: ["boolean"], default: "false", description: "The button takes no input and opens nothing." },
+      { name: "combobox", values: ["boolean"], default: "false", description: "Exposes the button as a combobox that opens the options, for a form's choice of one value among a few fixed ones, such as a kind of issue tracker." },
       { name: "prism-list-item", values: ["children"], default: "", description: "The options; a disabled one shows but cannot be chosen." },
       { name: "prism-menu-group", values: ["children"], default: "", description: "A named group of options under its heading; a group whose options the filter hides all hides with them." },
       { name: 'slot="tools"', values: ["children"], default: "", description: "Controls beside the filter that change how the options show, such as a Group by choice; using them keeps the popover open." },
@@ -204,6 +205,8 @@ class PrismPicker extends Base {
     this.button.disabled = busy || this.hasAttribute("disabled");
     setAttribute(this.button, "aria-busy", busy ? "true" : null);
     setAttribute(this.button, "aria-invalid", invalid ? "true" : null);
+    const combobox = this.hasAttribute("combobox");
+    setAttribute(this.button, "role", combobox ? "combobox" : null);
     if (busy && !this.spinner) {
       this.spinner = make(this, "prism-spinner", "prism-picker-spinner", { "aria-hidden": "true" });
       this.button.prepend(this.spinner);

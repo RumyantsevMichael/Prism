@@ -115,8 +115,20 @@ async function renderEntity(container, entity, ctx) {
     container.innerHTML = `<prism-panel class="view-section"><p class="error">The ${escapeHtml(entity.kind)} view failed: ${escapeHtml(error.message)}</p></prism-panel>`;
   }
 }
+const STATE_TIPS = Object.freeze({
+  emerging: "Emerging: still being shaped, with no approved requirements confirmed ready for design",
+  envisioned: "Envisioned: on the roadmap, and its design has not begun",
+  planned: "Planned: design has begun, and no slice has started yet",
+  "in-progress": "In progress: at least one slice has started",
+  shipped: "Shipped: all of its work is done and recorded as shipped",
+  superseded: "Superseded: replaced by another initiative",
+  killed: "Killed: dropped from the roadmap",
+  merged: "Merged: folded into another initiative",
+  split: "Split: divided into other initiatives"
+});
 function stateBadge(state) {
-  return status(state);
+  const tip = STATE_TIPS[state];
+  return status(state, tip ? { attributes: ` tip="${escapeHtml(tip)}"` } : {});
 }
 function progressBar(progress) {
   if (!progress || !progress.leaves) return "";

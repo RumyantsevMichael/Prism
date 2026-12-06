@@ -10,7 +10,7 @@ import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pull
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, NOTE_ID, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -19,6 +19,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
+const PROJECT_SETTINGS_RECORD = `${RECORD_DIRECTORY}/project-settings.json`;
 const RECORD_FILES = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
 const SLICE_KINDS = /* @__PURE__ */ new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
@@ -77,6 +78,7 @@ function requireSlug(value, label) {
 }
 function recordPath(key) {
   if (key?.kind === "roadmap") return ROADMAP_RECORD;
+  if (key?.kind === "project-settings") return PROJECT_SETTINGS_RECORD;
   if (key?.kind === "format-migration") {
     if (typeof key.id !== "string" || !FORMAT_MIGRATION_ID.test(key.id)) throw fail("invalid_path", "A format migration record id is run- and 16 hexadecimal digits, or migration- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/${key.id}.json`;
@@ -102,6 +104,7 @@ function recordPath(key) {
 }
 function parseRecordPath(relative) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
+  if (relative === PROJECT_SETTINGS_RECORD) return { kind: "project-settings" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
@@ -123,20 +126,22 @@ function parseRecordPath(relative) {
   return null;
 }
 function isManagedRecordFile(relative) {
-  if (relative === ROADMAP_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 const MIGRATION_FILE = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}|[0-9a-f]{40,64})\.json$/;
 const ARTIFACT_LEDGER_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}\.json$/;
 const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
+const ARTIFACT_NOTE_FILE = ARTIFACT_LEDGER_FILE;
 function isStoreFile(relative) {
   if (typeof relative !== "string") return false;
-  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === STORE_FORMAT_FILE) return true;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === "project-settings.json" || relative === STORE_FORMAT_FILE) return true;
   const names = relative.split("/");
   if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
   if (names[0] === ARTIFACT_STATUS) return names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName);
   if (names[0] === ARTIFACT_ACCEPTED) return names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]);
   if (names[0] === ARTIFACT_COMMENTS) return names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)) && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_NOTES) return names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)) && NOTE_ID.test(names.at(-2)) && names.slice(1).every(wellFormedName);
   if (names[0] === ARTIFACT_IDENTITY) return names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null;
   if (names[0] === "migrations") return names.length === 2 && MIGRATION_FILE.test(names[1]);
   if (names[0] === ARTIFACT_MIGRATIONS) return names.length === 2 && ARTIFACT_LEDGER_FILE.test(names[1]);
@@ -158,12 +163,14 @@ const STORE_FILE_BOUNDS = Object.freeze({
   status: 16 * MiB,
   identity: 256,
   comment: 64 * KiB,
+  note: 4 * MiB,
   ledger: 16 * MiB,
   migration: 16 * MiB,
   "format-migration": 16 * MiB,
   "format-finding": 64 * KiB,
   registration: 64 * KiB,
   roadmap: MiB,
+  "project-settings": MiB,
   initiative: MiB,
   state: MiB,
   "work-item": MiB,
@@ -181,6 +188,8 @@ const STORE_FILE_BOUNDS = Object.freeze({
   "store-format": STORE_FORMAT_BYTES_MAX
 });
 const COMMENTS_PER_ARTIFACT_MAX = 1e3;
+const NOTES_PER_ARTIFACT_MAX = 1e3;
+const FILES_PER_NOTE_MAX = 1e3;
 const STORE_TREE_FILES_MAX = 25e4;
 const boundText = (bytes) => bytes % MiB === 0 ? `${bytes / MiB} MiB` : bytes % KiB === 0 ? `${bytes / KiB} KiB` : `${bytes} bytes`;
 const INERT_FILES = /* @__PURE__ */ new Set(["README", "README.md", "README.txt", "LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]);
@@ -191,14 +200,14 @@ function storeFileBound(relative) {
   if (relative === STORE_FORMAT_FILE) return STORE_FILE_BOUNDS["store-format"];
   if (typeof relative !== "string" || !isStoreFile(relative)) return null;
   const top = relative.split("/")[0];
-  const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration", [COMPUTERS]: "computer" }[top] ?? parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind;
+  const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_NOTES]: "note", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration", [COMPUTERS]: "computer" }[top] ?? parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind;
   return STORE_FILE_BOUNDS[kind] ?? null;
 }
 function isStoreFolder(relative) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
-  if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
+  if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
   if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === "slices";
@@ -1333,7 +1342,7 @@ async function resolveArtifactFile(seen, location, { fresh = false } = {}) {
 }
 async function resolveStatusFile(seen, relative, { fresh = false } = {}) {
   const folder = path.join(seen.store.base, relative.split("/")[0]);
-  if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
+  if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
   const target = path.join(seen.store.base, ...relative.split("/"));
   if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
   const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
@@ -1356,7 +1365,7 @@ function statusFileResolver(seen) {
   };
   return async (relative) => {
     const top = relative.split("/")[0];
-    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
+    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
     const folder = path.join(seen.store.base, top);
     const target = path.join(seen.store.base, ...relative.split("/"));
     if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
@@ -1447,11 +1456,14 @@ async function listStoreArtifacts(projectRootPath, folder = "") {
 export {
   ARTIFACT_COMMENT_FILE,
   ARTIFACT_LEDGER_FILE,
+  ARTIFACT_NOTE_FILE,
   COMMENTS_PER_ARTIFACT_MAX,
   COMPUTERS,
+  FILES_PER_NOTE_MAX,
   FORMAT_FINDINGS,
   FORMAT_MIGRATIONS,
   INERT_FILES,
+  NOTES_PER_ARTIFACT_MAX,
   RECORD_DIRECTORY,
   RecordStoreError,
   STORE_FILE_BOUNDS,

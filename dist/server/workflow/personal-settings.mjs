@@ -81,10 +81,11 @@ function recordedValue(setting, text) {
 }
 async function recordedValues(projectRoot) {
   const config = await readWorkflowConfig(projectRoot).catch(() => null);
+  const interaction = config?.format === "yaml" ? config.yaml?.data?.interaction : null;
   const lines = Object.entries(config?.sections?.Interaction ?? {}).map(([label, value]) => [label.trim().toLowerCase(), value]);
   const recorded = {};
   for (const setting of PERSONAL_SETTINGS) {
-    const line = lines.find(([label]) => label === setting.label.toLowerCase());
+    const line = interaction && typeof interaction === "object" ? Object.hasOwn(interaction, setting.name) ? [setting.name, interaction[setting.name]] : void 0 : lines.find(([label]) => label === setting.label.toLowerCase());
     const value = line ? recordedValue(setting, line[1]) : null;
     if (value !== null) recorded[setting.name] = value;
   }
@@ -116,21 +117,31 @@ const write = (file, document) => writeAtomically(file, `${JSON.stringify({ ...d
 `, { mode: 384 });
 const missing = (document, recorded) => PERSONAL_SETTINGS.filter((setting) => Object.hasOwn(recorded, setting.name) && !personalEntry(document, setting));
 async function readPersonalSettings({ projectRoot = null, env = process.env, now = () => /* @__PURE__ */ new Date() } = {}) {
-  const file = personalSettingsFile(env);
   const root = projectRoot === null || projectRoot === void 0 ? null : await realpath(projectRoot);
-  const recorded = root === null ? {} : await recordedValues(root);
+  return adopting(root, root === null ? {} : await recordedValues(root), { env, now });
+}
+function recordedPersonalValue(name, text) {
+  const setting = BY_NAME.get(name);
+  return setting ? recordedValue(setting, text) : null;
+}
+async function adoptPersonalSettings(projectRoot, recorded, { env = process.env, now = () => /* @__PURE__ */ new Date() } = {}) {
+  const values = Object.fromEntries(PERSONAL_SETTINGS.filter((setting) => recordedValue(setting, recorded[setting.name]) !== null).map((setting) => [setting.name, recordedValue(setting, recorded[setting.name])]));
+  return adopting(await realpath(projectRoot), values, { env, now });
+}
+async function adopting(root, recorded, { env, now }) {
+  const file = personalSettingsFile(env);
   const first = await readDocument(file);
   if (first.problem || missing(first.document, recorded).length === 0) return answer(first.document, recorded, [], first.problem);
   return withSettingsLock(file, async () => {
     const { document, problem } = await readDocument(file);
     if (problem) return answer(document, recorded, [], problem);
-    const adopting = missing(document, recorded);
-    if (adopting.length === 0) return answer(document, recorded, [], null);
+    const pending = missing(document, recorded);
+    if (pending.length === 0) return answer(document, recorded, [], null);
     const at = now().toISOString();
     const next = { schemaVersion: SCHEMA_VERSION, ...document ?? {}, settings: { ...document?.settings ?? {} } };
-    for (const setting of adopting) next.settings[setting.name] = { value: recorded[setting.name], source: "adopted", at, from: root };
+    for (const setting of pending) next.settings[setting.name] = { value: recorded[setting.name], source: "adopted", at, from: root };
     await write(file, next);
-    return answer(next, recorded, adopting.map((setting) => setting.name), null);
+    return answer(next, recorded, pending.map((setting) => setting.name), null);
   });
 }
 function refusedChange(change) {
@@ -161,9 +172,11 @@ export {
   PERSONAL_SETTINGS,
   PersonalSettingsError,
   SERVER_MOVES,
+  adoptPersonalSettings,
   personalSettingsFile,
   readPersonalSettings,
   readServerMove,
   readServerSettings,
+  recordedPersonalValue,
   updatePersonalSettings
 };

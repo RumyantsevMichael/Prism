@@ -10,6 +10,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -115,16 +116,16 @@ function render(heading, sections, limit, more) {
   return lines.join("\n");
 }
 function bounded(heading, sections) {
-  let shown = sections.filter((section) => section.gates.length);
-  const count = () => shown.reduce((total, section) => total + section.gates.length, 0);
-  const longest = Math.max(0, ...shown.flatMap((section) => section.gates.map((gate) => gate.item.gate.question.length)));
-  const fits = (limit, more2) => render(heading, shown, limit, more2).length <= MAX_CONTEXT_CHARACTERS;
+  let shown2 = sections.filter((section) => section.gates.length);
+  const count = () => shown2.reduce((total, section) => total + section.gates.length, 0);
+  const longest = Math.max(0, ...shown2.flatMap((section) => section.gates.map((gate) => gate.item.gate.question.length)));
+  const fits = (limit, more2) => render(heading, shown2, limit, more2).length <= MAX_CONTEXT_CHARACTERS;
   const shortest = Math.min(longest, MIN_QUESTION_CHARACTERS);
   let more = false;
   while (!fits(shortest, more) && count() > 1) {
-    const last = shown[shown.length - 1];
+    const last = shown2[shown2.length - 1];
     const gates = last.gates.slice(0, -1);
-    shown = gates.length ? [...shown.slice(0, -1), { ...last, gates }] : shown.slice(0, -1);
+    shown2 = gates.length ? [...shown2.slice(0, -1), { ...last, gates }] : shown2.slice(0, -1);
     more = true;
   }
   let low = shortest, high = longest;
@@ -133,7 +134,7 @@ function bounded(heading, sections) {
     if (fits(middle, more)) low = middle;
     else high = middle - 1;
   }
-  return { text: render(heading, shown, low, more), shown: shown.flatMap((section) => section.gates.map((gate) => gate.item)) };
+  return { text: render(heading, shown2, low, more), shown: shown2.flatMap((section) => section.gates.map((gate) => gate.item)) };
 }
 async function startedGates(projectRoot, environment, own, resumed) {
   const gates = resumed ? own : [];
@@ -145,13 +146,13 @@ async function startedGates(projectRoot, environment, own, resumed) {
   const waiting = gates.filter(({ gate }) => !gate.answer), answered = gates.filter(({ gate }) => gate.answer);
   const asked = approvals.items.filter(({ gate }) => !gate.answer), approved = approvals.items.filter(({ gate }) => gate.answer);
   const heading = gates.length ? "This session resumed while Prism user gates that it asked are open, and nothing waits on them now." : "This session started while Prism approval gates that this checkout asked are open, and nothing waits on them now.";
-  const { text, shown } = bounded(heading, [
+  const { text, shown: shown2 } = bounded(heading, [
     userSection("For these unanswered gates, call wait_for_user_gate with their ids once you have handled the user's message, so a browser answer reaches you without another message.", waiting, gateLine),
     approvalSection("This checkout asked these approval gates, which the user has not answered; call wait_for_user_gate with each id and the artifact's path as artifact once you have handled the user's message.", asked, approvalLine),
     userSection("The user already answered these gates in the review browser; act on each answer, then remove the gate with an update_coordination_state resolve operation for its id.", answered, gateAnswer),
     approvalSection("The user already answered these approval gates that this checkout asked, in the review browser.", approved, approvalAnswer, APPROVAL_ACT)
   ]);
-  await approvals.receive(approved.filter((item) => shown.includes(item)));
+  await approvals.receive(approved.filter((item) => shown2.includes(item)));
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
 }
 async function deliverGateAnswers({ input = process.stdin, environment = process.env, directory } = {}) {
@@ -169,16 +170,28 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   const gates = own.filter(({ gate }) => gate.answer);
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }) => gate.answer);
-  if (!gates.length && !approved.length) {
+  let text = "";
+  if (gates.length || approved.length) {
+    const answers = bounded("The user answered these Prism user gates in the review browser.", [
+      userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, gateAnswer),
+      approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
+    ]);
+    await approvals.receive(approved.filter((item) => shown(answers, item)));
+    text = answers.text;
+  } else {
     await approvals.receive([]);
-    return null;
   }
-  const { text, shown } = bounded("The user answered these Prism user gates in the review browser.", [
-    userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, gateAnswer),
-    approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
-  ]);
-  await approvals.receive(approved.filter((item) => shown.includes(item)));
-  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } };
+  const notes = await takeDeliveries({ projectRoot, session, how: HOW.hook, directory: deliveryDirectory(environment), select: (list) => fitting(list, MAX_CONTEXT_CHARACTERS - (text ? text.length + 1 : 0)) }).catch(() => []);
+  if (notes.length) text = [text, deliveredText(notes)].filter(Boolean).join("\n");
+  return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
+}
+const shown = (answers, item) => answers.shown.includes(item);
+function fitting(list, room) {
+  const picked = [];
+  for (const item of list) {
+    if (deliveredText([...picked, item]).length <= room) picked.push(item);
+  }
+  return picked;
 }
 async function main(input) {
   configureRecordSync({ pullOnRead: false });

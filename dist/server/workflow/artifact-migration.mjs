@@ -726,7 +726,7 @@ async function pruneCheckoutFolders(access, kinds, removed) {
     }
   }
 }
-const WORKFLOW_CONFIG = ".prism/workflow.md";
+const WORKFLOW_CONFIGS = /* @__PURE__ */ new Set([".prism/workflow.md", ".prism/workflow.yaml"]);
 async function referencesOf(access, kinds, tracked, movedFiles) {
   const none = { references: [], moreReferences: 0 };
   if (!movedFiles.length) return none;
@@ -735,7 +735,7 @@ async function referencesOf(access, kinds, tracked, movedFiles) {
   const found = [];
   let more = 0;
   for (const file of tracked) {
-    if (file === WORKFLOW_CONFIG) continue;
+    if (WORKFLOW_CONFIGS.has(file)) continue;
     const bytes = (await access.read(file, REFERENCE_BYTES_MAX).catch(() => null))?.bytes ?? null;
     if (bytes === null || bytes.includes(0)) continue;
     const lines = [];

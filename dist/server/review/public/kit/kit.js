@@ -4,6 +4,7 @@ import { loadStyles } from "./elements/base.js";
 import { PrismButton } from "./elements/prism-button.js";
 import { PrismIcon } from "./elements/prism-icon.js";
 import { PrismChip } from "./elements/prism-chip.js";
+import { PrismChipList } from "./elements/prism-chip-list.js";
 import { PrismBadge } from "./elements/prism-badge.js";
 import { PrismTab } from "./elements/prism-tab.js";
 import { PrismTabs } from "./elements/prism-tabs.js";
@@ -68,6 +69,12 @@ import { PrismMaximize } from "./elements/prism-maximize.js";
 import { PrismContents } from "./elements/prism-contents.js";
 import { PrismLineDelta } from "./elements/prism-line-delta.js";
 import { PrismInlineNote } from "./elements/prism-inline-note.js";
+import { PrismNoteMarker } from "./elements/prism-note-marker.js";
+import { PrismNoteNav } from "./elements/prism-note-nav.js";
+import { PrismNote } from "./elements/prism-note.js";
+import { PrismMention } from "./elements/prism-mention.js";
+import { PrismMentionKind } from "./elements/prism-mention-kind.js";
+import { PrismMentionPicker } from "./elements/prism-mention-picker.js";
 const KIT_ELEMENTS = [
   PrismButton,
   PrismIcon,
@@ -90,6 +97,7 @@ const KIT_ELEMENTS = [
   PrismMenu,
   PrismMenuGroup,
   PrismField,
+  PrismChipList,
   PrismOption,
   PrismChoice,
   PrismChoiceOption,
@@ -135,6 +143,12 @@ const KIT_ELEMENTS = [
   PrismStatus,
   PrismLineDelta,
   PrismInlineNote,
+  PrismNoteMarker,
+  PrismNoteNav,
+  PrismNote,
+  PrismMention,
+  PrismMentionKind,
+  PrismMentionPicker,
   PrismResizer
 ];
 function defineKit(registry = globalThis.customElements) {

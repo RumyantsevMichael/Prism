@@ -14,15 +14,21 @@ import { storeFormatMessage } from "./store-format.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readRoadmap } from "./roadmap.mjs";
+import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { NOTE_ID } from "./artifact-paths.mjs";
+import { continueDeliveries } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
+import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
+import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
@@ -55,6 +61,7 @@ import {
 } from "../session/launched-sessions.mjs";
 const GATE_ID = /^gate-[0-9a-f]{8,32}$/;
 const APPROVAL_ID = /^approval-[0-9a-f]{8,32}$/;
+const QUESTION_GATE_ID = /^gate-[0-9a-f]{16}$/;
 const NOTE_LIMIT = 4e3;
 const SCOPE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 const LINE_LIMIT = 16;
@@ -90,6 +97,10 @@ function parseTarget(reference) {
   if (match && APPROVAL_ID.test(match[1])) return { kind: "approval", reference, gate: match[1] };
   match = /^artifact:([^:]+):([^:]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1])) return { kind: "artifact", reference, scope: match[1], path: match[2] };
+  match = /^note:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3])) return { kind: "note", reference, scope: match[1], location: match[2], note: match[3] };
+  match = /^note-gate:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && QUESTION_GATE_ID.test(match[3])) return { kind: "note-gate", reference, scope: match[1], location: match[2], gate: match[3] };
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -99,6 +110,8 @@ function parseTarget(reference) {
   match = /^agent:(.+)$/.exec(reference);
   if (match && ACP_ID_PATTERN.test(match[1])) return { kind: "agent", reference, agent: match[1] };
   if (MACHINE_TARGETS.includes(reference)) return { kind: "machine", reference, machine: reference.slice("machine:".length) };
+  if (reference === "settings:project") return { kind: "settings-project", reference };
+  if (reference === "settings:workspace") return { kind: "settings-workspace", reference };
   return null;
 }
 const unknownTarget = (reference) => fail("unknown_target", `No action target ${JSON.stringify(String(reference ?? ""))} exists on this page.`);
@@ -147,6 +160,7 @@ async function seenArtifact(projectRoot, parsed) {
   });
 }
 async function readTarget(projectRoot, parsed, indexer, state = void 0, env = process.env, checkouts = null, readOptions = null) {
+  if (SETTINGS_KINDS.includes(parsed.kind)) return readSettingsTarget(projectRoot, parsed, env);
   if (parsed.kind === "migration-run") {
     const root = await realpath(projectRoot);
     const record2 = await readRun(root, parsed.run).catch((error) => {
@@ -160,6 +174,31 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     const artifact = await seenArtifact(projectRoot, parsed);
     if (!artifact) throw unknownTarget(parsed.reference);
     return { ...parsed, artifact };
+  }
+  if (parsed.kind === "note") {
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    if (!found) throw unknownTarget(parsed.reference);
+    const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
+    return { ...parsed, artifact: found, noteRecord: found.note, person };
+  }
+  if (parsed.kind === "note-gate") {
+    const found = await storeQuestionTarget(projectRoot, parsed.scope, parsed.location, parsed.gate).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    const asker = await askerOf(projectRoot, { gate: parsed.gate, target: parsed.reference }, env);
+    const answeredRecently = found?.gate.status === "answered" && Date.now() - (Date.parse(found.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS;
+    const listed = answeredRecently && (asker.known || await readContinuation(projectRoot, { gate: parsed.gate, target: parsed.reference }) !== null);
+    if (!found || !(found.gate.status === "pending" || listed)) throw unknownTarget(parsed.reference);
+    const gateRecord = { ...found.gate, artifact: { path: found.path, scope: found.scope } };
+    const context2 = { ...parsed, gateRecord, question: found, revision: found.revision, asker };
+    await withContinuationRecord(projectRoot, context2, env);
+    if (state === void 0) {
+      context2.continuation = await continuationOf(projectRoot, context2, env, readOptions);
+      context2.targeting = await targetingOf(projectRoot, context2, env);
+    }
+    return context2;
   }
   if (parsed.kind === "approval") {
     const pending = await pendingApprovals(projectRoot, parsed.gate);
@@ -245,7 +284,7 @@ async function askerOf(projectRoot, key, env) {
   return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
 }
 async function withContinuationRecord(projectRoot, context, env) {
-  const key = context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : { gate: context.gate };
+  const key = gateKey(context);
   const [record, machine] = await Promise.all([readContinuation(projectRoot, key), thisMachine(env).catch(() => null)]);
   context.continuationRecord = record;
   context.machine = machine;
@@ -535,6 +574,14 @@ const GATE_WITHDRAW = {
   after: () => "withdrawn",
   change: (context) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
 };
+const QUESTION_ANSWER = {
+  ...GATE_ANSWER,
+  kinds: ["note-gate"],
+  effect: "Records your answer and marks the question's note addressed; the agent that asked resumes with it.",
+  revision: (context) => context.revision,
+  unavailable: (context) => context.gateRecord.answer ? "The question already has an answer." : null,
+  change: void 0
+};
 const APPROVAL_WITHDRAW = {
   ...GATE_WITHDRAW,
   kinds: ["approval"],
@@ -544,27 +591,125 @@ const APPROVAL_WITHDRAW = {
   unavailableCode: (context) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
   change: void 0
 };
-function commentLine(value) {
-  const line = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
-  if (!Number.isSafeInteger(line) || line < 1) throw invalid("line", "Decimal digits naming a whole number of at least 1.", "Line must be a whole number of at least 1.");
-  return line;
+const QUESTION_WITHDRAW = {
+  ...GATE_WITHDRAW,
+  kinds: ["note-gate"],
+  effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
+  revision: (context) => context.revision,
+  change: void 0
+};
+const personHost = () => os.hostname().slice(0, 255);
+const WORDS_INPUT_LIMIT = 8192;
+const MENTIONS_INPUT_LIMIT = 32768;
+const REPLY_INPUT_LIMIT = 64;
+function blockIndex(value) {
+  const index = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
+  if (!Number.isSafeInteger(index)) throw invalid("block", "Decimal digits naming a block's 0-based index.", "Block must be a whole number of at least 0.");
+  return index;
 }
-const ARTIFACT_COMMENT = {
-  id: "artifact.comment",
+function wordsInput(value) {
+  if (value === null) return null;
+  let parsed;
+  try {
+    parsed = parseStoreJson(value);
+  } catch {
+    parsed = void 0;
+  }
+  if (parsed === null) return null;
+  if (!isRecord(parsed) || Object.keys(parsed).length !== 2 || typeof parsed.text !== "string" || !Number.isSafeInteger(parsed.start) || parsed.start < 0) {
+    throw invalid("words", "A JSON { text, start } with start a whole number, or empty for the whole block.", "Words must be the selected text and where it starts in the block.");
+  }
+  return { text: parsed.text, start: parsed.start };
+}
+function mentionsInput(value) {
+  if (value === null) return [];
+  let parsed;
+  try {
+    parsed = parseStoreJson(value);
+  } catch {
+    parsed = void 0;
+  }
+  const accepted = 'A JSON array of { "kind": "item" or "session", "id" }, or empty for none.';
+  if (!Array.isArray(parsed) || !parsed.every((item) => isRecord(item) && Object.keys(item).length === 2 && (item.kind === "item" || item.kind === "session") && typeof item.id === "string")) {
+    throw invalid("mentions", accepted, "Mentions must be a list of work items and sessions.");
+  }
+  return parsed.map((item) => ({ kind: item.kind, id: item.id }));
+}
+const mentionsField = () => text("mentions", "Mentions", MENTIONS_INPUT_LIMIT);
+const noteTextField = (label) => text("text", label, NOTE_LIMIT, { required: true, multiline: true });
+const isPerson = (author, person) => author?.type === "person" && person.name !== null && author.name === person.name && author.host === person.host;
+const NOTE_WRITE = {
+  id: "note.write",
   kinds: ["artifact"],
-  label: "Comment",
-  group: "Review",
-  effect: "Adds your comment on that line for everyone whose checkout sees this file; the file itself does not change.",
+  label: "Add note",
+  group: "Notes",
+  effect: "Adds your note on that block, or on the words you selected in it, for everyone whose checkout sees this file; the file itself does not change.",
   target: (context) => context.reference,
-  fields: () => [text("line", "Line", LINE_LIMIT, { required: true }), text("text", "Comment", NOTE_LIMIT, { required: true, multiline: true })],
+  fields: () => [text("block", "Block", LINE_LIMIT, { required: true }), text("words", "Words", WORDS_INPUT_LIMIT), noteTextField("Note"), mentionsField()],
   value: () => null,
   context: () => null,
   recommended: () => null,
   confirm: () => null,
   revision: (context) => context.artifact.version,
   unavailable: () => null,
-  after: (values, context) => ({ version: context.artifact.version, line: commentLine(values.line), text: values.text })
+  after: (values, context) => ({ version: context.artifact.version, block: blockIndex(values.block), words: wordsInput(values.words), text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after) => ({ op: "place", version: after.version, block: after.block, words: after.words, text: after.text, mentions: after.mentions })
 };
+const noteAction = (definition) => ({
+  kinds: ["note"],
+  group: "Notes",
+  target: (context) => context.reference,
+  fields: () => [],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context) => context.artifact.revision,
+  unavailable: () => null,
+  ...definition
+});
+const NOTE_REPLY = noteAction({
+  id: "note.reply",
+  label: "Reply",
+  effect: "Adds your reply to the note's thread for everyone whose checkout sees this file.",
+  fields: () => [noteTextField("Reply"), mentionsField()],
+  after: (values) => ({ text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after, context) => ({ op: "reply", note: context.note, text: after.text, mentions: after.mentions })
+});
+const NOTE_EDIT = noteAction({
+  id: "note.edit",
+  label: "Edit",
+  effect: "Changes the text of your note or reply and keeps the earlier text, which everyone can still read.",
+  fields: () => [text("reply", "Reply", REPLY_INPUT_LIMIT), noteTextField("Text"), mentionsField()],
+  unavailable: (context) => isPerson(context.noteRecord.author, context.person) || context.noteRecord.replies.some((reply) => isPerson(reply.author, context.person)) ? null : "Only the author of a note or reply edits its text.",
+  after: (values) => ({ reply: values.reply, text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after, context) => ({ op: "edit", note: context.note, ...after.reply === null ? {} : { reply: after.reply }, text: after.text, mentions: after.mentions })
+});
+const NOTE_ADDRESS = noteAction({
+  id: "note.address",
+  label: "Mark addressed",
+  effect: "Marks the note addressed for everyone; it stays readable and can be reopened.",
+  unavailable: (context) => context.noteRecord.state === "open" ? null : "The note is already addressed.",
+  after: () => ({ state: "addressed" }),
+  operation: (_after, context) => ({ op: "set_state", note: context.note, state: "addressed" })
+});
+const NOTE_REOPEN = noteAction({
+  id: "note.reopen",
+  label: "Reopen",
+  effect: "Opens the addressed note again for everyone.",
+  unavailable: (context) => context.noteRecord.state === "addressed" ? null : "The note is open.",
+  after: () => ({ state: "open" }),
+  operation: (_after, context) => ({ op: "set_state", note: context.note, state: "open" })
+});
+function roadmapHolds(projectRoot) {
+  let ids = null;
+  return async (id) => {
+    ids ??= readRoadmap(projectRoot).then((read) => new Set((read?.loaded?.record?.initiatives ?? []).map((item) => item.id)), () => /* @__PURE__ */ new Set());
+    return (await ids).has(id);
+  };
+}
+const NOTE_INPUT_REFUSALS = /* @__PURE__ */ new Set(["block_not_found", "words_not_found", "text_invalid", "mention_unknown", "invalid_input"]);
+const NOTE_CONFLICTS = /* @__PURE__ */ new Set(["not_author", "note_limit", "note_open_on_block", "agent_mention_session"]);
 const INDEX_REBUILD = {
   id: "index.rebuild",
   kinds: ["index"],
@@ -695,12 +840,13 @@ async function targetingOf(projectRoot, context, env) {
   const persons = personsComputers(computers, { machineId: context.machine.id, account });
   const launchContext = c.launch?.context ?? null;
   const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item) => item.available)?.label ?? "a session host";
+  const offered = (option2) => !(context.kind === "note-gate" && c.initiative === null && option2.group === "new-session");
   const options = answerTargets(
     { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
     { machine: context.machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: asker.known && !asker.cloud ? resumeReason(context, c) : null, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
     computers,
     persons
-  );
+  ).filter(offered);
   return { owner, options, preset: presetTarget(options) };
 }
 function goesToFields(context) {
@@ -771,7 +917,7 @@ function wakeReason(context, c) {
   return null;
 }
 const continuesHere = (context) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched && !context.launchedGate;
-const gateKey = (context) => context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : { gate: context.gate };
+const gateKey = (context) => context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : context.kind === "note-gate" ? { gate: context.gate, target: context.reference } : { gate: context.gate };
 const nothingReason = (context) => context.asker?.cloud ? wakeReason(context, context.continuation) : newSessionReason(context.continuation);
 function chooseWay(context) {
   const c = context.continuation;
@@ -794,7 +940,7 @@ function goalWay(context, goal) {
 const recordState = (context) => effectiveState(context.continuationRecord ?? null);
 function continueUnavailable(context) {
   const c = context.continuation;
-  if (c?.shipped && context.kind === "approval") return shippedActionReason(c.shipped);
+  if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (!context.gateRecord.answer) return "Answer the question first.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
@@ -872,13 +1018,13 @@ function answerEntryOf(context) {
 const GATE_CONTINUE = {
   ...launchBase,
   id: "gate.continue",
-  kinds: ["gate", "approval"],
+  kinds: ["gate", "approval", "note-gate"],
   label: continueLabel,
   group: "Question",
   effect: CONTINUE_EFFECT,
   target: (context) => context.reference,
   fields: continueFields,
-  revision: (context) => context.kind === "approval" ? context.ambiguous ? null : context.gateRecord.current : context.coordination.revision,
+  revision: (context) => context.kind === "approval" ? context.ambiguous ? null : context.gateRecord.current : context.kind === "note-gate" ? context.revision : context.coordination.revision,
   unavailable: continueUnavailable,
   unavailableCode: (context) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
   after: () => null,
@@ -1259,7 +1405,353 @@ const MACHINE_PRISM_RUNS = {
     return { host, provider, run: { model: run.model, effort: run.effort, typed: run.typed } };
   }
 };
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const SETTINGS_KINDS = ["settings-project", "settings-workspace"];
+const SETTING_VALUE_LIMIT = 2e4;
+const CHANGES_LIMIT = 2e5;
+const NO_STORE_REASON = "This workspace has no record store, so each repository keeps its project-wide settings in its own configuration.";
+const NO_WORKSPACE = "Only a workspace of the review app has its settings window, which reads and saves its settings through the store and the clones Prism keeps.";
+const settingsView = () => import("../review/project-settings-view.mjs");
+const workspaceSettings = () => import("../review/workspace-settings.mjs");
+const workspaceAccess = new AsyncLocalStorage();
+const keyField = (keys) => choice("key", "Setting", keys.map((key) => option(key, SETTINGS.find((item) => item.key === key).label)), { required: true });
+const valueField = () => text("value", "Value", SETTING_VALUE_LIMIT, { multiline: true, hint: "An empty value clears the setting, so its default applies." });
+const PROJECT_KEYS = SETTINGS.filter((item) => item.kept === "project").map((item) => item.key);
+async function readSettingsTarget(projectRoot, parsed, env) {
+  if (parsed.kind === "settings-workspace") {
+    const access = workspaceAccess.getStore() ?? null;
+    if (!access) throw fail("unknown_target", NO_WORKSPACE);
+    return { ...parsed, root: projectRoot, access };
+  }
+  const screen = await settingsView();
+  const checkouts = await screen.settingsCheckouts(projectRoot, env);
+  const own = checkouts.find((item) => item.current) ?? checkouts[0] ?? null;
+  const root = own?.root ?? projectRoot;
+  const config = await readWorkflowConfig(root).catch(() => null);
+  const settings = await readProjectSettings(root).catch(() => null);
+  return { ...parsed, root, hasStore: (config?.workspace?.store ?? null) !== null, storeRevision: settings?.revision.store ?? null };
+}
+const settingsBase = {
+  target: (context) => context.reference,
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  after: () => null,
+  settings: true
+};
+const SETTINGS_SET = {
+  ...settingsBase,
+  id: "settings.set",
+  kinds: ["settings-project"],
+  label: "Change a project-wide setting",
+  group: "Project settings",
+  effect: "The change is kept in the record store and reaches everyone who shares it.",
+  fields: () => [keyField(PROJECT_KEYS), valueField()],
+  revision: (context) => context.storeRevision ?? "none",
+  unavailable: (context) => context.hasStore ? null : NO_STORE_REASON
+};
+const workspaceBase = {
+  ...settingsBase,
+  kinds: ["settings-workspace"],
+  group: "Workspace settings",
+  fields: () => [text("changes", "Changes", CHANGES_LIMIT, { multiline: true, required: true, hint: "The window's changes as JSON: { workspaceName, project, repositories }." })],
+  revision: () => "workspace",
+  unavailable: () => null,
+  workspace: true
+};
+const SETTINGS_CHECK = {
+  ...workspaceBase,
+  id: "settings.check",
+  label: "Check settings",
+  effect: "Checks every changed value against its rules and writes nothing."
+};
+const SETTINGS_SAVE = {
+  ...workspaceBase,
+  id: "settings.save",
+  label: "Save settings",
+  effect: "Writes the workspace name and the project-wide settings to the record store, and commits and pushes each repository's settings with this computer's Git credentials."
+};
+const repositoryBase = { ...workspaceBase, workspace: false, repositories: true };
+const REPOSITORY_ADD = {
+  ...repositoryBase,
+  id: "repository.add",
+  label: "Add repository",
+  effect: "Clones the repository into Prism's own folder with this computer's Git credentials, then registers it in the record store.",
+  fields: () => [
+    text("address", "Repository address", 2e3, { required: true, hint: "The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it." }),
+    text("name", "Name in this workspace", 64, { required: true, hint: "How agents and pages refer to it. Taken from the address; change it if another repository already has this name." })
+  ]
+};
+const REPOSITORY_REMOVE = {
+  ...repositoryBase,
+  id: "repository.remove",
+  label: "Remove repository",
+  effect: "Ends the repository's registration in the record store, keeping its records, and deletes Prism's own clone of its code.",
+  fields: () => [text("name", "Repository", 64, { required: true })]
+};
+function settingsInput(definition, context, input) {
+  const fields = definition.fields(context);
+  if (!isRecord(input)) throw invalid(null, `The input maps field names to values: ${fields.map((item) => item.name).join(", ") || "none"}.`, "The input must be an object of field values.");
+  for (const name of Object.keys(input)) {
+    if (!fields.some((item) => item.name === name)) throw invalid(name, `The action takes ${fields.map((item) => item.name).join(", ") || "no fields"}.`, `The action has no field ${name}.`);
+  }
+  const key = input.key;
+  if (typeof key !== "string" || !SETTINGS.some((item) => item.key === key)) throw fail("setting_unknown", `${typeof key === "string" ? key : "The key"} is not a Prism setting.`, { key: typeof key === "string" ? key : null });
+  if (!fields[0].options.some((item) => item.value === key)) throw fail("setting_unknown", `${key} cannot be changed here, because it is kept in each repository's configuration.`, { key });
+  const value = input.value;
+  if (value !== void 0 && value !== null && typeof value !== "string") throw invalid("value", "Text.", "Value must be text.");
+  if (typeof value === "string" && value.length > SETTING_VALUE_LIMIT) throw invalid("value", `Text of at most ${SETTING_VALUE_LIMIT} characters.`, `Value takes at most ${SETTING_VALUE_LIMIT} characters.`);
+  return { key, value: typeof value === "string" && value !== "" ? value : null };
+}
+function settingsRefusal(error) {
+  if (error?.name === "ActionError") return error;
+  if (error?.name === "ArtifactError" && typeof error.code === "string") return storeRefusal(error);
+  if (typeof error?.code !== "string" || !["ProjectSettingsError", "SettingError", "ConfigError", "ComponentError", "ProjectRecordError", "SettingsGitError", "ConversionError"].includes(error.name)) return error;
+  const data = error.data ?? {};
+  const details = {};
+  for (const name of ["key", "rule", "line"]) {
+    const found = data[name] ?? error[name];
+    if (found !== void 0) details[name] = found;
+  }
+  return fail(error.code, withoutCredentials(error.message), details);
+}
+async function applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env }) {
+  if (definition.workspace) return applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env });
+  if (definition.repositories) return applyRepositoryChange({ definition, read, request, entryOf });
+  const screen = await settingsView();
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
+  if (!current.available) throw fail("action_unavailable", current.reason, { reason: current.reason, current });
+  const values = settingsInput(definition, read, request.input);
+  const settings = { diff: null, commit: null, branch: null, pushed: null, takesEffect: null };
+  let before = null;
+  let after = null;
+  try {
+    const found = SETTINGS.find((item) => item.key === values.key);
+    const value = checkSetting(found, values.value);
+    const { record } = await readProjectRecord(read.root);
+    if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
+      const held = storeProjectSettings(record);
+      const now = (key) => key === values.key ? value : held.find((item) => item.key === key).value;
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address"), now("project.tracker.kind"), now("project.tracker.address"));
+    }
+    before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
+    await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
+    after = { key: values.key, value };
+    before = { key: values.key, value: before };
+  } catch (error) {
+    throw settingsRefusal(error);
+  }
+  const applied = await entryOf({ current: { ...current, value: before }, after }, read);
+  settings.takesEffect = (await screen.runningSessions(projectRoot, env)).notice;
+  const actions = (await listActions({ projectRoot, target: parsed.reference, env })).actions;
+  return { applied, actions, settings };
+}
+const badRequest = (message) => fail("invalid_request", message);
+const exactKeys = (value, allowed, required = []) => isRecord(value) && Object.keys(value).every((key) => allowed.includes(key)) && required.every((key) => Object.hasOwn(value, key));
+const settingRefused = (repository, key, rule, message) => fail("setting_invalid", message, { repository, key, rule });
+const REPOSITORY_SETTING_KEYS = ["verification", "components"];
+function readChanges(input, registered) {
+  if (!exactKeys(input, ["changes"], ["changes"])) throw badRequest("The input takes one field, changes, a JSON text of the window's changes.");
+  if (typeof input.changes !== "string" || input.changes.length > CHANGES_LIMIT) throw badRequest(`changes is a JSON text of at most ${CHANGES_LIMIT} characters.`);
+  let changes;
+  try {
+    changes = parseStoreJson(input.changes);
+  } catch {
+    throw badRequest("changes is not valid JSON, or nests deeper than Prism reads.");
+  }
+  if (!exactKeys(changes, ["workspaceName", "project", "repositories"])) throw badRequest("changes is { workspaceName?, project?, repositories? }.");
+  if (changes.workspaceName !== void 0 && !(exactKeys(changes.workspaceName, ["revision", "value"], ["revision", "value"]) && typeof changes.workspaceName.revision === "string" && (typeof changes.workspaceName.value === "string" || changes.workspaceName.value === null))) {
+    throw badRequest("workspaceName is { revision, value }, value the name as text or null.");
+  }
+  if (changes.project !== void 0) {
+    const project = changes.project;
+    if (!exactKeys(project, ["revision", "settings"], ["revision", "settings"]) || typeof project.revision !== "string" || !isRecord(project.settings)) throw badRequest("project is { revision, settings }, settings mapping project-wide keys to values.");
+    for (const key of Object.keys(project.settings)) if (!PROJECT_KEYS.includes(key)) throw badRequest(`${key} is not a project-wide setting.`);
+  }
+  if (changes.repositories !== void 0) {
+    if (!Array.isArray(changes.repositories)) throw badRequest("repositories lists { name, revision, settings, convert, push }.");
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of changes.repositories) {
+      if (!exactKeys(item, ["name", "revision", "settings", "convert", "push"], ["name", "revision", "settings"]) || typeof item.name !== "string" || typeof item.revision !== "string" || !isRecord(item.settings)) {
+        throw badRequest("Each repository is { name, revision, settings, convert, push }.");
+      }
+      if (!registered.has(item.name)) throw badRequest(`The workspace registers no repository ${JSON.stringify(item.name)}.`);
+      if (seen.has(item.name)) throw badRequest(`The repository ${item.name} is listed twice.`);
+      seen.add(item.name);
+      for (const key of Object.keys(item.settings)) if (!REPOSITORY_SETTING_KEYS.includes(key)) throw badRequest(`${key} is not a setting the window changes in a repository.`);
+      if (item.convert !== void 0 && typeof item.convert !== "boolean") throw badRequest("convert is true or false.");
+      if (item.push !== void 0 && item.push !== "default" && item.push !== "new-branch") throw badRequest("push is default or new-branch.");
+    }
+  }
+  return {
+    workspaceName: changes.workspaceName ?? null,
+    project: changes.project ?? null,
+    repositories: (changes.repositories ?? []).map((item) => ({ name: item.name, revision: item.revision, settings: item.settings, convert: item.convert === true, push: item.push ?? "default" }))
+  };
+}
+async function checkedWorkspaceName(value) {
+  const name = (value ?? "").trim().replace(/\s+/g, " ");
+  if (!name) return null;
+  const problem = workspaceNameProblem(name);
+  if (problem) throw settingRefused(null, "workspaceName", "workspace_name", problem.replace("workspaceName", "The workspace name"));
+  return name;
+}
+function checkedProjectValues(settings, record) {
+  const values = /* @__PURE__ */ new Map();
+  for (const [key, value] of Object.entries(settings)) {
+    try {
+      values.set(key, checkSetting(SETTINGS.find((item) => item.key === key), value));
+    } catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  if (values.has("project.tracker.kind") || values.has("project.tracker.address")) {
+    const held = storeProjectSettings(record);
+    const now = (key) => values.has(key) ? values.get(key) : held.find((item) => item.key === key).value;
+    try {
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address"), now("project.tracker.kind"), now("project.tracker.address"));
+    } catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  return values;
+}
+async function checkRepositoryValues(access, change, record) {
+  const [{ plannedSave, checkedRepositoryValues }, { configurationAt, defaultTip }] = await Promise.all([import("./settings-writes.mjs"), import("./settings-clone.mjs")]);
+  const refused = (error) => {
+    if (error?.name === "SettingError") return settingRefused(change.name, error.key, error.rule, error.message);
+    if (error?.name === "ProjectSettingsError" || error?.name === "ComponentError") return settingRefused(change.name, error.data?.key ?? REPOSITORY_SETTING_KEYS.find((key) => Object.hasOwn(change.settings, key)) ?? null, error.code, withoutCredentials(error.message));
+    return error;
+  };
+  try {
+    checkedRepositoryValues(change.settings);
+  } catch (error) {
+    throw refused(error);
+  }
+  const clone = await access.clone(change.name);
+  const tip = clone ? await defaultTip(clone) : null;
+  if (!tip) return;
+  const files = await configurationAt(clone, tip.tip).catch(() => null);
+  if (!files || files.unsafe) return;
+  try {
+    await plannedSave({ name: change.name, address: access.address(), yaml: files.yaml, markdown: files.markdown, record, settings: change.settings, convert: change.convert });
+  } catch (error) {
+    throw refused(error);
+  }
+}
+async function saveConfirmation(access, repositories) {
+  const { defaultTip } = await import("./settings-clone.mjs");
+  const branches = [];
+  for (const change of repositories) {
+    const clone = await access.clone(change.name);
+    const tip = clone ? await defaultTip(clone) : null;
+    const branch = tip?.branch ?? "its default branch";
+    if (!branches.includes(branch)) branches.push(branch);
+  }
+  return `Prism commits and pushes the settings of ${repositories.map((change) => change.name).join(", ")} to ${branches.join(", ")} with this computer's Git credentials.`;
+}
+async function saveWorkspaceName(root, revision, name, settingsRead) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await settingsRead.workspaceNameOf(root)).revision !== revision) return "stale_revision";
+    const roadmap = await readRoadmapRecord(root);
+    try {
+      await updateRoadmap({ projectRoot: root, expectedRevision: roadmap.revision, actor: "review-app", operations: [{ op: "set_workspace_name", name: name ?? "" }] });
+      return "saved";
+    } catch (error) {
+      if (error?.code !== "revision_conflict") throw storeRefused(error) ? storeRefusal(error) : error;
+    }
+  }
+  return "stale_revision";
+}
+async function applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const access = read.access;
+  const registered = new Set((await access.registrations()).keys());
+  const changes = readChanges(request.input, registered);
+  const settingsRead = await workspaceSettings();
+  const project = await settingsRead.projectRecordOf(read.root);
+  const name = changes.workspaceName ? await checkedWorkspaceName(changes.workspaceName.value) : null;
+  const projectValues = changes.project ? checkedProjectValues(changes.project.settings, project.record) : /* @__PURE__ */ new Map();
+  for (const change of changes.repositories) await checkRepositoryValues(access, change, project.record);
+  if (definition.id === "settings.check") return { applied: null, actions: [view(definition, read)], problems: [] };
+  if (changes.repositories.length && request.confirmed !== true) {
+    const message = await saveConfirmation(access, changes.repositories);
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  const save = { workspaceName: "unchanged", project: "unchanged", repositories: [], takesEffect: null };
+  if (changes.workspaceName) save.workspaceName = await saveWorkspaceName(read.root, changes.workspaceName.revision, name, settingsRead);
+  if (changes.project) {
+    const expected = changes.project.revision === "none" ? null : changes.project.revision;
+    const stored = [...projectValues].map(([key, value]) => ({ key, value }));
+    if (projectValues.has("project.tracker.kind") && project.record && Object.hasOwn(project.record.settings, "project.tracker.system")) stored.push({ key: "project.tracker.system", value: null });
+    if ((project.record ? project.revision : "none") !== changes.project.revision) save.project = "stale_revision";
+    else if (stored.length) {
+      try {
+        await writeProjectRecord(read.root, { expectedRevision: expected, changes: stored, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the window read them.") });
+        save.project = "saved";
+      } catch (error) {
+        if (error?.code !== "stale_revision") throw settingsRefusal(error);
+        save.project = "stale_revision";
+      }
+    } else save.project = "saved";
+  }
+  const { saveRepositorySettings } = await import("./settings-clone.mjs");
+  for (const change of changes.repositories) {
+    const record = (await settingsRead.projectRecordOf(read.root)).record;
+    const entry = async () => settingsRead.repositoryEntry(access, change.name, (await access.registrations()).get(change.name) ?? [], (await settingsRead.projectRecordOf(read.root)).record);
+    const clone = await access.clone(change.name);
+    if (!clone) {
+      const state = await access.state(change.name);
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(state.message ?? `Prism keeps no clone of ${change.name} yet, so it cannot save its settings.`), current: null });
+      continue;
+    }
+    const writeStore = async (stored) => {
+      const now = await readProjectRecord(read.root);
+      const missing = stored.filter((item) => !now.record || !Object.hasOwn(now.record.settings, item.key));
+      if (missing.length) await writeProjectRecord(read.root, { expectedRevision: now.revision, changes: missing, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed meanwhile.") });
+    };
+    try {
+      save.repositories.push(await saveRepositorySettings({ clone, change, address: access.address(), record, current: entry, writeStore, directory: access.directory }));
+    } catch (error) {
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(String(error?.message ?? error)), current: null });
+    }
+  }
+  const changed = save.workspaceName === "saved" || save.project === "saved" || save.repositories.some((item) => item.outcome === "saved" || item.outcome === "pushed_branch");
+  save.takesEffect = changed ? (await settingsView()).SETTINGS_NOTICE : null;
+  const applied = await entryOf({ current: { ...current, value: null }, after: { workspaceName: save.workspaceName, project: save.project, repositories: save.repositories.map((item) => ({ name: item.name, outcome: item.outcome, commit: item.commit, branch: item.branch })) } }, read);
+  return { applied, actions: [view(definition, read)], save };
+}
+async function applyRepositoryChange({ definition, read, request, entryOf }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const values = readInput(current.fields, request.input);
+  const repositories = await import("../review/workspace-repositories.mjs");
+  const name = String(values.name ?? "").trim();
+  if (definition.id === "repository.add") {
+    const address = String(values.address ?? "").trim();
+    await repositories.checkAdd({ projectRoot: read.root, address, name, fail });
+    if (request.confirmed !== true) {
+      const message = `Prism clones ${address} with this computer's Git credentials and adds it to this workspace as ${name}.`;
+      throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+    }
+    const repository = await repositories.addRepository({ projectRoot: read.root, access: read.access, address, name, fail });
+    const applied2 = await entryOf({ current: { ...current, value: null }, after: { repository: name, address } }, read);
+    return { applied: applied2, actions: [view(definition, read)], repository };
+  }
+  await repositories.checkRemove({ projectRoot: read.root, name, fail });
+  if (request.confirmed !== true) {
+    const message = `Prism removes ${name} from this workspace. Its records stay, and Prism deletes its own copy of ${name}'s code.`;
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  await repositories.removeRepository({ projectRoot: read.root, access: read.access, name, fail });
+  const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
+  return { applied, actions: [view(definition, read)] };
+}
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 const actionEffect = (id) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
 function view(definition, context) {
   const reason = context.shipped && !definition.ownsShipped ? shippedActionReason(context.shipped) : definition.unavailable(context);
@@ -1300,7 +1792,8 @@ async function storeFormatRefusal(projectRoot, parsed) {
   const check2 = await storeFormatOf(projectRoot).catch(() => null);
   return check2?.refused ? storeFormatMessage(check2) : null;
 }
-async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }) {
+async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null, workspace = void 0 }) {
+  if (workspace !== void 0) return workspaceAccess.run(workspace, () => listActions({ projectRoot, target, indexer, env, checkouts, reads }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, void 0, env, checkouts));
@@ -1414,10 +1907,13 @@ async function check(definition, context, { revision, input, confirmed }) {
   return { current, after, values };
 }
 async function applyAction(request) {
+  if (request.workspace !== void 0) {
+    const { workspace, ...rest } = request;
+    return workspaceAccess.run(workspace, () => applyAction(rest));
+  }
   const parsed = parseTarget(request.target);
-  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval") && (request.action === "gate.answer" || request.action === "gate.continue")) {
-    const key = parsed.kind === "gate" ? { initiative: parsed.initiative, gate: parsed.gate } : { gate: parsed.gate };
-    return serializeContinuation(request.projectRoot, key, () => applyActionNow(request));
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.continue")) {
+    return serializeContinuation(request.projectRoot, gateKey(parsed), () => applyActionNow(request));
   }
   return applyActionNow(request);
 }
@@ -1438,9 +1934,10 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     before: checked.current.value,
     after: checked.after,
     at: (/* @__PURE__ */ new Date()).toISOString(),
-    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" }),
+    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" || parsed.kind === "note-gate" }),
     via: typeof via === "string" && via ? via : "review-app"
   });
+  if (definition.settings) return applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
   let claim = null;
@@ -1474,17 +1971,64 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       });
       throw error;
     });
-  } else if (parsed.kind === "artifact") {
+  } else if (parsed.kind === "note-gate") {
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
-    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the comment cannot record who wrote it; set one with git config user.name and comment again.");
+    const withdrawn = definition.id === "gate.withdraw";
+    if (!applied.by.name) throw fail("author_unknown", `Git names no user.name for this checkout, so the ${withdrawn ? "withdrawal" : "answer"} cannot record who gave it; set one with git config user.name and try again.`);
+    const key = gateKey(read);
+    goal = withdrawn ? null : claimedGoal(read, read.targeting ?? null, checked.values.goesTo ?? null, await hereOf(read, env));
+    if (!withdrawn && continuesHere(read)) claim = await claimContinuation(projectRoot, key, applied.id, env, { target: goalTarget(goal) });
+    const recorded = await answerStoreQuestion(projectRoot, {
+      label: parsed.scope,
+      below: parsed.location,
+      id: parsed.gate,
+      choice: withdrawn ? null : checked.after.choice,
+      note: withdrawn ? null : checked.after.note,
+      withdrawn,
+      by: { name: applied.by.name, host: personHost() },
+      revision: read.revision
+    }).catch((error) => {
+      if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
+      if (error?.code === "note_changed") throw fail("stale_revision", "The question changed since the page read it.");
+      if (error?.code === "invalid_answer") throw fail("invalid_input", error.message, { field: null });
+      if (error?.code === "note_limit") throw fail(error.code, error.message, { reason: error.message });
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    }).catch(async (error) => {
+      if (claim) await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {
+      });
+      throw error;
+    });
+    const { initiative: _initiative, artifact: _artifact, ...entry } = recorded.applied;
+    applied = entry;
+    const continued2 = claim ? await continueAnswer({ projectRoot, parsed, read, claimed: { ...claim.record, answer: entry.id ?? claim.record.answer }, goal, env, indexer, checkouts, readOptions, by: entry.by ?? applied.by, via: entry.via ?? via }) : null;
+    const actions2 = withdrawn ? [] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions: actions2, artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, note: recorded.note, ...withdrawn ? {} : { launch: continued2?.launch ?? null, continuation: continued2?.continuation ?? null } };
+  } else if (parsed.kind === "artifact" || parsed.kind === "note") {
+    const checked = await check(definition, read, request);
+    applied = await entryOf(checked, read);
+    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the note cannot record who wrote it; set one with git config user.name and write again.");
     const { artifact } = read;
-    stored = await commentOnArtifact(projectRoot, { path: artifact.path, location: artifact.location ?? null, label: artifact.scope.label, version: checked.after.version, line: checked.after.line, text: checked.after.text, author: { name: applied.by.name, host: os.hostname().slice(0, 255) }, entry: applied }).catch((error) => {
-      if (error?.code === "artifact_not_found") throw unknownTarget(target);
-      if (error?.code === "comment_limit") throw fail("comment_limit", error.message);
-      if (error?.code === "version_conflict") throw fail("stale_revision", "The file changed since the page read it.", { current: view(definition, { ...read, artifact: { ...artifact, version: error.version ?? null } }) });
+    const author = { type: "person", name: applied.by.name, host: personHost() };
+    const written = await applyPersonNote(projectRoot, {
+      location: artifact.location,
+      label: artifact.scope.label,
+      version: parsed.kind === "artifact" ? checked.after.version : null,
+      revision: parsed.kind === "note" ? artifact.revision : null,
+      operation: definition.operation(checked.after, read),
+      author,
+      itemExists: roadmapHolds(projectRoot)
+    }).catch((error) => {
+      if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
+      if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
+      if (NOTE_INPUT_REFUSALS.has(error?.code)) throw fail(error.code, error.message, { field: null });
+      if (NOTE_CONFLICTS.has(error?.code)) throw fail(error.code, error.message, { reason: error.message });
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
+    stored = written.results[0];
+    if (written.deliveries?.sent.length) continueDeliveries({ projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, env });
+    const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
+    applied = entry;
   } else if (parsed.kind === "migration-run") {
     const reason = definition.unavailable(read);
     if (reason) throw fail(definition.unavailableCode(read), reason, { reason });
@@ -1570,7 +2114,10 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   if (parsed.kind === "approval") {
     return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, ...definition.id === "gate.answer" ? { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null } : {} };
   }
-  if (parsed.kind === "artifact") return { applied, actions: [view(definition, read)], artifact: { path: read.artifact.path, ...read.artifact.path === null ? { location: read.artifact.location } : {}, scope: read.artifact.scope }, comment: stored.id };
+  if (parsed.kind === "artifact" || parsed.kind === "note") {
+    const actions2 = parsed.kind === "artifact" ? [view(definition, read)] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions: actions2, artifact: { path: read.artifact.path, ...read.artifact.path === null ? { location: read.artifact.location } : {}, scope: read.artifact.scope }, note: stored.note };
+  }
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
   const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
   if (parsed.kind === "gate") {
@@ -1589,7 +2136,7 @@ function continueHistory({ projectRoot, reference, initiative, by, via }) {
 }
 async function continueTargeted({ projectRoot, reference, env = process.env }) {
   const parsed = parseTarget(reference);
-  if (!parsed || parsed.kind !== "gate" && parsed.kind !== "approval") return null;
+  if (!parsed || parsed.kind !== "gate" && parsed.kind !== "approval" && parsed.kind !== "note-gate") return null;
   const key = gateKey(parsed);
   return serializeContinuation(projectRoot, key, async () => {
     const context = await readTarget(projectRoot, parsed, prismIndexer, void 0, env).catch(() => null);
@@ -1613,8 +2160,8 @@ async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, i
   let context;
   let unread = null;
   if (!goalRunsHere(goal)) {
-    context = { kind: parsed.kind, initiative: parsed.kind === "gate" ? parsed.initiative : void 0, gate: parsed.gate, continuation: read.continuation ?? null };
-  } else if (parsed.kind === "approval") {
+    context = { kind: parsed.kind, reference: parsed.reference, initiative: parsed.kind === "gate" ? parsed.initiative : void 0, gate: parsed.gate, continuation: read.continuation ?? null };
+  } else if (parsed.kind === "approval" || parsed.kind === "note-gate") {
     context = { ...read, gateRecord: { ...read.gateRecord, answer: read.gateRecord.answer ?? { entry: claimed.answer } } };
   } else {
     context = await readAgain(projectRoot, parsed, indexer, void 0, env, checkouts, readOptions).catch((error) => {
@@ -1624,7 +2171,7 @@ async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, i
   }
   const initiative = context ? context.continuation?.initiative ?? null : parsed.initiative;
   const record = continueHistory({ projectRoot, reference: parsed.reference, initiative, by, via });
-  if (!context) return finishUnread({ projectRoot, key: { initiative: parsed.initiative, gate: parsed.gate }, claimed, error: unread, record });
+  if (!context) return finishUnread({ projectRoot, key: gateKey(parsed), claimed, error: unread, record });
   return continueClaimed({ projectRoot, context, env, claimed, goal: settledGoal(context, goal), record });
 }
 async function finishUnread({ projectRoot, key, claimed, error, record }) {

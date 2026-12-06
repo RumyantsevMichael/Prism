@@ -27,8 +27,9 @@ function liveTime(time, { format = "ago", className = "", slot = "" } = {}) {
   return `<prism-time${className ? ` class="${className}"` : ""}${slot ? ` slot="${slot}"` : ""}${format === "ago" ? "" : ` format="${format}"`} datetime="${escapeHtml(time)}"></prism-time>`;
 }
 const shortTime = (time) => liveTime(time, { format: "short" });
+const isQuestion = (item) => typeof item.target === "string" && item.target.startsWith("note-gate:");
 function location(item, ctx) {
-  if (item.kind === "approval" && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
+  if ((item.kind === "approval" || isQuestion(item)) && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
   const parts = [];
   if (item.initiative) parts.push(artifactChip(`initiative:${item.initiative.id}`, ctx, item.initiative.title));
   if (item.slice) parts.push(artifactChip(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title));
@@ -92,7 +93,7 @@ function gateHead(item, ctx, time) {
   const tag = phase !== null && phase < PHASES.length ? `<prism-phase variant="tag" phase="${PHASES[phase][0]}">${escapeHtml(PHASE_GATES[PHASES[phase][0]])}</prism-phase>` : "";
   return `<div class="gate-chips">${kindChip(item)}${tag}${when(time, "attention-time gate-time")}</div>
     <h3 class="gate-question">${escapeHtml(item.question)}</h3>
-    ${item.kind === "approval" ? servedWork(item, ctx) : gateWork(item, ctx)}`;
+    ${item.kind === "approval" || isQuestion(item) ? servedWork(item, ctx) : gateWork(item, ctx)}`;
 }
 function workRow(initiative, slice, phase, extra = "") {
   const tag = phase !== null && phase < PHASES.length ? `<prism-phase slot="kind" phase="${PHASES[phase][0]}">${escapeHtml(PHASES[phase][1])}</prism-phase>` : "";
@@ -257,10 +258,11 @@ function bindDocuments(container, ctx) {
     void ctx.sidePanel.show(button.dataset.sideArtifact);
   });
 }
-const answerTarget = (item) => item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
+const answerTarget = (item) => isQuestion(item) ? item.target : item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
 function answerSlot(item) {
-  const owner = item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
-  return `<div class="gate-answer">${gateAsker(item)}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
+  const owner = isQuestion(item) ? " data-question" : item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
+  const notes = item.kind === "approval" && item.artifact?.path ? `<div class="approval-open-notes" data-approval-notes="${escapeHtml(item.artifact.path)}" hidden></div>` : "";
+  return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
 }
 const ARCHIVE_SESSION = (launch) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
 function answerFormOptions(item, { beside = null } = {}) {
@@ -314,8 +316,35 @@ function approvalSubject(item, ctx) {
 function unavailableAnswer(item) {
   return `<prism-banner class="gate-unavailable" tone="warning" heading="Cannot be answered"><p>${escapeHtml(item.unavailable)}</p></prism-banner>`;
 }
+function questionSubject(item, ctx) {
+  const path = item.artifact?.path ?? null;
+  const name = item.artifact?.title || (path ?? item.artifact?.location ?? "").split("/").pop();
+  const title = path && ctx.hasArtifact(path) ? `<a class="title-link" href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">${escapeHtml(name)}</a>` : `<span>${escapeHtml(name)}</span>`;
+  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"></prism-button>` : "";
+  const document2 = `<div class="prism-rows gate-documents" role="list" aria-label="Document"><prism-row wrap reveal icon="document" tone="accent">${title}<span slot="description"><span data-code-subject>${escapeHtml(path ?? item.artifact?.location ?? "")}</span></span>${open}</prism-row></div>`;
+  const text = item.block?.text ?? null;
+  const at = text !== null && item.words ? text.indexOf(item.words) : -1;
+  const shown = text === null ? `<p class="muted">The block is too large to show here; read it in the file.</p>` : at < 0 ? `<p>${escapeHtml(text)}</p>` : `<p>${escapeHtml(text.slice(0, at))}<mark>${escapeHtml(item.words)}</mark>${escapeHtml(text.slice(at + item.words.length))}</p>`;
+  return `${keyValues([["Document", document2], ["Scope", chip(escapeHtml(item.artifact?.scope?.label ?? "workspace"))]])}
+    <div class="gate-block"><p class="label-caps">Asked about</p><blockquote class="gate-question-block">${shown}</blockquote></div>`;
+}
 function gateDetail(item, ctx) {
   if (item.kind === "assistance" && item.launch) return noResultDetail(item, ctx);
+  if (isQuestion(item)) {
+    return `<article class="gate attention-item gate-decision gate-question-note" aria-label="${escapeHtml(GATE_LABELS.decision)}">
+    <header class="gate-head">
+      ${gateHead(item, ctx, item.askedAt)}
+    </header>
+    <div class="gate-body">
+      <div class="gate-main">
+        ${questionSubject(item, ctx)}
+        ${gateContext(item, ctx)}
+        ${gateGuidance(item)}
+      </div>
+      ${answerSlot(item)}
+    </div>
+  </article>`;
+  }
   if (item.kind === "approval") {
     return `<article class="gate attention-item gate-approval" aria-label="${escapeHtml(GATE_LABELS.approval)}">
     <header class="gate-head">
@@ -456,6 +485,39 @@ function answerError(error) {
   if (error.code === "approval_ambiguous") return { message: "Another pending approval holds this question's id, so nothing was recorded. The agent asks again for the file it means.", rerender: true };
   if (error.code === "author_unknown") return { message: "Git names no user for this checkout, so the approval cannot record who gave it. Set one with git config user.name, then answer again.", rerender: false };
   return { message: error.message, rerender: false };
+}
+const OPEN_NOTES_MS = 5e3;
+const openNoteCounts = /* @__PURE__ */ new Map();
+async function countOpenNotes(path) {
+  let count = 0;
+  let offset = 1;
+  for (let reads = 0; offset !== null && reads < 50; reads += 1) {
+    const response = await fetch(`./api/artifact?path=${encodeURIComponent(path)}&noteOffset=${offset}`, { cache: "no-store" });
+    if (!response.ok) return null;
+    const artifact = (await response.json())?.artifact;
+    if (!artifact) return null;
+    count += (artifact.notes ?? []).filter((note) => note.state === "open").length;
+    offset = artifact.nextNoteOffset ?? null;
+  }
+  return count;
+}
+function showOpenNotes(container) {
+  const filled = [];
+  for (const slot of container.querySelectorAll("[data-approval-notes]")) {
+    const path = slot.dataset.approvalNotes;
+    let kept = openNoteCounts.get(path);
+    if (!kept || Date.now() - kept.at > OPEN_NOTES_MS) {
+      kept = { at: Date.now(), count: countOpenNotes(path).catch(() => null) };
+      openNoteCounts.set(path, kept);
+    }
+    filled.push(kept.count.then((count) => {
+      if (!count) return;
+      const words = count === 1 ? "1 note is still open" : `${count} notes are still open`;
+      slot.innerHTML = `<prism-inline-note tone="warning"><prism-icon slot="start" name="info" size="xs"></prism-icon><span><strong>${escapeHtml(words)}</strong> on this file. Approving leaves them open; they do not block it. <a href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">Read them in the file</a></span></prism-inline-note>`;
+      slot.hidden = false;
+    }));
+  }
+  return Promise.all(filled);
 }
 function mountAnswers(container, ctx, gates) {
   const lists = [];
@@ -675,7 +737,9 @@ function bindPermissions(container, ctx) {
     }
   }
 }
+const NOTE_LABELS = { "note.write": "Note", "note.reply": "Note reply", "note.edit": "Note edit", "note.address": "Note addressed", "note.reopen": "Note reopened" };
 function changeLabel(action) {
+  if (Object.hasOwn(NOTE_LABELS, action)) return NOTE_LABELS[action];
   const words = String(action ?? "").split(".").pop().replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return words ? `${words[0].toUpperCase()}${words.slice(1)}` : "Change";
 }
@@ -701,15 +765,23 @@ function changeWhere(entry, ctx) {
 }
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const COMMENT_SHOWN = 280;
+const shortText = (text) => escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}\u2026` : text);
+const NOTE_ACTIONS = {
+  "note.write": (after) => `${after.words && typeof after.words.text === "string" ? `On \u201C${shortText(after.words.text)}\u201D` : `Block ${escapeHtml(String(after.block ?? ""))}`}: ${shortText(String(after.text ?? ""))}`,
+  "note.reply": (after) => `Reply: ${shortText(String(after.text ?? ""))}`,
+  "note.edit": (after) => `Edited to: ${shortText(String(after.text ?? ""))}`,
+  "note.address": () => "Marked addressed",
+  "note.reopen": () => "Reopened"
+};
 function changeStep(before, after) {
   return `<span class="recent-change-before">${escapeHtml(before)}</span> <span aria-hidden="true">\u2192</span><span class="sr-only">to</span> <span class="recent-change-after">${escapeHtml(after)}</span>`;
 }
 function changeValues(entry) {
   if (entry.action === "gate.answer") return escapeHtml(changeValue(entry.after));
   if (entry.action === "artifact.comment" && isObject(entry.after)) {
-    const text = String(entry.after.text ?? "");
-    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}\u2026` : text)}</span>`;
+    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${shortText(String(entry.after.text ?? ""))}</span>`;
   }
+  if (Object.hasOwn(NOTE_ACTIONS, entry.action) && isObject(entry.after)) return `<span class="recent-change-part">${NOTE_ACTIONS[entry.action](entry.after)}</span>`;
   if (isObject(entry.before) && isObject(entry.after)) {
     const keys = [.../* @__PURE__ */ new Set([...Object.keys(entry.before), ...Object.keys(entry.after)])].filter((key) => JSON.stringify(entry.before[key] ?? null) !== JSON.stringify(entry.after[key] ?? null));
     if (keys.length) return keys.map((key) => `<span class="recent-change-part">${escapeHtml(key)}: ${changeStep(changeValue(entry.before[key]), changeValue(entry.after[key]))}</span>`).join("; ");
@@ -726,7 +798,7 @@ function changeHtml(entry, ctx) {
     <div class="attention-head">${badge(changeLabel(entry.action))}<span class="attention-where">${changeWhere(entry, ctx)}</span>${when(entry.at)}</div>
     ${entry.question ? `<p class="recent-change-question">${escapeHtml(entry.question)}</p>` : ""}
     <p class="recent-change-values">${values}</p>
-    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> \xB7 <span>${escapeHtml(entry.by?.checkout ?? "an unknown checkout")}</span></p>
+    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> \xB7 <span>${escapeHtml(entry.by?.checkout ?? (entry.by?.host ? `host ${entry.by.host}` : "an unknown checkout"))}</span></p>
   </li>`;
 }
 const RECENT_LIMIT = 20;
@@ -1092,9 +1164,10 @@ function render(container, entity, ctx) {
   bindPermissions(container, ctx);
   bindArchiveSession(container, ctx);
   bindDocuments(container, ctx);
+  const noteCounts = showOpenNotes(container);
   const questions = new Map([...gates, ...data.shippedGates ?? [], ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
-  return ctx.redrawing ? void 0 : Promise.all(actionLists.map((list) => list.loaded));
+  return ctx.redrawing ? void 0 : Promise.all([...actionLists.map((list) => list.loaded), noteCounts]);
 }
 export {
   NO_RESULT_CHIP,

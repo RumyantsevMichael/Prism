@@ -1,97 +1,119 @@
 // Generated from src/server/review/public/views/workspace-forms.ts by scripts/native-build/compile.mjs.
+import { openWorkspaceSettings } from "./workspace-settings.js";
 const READ_ONLY = "This tab can only read, so it cannot add or remove workspaces. Run prism review --workspaces to open a tab that can.";
-function createWorkspaceForms({ appRoot, writeHeaders, canWrite, confirm, toast, open }) {
+const NO_COMMIT = "This repository holds no commit yet. Choose Create a new workspace to start one there.";
+function createWorkspaceForms({ appRoot, writeHeaders, canWrite, confirm, toast, open, added }) {
   const dialog = document.getElementById("workspace-add-dialog");
-  const field = document.getElementById("workspace-add-url");
-  const note = document.getElementById("workspace-add-empty");
+  const choice = document.getElementById("workspace-add-choice");
+  const parts = { connect: document.getElementById("workspace-add-connect"), create: document.getElementById("workspace-add-create") };
+  const address = document.getElementById("workspace-add-url");
+  const name = document.getElementById("workspace-add-name");
+  const store = document.getElementById("workspace-add-store");
+  const progress = document.getElementById("workspace-add-progress");
   const submit = document.getElementById("workspace-add-submit");
   const cancel = document.getElementById("workspace-add-cancel");
-  let emptyAddress = null;
+  const fields = [address, name, store];
   let busy = false;
-  const showNote = (text) => {
-    note.textContent = text ?? "";
-    note.hidden = !text;
+  const mode = () => choice.value === "create" ? "create" : "connect";
+  const showProgress = (text) => {
+    progress.textContent = text ?? "";
+    progress.hidden = !text;
   };
-  const showError = (message) => {
+  const showError = (field, message) => {
     field.setAttribute("invalid", "");
     field.setAttribute("error", message);
     field.control?.focus();
   };
-  const clearError = () => {
+  const clearError = (field) => {
     field.removeAttribute("invalid");
     field.removeAttribute("error");
   };
+  const label = () => busy ? mode() === "create" ? "Creating\u2026" : "Connecting\u2026" : mode() === "create" ? "Create" : "Connect";
   const setBusy = (value) => {
     busy = value;
     submit.toggleAttribute("disabled", value);
-    field.toggleAttribute("disabled", value);
-    submit.textContent = value ? "Adding\u2026" : emptyAddress ? "Add empty store" : "Add workspace";
+    for (const option of choice.querySelectorAll("prism-choice-option")) option.toggleAttribute("disabled", value);
+    for (const field of fields) field.toggleAttribute("disabled", value);
+    submit.textContent = label();
+  };
+  const showPart = () => {
+    for (const [key, part] of Object.entries(parts)) part.hidden = key !== mode();
+    submit.textContent = label();
   };
   async function request(method, route, body) {
     const response = await fetch(`${appRoot}${route}`, { method, headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify(body) }).catch(() => null);
     if (!response) return { status: 0, json: { message: "The review app did not answer. Try again in a moment." } };
     return { status: response.status, json: await response.json().catch(() => ({ message: "The review app returned an unreadable answer." })) };
   }
+  function continueInto(workspace, created, merged, typedName) {
+    const shown = workspace.name || typedName;
+    const note = created ? `${shown} created` : merged ? `${shown} already holds this store, so the address joined it.` : `Added ${shown}.`;
+    dialog.close();
+    openWorkspaceSettings({ id: workspace.id, name: shown }, {
+      appRoot,
+      writeHeaders,
+      canWrite,
+      toast,
+      arrival: { section: created ? "repositories" : "project", note, open: { label: `Open ${shown}`, go: () => open(workspace.url, null) } }
+    });
+  }
   async function add() {
     if (busy) return;
-    const url = field.value.trim();
-    clearError();
+    const creating = mode() === "create";
+    for (const field of fields) clearError(field);
+    const url = (creating ? store : address).value.trim();
+    const typedName = creating ? name.value : "";
+    if (creating && !typedName.trim()) {
+      showError(name, "Give the workspace a name.");
+      return;
+    }
     if (!url) {
-      showError("Give the store's address.");
+      showError(creating ? store : address, creating ? "Give the empty repository's address." : "Give the workspace's address.");
       return;
     }
-    const confirmEmpty = emptyAddress !== null && emptyAddress === url;
     setBusy(true);
-    showNote(confirmEmpty ? "Adding the empty store\u2026" : "Cloning the store. A large store can take a while.");
-    const answer = await request("POST", "api/workspaces", { url, ...confirmEmpty ? { confirmEmpty: true } : {} });
-    if (answer.status === 200 && answer.json.workspace) {
-      emptyAddress = null;
-      setBusy(false);
-      showNote(null);
-      dialog.close();
-      open(answer.json.workspace.url, { message: answer.json.merged ? `${answer.json.workspace.name} already holds this store, so the address joined it.` : `Added ${answer.json.workspace.name}.`, tone: "success" });
-      return;
-    }
-    if (answer.json.code === "store_empty") {
-      emptyAddress = url;
-      setBusy(false);
-      showNote("This store's repository holds no commit yet. Choose Add empty store to add it anyway, and its records start there.");
-      submit.textContent = "Add empty store";
-      return;
-    }
-    emptyAddress = null;
+    showProgress(creating ? "Creating the workspace. Prism clones the repository and pushes its first commit." : "Cloning the workspace's store. A large store can take a while.");
+    const answer = await request("POST", "api/workspaces", creating ? { url, create: { name: typedName } } : { url });
     setBusy(false);
-    showNote(null);
-    showError(answer.json.message || "The workspace could not be added.");
+    showProgress(null);
+    if (answer.status === 200 && answer.json.workspace) {
+      added();
+      continueInto(answer.json.workspace, answer.json.created === true, answer.json.merged === true, typedName.trim());
+      return;
+    }
+    if (!creating) showError(address, answer.json.code === "store_empty" ? NO_COMMIT : answer.json.message || "The workspace could not be added.");
+    else showError(answer.json.code === "name_invalid" ? name : store, answer.json.message || "The workspace could not be created.");
   }
   submit.addEventListener("click", () => void add());
   cancel.addEventListener("click", () => dialog.close());
-  field.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.isComposing) {
-      event.preventDefault();
-      void add();
-    }
+  choice.addEventListener("change", () => {
+    for (const field of fields) clearError(field);
+    showPart();
   });
-  field.addEventListener("input", () => {
-    clearError();
-    if (emptyAddress !== null && field.value.trim() !== emptyAddress) {
-      emptyAddress = null;
-      showNote(null);
-      submit.textContent = "Add workspace";
-    }
-  });
+  for (const field of fields) {
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        void add();
+      }
+    });
+    field.addEventListener("input", () => clearError(field));
+  }
   function openAdd() {
     if (!canWrite()) {
       toast(READ_ONLY, { tone: "warning" });
       return;
     }
-    emptyAddress = null;
-    field.value = "";
-    clearError();
-    showNote(null);
+    for (const field of fields) {
+      field.value = "";
+      clearError(field);
+    }
+    choice.value = "connect";
+    showProgress(null);
     setBusy(false);
+    showPart();
     dialog.show();
-    requestAnimationFrame(() => field.control?.focus());
+    requestAnimationFrame(() => address.control?.focus());
   }
   async function remove(entry) {
     if (!canWrite()) {

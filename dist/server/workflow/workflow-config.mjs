@@ -2,7 +2,10 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isRemoteStore } from "./remote-url.mjs";
+import { ConfigError, parseYamlConfig, YAML_CONFIG_FILE } from "./yaml-config.mjs";
+const MARKDOWN_CONFIG_FILE = ".prism/workflow.md";
 const CONFIG_PATH = path.join(".prism", "workflow.md");
+const YAML_PATH = path.join(".prism", "workflow.yaml");
 const CONFIG_MAX_BYTES = 256 * 1024;
 const PATH_KEYS = /* @__PURE__ */ new Map([
   ["requirements", "requirements"],
@@ -24,7 +27,19 @@ const DEFAULT_PATHS = Object.freeze({
   userGuide: "docs/user-guide",
   productStrategy: null
 });
-function sections(markdown) {
+const TRACKER_KINDS = Object.freeze(["github", "gitlab", "jira", "linear", "other"]);
+function trackerKind(text) {
+  const trimmed = text.trim();
+  if (trimmed === "" || /^n\/a$/i.test(trimmed)) return null;
+  const first = trimmed.split(/\s+/)[0].toLowerCase();
+  return ["github", "gitlab", "jira", "linear"].includes(first) ? first : "other";
+}
+function listFromText(text) {
+  if (/^\s*(n\/a|free-form)\s*$/i.test(text)) return null;
+  const items = text.split(/[,\r\n]/).map((item) => item.trim()).filter((item) => item !== "");
+  return items.length ? items : null;
+}
+function markdownSections(markdown) {
   const result = /* @__PURE__ */ new Map();
   const lines = /* @__PURE__ */ new Map();
   let current = null;
@@ -82,7 +97,7 @@ function workspaceValue(parsed, key) {
 }
 function parseWorkflowConfig(markdown) {
   const diagnostics = [];
-  const { entries: parsed, lines } = sections(markdown ?? "");
+  const { entries: parsed, lines } = markdownSections(markdown ?? "");
   const paths = { ...DEFAULT_PATHS };
   const configured = /* @__PURE__ */ new Set();
   if (!parsed.has("Paths")) {
@@ -106,28 +121,127 @@ function parseWorkflowConfig(markdown) {
   const sync = workspaceValue(parsed, "store sync") ?? "";
   const repository = store === null ? null : workspaceValue(parsed, "repository");
   const raw = Object.fromEntries(["Components", "Workspace"].filter((name) => lines.has(name)).map((name) => [name, lines.get(name)]));
-  return { paths, configured: [...configured].sort(), sections: values, lines: raw, workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) }, diagnostics };
+  return { paths, configured: [...configured].sort(), sections: values, lines: raw, workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) }, diagnostics, format: "markdown" };
 }
-async function readWorkflowConfig(projectRoot) {
-  let markdown = "";
-  let exists = true;
+const YAML_SECTIONS = Object.freeze([
+  ["stack.languages", "Stack", "Languages"],
+  ["stack.testCommand", "Stack", "Test command"],
+  ["stack.bddHarness", "Stack", "BDD harness"],
+  ["stack.typecheck", "Stack", "Typecheck"],
+  ["stack.lint", "Stack", "Lint/format"],
+  ["repositoryIntelligence.codenibCommand", "Repository intelligence", "CodeNib command"],
+  ["project.product.name", "Product", "Name"],
+  ["project.product.description", "Product", "One-line description"],
+  ["project.tracker.kind", "Tracker", "System"],
+  ["project.tracker.address", "Tracker", "Address"],
+  ["project.tracker.labels", "Tracker", "Labels"],
+  ["project.commits.scopes", "Commits", "Scopes"],
+  ["project.commits.notes", "Commits", "Notes"],
+  ["project.runStatistics.collection", "Run statistics", "Collection"]
+]);
+const YAML_PATH_KEYS = Object.freeze(["requirements", "adrs", "plans", "features", "roadmap", "glossary", "userGuide", "productStrategy"]);
+function yamlValue(data, key) {
+  let value = data;
+  for (const part of key.split(".")) {
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, part)) return void 0;
+    value = value[part];
+  }
+  return value;
+}
+function parseYamlWorkflowConfig(text) {
+  const yaml = parseYamlConfig(text);
+  const { data } = yaml;
+  const diagnostics = [];
+  const paths = { ...DEFAULT_PATHS };
+  const configured = [];
+  for (const key of YAML_PATH_KEYS) {
+    const value = yamlValue(data, `paths.${key}`);
+    if (value === void 0) continue;
+    configured.push(key);
+    paths[key] = typeof value === "string" ? normalizePath(value, `paths.${key}`, diagnostics) : null;
+  }
+  const given = (value) => typeof value === "string" && value.trim() !== "" && !/^n\/a$/i.test(value.trim()) ? value.trim() : null;
+  const lineOf = (value) => Array.isArray(value) ? given(value.filter((item) => typeof item === "string").join(", ")) : given(value);
+  const store = given(data.store);
+  if (store !== null && data.project !== void 0 && data.project !== null) {
+    diagnostics.push({ code: "project_settings_in_store", message: `${YAML_CONFIG_FILE} names a record store, so its project key is ignored and the project-wide settings are read from the store.` });
+  }
+  const values = {};
+  for (const [key, section, label] of YAML_SECTIONS) {
+    if (store !== null && key.startsWith("project.")) continue;
+    const value = lineOf(yamlValue(data, key)) ?? (key === "project.tracker.kind" ? given(yamlValue(data, "project.tracker.system")) : null);
+    if (value === null) continue;
+    (values[section] ??= {})[label] = value;
+  }
+  const workspace = {};
+  if (store !== null) workspace.Store = store;
+  if (given(data.storeSync) !== null) workspace["Store sync"] = data.storeSync;
+  if (given(data.repository) !== null) workspace.Repository = data.repository.trim();
+  if (Object.keys(workspace).length) values.Workspace = workspace;
+  const sync = given(data.storeSync) ?? "";
+  const repository = store === null ? null : given(data.repository);
+  return {
+    paths,
+    configured: configured.sort(),
+    sections: values,
+    lines: {},
+    workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) },
+    diagnostics,
+    format: "yaml",
+    yaml
+  };
+}
+function withProjectValues(config, settings) {
+  if (config.format !== "yaml" || config.workspace.store === null || !settings || typeof settings !== "object") return config;
+  const sections = structuredClone(config.sections);
+  for (const [key, section, label] of YAML_SECTIONS) {
+    if (!key.startsWith("project.")) continue;
+    const held = settings[key] ?? (key === "project.tracker.kind" ? settings["project.tracker.system"] : void 0);
+    const value = Array.isArray(held) ? held.filter((item) => typeof item === "string").join(", ") : held;
+    if (typeof value !== "string" || value.trim() === "" || /^n\/a$/i.test(value.trim())) continue;
+    (sections[section] ??= {})[label] = value.trim();
+  }
+  return { ...config, sections };
+}
+function parseConfigFile(file, text) {
+  return file === YAML_CONFIG_FILE ? parseYamlWorkflowConfig(text) : parseWorkflowConfig(text);
+}
+async function readConfigBytes(projectRoot, relative) {
   try {
-    const bytes = await readFile(path.join(projectRoot, CONFIG_PATH));
+    const bytes = await readFile(path.join(projectRoot, relative));
     if (bytes.length > CONFIG_MAX_BYTES) {
-      throw Object.assign(new Error("The workflow config exceeds 256 KiB."), { code: "config_too_large" });
+      throw Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
     }
-    markdown = bytes.toString("utf8");
+    return bytes;
   } catch (error) {
     if (error.code !== "ENOENT") {
       throw error;
     }
-    exists = false;
+    return null;
   }
-  const result = parseWorkflowConfig(markdown);
-  if (!exists) {
+}
+const CONFIG_FILE_MAX_BYTES = CONFIG_MAX_BYTES;
+function workflowConfigOf(yaml, markdown, { markdownPresent = markdown !== null } = {}) {
+  if (yaml !== null) {
+    const result2 = parseYamlWorkflowConfig(yaml.toString("utf8"));
+    if (markdownPresent) {
+      result2.diagnostics.unshift({ code: "config_markdown_ignored", message: `The project has both ${YAML_CONFIG_FILE} and ${MARKDOWN_CONFIG_FILE}; Prism reads only ${YAML_CONFIG_FILE}.` });
+    }
+    return { config: { exists: true, ...result2, format: "yaml", file: YAML_CONFIG_FILE }, bytes: yaml };
+  }
+  const result = parseWorkflowConfig(markdown === null ? "" : markdown.toString("utf8"));
+  if (markdown === null) {
     result.diagnostics.unshift({ code: "config_missing", message: "The project has no .prism/workflow.md, so defaults apply." });
   }
-  return { exists, ...result };
+  return { config: { exists: markdown !== null, ...result, format: markdown === null ? "none" : "markdown", file: markdown === null ? null : MARKDOWN_CONFIG_FILE }, bytes: markdown };
+}
+async function loadWorkflowConfig(projectRoot) {
+  const yaml = await readConfigBytes(projectRoot, YAML_PATH);
+  if (yaml !== null) return workflowConfigOf(yaml, null, { markdownPresent: await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true) });
+  return workflowConfigOf(null, await readConfigBytes(projectRoot, CONFIG_PATH));
+}
+async function readWorkflowConfig(projectRoot) {
+  return (await loadWorkflowConfig(projectRoot)).config;
 }
 function runStatisticsCollection(config) {
   if (!config || typeof config !== "object" || !config.sections || typeof config.sections !== "object") {
@@ -156,11 +270,26 @@ function artifactKinds(config) {
   return { kinds, excluded };
 }
 export {
+  CONFIG_FILE_MAX_BYTES,
+  ConfigError,
   DEFAULT_PATHS,
+  MARKDOWN_CONFIG_FILE,
+  TRACKER_KINDS,
+  YAML_CONFIG_FILE,
   artifactKinds,
   initiativeDirectory,
+  listFromText,
+  loadWorkflowConfig,
+  markdownSections,
+  parseConfigFile,
   parseWorkflowConfig,
+  parseYamlConfig,
+  parseYamlWorkflowConfig,
   readWorkflowConfig,
   roadmapPaths,
-  runStatisticsCollection
+  runStatisticsCollection,
+  trackerKind,
+  withProjectValues,
+  workflowConfigOf,
+  yamlValue
 };

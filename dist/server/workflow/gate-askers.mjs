@@ -10,7 +10,7 @@ const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
 const DEFAULT_HOLD_MS = 15 * 60 * 1e3;
-const targetOf = (key) => key.initiative === void 0 ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
+const targetOf = (key) => key.initiative === void 0 ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
 const recordKey = (key) => key.initiative === void 0 ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate };
 const askerCall = new AsyncLocalStorage();
 const withGateAsker = (context, run) => askerCall.run(context, run);

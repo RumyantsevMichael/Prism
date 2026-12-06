@@ -19,7 +19,7 @@ import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from ".
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
-import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
+import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, questionGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -399,7 +399,7 @@ function slicePhase(slice) {
 function sliceFacts(slices) {
   const entries = Object.entries(slices ?? {});
   const parents = new Set(entries.map(([, slice]) => slice?.parent).filter((parent) => typeof parent === "string"));
-  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, ...slicePhase(slice) })) };
+  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, title: typeof slice?.title === "string" && slice.title ? slice.title : slug, ...slicePhase(slice) })) };
 }
 async function claimedSlices(projectRoot, id) {
   try {
@@ -847,7 +847,7 @@ const targetedRuns = /* @__PURE__ */ new Map();
 function continueTargetedInBackground(projectRoot, items) {
   for (const item of items) {
     if (item?.type !== "gate" || item.continuation?.state !== "pending" || !item.continuation.target?.thisMachine) continue;
-    const reference = item.kind === "approval" ? `approval:${item.id}` : typeof item.initiative?.id === "string" ? `gate:${item.initiative.id}/${item.id}` : null;
+    const reference = typeof item.target === "string" && item.target.startsWith("note-gate:") ? item.target : item.kind === "approval" ? `approval:${item.id}` : typeof item.initiative?.id === "string" ? `gate:${item.initiative.id}/${item.id}` : null;
     if (!reference) continue;
     const key = `${projectRoot}
 ${reference}`;
@@ -897,9 +897,10 @@ async function withAskers(projectRoot, items) {
   const wakes = await readGateWakes().catch(() => ({}));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
-    const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
+    const question = typeof item.target === "string" && item.target.startsWith("note-gate:");
+    const key = question ? { gate: item.id, target: item.target } : item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
     if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
-    const target = key.initiative === void 0 ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
+    const target = question ? item.target : key.initiative === void 0 ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine2 = read.known && own !== null;
@@ -1147,8 +1148,8 @@ async function computeAttention(projectRoot) {
     const item = items.get(id);
     if (item?.readyToShip && item.state !== "shipped") watch.push({ type: "ready-to-ship", initiative });
   }
-  needsYou.push(...await approvalGates(projectRoot));
-  answered.push(...await answeredApprovals(projectRoot));
+  needsYou.push(...await approvalGates(projectRoot), ...await questionGateItems(projectRoot));
+  answered.push(...await answeredApprovals(projectRoot), ...await questionGateItems(projectRoot, { answered: true }));
   needsYou.sort((left, right) => left.type === "gate" === (right.type === "gate") ? gateOrder(left, right) : left.type === "gate" ? -1 : 1);
   if (roadmap.error) needsYou.push({ type: "roadmap-problem", path: config.paths.roadmap, message: roadmap.error });
   else if (!roadmap.exists && config.paths.roadmap) needsYou.push({ type: "roadmap-missing", path: roadmap.recordPath });
@@ -1222,6 +1223,46 @@ async function answeredApprovals(projectRoot) {
       artifacts: [],
       artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
       workItem: await workItem(servedWorkItem(gate))
+    };
+  }));
+  return items.filter(Boolean);
+}
+const QUESTION_CONTINUATIONS = [
+  { value: "new-session", label: "New orchestration session" },
+  { value: "resume", label: "Resume the session that asked" },
+  { value: "wake", label: "Wake the cloud session that asked" }
+];
+async function questionGateItems(projectRoot, { answered = false } = {}) {
+  const config = await readWorkflowConfig(projectRoot);
+  if ((config.workspace?.store ?? null) === null) return [];
+  const gates = await questionGates(projectRoot, { answered }).catch(() => []);
+  if (!gates.length) return [];
+  const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
+  const workItem = servedWorkItems(projectRoot);
+  const items = await Promise.all(gates.map(async (gate) => {
+    const key = { gate: gate.id, target: gate.target };
+    if (answered && !(await readGateAsker(projectRoot, key)).known && await readContinuation(projectRoot, key) === null) return null;
+    return {
+      type: "gate",
+      id: gate.id,
+      kind: "decision",
+      question: gate.question,
+      context: gate.context ?? null,
+      options: gate.options ?? null,
+      recommended: gate.recommended ?? null,
+      askedAt: gate.askedAt,
+      answer: gate.answer ? { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null } : null,
+      initiative: null,
+      slice: null,
+      artifacts: [],
+      target: gate.target,
+      note: gate.note,
+      block: gate.block,
+      words: gate.words?.text ?? null,
+      artifact: { path: gate.artifact.path, location: gate.artifact.location, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
+      continuations: QUESTION_CONTINUATIONS.filter((item) => item.value !== "new-session" || typeof gate.initiative === "string"),
+      workItem: await workItem(typeof gate.initiative === "string" ? { initiative: gate.initiative, slice: null } : null)
     };
   }));
   return items.filter(Boolean);

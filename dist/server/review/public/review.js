@@ -11,6 +11,7 @@ import { createLinkPreview } from "./views/preview.js";
 import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
+import { openWorkspaceSettings } from "./views/workspace-settings.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
 import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
@@ -24,7 +25,8 @@ import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWrite
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
-import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
+import { artifactChangesView, artifactReviewHtml, mountArtifactReview } from "./views/artifact-review.js";
+import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
 import { currentPhase } from "./views/slice.js";
@@ -286,7 +288,8 @@ function workspaceForms() {
     canWrite: () => Boolean(writeSession()),
     confirm: confirmAction,
     toast: (message, options) => showToast(message, options),
-    open: (url, notice) => openWithNotice(url, notice)
+    open: (url, notice) => openWithNotice(url, notice),
+    added: () => void (projectPoller ? projectPoller.now() : refreshProjects())
   });
   return forms;
 }
@@ -329,6 +332,10 @@ function watchWorkspaceMenu() {
     if (url === "workspace:add") workspaceForms().openAdd();
     else if (url === "workspace:remove") void removeCurrentWorkspace();
     else if (url && url !== location.href) location.href = url;
+  });
+  projectMenu.addEventListener("prism-action", (event) => {
+    const detail = event.detail;
+    if (detail?.action === "settings") openSettingsOf(detail.value);
   });
 }
 const HISTORY_KEY = "prism.review.history";
@@ -445,6 +452,13 @@ const actionApi = {
     const response = await appFetch(`./api/run-options?${new URLSearchParams(query)}`, { cache: "no-store", headers: writeHeaders(), deadlineMs: RUN_OPTIONS_DEADLINE_MS }).catch(() => null);
     if (!response) return { status: 0, json: { message: "The review app did not answer, so the host's models could not be read. Try again in a moment." } };
     return { status: response.status, json: await response.json().catch(() => ({ message: "The server returned an unreadable response." })) };
+  },
+  // The agent sessions a note may mention, with their holder ids, which only the page's write session may read.
+  async mentionSessions() {
+    if (connection === "stopped") throw new Error(STOPPED_MESSAGE);
+    const response = await appFetch("./api/mention-sessions", { cache: "no-store", headers: writeHeaders() });
+    if (!response.ok) throw new Error("The agent sessions could not be read.");
+    return (await response.json().catch(() => ({}))).sessions ?? [];
   },
   confirm: confirmAction,
   toast: (message) => showToast(message)
@@ -909,7 +923,27 @@ function workspaceItem(entry, current) {
   const hint = stateHint(entry);
   if (hint) item.append(hint);
   item.append(detailLine(workspaceDetail(entry)));
+  item.append(settingsGear(entry));
   return item;
+}
+function settingsGear(entry) {
+  const gear = document.createElement("prism-button");
+  gear.slot = "action";
+  gear.setAttribute("value", "settings");
+  gear.setAttribute("variant", "ghost");
+  gear.setAttribute("size", "sm");
+  gear.setAttribute("shape", "square");
+  gear.setAttribute("label", `Settings of ${entry.name}`);
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "settings");
+  icon.setAttribute("size", "sm");
+  gear.append(icon);
+  return gear;
+}
+function openSettingsOf(url) {
+  const entry = listedWorkspaces.find((item) => item.url === url);
+  if (!entry) return;
+  openWorkspaceSettings({ id: entry.id, name: entry.name }, { appRoot, writeHeaders, canWrite: () => Boolean(writeSession()), toast: (message, options) => showToast(message, options) });
 }
 let thisProject = null;
 let thisWorkspace = null;
@@ -1280,20 +1314,12 @@ function startSettings() {
   for (const choice of settingsDialog.querySelectorAll("prism-segmented[data-setting]")) {
     choice.addEventListener("change", (event) => savePersonalSetting(choice.dataset.setting, event.detail?.value));
   }
-  document.getElementById("settings-store-open").addEventListener("click", () => {
-    settingsDialog.close();
-    document.getElementById("store-status").click();
-  });
   document.getElementById("about-catalog").addEventListener("click", () => {
     settingsDialog.close();
     openCatalog();
   });
 }
 function openSettings(section2 = null) {
-  const store = document.getElementById("store-status");
-  document.getElementById("settings-store-name").textContent = store.hidden ? "No record store" : store.getAttribute("data-name") || "Record store";
-  document.getElementById("settings-store-state").textContent = store.hidden ? "This workspace keeps no records yet." : (store.getAttribute("tip") ?? "").split("\n")[0];
-  document.getElementById("settings-store-open").hidden = store.hidden;
   document.getElementById("settings-quiet-row").hidden = !codeRepositories.length;
   document.getElementById("settings-quiet-days").value = String(preference("code.quietDays"));
   if (settingsDialog.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
@@ -2463,6 +2489,7 @@ function beginRebuild(path) {
   else artifact.style.minHeight = "";
   rebuilding = true;
   linkPreview?.hide();
+  closeDocumentNotes();
   dropStages();
   memory.generation = stageGeneration;
   memory.stage = element("div", "artifact-view artifact-stage");
@@ -2498,6 +2525,7 @@ function dropStages() {
   for (const stage of workspace.querySelectorAll(":scope > .artifact-stage")) stage.remove();
 }
 function writeArtifact(html) {
+  closeDocumentNotes();
   dropStages();
   rebuilding = false;
   endSwitching();
@@ -2627,8 +2655,6 @@ function swapIn(memory) {
     });
   }
   const keyed = (key) => [...artifact.querySelectorAll("[data-focus-key]")].find((control) => control.dataset.focusKey === key);
-  const comment = memory.focusKey?.startsWith("comment:") === true;
-  const more = memory.focusKey === "more-comments";
   if (memory.focused?.isConnected && artifact.contains(memory.focused) && !artifact.contains(document.activeElement)) {
     memory.focused.focus({ preventScroll: true });
     if (memory.selection && "setSelectionRange" in memory.focused) try {
@@ -2637,8 +2663,7 @@ function swapIn(memory) {
     }
   }
   if (memory.focusKey && !artifact.contains(document.activeElement)) {
-    const found = keyed(memory.focusKey) ?? (comment ? keyed("more-comments") : null);
-    if (found?.dataset.commentId !== void 0) found.tabIndex = -1;
+    const found = keyed(memory.focusKey);
     if (found) {
       const control = found.control ?? found;
       control.focus({ preventScroll: true });
@@ -2646,14 +2671,9 @@ function swapIn(memory) {
         control.setSelectionRange(...memory.selection);
       } catch {
       }
-    } else if (more) {
-      const list = artifact.querySelector("[data-comment-list]");
-      const listed = [...list?.querySelectorAll("[data-comment-id]") ?? []];
-      const before = state.moreBefore ?? new Set(listed.slice(0, -1).map((item) => item.dataset.commentId));
-      if (list) focusAfterMore(list, before);
     }
   }
-  if (!comment && !more && memory.focus >= 0 && !artifact.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
+  if (memory.focus >= 0 && !artifact.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace.scrollTop = memory.top;
   restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
@@ -2665,6 +2685,7 @@ function swapIn(memory) {
     if (!highlightText(pendingFind.text)) showToast("The match is not visible in this view; try the Raw view.");
     pendingFind = null;
   }
+  memory.afterSwap?.();
   renderedPath = memory.path;
   markCurrentSection(artifact, workspace.getBoundingClientRect().top);
   requestAnimationFrame(() => {
@@ -2722,7 +2743,9 @@ async function showError(response) {
 function documentSheet(data, state) {
   const options = markdownOptions(data.path, data.links);
   const changes = artifactChangesView(data, state, (content) => renderText(data.path, content, options));
-  return `${changes.row}<section class="document-sheet">${changes.body ?? `<prism-doc class="document-content">${renderText(data.path, data.content, options)}</prism-doc>`}</section>`;
+  const notes = Boolean(data.artifact) && !changes.body;
+  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}>${renderText(data.path, data.content, notes ? { ...options, blocks: true } : options)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
+  return `${changes.row}<section class="document-sheet">${changes.body ?? doc}</section>`;
 }
 function bindChanges(root, state, path) {
   const redraw = () => {
@@ -2807,9 +2830,8 @@ async function showEntity(path, { check = false } = {}) {
   await renderEntity(container, entity, {
     ...viewContext(path, state),
     renderMarkdown: (source, basePath = null) => renderText("document.md", source, markdownOptions(basePath)),
-    // The Code page turns a repository's code content on or off with the tab's write session, and then reads the page again.
+    // Whether the tab holds a write session, which the views that offer a change read; the Code page offers none, since Prism keeps every repository's code.
     canWrite: () => Boolean(writeSession()),
-    setCode: (repository, enabled) => setCodeContent(repository, enabled),
     // The Code page reads the narrowing the place shows, the person's quiet-branch preferences, the place's work and branches, and opens a file's address.
     codeNarrowing: () => codeNarrowed,
     codeQuery,
@@ -2890,11 +2912,10 @@ async function showArtifact(path, { check = false } = {}) {
   }
   const data = codeCloneRead(await response.json());
   const state = viewState(data.path);
-  const readPage = (commentOffset) => fetchJson(`./api/artifact?${artifactQuery(data.path)}&commentOffset=${commentOffset}`);
-  if (data.artifact && (state.commentReads ?? 1) > 1) {
-    const listed = await readListedComments(data.artifact, state, readPage).catch(() => null);
+  if (data.artifact?.nextNoteOffset != null) {
+    const all = await allNotes(data).catch(() => null);
     if (path !== selectedPath) return;
-    if (listed) data.artifact = listed;
+    if (all) data.artifact = all;
     else if (renderedPath === path) {
       setBusy(false);
       return;
@@ -2931,6 +2952,7 @@ async function showArtifact(path, { check = false } = {}) {
         ${data.branch ? `<prism-chip data-branch-label tip="The branch of the repository's code clone that this file is read from">${escapeHtml(data.branch)}</prism-chip>` : ""}
         ${named.code || structured ? `<prism-chip>${escapeHtml(kind)}</prism-chip>` : ""}
         ${source ? "<prism-chip>Read-only</prism-chip>" : structured ? "" : `<prism-chip>${diagramLabel}</prism-chip>`}
+        ${data.artifact ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
     ${formatBanner(data.format)}
@@ -2940,32 +2962,71 @@ async function showArtifact(path, { check = false } = {}) {
     <div class="document-history" data-shipped-history>${documentHistoryHtml(path)}</div>
     ${documentCard}`;
   if (view) bindViewLinks(memory.stage, openClause);
-  mountArtifactReview(memory.stage, data, { actionApi, state, readPage, onListed: (listed) => {
-    if (listed.path === selectedPath) lastSnapshot = JSON.stringify(listed);
-  } });
+  mountArtifactReview(memory.stage, state);
+  if (data.artifact) {
+    memory.afterSwap = () => mountDocumentNotes({
+      path: data.path,
+      data,
+      root: artifact,
+      actionApi,
+      state,
+      refresh: () => {
+        lastSnapshot = "";
+        void showArtifact(data.path);
+      },
+      fetchJson,
+      openRef: (ref) => openRef(ref),
+      mentionSessions: () => actionApi.mentionSessions()
+    });
+  }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
   if (structured) {
     const container = document.createElement("div");
     container.className = "structured-view";
-    memory.stage.appendChild(container);
+    if (data.artifact) memory.stage.append(fileBlock(container));
+    else memory.stage.appendChild(container);
     await renderView(container, data, viewContext(data.path, state));
     endRebuild(memory);
     return;
   }
+  const block = data.artifact && data.path.toLowerCase().endsWith(".puml") ? element("div", "md-block") : null;
+  if (block) memory.stage.append(fileBlock(block));
   for (const diagram of data.diagrams) {
     const section2 = diagramCard(diagram);
-    memory.stage.appendChild(section2);
+    (block ?? memory.stage).appendChild(section2);
     await renderDiagram(diagram.source, section2.querySelector(".diagram-output"), section2);
   }
   endRebuild(memory);
 }
-async function setCodeContent(repository, enabled) {
-  if (!requireApp()) return null;
-  const response = await fetch(`./api/code/${encodeURIComponent(repository)}`, { method: "PUT", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify({ enabled }) });
-  const answer = await response.json().catch(() => ({ message: "The review app returned an unreadable answer." }));
-  if (!response.ok) return { message: answer.message ?? "The review app could not change the code content." };
-  return answer.code?.state === "unreachable" ? { message: answer.code.message } : null;
+function fileBlock(content) {
+  const holder = element("prism-doc", "diagram-notes");
+  holder.setAttribute("notes", "");
+  const block = content.classList.contains("md-block") ? content : element("div", "md-block");
+  if (block !== content) block.append(content);
+  block.dataset.block = "0";
+  holder.append(block);
+  const after = element("div", "");
+  after.dataset.notesAfter = "";
+  const fragment = document.createDocumentFragment();
+  fragment.append(holder, after);
+  return fragment;
+}
+async function allNotes(data) {
+  const notes = [...data.artifact.notes ?? []];
+  const ids = new Set(notes.map((note) => note.id));
+  let next = data.artifact.nextNoteOffset;
+  while (next !== null && next !== void 0) {
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
+    for (const note of read.notes ?? []) {
+      if (ids.has(note.id)) return null;
+      ids.add(note.id);
+      notes.push(note);
+    }
+    next = read.nextNoteOffset;
+  }
+  return { ...data.artifact, notes, nextNoteOffset: null };
 }
 function codeCloneRead(data) {
   if (!isCodeRef(data?.ref) || data.kind !== void 0 || typeof data.content !== "string") return data;

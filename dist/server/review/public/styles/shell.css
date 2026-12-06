@@ -391,11 +391,35 @@ body {
   margin-top: var(--prism-space-5);
 }
 
-/* The Add workspace dialog: the address field, and what the store answered, such as that it holds no commit yet. */
+/* The Add workspace dialog: the choice of connecting or creating, the chosen part's steps and fields, and what is under way. */
 .workspace-add-form {
   display: grid;
-  gap: var(--prism-space-4);
+  gap: var(--prism-space-5);
   min-width: 0;
+}
+
+.workspace-add-part:not([hidden]),
+.workspace-add-steps {
+  display: grid;
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+.workspace-add-steps {
+  gap: var(--prism-space-2);
+}
+
+.workspace-add-label {
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.workspace-add-steps ol {
+  display: grid;
+  gap: var(--prism-space-1);
+  margin: 0;
+  padding-left: var(--prism-space-6);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
 }
 
 .workspace-add-note {
@@ -664,6 +688,204 @@ body {
   display: none;
 }
 
+/* The workspace settings window: Settings' sections and body, a lead under each section's name, and its fields one under another in a column of reading width. */
+/* The footer note, with the check of a workspace that Add workspace just created or connected before its text. */
+.workspace-settings-note {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.workspace-settings-section {
+  min-width: 0;
+}
+
+.workspace-settings-head {
+  margin: 0 0 var(--prism-space-5);
+}
+
+.workspace-settings-section .workspace-settings-head h3 {
+  margin: 0;
+}
+
+.workspace-settings-head p {
+  max-width: 36rem;
+  margin: var(--prism-space-1) 0 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.workspace-settings-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  max-width: 36rem;
+  min-width: 0;
+  padding-bottom: var(--prism-space-5);
+}
+
+.workspace-settings-read-only {
+  display: block;
+  margin-bottom: var(--prism-space-5);
+}
+
+.workspace-settings-group {
+  margin: var(--prism-space-2) 0 calc(-1 * var(--prism-space-2));
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+/* A setting the kit has no single field for: its label, its controls, and its description, laid out as a field lays out its own. */
+.workspace-settings-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+.workspace-settings-label {
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.workspace-settings-description,
+.workspace-settings-saved-now {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings-saved-now {
+  margin-top: calc(-1 * var(--prism-space-3));
+  color: var(--prism-color-warning);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.workspace-settings-pair {
+  display: grid;
+  grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr);
+  gap: var(--prism-space-3);
+  align-items: start;
+  min-width: 0;
+}
+
+/* The workspace's address is read-only, with Copy at the end of its control. */
+.workspace-settings-address {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+.workspace-settings-address > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.workspace-settings-address > :last-child {
+  flex: none;
+  margin-top: calc(var(--prism-font-size-md) * var(--prism-line-height) + var(--prism-space-2));
+}
+
+.workspace-settings-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+/* Lists of repositories and components: one row each, its name and details at the start and its actions at the end. */
+.workspace-settings-list {
+  display: grid;
+  min-width: 0;
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.workspace-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-2) var(--prism-space-4);
+  min-width: 0;
+  padding: var(--prism-space-3) 0;
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.workspace-settings-row > div:first-child {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+.workspace-settings-row strong {
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings-sub {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+/* A list's label with its add button at the end, as Components shows Add component. */
+.workspace-settings-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--prism-space-2) var(--prism-space-4);
+  min-width: 0;
+}
+
+/* The Edit component dialog: its fields one under another. */
+.component-editor-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
+  min-width: 0;
+}
+
+/* Remove component stands at the footer's start and takes only its own width there, so Cancel and Done stay beside it on a phone. */
+.component-editor .component-editor-start {
+  flex: 1 1 auto;
+}
+
+/* Git's own message, shown on request under a refused push, keeps its lines and wraps inside the section. */
+.workspace-settings-git {
+  min-width: 0;
+  max-height: calc(10 * var(--prism-control-height));
+  margin: 0;
+  padding: var(--prism-space-3);
+  overflow: auto;
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+  font-family: var(--prism-font-code);
+  font-size: var(--prism-font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  color: var(--prism-color-ink-muted);
+}
+
 /* On a phone Settings fills the window and shows either the list of sections or one section, which All settings leaves. */
 @media (max-width: 720px) {
   .harnesses-list {
@@ -682,6 +904,10 @@ body {
   .settings-back {
     display: inline-flex;
     margin-bottom: var(--prism-space-4);
+  }
+
+  .workspace-settings-pair {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

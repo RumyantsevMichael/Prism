@@ -1,16 +1,21 @@
 // Generated from src/server/review/added-workspaces.mts by scripts/native-build/compile.mjs.
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readFile, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { cloneAddedStore } from "../workflow/record-store-remote.mjs";
-import { localStoreChanges, moveUnderSyncLock, runGit } from "../workflow/record-store-sync.mjs";
+import { localStoreChanges, moveUnderSyncLock, runGit, syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
+import { firstRoadmapBytes, workspaceNameProblem } from "../workflow/roadmap.mjs";
 import { addressWithoutCredentials, credentialsIn, isRemoteStore, managedStoresDirectory, remoteLabel, storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { storeWorkspaceId } from "./workspaces.mjs";
 const FILE = "workspaces.json";
 const SCHEMA_VERSION = 1;
 const URL_MAX = 2048;
+const NOT_EMPTY = "That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.";
+const NOT_A_SERVER = "Give the address of an empty repository on a Git server: an HTTPS or SSH URL, or a host:path address.";
+const FIRST_COMMIT = "prism: create the workspace";
 const CREDENTIALS = "Prism refused the address because it carries credentials. Give the store's address without a user name, password, or token: credentials come from the machine's Git configuration, such as its credential helper or SSH keys.";
 class WorkspaceError extends Error {
   constructor(status, code, message) {
@@ -53,6 +58,53 @@ async function rootCommits(base) {
 async function holdsNoCommit(base) {
   return !(await runGit(base, ["rev-parse", "--verify", "--quiet", "HEAD"])).ok;
 }
+async function holdsWorkspace(base) {
+  const listed = await runGit(base, ["ls-tree", "-z", "HEAD"]);
+  if (!listed.ok) return false;
+  return listed.text.split("\0").filter(Boolean).some((line) => {
+    const [info, name] = line.split("	");
+    const type = info.split(" ")[1];
+    return name === "roadmap.json" && type === "blob" || (name === "repositories" || name === "initiatives") && type === "tree";
+  });
+}
+async function holdsAnyRef(base) {
+  const refs = await runGit(base, ["for-each-ref", "--count=1", "--format=%(refname)"]);
+  return !refs.ok || Boolean(refs.text);
+}
+async function emptyRepository(base) {
+  return await holdsNoCommit(base) && !await holdsAnyRef(base);
+}
+async function pushFirstCommit(base, name) {
+  await writeFile(path.join(base, "roadmap.json"), firstRoadmapBytes(name));
+  const status = await syncRecordStoreNow(base, { commit: { message: FIRST_COMMIT, files: ["roadmap.json"] } });
+  if (status?.state === "ok" && (await runGit(base, ["rev-parse", "--verify", "--quiet", "@{upstream}"])).ok) return null;
+  return withoutCredentials(status?.message || `The store's sync ended as ${status?.state ?? "unknown"}.`);
+}
+async function lookApart(url, name) {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "prism-create-"));
+  try {
+    let fresh;
+    try {
+      fresh = await cloneAddedStore(url, { directory: scratch, refuseEmpty: false });
+    } catch (error) {
+      return { failed: withoutCredentials(error.message) };
+    }
+    const branch = (await runGit(fresh.base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text || null;
+    if (name === null) return { branch, empty: await holdsNoCommit(fresh.base) };
+    if (await emptyRepository(fresh.base)) {
+      const failed = await pushFirstCommit(fresh.base, name);
+      return failed ? { failed } : { branch, created: true };
+    }
+    if (await holdsWorkspace(fresh.base)) return { branch, created: false };
+    throw fail(409, "store_not_empty", NOT_EMPTY);
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+async function takeRemoteBranch(base, branch) {
+  if (branch && await holdsNoCommit(base)) await runGit(base, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  await syncRecordStoreNow(base).catch(() => null);
+}
 async function folderStore(url) {
   const identity = await storeIdentity(url);
   if (!identity?.startsWith("file:")) return null;
@@ -79,18 +131,23 @@ async function createAddedWorkspaces({ directory, storesDirectory = () => manage
     await save();
     return entry;
   }
-  async function add(url, { confirmEmpty = false, keptStores = async () => [], seenUrls = () => [] } = {}) {
+  async function add(url, { confirmEmpty = false, create = null, keptStores = async () => [], seenUrls = () => [] } = {}) {
+    if (create) {
+      const problem = workspaceNameProblem(create.name);
+      if (problem) throw fail(400, "name_invalid", problem.replace("workspaceName", "The workspace name"));
+    }
     if (typeof url !== "string" || !url.trim() || url.length > URL_MAX || /[\u0000-\u001f\u007f]/.test(url.trim())) throw fail(400, "url_invalid", "Give the store's address: an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
     url = url.trim();
     if (credentialsIn(url)) throw fail(400, "url_has_credentials", CREDENTIALS);
     const remote = isRemoteStore(url);
     if (!remote && !path.isAbsolute(url)) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
+    if (create && (!remote || /^file:\/\//i.test(url))) throw fail(400, "url_invalid", NOT_A_SERVER);
     return serial(async () => {
       if (!remote || /^file:\/\//i.test(url)) {
         const identity2 = await folderStore(url);
         if (!identity2) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
         await remember(identity2, url, seenUrls);
-        return { identity: identity2, merged: false };
+        return { identity: identity2, merged: false, created: false };
       }
       const identity = await storeIdentity(url);
       if (!identity) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
@@ -99,19 +156,45 @@ async function createAddedWorkspaces({ directory, storesDirectory = () => manage
         for (const known of entry.urls) {
           if (await storeIdentity(known) === identity) {
             await remember(entry.identity, url, seenUrls);
-            return { identity: entry.identity, merged: true };
+            return { identity: entry.identity, merged: true, created: false };
           }
         }
       }
       let cloned;
       try {
-        cloned = await cloneAddedStore(url, { directory: storesDirectory(), refuseEmpty: !confirmEmpty });
+        cloned = await cloneAddedStore(url, { directory: storesDirectory(), refuseEmpty: !create && !confirmEmpty });
       } catch (error) {
         if (error.code === "clone_folder_taken" || error.code === "store_empty") throw fail(409, error.code, error.message);
         throw fail(502, "clone_failed", error.message);
       }
-      if (!cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
-        throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
+      const drop = () => cloned.cloned ? rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) : Promise.resolve();
+      const pushFailed = (failed) => fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
+      if (create) {
+        if (!cloned.cloned && await holdsNoCommit(cloned.base)) {
+          const looked = await lookApart(url, create.name);
+          if (looked.failed) throw pushFailed(looked.failed);
+          await takeRemoteBranch(cloned.base, looked.branch);
+          await remember(identity, url, seenUrls);
+          return { identity, merged: false, created: looked.created };
+        }
+        if (await emptyRepository(cloned.base)) {
+          const failed = await pushFirstCommit(cloned.base, create.name);
+          if (failed) {
+            await drop();
+            throw pushFailed(failed);
+          }
+          await remember(identity, url, seenUrls);
+          return { identity, merged: false, created: true };
+        }
+        if (!await holdsWorkspace(cloned.base)) {
+          await drop();
+          throw fail(409, "store_not_empty", NOT_EMPTY);
+        }
+      }
+      if (!create && !cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
+        const looked = await lookApart(url, null);
+        if (!looked.failed && !looked.empty) await takeRemoteBranch(cloned.base, looked.branch);
+        if (await holdsNoCommit(cloned.base)) throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
       }
       if (cloned.cloned) {
         const roots = await rootCommits(cloned.base);
@@ -122,12 +205,12 @@ async function createAddedWorkspaces({ directory, storesDirectory = () => manage
             if (![...roots].some((root) => theirs.has(root))) continue;
             await rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
             await remember(kept.identity, url, seenUrls);
-            return { identity: kept.identity, merged: true };
+            return { identity: kept.identity, merged: true, created: false };
           }
         }
       }
       await remember(identity, url, seenUrls);
-      return { identity, merged: false };
+      return { identity, merged: false, created: false };
     });
   }
   function remove(id, { checkoutsNaming = async () => [] } = {}) {

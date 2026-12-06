@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.42.0](https://github.com/RumyantsevMichael/Prism/compare/v0.41.1...v0.42.0) (2026-12-06)
+
+
+### Added
+
+* **review:** comment on documents inline with notes ([#599](https://github.com/RumyantsevMichael/Prism/issues/599)) ([99c16a2](https://github.com/RumyantsevMichael/Prism/commit/99c16a23cb52df966e055717055ecca06fe5f9e7))
+* **review:** manage a workspace and its repositories in a settings window ([#606](https://github.com/RumyantsevMichael/Prism/issues/606)) ([02f8c84](https://github.com/RumyantsevMichael/Prism/commit/02f8c848f8a75be2946f3c8aefc4ceef0b805743)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+
+
+### Fixed
+
+* **review:** accept '=' in the password of an https code remote ([#618](https://github.com/RumyantsevMichael/Prism/issues/618)) ([44009f7](https://github.com/RumyantsevMichael/Prism/commit/44009f742cadd77bf571b85fe112cea5f6b4cecc)), closes [#534](https://github.com/RumyantsevMichael/Prism/issues/534)
+* **review:** finish the remaining app UI items ([#624](https://github.com/RumyantsevMichael/Prism/issues/624)) ([2d5427c](https://github.com/RumyantsevMichael/Prism/commit/2d5427cab747f5547f2d2fc73923e859866207a0))
+* **server:** list only the prism marketplace when reading Codex's plugin ([#623](https://github.com/RumyantsevMichael/Prism/issues/623)) ([2be955d](https://github.com/RumyantsevMichael/Prism/commit/2be955da6f244b7ce82b0a4f0e2b1ef5b75321eb)), closes [#619](https://github.com/RumyantsevMichael/Prism/issues/619)
+* **server:** read the registrations again for one a store sync just wrote ([#628](https://github.com/RumyantsevMichael/Prism/issues/628)) ([005a670](https://github.com/RumyantsevMichael/Prism/commit/005a670ca550caf7a1379e8d36b57e68cbbfe16a)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+* **store:** take the branch's records at a release's first sync of a clone ([#632](https://github.com/RumyantsevMichael/Prism/issues/632)) ([7ef0373](https://github.com/RumyantsevMichael/Prism/commit/7ef03736d7cc27ba445f99514e9278ff61a31be2)), closes [#631](https://github.com/RumyantsevMichael/Prism/issues/631)
+
 ## [0.41.1](https://github.com/RumyantsevMichael/Prism/compare/v0.41.0...v0.41.1) (2026-12-05)
 
 

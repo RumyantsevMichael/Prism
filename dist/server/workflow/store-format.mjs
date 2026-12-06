@@ -1,5 +1,5 @@
 // Generated from src/server/workflow/store-format.mts by scripts/native-build/compile.mjs.
-import { lstat, open, readFile, rm } from "node:fs/promises";
+import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -51,6 +51,61 @@ async function diskFormat(base) {
     await handle.close();
   }
 }
+const tipFormats = /* @__PURE__ */ new Map();
+const blobFormats = /* @__PURE__ */ new Map();
+const BLOB_FORMATS_MAX = 256;
+const STAMP_FILES = ["HEAD", "config", "packed-refs", "FETCH_HEAD", "ORIG_HEAD"];
+const GIT_SETTINGS = ["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH"];
+const STAMP_REFS_MAX = 1e3;
+const STAMP_DEPTH_MAX = 16;
+async function fileStamp(target) {
+  const info = await lstat(target, { bigint: true }).catch(() => null);
+  return info ? `${info.isFile() ? "f" : info.isDirectory() ? "d" : "o"}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : "-";
+}
+async function tipStamp(gitDirectory) {
+  if (await lstat(path.join(gitDirectory, "reftable")).catch(() => null)) return null;
+  const parts = [JSON.stringify(GIT_SETTINGS.map((name) => process.env[name] ?? null))];
+  for (const name of STAMP_FILES) parts.push(`${name}=${await fileStamp(path.join(gitDirectory, name))}`);
+  let head = "";
+  try {
+    const handle = await open(path.join(gitDirectory, "HEAD"), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > 4096) return null;
+      head = (await handle.readFile()).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+  const named = /^ref: (refs\/[^\s]+)\s*$/.exec(head)?.[1];
+  if (named) {
+    if (named.split("/").some((part) => part === ".." || part === "." || part === "")) return null;
+    parts.push(`${named}=${await fileStamp(path.join(gitDirectory, ...named.split("/")))}`);
+  }
+  let listed = 0;
+  const walk = async (folder, relative, depth) => {
+    if (depth > STAMP_DEPTH_MAX) return false;
+    let entries;
+    try {
+      entries = await readdir(folder, { withFileTypes: true });
+    } catch (error) {
+      return ["ENOENT", "ENOTDIR"].includes(error.code);
+    }
+    parts.push(`${relative}/=${await fileStamp(folder)}`);
+    for (const entry of entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)) {
+      if (++listed > STAMP_REFS_MAX) return false;
+      const target = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (!await walk(target, `${relative}/${entry.name}`, depth + 1)) return false;
+      } else parts.push(`${relative}/${entry.name}=${await fileStamp(target)}`);
+    }
+    return true;
+  };
+  if (!await walk(path.join(gitDirectory, "refs", "remotes"), "refs/remotes", 0)) return null;
+  return parts.join("\n");
+}
 const upstreams = /* @__PURE__ */ new Map();
 async function upstreamOf(base, runGit) {
   const folder = path.join(base, ".git");
@@ -66,7 +121,12 @@ async function upstreamOf(base, runGit) {
   return name;
 }
 async function branchFormats(base) {
-  if (!await lstat(path.join(base, ".git")).catch(() => null)) return [];
+  const gitDirectory = path.join(base, ".git");
+  const own = await lstat(gitDirectory).catch(() => null);
+  if (!own) return [];
+  const stamp = own.isDirectory() ? await tipStamp(gitDirectory) : null;
+  const cached = tipFormats.get(base);
+  if (stamp !== null && cached?.stamp === stamp) return cached.found;
   const { runGit } = await import("./record-store-sync.mjs");
   const unknown = [{ format: null, release: null }];
   const upstream = await upstreamOf(base, runGit);
@@ -75,17 +135,32 @@ async function branchFormats(base) {
 `).join("") });
   if (!listed.ok) return unknown;
   const found = [];
-  const wanted = [];
+  let answered = true;
   for (const line of listed.text.split("\n")) {
     const [object, type, size] = line.split(" ");
     if (type === void 0 || size === void 0) continue;
-    if (type !== "blob" || Number(size) > STORE_FORMAT_BYTES_MAX) found.push({ format: null, release: null });
-    else wanted.push(object);
-  }
-  for (const object of wanted) {
+    if (type !== "blob" || Number(size) > STORE_FORMAT_BYTES_MAX) {
+      found.push({ format: null, release: null });
+      continue;
+    }
+    const known = blobFormats.get(object);
+    if (known) {
+      found.push(known);
+      continue;
+    }
     const read = await runGit(base, ["cat-file", "blob", object]);
-    found.push(read.ok ? parseStoreFormat(read.stdout) : { format: null, release: null });
+    if (!read.ok) {
+      answered = false;
+      found.push({ format: null, release: null });
+      continue;
+    }
+    const value = parseStoreFormat(read.stdout);
+    if (blobFormats.size >= BLOB_FORMATS_MAX) blobFormats.delete(blobFormats.keys().next().value);
+    blobFormats.set(object, value);
+    found.push(value);
   }
+  if (stamp !== null && answered) tipFormats.set(base, { stamp, found });
+  else tipFormats.delete(base);
   return found;
 }
 const rank = (found) => found.format === null ? Infinity : found.format;

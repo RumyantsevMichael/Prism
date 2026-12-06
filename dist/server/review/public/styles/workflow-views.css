@@ -165,6 +165,16 @@
   list-style: none;
 }
 
+/* A requirements file's chip and the chips of the requirements it cites stay together, closer to each other than to the next file. */
+.requirement-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
 .row-list {
   display: grid;
   min-width: 0;
@@ -439,11 +449,20 @@
 
 /* The list and the detail run to the island's edges below the page head, as an inbox does, so Attention's page drops its padding and only its head keeps it. */
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
-.artifact-view:has(.attention-inbox) {
+/* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
+   since a percentage height alone leaves some browsers room to scroll the workspace as well. */
+.workspace:has(> .artifact-view .attention-inbox) {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.artifact-view:has(.attention-inbox) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   max-width: none;
-  height: 100%;
+  min-height: 0;
   padding: 0;
 }
 
@@ -923,6 +942,20 @@
   background: var(--prism-color-sunken);
 }
 
+/* The block a question at a document is about, as a reader sees it, with the words the question names marked. */
+.gate-question-block {
+  margin: 0;
+  min-width: 0;
+  padding: var(--prism-space-2) var(--prism-space-5);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-line-strong);
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.gate-question-block > p {
+  margin: 0;
+}
+
 .gate-evidence {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(calc(var(--prism-sidebar-width) / 2), 1fr));
@@ -1381,7 +1414,7 @@
   flex: 1 1 auto;
 }
 
-/* The view, the grouping, and the archive toggle sit in one toolbar above what they change; the archive toggle keeps to the end of the row. */
+/* The view, the grouping, and the Show filter sit in one toolbar above what they change. */
 .roadmap-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1403,11 +1436,16 @@
   white-space: nowrap;
 }
 
-.roadmap-toolbar-archive {
-  margin-left: auto;
+/* A card's signals share one row of chips under its slice bar, apart from its holders, so neither crowds the other. */
+.roadmap-item-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
 }
 
-/* The card's footer keeps its signals and holders at the start and the dependency icons at its end. */
+/* The card's footer keeps its holders at the start and the dependency icons at its end. */
 .roadmap-item-foot-start {
   display: flex;
   flex: 1 1 auto;

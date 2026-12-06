@@ -36,6 +36,15 @@
   text-transform: uppercase;
 }
 
+/* A page's status ends its eyebrow's row, so the line under the title holds only its words. */
+.page-eyebrow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1) var(--prism-space-3);
+  min-width: 0;
+}
+
 /* A long lead shows two lines until More shows it whole. */
 .artifact-lead {
   display: flex;
@@ -193,69 +202,275 @@
   overflow-wrap: anywhere;
 }
 
-.artifact-review-comments {
-  display: grid;
-  gap: var(--prism-space-4);
+/* ---------- Notes on a document: the header's navigator, the notes after the document, the popovers' content, and the composers ---------- */
+
+.artifact-notes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-3);
   min-width: 0;
+  max-width: 100%;
 }
 
-.artifact-review-subheading {
+.artifact-notes-addressed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  white-space: nowrap;
+}
+
+/* The popovers sit in the window's top layer, so their holder takes no room on the page. */
+.note-overlay-layer {
+  display: contents;
+}
+
+.note-text {
   margin: 0;
-  font-size: var(--prism-font-size-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-overlay-hint,
+.notes-after-lead {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+.note-cross-message {
+  margin: 0 0 var(--prism-space-2);
   font-weight: var(--prism-font-weight-semibold);
 }
 
-/* The listed comments and the More comments button below them, which reads the next ones. */
-.artifact-comment-list {
+[data-note-popover] > .prism-popover-body {
   display: grid;
   gap: var(--prism-space-4);
+  align-content: start;
+}
+
+.note-reply {
+  display: grid;
+  gap: var(--prism-space-1);
   min-width: 0;
 }
 
-.artifact-comments-more {
+.note-reply-head {
   display: flex;
-  justify-content: flex-start;
   min-width: 0;
 }
 
-.artifact-comments {
-  display: grid;
-  gap: var(--prism-space-4);
+.note-reply-head > span {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
   min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  white-space: nowrap;
+}
+
+.note-reply-head strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  text-overflow: ellipsis;
+}
+
+.note-reply-head span > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-reply > .note-text,
+.note-reply > .note-earlier-texts,
+.note-reply-actions {
+  margin-inline-start: calc(var(--prism-avatar-size) + var(--prism-space-2));
+}
+
+.note-earlier-texts {
+  display: grid;
+  gap: var(--prism-space-2);
+}
+
+.note-earlier-text {
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+  color: var(--prism-color-ink-muted);
+}
+
+.note-earlier-text > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.note-earlier-label {
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+  letter-spacing: var(--prism-tracking-caps);
+  text-transform: uppercase;
+}
+
+.note-sent-to {
+  display: grid;
+  gap: var(--prism-space-1);
+}
+
+.note-sent-to-heading {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.note-sent-to > ul {
+  display: grid;
+  gap: var(--prism-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.artifact-comment {
+.note-sent-to li {
+  display: flex;
   min-width: 0;
-  padding-block-end: var(--prism-space-4);
-  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
 }
 
-.artifact-comment-head {
+/* A question's gate inside its note: what the choice changes, the agent's recommendation, and the answer controls or the answer it got. */
+.note-gate {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  padding-top: var(--prism-space-3);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.note-gate > p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.note-gate-context {
+  color: var(--prism-color-ink-muted);
+  white-space: pre-wrap;
+}
+
+.note-gate-recommended {
+  display: flex;
+  align-items: baseline;
+  gap: var(--prism-space-2);
+}
+
+.note-gate-form {
+  min-width: 0;
+}
+
+.note-composer {
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+.note-composer-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--prism-space-2) var(--prism-space-3);
+  justify-content: flex-end;
+  gap: var(--prism-space-2);
   min-width: 0;
+}
+
+.note-composer-hint {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+/* An agent session's second line in the mention picker wraps, so its state stays readable in a narrow composer. */
+.note-session-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.note-composer-error {
+  margin: 0;
+  color: var(--prism-color-danger);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.note-inline-heading {
+  margin: 0 0 var(--prism-space-2);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.note-inline-on {
+  margin: 0 0 var(--prism-space-2);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+/* The notes whose text is gone, and a diagram view's notes, follow the document in its flow. */
+.notes-after {
+  display: grid;
+  gap: var(--prism-space-3);
+  max-width: var(--prism-measure);
+  margin-block-start: var(--prism-space-6);
+  padding-block-start: var(--prism-space-5);
+  padding-inline-start: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.notes-after-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  margin: 0;
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.notes-gone .notes-after-heading > :first-child {
+  color: var(--prism-color-warning);
+}
+
+.diagram-notes {
+  max-width: none;
+}
+
+.note-agent-name {
+  margin: 0 0 var(--prism-space-2);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.note-agent-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--prism-space-1) var(--prism-space-4);
+  margin: 0 0 var(--prism-space-3);
   font-size: var(--prism-font-size-sm);
 }
 
-.artifact-comment-author {
-  min-width: 0;
-  font-weight: var(--prism-font-weight-semibold);
-  overflow-wrap: anywhere;
+.note-agent-facts > dt {
+  color: var(--prism-color-ink-muted);
 }
 
-.artifact-comment-head .muted {
+.note-agent-facts > dd {
   min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* A comment keeps the line breaks its author typed, and a long unbroken word wraps rather than widening the page. */
-.artifact-comment-text {
-  white-space: pre-wrap;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 

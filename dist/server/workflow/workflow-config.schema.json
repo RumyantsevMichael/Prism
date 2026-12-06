@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "workflow-config.schema.json",
+  "title": "Prism repository configuration",
+  "description": "A repository's Prism configuration, kept in .prism/workflow.yaml at the checkout's root. Prism keeps and lists a top-level key that this schema does not name, but never reads it as a setting.",
+  "type": "object",
+  "required": ["schemaVersion"],
+  "properties": {
+    "schemaVersion": { "description": "The version of this schema that the file follows.", "const": 1 },
+    "repository": { "description": "Repository name.", "type": ["string", "null"] },
+    "store": { "description": "Record store: a Git remote or a folder.", "type": ["string", "null"] },
+    "storeSync": { "description": "Store sync: on by default for a remote store, else off.", "enum": ["on", "off", null] },
+    "paths": {
+      "description": "Where the project's records live, relative to the checkout's root.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "requirements": { "description": "Requirements.", "type": ["string", "null"] },
+        "adrs": { "description": "ADRs.", "type": ["string", "null"] },
+        "plans": { "description": "Plans.", "type": ["string", "null"] },
+        "features": { "description": "Feature files.", "type": ["string", "null"] },
+        "roadmap": { "description": "Roadmap.", "type": ["string", "null"] },
+        "glossary": { "description": "Glossary.", "type": ["string", "null"] },
+        "userGuide": { "description": "User guide.", "type": ["string", "null"] },
+        "productStrategy": { "description": "Product strategy.", "type": ["string", "null"] }
+      }
+    },
+    "stack": {
+      "description": "The repository's languages and commands.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "languages": { "description": "Languages.", "type": ["string", "null"] },
+        "testCommand": { "description": "Test command.", "type": ["string", "null"] },
+        "bddHarness": { "description": "BDD harness.", "type": ["string", "null"] },
+        "typecheck": { "description": "Typecheck.", "type": ["string", "null"] },
+        "lint": { "description": "Lint/format.", "type": ["string", "null"] }
+      }
+    },
+    "repositoryIntelligence": {
+      "description": "Repository intelligence.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "codenibCommand": { "description": "CodeNib command: an absolute executable path.", "type": ["string", "null"] }
+      }
+    },
+    "verification": { "description": "Verification: any number of lines.", "type": ["string", "null"] },
+    "components": {
+      "description": "Components: each component's name mapped to its folder, test command, and dependencies.",
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["folder"],
+        "additionalProperties": false,
+        "properties": {
+          "folder": { "description": "The component's folder, relative to the checkout's root.", "type": "string" },
+          "testCommand": { "description": "The component's test command.", "type": ["string", "null"] },
+          "dependsOn": { "description": "The components it depends on, by name or as <repository>/<component>.", "type": ["array", "null"], "items": { "type": "string" } }
+        }
+      }
+    },
+    "sharedPaths": { "description": "Shared paths, which belong to every component.", "type": ["array", "null"], "items": { "type": "string" } },
+    "interaction": {
+      "description": "The repository's recorded values of the personal settings, which a person adopts as their own.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "interactionStyle": { "enum": ["structured", "plain-text", null] },
+        "reviewBrowser": { "enum": ["auto", "internal", "external", null] },
+        "reviewBrowserOnStart": { "enum": ["on", "off", null] },
+        "sessionOffer": { "enum": ["ask", "off", null] }
+      }
+    },
+    "notes": {
+      "description": "Lines kept verbatim from a converted Markdown configuration, by section.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["section", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "section": { "type": ["string", "null"] },
+          "text": { "type": "string" }
+        }
+      }
+    },
+    "project": {
+      "description": "Project-wide settings, read here only when the configuration names no record store.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "product": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "description": "Product name.", "type": ["string", "null"] },
+            "description": { "description": "What it does.", "type": ["string", "null"] }
+          }
+        },
+        "tracker": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "description": "Issue tracker: where bugs and follow-ups are filed.", "enum": ["github", "gitlab", "jira", "linear", "other", null] },
+            "address": { "description": "Project address: the https address of this project in the issue tracker.", "type": ["string", "null"] },
+            "labels": { "description": "Issue labels: the labels agents put on the issues they file, as a list.", "type": ["array", "string", "null"], "items": { "type": "string" } },
+            "system": { "description": "The tracker as earlier versions named it, read as a kind by its first word while no kind is held.", "type": ["string", "null"] }
+          }
+        },
+        "commits": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "scopes": { "description": "Commit scopes: the scopes agents may write in commit messages, as a list.", "type": ["array", "string", "null"], "items": { "type": "string" } },
+            "notes": { "description": "Commit rules.", "type": ["string", "null"] }
+          }
+        },
+        "constraints": { "description": "Constraints: any number of lines.", "type": ["string", "null"] },
+        "runStatistics": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "collection": { "description": "Run statistics.", "enum": ["on", "off", null] }
+          }
+        }
+      }
+    }
+  }
+}

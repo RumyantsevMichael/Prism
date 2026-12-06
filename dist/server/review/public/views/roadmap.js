@@ -3,7 +3,7 @@ import { applyWidths, stateBadge } from "./entities.js";
 import { isExpired } from "./claim-index.js";
 import { claimAttributes } from "./claims.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
-import { badge, bindLinks, card, emptyNote, escapeHtml, plural, status } from "./util.js";
+import { bindLinks, card, emptyNote, escapeHtml, plural, status } from "./util.js";
 import { preference, setPreference } from "../kit/preferences.js";
 const ROADMAP_VIEWS = Object.freeze([["board", "Board"], ["list", "List"], ["graph", "Graph"]]);
 const ROADMAP_GROUPINGS = Object.freeze([["band", "Band"], ["status", "Status"]]);
@@ -25,10 +25,13 @@ function dependencyLinks(item, titles) {
   const lines = line("needs", item.requires, "needs") + line("unblocks", item.requiredBy, "unblocks");
   return lines ? `<span class="roadmap-rels">${lines}</span>` : "";
 }
+function signalChip(tone, icon, text, tip) {
+  return `<prism-chip tone="${tone}" tip="${escapeHtml(tip)}"><prism-icon slot="start" name="${icon}" size="xs"></prism-icon>${escapeHtml(text)}</prism-chip>`;
+}
 function unmetChip(item) {
   const unmet = item.state === "emerging" ? item.workItem?.unmet ?? [] : [];
   if (!unmet.length) return "";
-  return `<prism-chip tone="warning" tip="${escapeHtml(unmet.map(unmetText).join(" "))}">${escapeHtml(`${plural(unmet.length, "readiness condition")} unmet`)}</prism-chip>`;
+  return signalChip("warning", "gate", unmet.length === 1 ? "Readiness check open" : `${unmet.length} readiness checks open`, `Not ready for design yet: ${unmet.map(unmetText).join(" ")}`);
 }
 function unmetText(condition) {
   if (condition.code === "no_approved_requirement") return "It cites no Approved requirement file.";
@@ -40,12 +43,13 @@ function unmetText(condition) {
 }
 function signals(item) {
   const parts = [unmetChip(item)];
-  if (item.readyToShip && item.state !== "shipped") parts.push(badge("ready to ship", "success"));
-  if (item.findings?.blocking) parts.push(badge(plural(item.findings.blocking, "blocking finding"), "danger"));
-  else if (item.findings?.unresolved) parts.push(badge(plural(item.findings.unresolved, "open finding"), "warning"));
-  if (item.active?.length) parts.push(badge(plural(item.active.length, "active slice"), "info"));
-  if (item.diagnostics?.length) parts.push(`<prism-chip tone="danger" tip="${escapeHtml(item.diagnostics.map((entry) => entry.message).join(" "))}">record problem</prism-chip>`);
-  return parts.join("");
+  if (item.readyToShip && item.state !== "shipped") parts.push(signalChip("success", "check-circle", "Ready to ship", "Every slice is done; only the ship decision remains"));
+  if (item.findings?.blocking) parts.push(signalChip("danger", "eye", plural(item.findings.blocking, "blocking finding"), "Review findings that stop this initiative from shipping"));
+  else if (item.findings?.unresolved) parts.push(signalChip("warning", "eye", plural(item.findings.unresolved, "open finding"), "Review findings still open"));
+  if (item.active?.length) parts.push(signalChip("info", "agent", plural(item.active.length, "active slice"), "Slices being designed or built now"));
+  if (item.diagnostics?.length) parts.push(signalChip("danger", "warning", "Record problem", item.diagnostics.map((entry) => entry.message).join(" ")));
+  const chips = parts.join("");
+  return chips ? `<span class="roadmap-item-signals">${chips}</span>` : "";
 }
 function claimStack(claims = []) {
   if (!claims.length) return "";
@@ -74,13 +78,13 @@ function sliceBar(item) {
   const counts = /* @__PURE__ */ new Map();
   for (const slice of slices) counts.set(slice.status, (counts.get(slice.status) ?? 0) + 1);
   const tip = [...counts].map(([value, count]) => `${count} ${value.replace(/-/g, " ")}`).join(" \xB7 ");
-  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice) => slice.status).join(","))}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
+  const titles = slices.map((slice) => String(slice.title ?? slice.slug ?? "").replace(/\s+/g, " ")).join("&#10;");
+  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
 }
 function cardFoot(item, titles) {
   const holders = item.claims?.length ? claimStack(item.claims) : item.slices?.length && (item.state === "planned" || item.state === "in-progress") ? "<span>Nobody holds a slice yet</span>" : "";
-  const start = signals(item) + holders;
   const end = dependencyIcons(item, titles);
-  return start || end ? `<footer class="roadmap-item-foot"><span class="roadmap-item-foot-start">${start}</span>${end}</footer>` : "";
+  return holders || end ? `<footer class="roadmap-item-foot"><span class="roadmap-item-foot-start">${holders}</span>${end}</footer>` : "";
 }
 function boardCard(item, titles, rank, grouping) {
   const lead = grouping === "status" ? `<prism-chip>${escapeHtml(item.band)}</prism-chip>` : `<span class="item-rank"><span aria-hidden="true">#${rank}</span><span class="sr-only">Priority ${rank} in ${escapeHtml(item.band)}</span></span>`;
@@ -89,6 +93,7 @@ function boardCard(item, titles, rank, grouping) {
     <h3 class="item-title" id="roadmap-item-${escapeHtml(item.id)}">${initiativeLink(item.id, item.title)}</h3>
     <p class="item-intent">${escapeHtml(item.intent)}</p>
     ${sliceBar(item)}
+    ${signals(item)}
     ${cardFoot(item, titles)}
   </article>`;
 }
@@ -247,7 +252,7 @@ function toolbar(view, archived) {
   return `<div class="roadmap-toolbar" role="toolbar" aria-label="Roadmap view">
     ${segmented("View", view.mode, ROADMAP_VIEWS)}
     ${grouping}
-    <prism-button size="sm" variant="ghost" class="roadmap-toolbar-archive" data-roadmap-archive pressed="${view.archive}"${archived ? "" : " disabled"}>${view.archive ? "Hide" : "Show"} shipped and superseded <prism-badge tone="neutral">${archived}</prism-badge></prism-button>
+    <span class="roadmap-toolbar-group"><span class="roadmap-toolbar-label" aria-hidden="true">Show</span><prism-segmented label="Show" value="${view.archive ? "all" : "open"}" data-roadmap-show><span value="open">Open</span><span value="all">All, with ${archived} shipped or superseded</span></prism-segmented></span>
   </div>`;
 }
 function questionsChip(count) {
@@ -318,7 +323,10 @@ async function render(container, entity, ctx) {
   container.querySelector("[data-roadmap-group]")?.addEventListener("change", (event) => {
     if (ROADMAP_GROUPINGS.some(([name]) => name === event.detail?.value)) choose("roadmap.groupBy", event.detail.value);
   });
-  container.querySelector("[data-roadmap-archive]").addEventListener("click", () => choose("roadmap.showArchived", !view.archive));
+  container.querySelector("[data-roadmap-show]").addEventListener("change", (event) => {
+    const value = event.detail?.value;
+    if ((value === "all" || value === "open") && value === "all" !== view.archive) choose("roadmap.showArchived", value === "all");
+  });
   bindDependencies(container, data.items, ctx);
   applyWidths(container);
   bindLinks(container, ctx);

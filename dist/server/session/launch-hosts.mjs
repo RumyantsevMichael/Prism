@@ -237,17 +237,24 @@ function runInvocation({ initiative = null, migrationRun = null }) {
 }
 const answeredSuffix = (answeredGate) => answeredGate === null ? "" : ` answered-gate ${answeredGate}`;
 const ASKED_GATE = /^(gate|approval)-[0-9a-f]{8,32}$/;
+const SENT_NOTE = /^(?:n-[0-9a-f]{16}|c-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8})$/;
 const ARTIFACT_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 function askerResumeOf(value) {
-  if (!value || typeof value !== "object" || typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
-  const initiative = value.initiative ?? null;
+  if (!value || typeof value !== "object") return null;
   const artifact = value.artifact ?? null;
+  if ((value.gate ?? null) === null && typeof value.note === "string" && SENT_NOTE.test(value.note)) {
+    if ((value.initiative ?? null) !== null || typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact)) return null;
+    return { gate: null, note: value.note, initiative: null, artifact };
+  }
+  if (typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
+  const initiative = value.initiative ?? null;
   if (initiative !== null && (typeof initiative !== "string" || !SLUG_PATTERN.test(initiative))) return null;
   if (initiative === null && (typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact))) return null;
   return { gate: value.gate, initiative, artifact: initiative === null ? artifact : null };
 }
 const askerSubject = (resume) => resume.initiative !== null ? `the initiative ${resume.initiative}` : resume.artifact;
 function askerResumeText(resume) {
+  if (resume.gate === null) return `Prism: the person wrote to you in note ${resume.note} on ${resume.artifact} in the review app. Read the note with get_artifact and continue.`;
   return `Prism: the person answered your question ${resume.gate} of ${askerSubject(resume)} in the review app. Read the answer from Prism's records and continue.`;
 }
 function askerLaterText(resume, prefix) {

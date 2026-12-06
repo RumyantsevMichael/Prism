@@ -79,6 +79,7 @@ async function listMachineCheckouts(env = process.env) {
 }
 export {
   checkoutsFile,
+  configuredStore,
   listMachineCheckouts,
   recordCheckout
 };

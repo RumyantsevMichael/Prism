@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
@@ -116,12 +116,12 @@ function handOffRecordSyncs() {
 const GENERATED_VIEW = Buffer.from("This file is a generated view of ");
 const isRegistrationFile = (relative) => /^repositories\/[^/]+\.json$/.test(relative);
 const isComputerFile = (relative) => /^computers\/[^/]+\.json$/.test(relative);
-const isRecordFile = (relative) => relative === "roadmap.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
+const isRecordFile = (relative) => relative === "roadmap.json" || relative === "project-settings.json" || relative.startsWith("initiatives/") || relative.startsWith("approval-continuations/") || isComputerFile(relative) || relative.startsWith("format-migrations/") || relative.startsWith("format-findings/") || isRegistrationFile(relative);
 const isClaimFile = (relative) => /^initiatives\/[^/]+\/claims\/[^/]+\.json$/.test(relative);
 const isContinuationFile = (relative) => /^(?:initiatives\/[^/]+\/continuations|approval-continuations)\/[^/]+\.json$/.test(relative);
 const isQuietConflict = (relative) => isClaimFile(relative) || isContinuationFile(relative) || isRegistrationFile(relative) || isComputerFile(relative);
 const isArtifactFile = (relative) => relative.startsWith(`${ARTIFACTS}/`);
-const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
+const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
 const isStatusFile = (relative) => STATUS_FOLDERS.some((folder) => relative.startsWith(`${folder}/`));
 const isGuardedFile = (relative) => isArtifactFile(relative) || isStatusFile(relative);
 const guardedFolder = (relative) => [ARTIFACTS, ...STATUS_FOLDERS].find((folder) => relative.startsWith(`${folder}/`)) ?? null;
@@ -235,6 +235,9 @@ function markManagedStore(base) {
 }
 function runGit(base, args, options) {
   return git(base, args, options);
+}
+function gitCommandEnvironment(base, args, { env = {}, connects = false } = {}) {
+  return commandEnvironment(base, args, env, connects);
 }
 async function runGitLines(base, args, { env = {}, take, maxRecord = 4096, input }) {
   const listed = await gitRecords(base, args, { separator: 10, maxRecord, digestLong: true, env, input, take: (bytes) => take(bytes.toString("utf8")) });
@@ -903,9 +906,89 @@ async function moveUnderSyncLock(source, target, qualifies, renameFolder = renam
   }, void 0, { ...syncLockOptions(), timeoutMs: 1, closeHandle: true });
 }
 async function prepareStoreFiles(base) {
-  if (migrated.has(base) || await rawFilesRecorded(base)) return;
+  if (!(migrated.has(base) || await rawFilesRecorded(base))) {
+    await mkdir(syncPath(base), { recursive: true });
+    await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+  }
+  if (adopted.has(base)) return;
   await mkdir(syncPath(base), { recursive: true });
-  await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+  await withFileLock(syncPath(base, "sync"), () => adoptClone(base), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+}
+const adopted = /* @__PURE__ */ new Set();
+const adoptionRestored = /* @__PURE__ */ new Map();
+async function adoptClone(base) {
+  if (adopted.has(base)) return;
+  if (await readDiskCommit(base) !== null) {
+    adopted.add(base);
+    return;
+  }
+  const top = await git(base, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok || path.resolve(top.text) !== path.resolve(base)) return;
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  if (!head.ok || !head.text) {
+    adopted.add(base);
+    return;
+  }
+  let listed;
+  try {
+    listed = await treeFiles(base, head.text);
+  } catch (error) {
+    if (error.treeTooLarge || error.longPath) return;
+    throw error;
+  }
+  const { shared } = await partition(listed);
+  const withheld = /* @__PURE__ */ new Map();
+  const oversized = /* @__PURE__ */ new Map();
+  const { rootFile } = await storeLayout();
+  const left = (file) => rootFile(file) || withheld.has(file) || oversized.has(file);
+  const found = await withFileLock(path.join(base, ARTIFACTS), () => localFiles(base, shared, withheld, oversized), void 0, { timeoutMs: SETTINGS.applyLockMs });
+  const changed = [...found.keys()].filter((file) => !left(file) && shared.has(file) && found.get(file).object !== shared.get(file).object);
+  const extra = [...found.keys()].filter((file) => !left(file) && !shared.has(file));
+  const missing = [...shared.keys()].filter((file) => !left(file) && !found.has(file) && !withheld.has(file));
+  if (changed.length || extra.length || missing.length) {
+    const wanted = [...changed, ...missing];
+    const contents = await readBlobs(base, wanted.map((file) => ({ file, entry: shared.get(file) })));
+    const bytesOf = new Map(wanted.map((file, index) => [file, contents[index]]));
+    const stage = syncPath(base, `adopt-${randomBytes(6).toString("hex")}`);
+    const saved = [];
+    const replace = async (file) => {
+      const target = path.join(base, ...file.split("/"));
+      if (await outsideStore(base, file)) return;
+      const next = bytesOf.get(file);
+      if (shared.has(file) && !Buffer.isBuffer(next)) return;
+      if (found.has(file)) {
+        if (!await holdsBlob(base, file, found.get(file))) return;
+        const copy = path.join(stage, "files", ...file.split("/"));
+        await mkdir(path.dirname(copy), { recursive: true });
+        await copyFile(target, copy);
+        saved.push(file);
+        if (next) await writeAtomically(target, next);
+        else await rm(target, { force: true });
+        return;
+      }
+      if (await lstat(target).catch(() => null)) return;
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeAtomically(target, next);
+    };
+    const files = [...changed, ...extra, ...missing];
+    const guarded = files.filter((file) => isGuardedFile(file));
+    try {
+      if (guarded.length) await holdLocks([path.join(base, ARTIFACTS)], async () => {
+        for (const file of guarded) await replace(file);
+      });
+      for (const file of files.filter((file2) => !isGuardedFile(file2))) {
+        const target = path.join(base, ...file.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await holdLocks([target], () => replace(file));
+      }
+      if (saved.length) await publishCopies(base, path.join(stage, "files"));
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
+  await recordDiskCommit(base, head.text);
+  adopted.add(base);
+  if (missing.length) adoptionRestored.set(base, [.../* @__PURE__ */ new Set([...adoptionRestored.get(base) ?? [], ...missing])].sort());
 }
 async function rawFilesRecorded(base) {
   if (await fileBytes(syncPath(base, RAW_FILES)) === null) return false;
@@ -1768,6 +1851,10 @@ async function sync(base, options) {
   await migrateLineEndings(base);
   const conflicts = await recoverSaved(base);
   const run = {};
+  if (adoptionRestored.has(base)) {
+    run.restored = adoptionRestored.get(base);
+    adoptionRestored.delete(base);
+  }
   const report = (status) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...status.conflicts ?? []] }, run.withheld), run.restored, run.unapplied));
   const checked = await checkedTip(base);
   const started = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -2016,9 +2103,9 @@ async function publishBranch(base, author, options, run, conflicts) {
     if (!head.ok) await refuseUnsafeTree(base, theirs.text);
     if (!head.ok) {
       const copies = run.heldBack?.size ? heldCopies(run, /* @__PURE__ */ new Map(), await treeFiles(base, theirs.text)) : [];
-      const adopted = await replaceFiles(base, run, { from: null, to: theirs.text, copies }, options);
-      conflicts.push(...adopted.conflicts);
-      if (!adopted.applied) return { status: { state: "merge_failed", message: "Record files changed or stayed locked while the upstream was applied, so the next sync applies it again." } };
+      const adopted2 = await replaceFiles(base, run, { from: null, to: theirs.text, copies }, options);
+      conflicts.push(...adopted2.conflicts);
+      if (!adopted2.applied) return { status: { state: "merge_failed", message: "Record files changed or stayed locked while the upstream was applied, so the next sync applies it again." } };
     }
     await required(base, ["branch", "--quiet", `--set-upstream-to=origin/${branch}`, branch]);
     return { upstream: await upstreamOf(base) };
@@ -2156,6 +2243,10 @@ const statusPath = (location) => `${ARTIFACT_STATUS}/${location}/${STATUS_RECORD
 const isIdentityFile = (relative) => relative.startsWith(`${ARTIFACT_IDENTITY}/`);
 function derivedLocation(file) {
   if (file.startsWith(`${ARTIFACT_STATUS}/`) && file.endsWith(`/${STATUS_RECORD_NAME}`)) return file.slice(ARTIFACT_STATUS.length + 1, -(STATUS_RECORD_NAME.length + 1)) || null;
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) {
+    const folder = file.lastIndexOf("/", file.lastIndexOf("/") - 1);
+    return folder > ARTIFACT_NOTES.length ? file.slice(ARTIFACT_NOTES.length + 1, folder) : null;
+  }
   if (!file.startsWith(`${ARTIFACT_COMMENTS}/`)) return null;
   const location = file.slice(ARTIFACT_COMMENTS.length + 1, file.lastIndexOf("/"));
   return file.lastIndexOf("/") > ARTIFACT_COMMENTS.length ? location : null;
@@ -2163,11 +2254,13 @@ function derivedLocation(file) {
 function roleOf(file, location) {
   if (file === `${ARTIFACTS}/${location}`) return "artifact";
   if (file === statusPath(location)) return "status";
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) return `note/${file.slice(ARTIFACT_NOTES.length + location.length + 2)}`;
   return `comment/${file.slice(ARTIFACT_COMMENTS.length + location.length + 2)}`;
 }
 function rolePath(role, location) {
   if (role === "artifact") return `${ARTIFACTS}/${location}`;
   if (role === "status") return statusPath(location);
+  if (role.startsWith("note/")) return `${ARTIFACT_NOTES}/${location}/${role.slice("note/".length)}`;
   return `${ARTIFACT_COMMENTS}/${location}/${role.slice("comment/".length)}`;
 }
 function locationGroups(files) {
@@ -3265,6 +3358,7 @@ export {
   confirmSavedConflicts,
   describeOversizedEntry,
   describeUnsafeEntry,
+  gitCommandEnvironment,
   gitTimeoutMs,
   gitTooOld,
   gitUrlText,

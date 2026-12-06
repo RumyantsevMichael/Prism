@@ -119,10 +119,11 @@ async function componentsOf(contents, repository, shown) {
     if (!names.has(name)) names.set(name, []);
     if (!names.get(name).includes(branch)) names.get(name).push(branch);
   };
+  const configured = declared.some((declaration) => declaration?.file);
   shown.forEach((branch, at) => {
     const declaration = declared[at];
     if (!declaration) return;
-    if (!declaration.declared.length) put("", repository, branch.name);
+    if (!declaration.declared.length && configured) put("", repository, branch.name);
     for (const component of declaration.declared) put(component.folder.replace(/^\/+|\/+$/g, ""), component.name, branch.name);
   });
   const answer = /* @__PURE__ */ new Map();
@@ -163,12 +164,13 @@ async function listFiles(state, lines, folder, contentsOf) {
   if (folder === null) {
     const entries2 = await Promise.all(state.answer.repositories.map(async (repository2) => {
       const contents2 = state.models.has(repository2.name) ? await contentsOf(repository2.name) : null;
+      const cloned = repository2.state !== "preparing" && (state.models.has(repository2.name) || state.answer.preparing.includes(repository2.name));
       try {
         const components2 = contents2 ? (await componentsOf(contents2, repository2.name, shownBranches(state, lines, repository2.name))).get("") ?? [] : [];
-        return { path: repository2.name, type: "repository", state: repository2.state, message: repository2.message ?? null, components: components2, error: null };
+        return { path: repository2.name, type: "repository", state: repository2.state, message: repository2.message ?? null, cloned, components: components2, error: null };
       } catch (error) {
         if (!(error instanceof ReadFailed)) throw error;
-        return { path: repository2.name, type: "repository", state: repository2.state, message: repository2.message ?? null, components: [], error: { code: error.code, message: error.message } };
+        return { path: repository2.name, type: "repository", state: repository2.state, message: repository2.message ?? null, cloned, components: [], error: { code: error.code, message: error.message } };
       }
     }));
     return { entries: entries2 };
@@ -182,7 +184,8 @@ async function listFiles(state, lines, folder, contentsOf) {
   const model = state.models.get(repository);
   const contents = model ? await contentsOf(repository) : null;
   const main = model?.branches.find((branch) => branch.default);
-  if (!model || !contents || !main) return { error: { status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` } };
+  if (listed.state === "preparing") return { preparing: true };
+  if (!model || !contents || !main) return { error: { status: 404, code: "code_unreachable", message: listed.message ?? `Prism keeps no clone of ${repository} whose default branch it can read now, so it cannot list its files.` } };
   const prefix = below ? `${below}/` : "";
   const index = changeIndex(lines, repository);
   const children = /* @__PURE__ */ new Map();

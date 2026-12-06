@@ -116,7 +116,7 @@ async function clonedUrl(directory, configured) {
   const cwd = await realpath(directory);
   return `${process.platform === "win32" ? cwd.replaceAll("\\", "/") : cwd}/${configured}`;
 }
-async function cloneOnce(directory, id, target, configured, unavailable, renameFolder, { refuseEmpty = false, report = {}, advice } = {}) {
+async function cloneOnce(directory, id, target, configured, unavailable, renameFolder, { refuseEmpty = false, report = {}, advice, initialBranch } = {}) {
   const found = await adopt(target, configured, unavailable, advice);
   if (found) return found;
   await mkdir(directory, { recursive: true, mode: 448 });
@@ -146,7 +146,7 @@ async function cloneOnce(directory, id, target, configured, unavailable, renameF
         throw unavailable(error.message);
       }) : [];
       const source = local ? ["--no-local", "--", local.path] : ["--", configured];
-      const cloned = await runGit(directory, ["-c", "transfer.fsckObjects=true", "clone", "--quiet", "--no-checkout", "--origin", "origin", "--config", "core.longpaths=true", "--config", "core.symlinks=false", ...helper, ...source, temporary]);
+      const cloned = await runGit(directory, ["-c", "transfer.fsckObjects=true", ...initialBranch ? ["-c", `init.defaultBranch=${initialBranch}`] : [], "clone", "--quiet", "--no-checkout", "--origin", "origin", "--config", "core.longpaths=true", "--config", "core.symlinks=false", ...helper, ...source, temporary]);
       if (cloned.missing) throw unavailable("Git is not available, so the remote store cannot be cloned.");
       if (!cloned.ok) throw unavailable(`Git could not clone it: ${withoutCredentials(cloned.stderr) || `git clone exited with code ${cloned.code}.`}`, "clone_failed");
       if (local?.path) {
@@ -204,7 +204,7 @@ async function cloneAddedStore(url, { directory = managedStoresDirectory(), refu
   if (tooOld) throw unavailable(tooOld);
   const target = path.join(directory, id);
   const report = { cloned: false };
-  const base = await cloneOnce(directory, id, target, url, unavailable, renameFolder, { refuseEmpty, report, advice: "move it away, then add the store again." });
+  const base = await cloneOnce(directory, id, target, url, unavailable, renameFolder, { refuseEmpty, report, advice: "move it away, then add the store again.", initialBranch: "main" });
   markManagedStore(base);
   return { base, cloned: report.cloned };
 }

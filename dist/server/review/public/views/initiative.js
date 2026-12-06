@@ -2,7 +2,7 @@
 import { applyWidths } from "./entities.js";
 import { stateBadge, unmetText } from "./roadmap.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
-import { badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
+import { badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, hasPageHead, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
 import { runTotalsHtml, runTotalsCardHtml, runTotalsSummary } from "./run-totals.js";
 import { codeChip } from "./code-location.js";
 import { claimChip, claimOf } from "./claims.js";
@@ -139,10 +139,12 @@ function itemLink(id, title) {
   const ref = `initiative:${id}`;
   return `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(title)}</a>`;
 }
-function headLines(data) {
+function headLines(data, withState) {
   const item = data.roadmapItem;
   const intent = item ? escapeHtml(item.intent) : data.exists ? "This initiative has a record but no roadmap entry." : "";
-  return `<div class="prism-page-subs">${pageSub(`${stateBadge(item?.state ?? "unlisted")}${intent ? ` <span>${intent}</span>` : ""}`)}${supersededLines(data)}${closedLines(data)}</div>`;
+  const state = withState ? stateBadge(item?.state ?? "unlisted") : "";
+  const first = state || intent ? pageSub(`${state}${state && intent ? " " : ""}${intent ? `<span>${intent}</span>` : ""}`) : "";
+  return `<div class="prism-page-subs">${first}${supersededLines(data)}${closedLines(data)}</div>`;
 }
 function sourceLink(link, ctx) {
   if (/^https?:\/\//i.test(link)) return `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link)}</a>`;
@@ -505,8 +507,9 @@ async function render(container, entity, ctx) {
   const mode = preference("initiative.view");
   const ids = { totals: `initiative-totals-${++headSequence}`, launch: `initiative-launch-${headSequence}` };
   const eyebrow = ["Initiative", item?.band ?? null, data.bandRank ? `#${data.bandRank}` : null].filter(Boolean).join(" \xB7 ");
-  const endRoot = setPageHead(container, { eyebrow, end: headControls(data, ctx, ids) }, ctx);
-  const lines = headLines(data);
+  const head = hasPageHead(container);
+  const endRoot = setPageHead(container, { eyebrow, status: head ? stateBadge(item?.state ?? "unlisted") : "", end: headControls(data, ctx, ids) }, ctx);
+  const lines = headLines(data, !head);
   const lead = setPageSub(container, lines, ctx) ? "" : lines;
   const totalsInPage = !endRoot && data.runTotals ? runTotalsHtml(data.runTotals.initiative, "initiative") : "";
   const top = `${lead}${shippedHistoryHtml(data.shippedHistory)}${item?.readyToShip && item.state !== "shipped" ? `<p class="chip-row">${badge("ready to ship", "success")}</p>` : ""}`;

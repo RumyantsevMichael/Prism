@@ -3,7 +3,9 @@ import { randomBytes } from "node:crypto";
 import { forgetAskedGates } from "./approval-deliveries.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
-import { holdGates } from "./gate-askers.mjs";
+import { holdGates, readGateAsker } from "./gate-askers.mjs";
+import { DELIVERY_HOLD, HOW, holdDeliveries, sessionAskerKey } from "./note-deliveries.mjs";
+const notesAsker = (projectRoot, session) => readGateAsker(projectRoot, sessionAskerKey(session)).then((asker) => asker.known, () => false);
 const DEFAULT_WAIT_MINUTES = 720;
 const MAX_WAIT_MINUTES = 1440;
 const MAX_WAIT_GATES = 10;
@@ -38,10 +40,14 @@ function gateSource({ projectRoot, initiative, artifact, scope }) {
   if (typeof artifact === "string" && artifact) {
     let since = false;
     return async () => {
-      const { artifactApprovalGates } = await import("./store-artifacts.mjs");
+      const { artifactApprovalGates, artifactQuestionGates } = await import("./store-artifacts.mjs");
       let gates;
       try {
-        gates = await artifactApprovalGates(projectRoot, artifact, scope, void 0, { since });
+        const approvals = await artifactApprovalGates(projectRoot, artifact, scope, void 0, { since }).catch((error) => {
+          if (error?.code === "not_a_status_artifact") return [];
+          throw error;
+        });
+        gates = [...approvals, ...await artifactQuestionGates(projectRoot, artifact, scope, void 0)];
       } catch (error) {
         if (since && ["scope_invalid", "component_unknown"].includes(error?.code)) return [];
         throw error;
@@ -88,6 +94,9 @@ async function peekWithdrawn({ projectRoot, initiative, artifact, scope, gateIds
     return null;
   }
 }
+function notedText(value, deliveredText) {
+  return [deliveredText(value.deliveredNotes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}; call wait_for_user_gate again for them once you have acted on the notes.` : ""].filter(Boolean).join("\n");
+}
 function changedText(value) {
   return [personChangesText(value.changes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n");
 }
@@ -114,7 +123,7 @@ async function waitForUserGates(input) {
   }
   return result;
 }
-async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 6e4, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true }) {
+async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 6e4, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }) {
   if (!Array.isArray(gateIds) || !gateIds.length || gateIds.length > MAX_WAIT_GATES || gateIds.some((id) => typeof id !== "string" || !id)) {
     throw new Error(`Pass one to ${MAX_WAIT_GATES} gate ids.`);
   }
@@ -167,6 +176,10 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       firstRead = false;
       if (result?.status === "resolved" && last) return value = { ...last, gateIds: ids };
       if (result && result.status !== "answered") return value = { ...result, gateIds: ids };
+      if (!result && !last && deliveries && !signal?.aborted) {
+        const hold2 = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => null);
+        if (hold2?.delivered.length) return value = { status: "noted", deliveredNotes: hold2.delivered, waiting: ids, gateIds: ids, [DELIVERY_HOLD]: hold2 };
+      }
       if (result) {
         last = result;
         settleUntil ??= Math.min(Date.now() + settleMs, deadline);
@@ -175,7 +188,7 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       if (signal?.aborted) {
         return value = { status: "cancelled", gateIds: ids };
       }
-      if (holdAskers && !askerHold) askerHold = holdGates(projectRoot, ids.map((gate) => readArtifactGates ? { gate } : { initiative, gate }));
+      if (holdAskers && !askerHold) askerHold = holdGates(projectRoot, [...ids.map((gate) => readArtifactGates ? { gate } : { initiative, gate }), ...deliveries && await notesAsker(projectRoot, deliveries.session) ? [sessionAskerKey(deliveries.session)] : []]);
       if (Date.now() >= deadline) {
         return value = last ? { ...last, gateIds: ids } : { status: "timeout", gateIds: ids };
       }
@@ -200,6 +213,7 @@ export {
   answerText,
   changedText,
   gateSource,
+  notedText,
   peekWithdrawn,
   waitForUserGates,
   withdrawnText

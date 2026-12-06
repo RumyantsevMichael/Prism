@@ -7,6 +7,8 @@ const ARTIFACT_STATUS = "artifact-status";
 const ARTIFACT_ACCEPTED = "artifact-accepted";
 const STATUS_RECORD_NAME = "status.json";
 const ARTIFACT_COMMENTS = "artifact-comments";
+const ARTIFACT_NOTES = "artifact-notes";
+const NOTE_ID = /^(?:n-[0-9a-f]{16}|c-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8})$/;
 const ARTIFACT_IDENTITY = "artifact-identity";
 const IDENTITY_FORM = /^[0-9a-f]{32}$/;
 const IDENTITY_FILE_MAX = 256;
@@ -153,8 +155,10 @@ export {
   ARTIFACT_LOCATION_BYTES_MAX,
   ARTIFACT_MIGRATIONS,
   ARTIFACT_NAME_FORM,
+  ARTIFACT_NOTES,
   ARTIFACT_STATUS,
   IDENTITY_FILE_MAX,
+  NOTE_ID,
   STATUS_RECORD_NAME,
   STORE_NAME_BYTES_MAX,
   STORE_PATH_BYTES_MAX,

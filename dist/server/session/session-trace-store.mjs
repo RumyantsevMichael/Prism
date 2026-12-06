@@ -12,7 +12,7 @@ import { LOCK_STALE_MS, createPrivateSessionStore, defaultIsProcessAlive } from 
 import { attributeRunCost, splitRuns, summarizeRunMeasures, totalRunSegments } from "./run-measures.mjs";
 import { recordFinishedRuns } from "./run-records.mjs";
 import { readSessionRunTotals } from "./run-totals.mjs";
-import { readWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
+import { runStatisticsCollection } from "../workflow/workflow-config.mjs";
 const TRACE_DIRECTORY = "session-traces";
 const MAX_TRACE_BYTES = 4 * 1024 * 1024;
 const MAX_EVENT_BYTES = 16 * 1024;
@@ -910,7 +910,8 @@ async function summarizeRunStatistics(options) {
   let collection = "unknown";
   try {
     if (typeof options.projectRoot === "string" && path.isAbsolute(options.projectRoot)) {
-      collection = runStatisticsCollection(await readWorkflowConfig(options.projectRoot));
+      const { readEffectiveWorkflowConfig } = await import("../workflow/project-settings-store.mjs");
+      collection = runStatisticsCollection(await readEffectiveWorkflowConfig(options.projectRoot));
     }
   } catch {
     collection = "unknown";

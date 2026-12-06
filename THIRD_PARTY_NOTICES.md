@@ -14,3 +14,11 @@ Prism includes these runtime files:
 - `c4.min.js`, 182,836 bytes
 
 Prism does not include the GPL JAR, native executables, demos, or unrelated standard-library bundles.
+
+## yaml
+
+Prism includes the browser ECMAScript module build of the `yaml` package version 2.8.1, copied unmodified from its `browser/dist/` folder into `vendor/yaml/`.
+Eemeli Aro provides it under the ISC License, and it has no dependencies of its own.
+The included license text is at `vendor/yaml/LICENSE`.
+The upstream project is [yaml](https://github.com/eemeli/yaml).
+Prism uses it to read a repository's `.prism/workflow.yaml`.

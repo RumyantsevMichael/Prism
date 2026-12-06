@@ -44,8 +44,12 @@ async function sliceFiles(projectRoot, initiative, slice, code = null) {
     ...run.filesTruncated === true ? { filesTruncated: true } : {}
   });
   const known = code && repository ? await code.state(repository).catch(() => null) : null;
-  const state = known?.state ?? "off";
-  if (state === "off" || state === "unreachable" && !known.branches?.length) return answer(null, null, `The code of ${repository ?? "the slice's repository"} is not available on this machine, because its code content is ${state === "unreachable" ? "unreachable" : "off"}, so the review app cannot show the slice's files.`);
+  const named = repository ?? "the slice's repository";
+  if (known?.state === "preparing") return answer(null, null, `Prism is still cloning the code of ${named}, so the review app cannot show the slice's files yet.`);
+  if (!known || known.state === "unreachable" && !known.branches?.length) {
+    const why = known?.message ?? (repository ? `Prism keeps no clone of ${repository} on this page.` : "The slice's passing run names no repository.");
+    return answer(null, null, `The code of ${named} is unreachable, so the review app cannot show the slice's files: ${why}`);
+  }
   const paths = recorded.map((file) => file.path);
   for (const [commit, source] of [[verified, "verified"], [shipped, "ship"]]) {
     if (!commit || !await code.reachable(repository, commit)) continue;

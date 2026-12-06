@@ -16,6 +16,7 @@ const CLOUD_ID = /^cse_[A-Za-z0-9]{8,120}$/;
 const WAKE_STRIPPED = ["PRISM_LAUNCH", "CLAUDE_CODE_REMOTE"];
 const isCloudSessionId = (value) => typeof value === "string" && CLOUD_ID.test(value);
 function wakePointer(subject) {
+  if (subject.gate === null) return `Prism: the person wrote to you in note ${subject.note} on ${subject.artifact} in the review app. Read it with get_artifact before you continue.`;
   return `Prism: question ${subject.gate} of ${askerSubject(subject)} has an answer in the review app. Read it from Prism's records before you continue.`;
 }
 function wakeEnvironment(env) {

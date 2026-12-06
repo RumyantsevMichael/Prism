@@ -42,7 +42,10 @@ class PrismMenu extends Base {
     this.addEventListener("keydown", (event) => this.onKey(event));
     this.addEventListener("click", (event) => {
       const item = this.itemFrom(event);
-      if (item) this.choose(item);
+      if (!item) return;
+      const action = this.actionFrom(event, item);
+      if (action) this.act(item, action);
+      else this.choose(item);
     });
   }
   connectedCallback() {
@@ -230,6 +233,18 @@ class PrismMenu extends Base {
     const item = event.composedPath().find((node) => node.tagName === "PRISM-MENU-ITEM");
     return item && item.closest("prism-menu") === this ? item : null;
   }
+  // The item's trailing action that an event came through, or null.
+  actionFrom(event, item) {
+    const action = item.querySelector(":scope > [slot=action]");
+    return action && event.composedPath().includes(action) ? action : null;
+  }
+  /** Sends prism-action with the item's value and its action's, without choosing the item, and closes the menu. */
+  act(item, action) {
+    if (item.hasAttribute("disabled") || action.hasAttribute("disabled")) return;
+    const returnFocus = this.contains(deepActiveElement(this.ownerDocument)) || deepActiveElement(this.ownerDocument) === this.ownerDocument.body;
+    this.close({ focus: returnFocus });
+    emit(this, "prism-action", { value: item.getAttribute("value") ?? "", action: action.getAttribute("value") ?? "" });
+  }
   /** Checks a radio item and unchecks the others of its group, toggles a checkbox, sends prism-select, and closes the menu. */
   choose(item) {
     if (item.hasAttribute("disabled")) return;
@@ -247,6 +262,19 @@ class PrismMenu extends Base {
   onKey(event) {
     const items = this.enabledItems;
     const current = this.itemFrom(event);
+    const action = current ? this.actionFrom(event, current) : null;
+    const trailing = current?.querySelector(":scope > [slot=action]:not([disabled])");
+    if (action && (event.key === "Enter" || event.key === " ")) return;
+    if (action && event.key === "ArrowLeft") {
+      event.preventDefault();
+      current.focus();
+      return;
+    }
+    if (!action && trailing && event.key === "ArrowRight") {
+      event.preventDefault();
+      trailing.focus();
+      return;
+    }
     let next = null;
     switch (event.key) {
       case "ArrowDown":

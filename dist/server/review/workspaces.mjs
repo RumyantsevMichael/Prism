@@ -1,12 +1,13 @@
 // Generated from src/server/review/workspaces.mts by scripts/native-build/compile.mjs.
 import { createHash } from "node:crypto";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listComponents } from "../workflow/components.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { managedStoresDirectory, remoteLabel, storeIdentity } from "../workflow/remote-url.mjs";
-import { REPOSITORIES, REPOSITORY_NAME } from "../workflow/repository-names.mjs";
+import { REPOSITORIES, REPOSITORY_NAME, portableRepositoryName, readRegistrationFile } from "../workflow/repository-names.mjs";
 import { readStoreWorkspaceName, readWorkspaceName } from "../workflow/roadmap.mjs";
+import { parseStoreJson } from "../workflow/store-json.mjs";
 import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { workspaceTitle } from "./workspace-identity.mjs";
 import { loadAttention } from "./workspace-model.mjs";
@@ -27,9 +28,105 @@ async function storeFolder(identity, env = process.env) {
   if (identity.startsWith("file:")) return identity.slice("file:".length);
   return real(path.join(managedStoresDirectory(env), sha16(identity)));
 }
+const REGISTRATIONS_KEPT = 1024;
+const REGISTRATION_READS = 16;
+const REGISTRATION_RETRIES = 2;
+const REGISTRATION_RETRY_MS = 100;
+const TRANSIENT_READ_ERRORS = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
+const keptRegistrations = /* @__PURE__ */ new Map();
+async function readRegistrations(folder) {
+  const remotes = /* @__PURE__ */ new Map();
+  const unreadable = /* @__PURE__ */ new Set();
+  if (!folder) return { remotes, unreadable };
+  const registrations = path.join(folder, REPOSITORIES);
+  const location = async () => {
+    const info = await lstat(registrations, { bigint: true });
+    return info.isDirectory() && !info.isSymbolicLink() ? `${info.dev}:${info.ino}` : null;
+  };
+  let names;
+  let at;
+  try {
+    at = await location();
+    if (at === null) return null;
+    names = await readdir(registrations);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { remotes, unreadable };
+    return null;
+  }
+  const files = names.filter((name) => name.endsWith(".json") && REPOSITORY_NAME.test(name.slice(0, -".json".length))).sort();
+  const read = new Array(files.length);
+  let next = 0;
+  const readOne = async (file, attempt = 0) => {
+    const name = file.slice(0, -".json".length);
+    let listed = [];
+    const target = path.join(folder, REPOSITORIES, file);
+    try {
+      const version = (info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      const kept = keptRegistrations.get(target);
+      const opened = await readRegistrationFile(target, (info) => kept?.version === version(info));
+      if (!opened) return [name, null];
+      if (kept?.version === version(opened.info)) {
+        if (kept.unreadable) return [name, null];
+        if (kept.removed) return null;
+        return [name, [...kept.remotes]];
+      }
+      const portable = portableRepositoryName(name);
+      let unreadable2 = portable && !opened.bytes;
+      let removed = false;
+      if (opened.bytes) {
+        let parsed = null;
+        try {
+          parsed = parseStoreJson(opened.bytes.toString("utf8"));
+        } catch (error) {
+          if (portable) unreadable2 = true;
+          else throw error;
+        }
+        const valid = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.remotes);
+        if (portable && !unreadable2 && !valid) unreadable2 = true;
+        removed = !unreadable2 && Boolean(parsed && typeof parsed === "object" && parsed.removedAt !== void 0 && parsed.removedAt !== null);
+        if (!removed && !unreadable2 && portable) listed = parsed.remotes.filter((remote) => typeof remote === "string" && remote);
+      }
+      if (opened.bytes || unreadable2) {
+        keptRegistrations.delete(target);
+        keptRegistrations.set(target, { version: version(opened.info), removed, unreadable: unreadable2, remotes: listed });
+        while (keptRegistrations.size > REGISTRATIONS_KEPT) keptRegistrations.delete(keptRegistrations.keys().next().value);
+      }
+      if (unreadable2 && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
+      if (unreadable2) return [name, null];
+      if (removed) return null;
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      if (TRANSIENT_READ_ERRORS.has(error?.code) && attempt < REGISTRATION_RETRIES) return await again(file, attempt);
+      return [name, null];
+    }
+    return [name, listed];
+  };
+  const again = async (file, attempt) => {
+    await new Promise((resolve) => setTimeout(resolve, REGISTRATION_RETRY_MS));
+    return readOne(file, attempt + 1);
+  };
+  await Promise.all(Array.from({ length: Math.min(REGISTRATION_READS, files.length) }, async () => {
+    while (next < files.length) {
+      const at2 = next++;
+      read[at2] = await readOne(files[at2]);
+    }
+  }));
+  if (await location().catch(() => null) !== at) return null;
+  for (const item of read) {
+    if (!item) continue;
+    if (item[1] === null) unreadable.add(item[0]);
+    else remotes.set(item[0], item[1]);
+  }
+  return { remotes, unreadable };
+}
+async function registeredRemotes(folder) {
+  const read = await readRegistrations(folder);
+  if (!read) return /* @__PURE__ */ new Map();
+  for (const name of read.unreadable) read.remotes.set(name, []);
+  return new Map([...read.remotes].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+}
 async function registeredRepositories(folder) {
-  const names = await readdir(path.join(folder, REPOSITORIES)).catch(() => []);
-  return names.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).filter((name) => REPOSITORY_NAME.test(name));
+  return [...(await registeredRemotes(folder)).keys()];
 }
 async function gateCount(root) {
   if (!root || !await stat(root).then((info) => info.isDirectory(), () => false)) return null;
@@ -120,6 +217,8 @@ export {
   listWorkspaces,
   nameOfWorkspace,
   projectWorkspaceId,
+  readRegistrations,
+  registeredRemotes,
   registeredRepositories,
   storeFolder,
   storeWorkspaceId

@@ -17,6 +17,7 @@ function menuFor(items, { caption = "Open the menu", heading = "", keys = "", wi
   const title = heading ? ` heading="${html(heading)}"${keys ? ` keys="${html(keys)}"` : ""}` : "";
   return `<prism-button id="${trigger}">${caption}<prism-icon name="chevron-down" size="sm"></prism-icon></prism-button><prism-menu for="${trigger}"${title}${wide ? ' size="wide" sheet' : ""}>${items}</prism-menu>`;
 }
+const gearOf = (name) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
 const themeItems = `<prism-menu-group label="Theme"><prism-menu-item type="radio" value="system" checked>System</prism-menu-item><prism-menu-item type="radio" value="light">Light</prism-menu-item><prism-menu-item type="radio" value="dark">Dark</prism-menu-item></prism-menu-group>`;
 const densityItems = `<prism-menu-group label="Density"><prism-menu-item type="radio" value="compact" checked>Compact</prism-menu-item><prism-menu-item type="radio" value="comfortable">Comfortable</prism-menu-item></prism-menu-group>`;
 const themeTiles = `<prism-menu-group label="Theme" layout="tiles"><prism-menu-item type="radio" variant="tile" preview="system" value="system" checked><prism-icon name="monitor" size="xs"></prism-icon>System</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="light" value="light"><prism-icon name="sun" size="xs"></prism-icon>Light</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="dark" value="dark"><prism-icon name="moon" size="xs"></prism-icon>Dark</prism-menu-item></prism-menu-group>`;
@@ -109,6 +110,19 @@ const DIFFERENCE_ROWS = [
 const CODE_MARKS = { add: "+", del: "\u2212", same: "" };
 const codeRowsOf = (rows, difference) => `<prism-code rows>${rows.map(([op, before, after, text], index) => difference ? `<div class="prism-code-row" data-op="${op}"${op === "add" && index === 2 ? " data-conflict" : ""}><span class="prism-code-number">${before ?? ""}</span><span class="prism-code-number">${after ?? ""}</span><span class="prism-code-mark" aria-hidden="true">${CODE_MARKS[op]}</span><span class="prism-code-text">${text}</span></div>` : `<div class="prism-code-row" data-op="same"><span class="prism-code-number">${index + 1}</span><span class="prism-code-text">${text}</span></div>`).join("")}</prism-code>`;
 const scrollMapOf = (total, marks, text = "A line of the file") => `<div class="catalog-scroller"><div class="catalog-scroller-rows">${repeat(total, (index) => `<div class="prism-code-row">${index + 1} ${html(text)}</div>`)}</div><prism-scroll-map total="${total}">${marks.map(([kind, row, rows]) => `<span data-kind="${kind}" data-row="${row}" data-rows="${rows}"></span>`).join("")}</prism-scroll-map></div>`;
+function anchoredFor(caption, body, { heading, foot = "", below = false }) {
+  const popover = id("catalog-anchored");
+  return `<prism-button data-anchors="${popover}"${below ? " data-below" : ""}>${caption}</prism-button><prism-popover id="${popover}" heading="${heading}">${body}${foot ? `<div slot="foot">${foot}</div>` : ""}</prism-popover>`;
+}
+const noteAuthor = (name, { agent = false, item = "", time = "2 min" } = {}) => `<span slot="author"><prism-avatar${agent ? "" : ` kind="person" hue="2"`} name="${html(name)}"></prism-avatar><strong>${html(name)}</strong>${item ? `<span>${html(item)}</span>` : ""}<prism-time>${time}</prism-time></span>`;
+const noteActions = (author = false) => `<div slot="actions"><prism-button size="sm" variant="ghost">Reply</prism-button><prism-button size="sm" variant="ghost">Mark addressed</prism-button>${author ? `<prism-button size="sm" variant="ghost">Edit</prism-button>` : ""}</div>`;
+const noteThread = (count) => `<ol slot="thread">${repeat(count, (index) => `<li><strong>${index % 2 ? "Claude" : "Dana Okafor"}</strong> Reply ${index + 1} on the export's signature.</li>`)}</ol>`;
+const mentionKinds = `<prism-mention-kind value="item" label="Work item" hint="Reaches the sessions working on it now"><prism-list-item value="billing">Billing</prism-list-item><prism-list-item value="reports">Export activity reports</prism-list-item></prism-mention-kind><prism-mention-kind value="session" label="Agent session" hint="Continues that session's work"><prism-list-item value="session-0123456789abcdef">Claude \xB7 Authorize report access</prism-list-item><prism-list-item value="session-fedcba9876543210">Codex \xB7 Retry timed-out requests</prism-list-item></prism-mention-kind>`;
+function composerOf(text, { choose = -1, kinds = mentionKinds } = {}) {
+  const field = id("catalog-note-text");
+  return `<div class="catalog-composer"><prism-field id="${field}" type="textarea" label="Your note" value="${html(text)}" data-catalog-types="${choose}"></prism-field><prism-mention-picker for="${field}">${kinds}</prism-mention-picker></div>`;
+}
+const noteDoc = (blocks) => `<div class="catalog-notes"><prism-doc notes>${blocks}</prism-doc></div>`;
 const SPECIMENS = {
   "prism-button": {
     default: `<prism-button>Apply</prism-button>`,
@@ -236,7 +250,7 @@ const SPECIMENS = {
     "unbroken-name": menuFor(`<prism-menu-group label="${UNBROKEN}"><prism-menu-item value="a">First</prism-menu-item></prism-menu-group>`)
   },
   "prism-menu-item": {
-    action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item>`),
+    action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item><prism-menu-item type="radio" value="exports" checked>Exports${gearOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}${gearOf("the long workspace")}</prism-menu-item>`),
     radio: menuFor(`<prism-menu-item type="radio" value="light">Light</prism-menu-item>`),
     checked: menuFor(`<prism-menu-item type="radio" value="dark" checked>Dark</prism-menu-item>`),
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
@@ -266,8 +280,17 @@ const SPECIMENS = {
     hint: `<prism-field type="text" label="Reviewer" name="reviewer" hint="Optional unless you request changes"></prism-field>`,
     invalid: `<prism-field type="text" label="Name" name="required" required invalid error="A name is required"></prism-field>`,
     disabled: `<prism-field type="text" label="Locked" name="locked" value="fixed" disabled></prism-field>`,
+    readonly: `<prism-field type="text" label="Workspace address" name="address" value="git@github.com:acme/exports-prism.git" readonly></prism-field>`,
     "long-text": `<prism-field type="text" label="${LONG}" hint="${LONG}" value="${LONG}"></prism-field>`,
     "unbroken-name": `<prism-field type="select" label="${UNBROKEN}"><prism-option value="u">${UNBROKEN}</prism-option></prism-field>`
+  },
+  "prism-chip-list": {
+    default: `<prism-chip-list label="Labels of a filed issue" placeholder="Add a label" hint="Press Enter to add one." data-values='["type:bug","area:exports"]'></prism-chip-list>`,
+    empty: `<prism-chip-list label="Commit scopes" placeholder="Add a scope"></prism-chip-list>`,
+    disabled: `<prism-chip-list label="Labels that cannot change" disabled data-values='["type:bug"]'></prism-chip-list>`,
+    invalid: `<prism-chip-list label="Labels with a problem" invalid error="Each label is at most 100 characters." data-values='["type:bug"]'></prism-chip-list>`,
+    "long-text": `<prism-chip-list label="${LONG}" placeholder="${LONG}" data-values='${JSON.stringify([LONG, "short"])}'></prism-chip-list>`,
+    "unbroken-name": `<prism-chip-list label="${UNBROKEN}" data-values='${JSON.stringify([UNBROKEN])}'></prism-chip-list>`
   },
   "prism-option": {
     default: `<prism-field type="select" label="Theme"><prism-option value="system">System</prism-option><prism-option value="light">Light</prism-option></prism-field>`,
@@ -432,6 +455,8 @@ const SPECIMENS = {
     end: opener("Open the evidence drawer", `<prism-dialog heading="Evidence" placement="end" modeless><p>The evidence of a finding, beside the page.</p></prism-dialog>`),
     modeless: opener("Open a modeless dialog", `<prism-dialog heading="Evidence" placement="end" modeless><p>The page behind stays usable; Escape closes this.</p></prism-dialog>`),
     "fixed-height": opener("Open a fixed-height dialog", `<prism-dialog heading="Settings" size="lg" height="fixed"><p>The dialog keeps its height whatever it shows; on a phone it fills the window.</p></prism-dialog>`),
+    subheading: opener("Open a dialog with a subheading", `<prism-dialog heading="Workspace settings" subheading="Exports" size="lg" height="fixed"><p>The subheading names what the dialog configures.</p></prism-dialog>`),
+    alert: opener("Open an alert dialog", `<prism-dialog heading="Discard 2 unsaved changes?" size="sm" alert><p>The workspace name and the issue labels go back to their saved values.</p><prism-button slot="footer" variant="danger">Discard</prism-button><prism-button slot="footer" variant="primary" autofocus>Keep editing</prism-button></prism-dialog>`),
     "long-content": opener("Open a long dialog", `<prism-dialog heading="Command palette" size="lg">${repeat(30, (index) => `<p>Paragraph ${index + 1} of a body that scrolls inside the dialog.</p>`)}</prism-dialog>`),
     "long-text": opener(LONG, `<prism-dialog heading="${LONG}"><p>${LONG} ${LONG}</p></prism-dialog>`),
     "unbroken-name": opener(UNBROKEN, `<prism-dialog heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-dialog>`)
@@ -441,7 +466,10 @@ const SPECIMENS = {
     open: popoverFor("Show the record", `<p>Opens anchored to its button and stays inside the window.</p><prism-button size="sm">Copy link</prism-button>`, { heading: "Record" }),
     "long-content": popoverFor("Show many lines", repeat(30, (index) => `<p>Line ${index + 1} of a popover that scrolls inside itself.</p>`), { heading: "Many lines" }),
     "long-text": popoverFor(LONG, `<p>${LONG} ${LONG}</p>`, { heading: LONG }),
-    "unbroken-name": popoverFor(UNBROKEN, `<p>${UNBROKEN}</p>`, { heading: UNBROKEN })
+    "unbroken-name": popoverFor(UNBROKEN, `<p>${UNBROKEN}</p>`, { heading: UNBROKEN }),
+    anchored: anchoredFor("Open a note beside this", `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too?</p>${noteActions(true)}</prism-note>`, { heading: "Note on Signed export" }),
+    "anchored-below": anchoredFor("Open a note below this", `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>The margin is too narrow, so the note opens below its words.</p></prism-note>`, { heading: "Note on Signed export", below: true }),
+    "pinned-foot": anchoredFor("Open a long thread", `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(16)}</prism-note>`, { heading: "Note on Signed export", foot: `<prism-field type="textarea" label="Reply"></prism-field>` })
   },
   "prism-hover-card": {
     short: hoverCardFor("Show a short card", `<p class="eyebrow">Initiative</p><h3>Shared record store</h3><p>Let every checkout and machine of a workspace share one record store.</p>`),
@@ -562,6 +590,7 @@ const SPECIMENS = {
   "prism-doc": {
     default: `<prism-doc><h3>Contract</h3><p>The review server serves every file under the kit folder.</p></prism-doc>`,
     rich: `<prism-doc><h2>Retries</h2><p>A request retries with <code>backoff</code> until <a href="#entry-prism-doc">a total deadline</a>.</p><ul><li>Each retry waits longer.</li><li>No retry outlives the deadline.</li></ul><blockquote><p>Retries never hide a failure.</p></blockquote><table><tr><th>Term</th><th>Meaning</th></tr><tr><td>Deadline</td><td>The time the last retry must end by.</td></tr></table><pre><code><span class="tok-keyword">const</span> deadline = <span class="tok-number">30</span>;</code></pre></prism-doc>`,
+    notes: noteDoc(`<h3 data-block="0">Signed export</h3><p data-block="1">The system shall produce a report <mark data-notes="n-1">signed with the <mark data-notes="n-1 n-2">service key</mark></mark> within one minute.<prism-note-marker count="2" state="open" label="2 open notes"></prism-note-marker></p><p data-block="2" data-notes="n-3" data-current>A signature lets a reader check the report.<prism-note-marker count="1" state="open" current label="1 open note"></prism-note-marker></p><p data-block="3" data-notes="n-4" data-tone="changed">Downloads need a fresh sign-in.<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker></p><p data-block="4">An addressed note highlights nothing.<prism-note-marker count="12" state="addressed" label="12 addressed notes"></prism-note-marker></p>`),
     diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p></prism-doc>`,
     "long-text": `<prism-doc><h3>${LONG}</h3><p>${LONG} ${LONG}</p></prism-doc>`,
     "unbroken-name": `<prism-doc><h3>${UNBROKEN}</h3><p><code>${UNBROKEN}</code></p><table><tr><th>${UNBROKEN}</th><td>${UNBROKEN}</td></tr></table></prism-doc>`
@@ -668,6 +697,7 @@ const third = 3;</code></pre></prism-code>`,
     default: `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started" label="1 of 5 done"></prism-slice-bar>`,
     "not-started": `<prism-slice-bar statuses="not-started,not-started,not-started" label="0 of 3 started"></prism-slice-bar>`,
     done: `<prism-slice-bar statuses="done,done" label="2 of 2 done"></prism-slice-bar>`,
+    titled: `<prism-slice-bar statuses="done,in-progress,blocked" titles="Retry timed-out requests&#10;Emit retry metrics&#10;Retry dropped connections" label="1 of 3 done"></prism-slice-bar>`,
     "long-text": `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started,deferred" label="${LONG}"></prism-slice-bar>`,
     "unbroken-name": `<prism-slice-bar statuses="done,in-progress" label="${UNBROKEN}"></prism-slice-bar>`
   },
@@ -713,6 +743,59 @@ const third = 3;</code></pre></prism-code>`,
     info: noteOf("info", "Shown for the chosen branch only."),
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
+  },
+  "prism-note-marker": {
+    open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,
+    addressed: `<prism-note-marker count="2" state="addressed" label="2 addressed notes"></prism-note-marker>`,
+    changed: `<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker>`,
+    current: `<prism-note-marker count="3" state="open" current label="3 open notes"></prism-note-marker><prism-note-marker count="2" state="addressed" current label="2 addressed notes"></prism-note-marker>`,
+    "two-digits": `<prism-note-marker count="12" state="open" label="12 open notes"></prism-note-marker><prism-note-marker count="99" state="addressed" label="99 addressed notes"></prism-note-marker>`,
+    "long-text": `<prism-note-marker count="123456" state="open" label="${LONG}"></prism-note-marker>`,
+    "unbroken-name": `<prism-note-marker count="7" state="open" label="${UNBROKEN}"></prism-note-marker>`
+  },
+  "prism-note-nav": {
+    "none-chosen": `<prism-note-nav total="4"></prism-note-nav>`,
+    chosen: `<prism-note-nav index="2" total="4"></prism-note-nav>`,
+    "no-open-notes": `<prism-note-nav total="0"></prism-note-nav>`,
+    "long-text": `<prism-note-nav index="12345" total="123456"></prism-note-nav>`,
+    "unbroken-name": `<div class="catalog-narrow"><prism-note-nav index="99999" total="123456"></prism-note-nav></div>`
+  },
+  "prism-note": {
+    open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
+    question: `<prism-note type="question" state="open">${noteAuthor("Claude", { agent: true, item: "Authorize report access" })}<p>Should links expire after one hour?</p>${noteActions()}</prism-note>`,
+    changed: `<prism-note type="comment" state="open" changed>${noteAuthor("Dana Okafor")}<p slot="on">Written on \u201Clinks expire\u201D</p><blockquote slot="earlier">Requirement: links expire.</blockquote><p>Is an hour enough?</p>${noteActions()}</prism-note>`,
+    gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on \u201C<s>Scheduled exports</s>\u201D</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
+    addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,
+    collapsed: `<prism-note type="comment" state="addressed" collapsed>${noteAuthor("Dana Okafor-Lindqvist")}<p>${LONG}</p>${noteThread(2)}</prism-note>`,
+    thread: `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(3)}${noteActions()}<div slot="composer">${composerOf("")}</div></prism-note>`,
+    "long-text": `<prism-note type="question" state="open" changed>${noteAuthor(LONG, { agent: true, item: LONG })}<p slot="on">Written on \u201C${LONG}\u201D</p><blockquote slot="earlier">${LONG}</blockquote><p>${LONG} ${LONG}</p>${noteThread(1)}${noteActions(true)}</prism-note>`,
+    "unbroken-name": `<prism-note type="comment" state="addressed" collapsed>${noteAuthor(UNBROKEN, { agent: true, item: UNBROKEN })}<p>${UNBROKEN}</p>${noteThread(1)}</prism-note>`
+  },
+  "prism-mention": {
+    item: `<p class="catalog-note">Ask <prism-mention kind="item">Export activity reports</prism-mention> first.</p>`,
+    session: `<p class="catalog-note">Ask <prism-mention kind="session">Claude \xB7 Authorize report access</prism-mention> first.</p>`,
+    delivered: `<prism-mention kind="session" state="delivered">Claude \xB7 Authorize report access</prism-mention>`,
+    pending: `<prism-mention kind="session" state="pending">Claude \xB7 Review</prism-mention>`,
+    "not-reached": `<prism-mention kind="session" state="not-reached">Claude \xB7 Retries</prism-mention>`,
+    reached: `<prism-mention kind="item" state="reached">Export activity reports</prism-mention>`,
+    kept: `<prism-mention kind="item" state="kept">Audit follow-up</prism-mention>`,
+    reason: `<prism-mention kind="session" state="not-reached" reason="The session ended, and no wake or resume could continue it.">Claude \xB7 Retries</prism-mention>`,
+    "long-text": `<p class="catalog-note">${LONG} <prism-mention kind="item" state="kept" reason="${LONG}">${LONG}</prism-mention></p>`,
+    "unbroken-name": `<p class="catalog-note"><prism-mention kind="session" state="pending" reason="${UNBROKEN}">${UNBROKEN}</prism-mention></p>`
+  },
+  "prism-mention-picker": {
+    closed: composerOf("Look at the export"),
+    kinds: composerOf("Look @"),
+    names: composerOf("Look @codex", { choose: 1 }),
+    "no-match": composerOf("Look @nobody", { choose: 1 }),
+    "long-text": composerOf("@", { choose: 0, kinds: `<prism-mention-kind value="item" label="${LONG}" hint="${LONG}"><prism-list-item value="long">${LONG}</prism-list-item></prism-mention-kind>` }),
+    "unbroken-name": composerOf("@", { choose: 0, kinds: `<prism-mention-kind value="item" label="${UNBROKEN}" hint="${UNBROKEN}"><prism-list-item value="unbroken">${UNBROKEN}</prism-list-item></prism-mention-kind>` })
+  },
+  "prism-mention-kind": {
+    kind: composerOf("@"),
+    names: composerOf("@", { choose: 0 }),
+    "long-text": composerOf("@", { kinds: `<prism-mention-kind value="item" label="${LONG}" hint="${LONG}"><prism-list-item value="long">${LONG}</prism-list-item></prism-mention-kind>` }),
+    "unbroken-name": composerOf("@", { kinds: `<prism-mention-kind value="item" label="${UNBROKEN}" hint="${UNBROKEN}"><prism-list-item value="unbroken">${UNBROKEN}</prism-list-item></prism-mention-kind>` })
   }
 };
 function fallback(tag, text) {
@@ -829,19 +912,37 @@ function apply() {
 toolbar();
 apply();
 scope.innerHTML = [designValues(), ...KIT_ELEMENTS.map(entryMarkup)].join("");
+for (const list of scope.querySelectorAll("prism-chip-list[data-values]")) list.values = JSON.parse(list.dataset.values ?? "[]");
 paintSwatches(scope);
 await loadPreferences();
 apply();
 scope.addEventListener("click", (event) => {
-  const button = event.target.closest?.("prism-button[data-opens], prism-button[data-toast], prism-button[data-shows-card]");
+  const button = event.target.closest?.("prism-button[data-opens], prism-button[data-toast], prism-button[data-shows-card], prism-button[data-anchors]");
   for (const card of document.querySelectorAll("prism-hover-card:not([hidden])")) if (!card.contains(event.target) && card.id !== button?.dataset.showsCard) card.hidden = true;
   if (!button) return;
   if (button.dataset.showsCard) {
     const card = document.getElementById(button.dataset.showsCard);
     if (card.hidden) card.showAt(button);
     else card.hidden = true;
+  } else if (button.dataset.anchors) {
+    const popover = document.getElementById(button.dataset.anchors);
+    if (popover?.isOpen) popover.close();
+    else popover?.anchorTo(button, button.hasAttribute("data-below") ? button.closest(".catalog-stage") : button);
   } else if (button.dataset.opens) document.getElementById(button.dataset.opens)?.show();
   else document.querySelector("prism-toast")?.show(button.dataset.toast, { tone: button.dataset.tone, action: button.dataset.toastAction ? { text: button.dataset.toastAction, run: () => {
   } } : void 0 });
 });
+customElements.whenDefined("prism-mention-picker").then(() => requestAnimationFrame(() => {
+  for (const field of scope.querySelectorAll("prism-field[data-catalog-types]")) {
+    const control = field.control;
+    if (!control) continue;
+    control.setSelectionRange(control.value.length, control.value.length);
+    control.dispatchEvent(new Event("input", { bubbles: true }));
+    const choose = Number(field.dataset.catalogTypes);
+    if (choose < 0) continue;
+    const press = (key) => control.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    for (let step = 0; step < choose; step += 1) press("ArrowDown");
+    press("Enter");
+  }
+}));
 scope.setAttribute("aria-busy", "false");

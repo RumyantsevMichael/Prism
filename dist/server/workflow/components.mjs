@@ -31,7 +31,50 @@ function repositoryOf(lines) {
   return { name: ROOT_NAME };
 }
 const invalid = (entry, reason) => new ComponentError("component_invalid", `The ## Components declaration in .prism/workflow.md is invalid: ${JSON.stringify(entry)} ${reason}`, { entry });
+const invalidYaml = (entry, reason) => new ComponentError("component_invalid", `The components declaration in .prism/workflow.yaml is invalid: ${JSON.stringify(entry)} ${reason}`, { entry });
+const NAME_RULE = "lowercase letters, digits, hyphens, or underscores of at most 64 characters that start and end with a letter or digit.";
+const yamlData = (config) => config?.format === "yaml" && config?.yaml?.data && typeof config.yaml.data === "object" ? config.yaml.data : null;
+function yamlRepositoryOf(data) {
+  const value = typeof data.repository === "string" ? data.repository.trim() : "";
+  if (none(value)) return { name: ROOT_NAME };
+  return COMPONENT_NAME.test(value) ? { name: value } : { entry: `repository: ${value}` };
+}
+function yamlDeclaration(data) {
+  const repository = yamlRepositoryOf(data);
+  if (repository.entry !== void 0) throw invalidYaml(repository.entry, `names the repository with a name that is not ${NAME_RULE}`);
+  const stack = typeof data.stack?.testCommand === "string" ? data.stack.testCommand.trim() : "";
+  const root = { name: repository.name, identity: `${repository.name}/${repository.name}`, folder: "", testCommand: none(stack) ? null : stack, dependsOn: [] };
+  const declared = [];
+  for (const [name, spec] of Object.entries(data.components ?? {})) {
+    const entry = `components.${name}`;
+    if (!COMPONENT_NAME.test(name)) throw invalidYaml(entry, `names a component with a name that is not ${NAME_RULE}`);
+    const folder = typeof spec?.folder === "string" ? componentPath(spec.folder) : null;
+    if (folder === null) throw invalidYaml(entry, "names a folder that is not a project-relative path.");
+    if (name === root.name) throw invalidYaml(entry, `declares the name of the root component ${root.name}.`);
+    const command = typeof spec?.testCommand === "string" ? spec.testCommand.trim() : "";
+    const component = { name, identity: `${repository.name}/${name}`, folder, testCommand: none(command) ? null : command, dependsOn: [], line: entry, commandSet: true };
+    for (const dependency of spec?.dependsOn ?? []) {
+      const parts = dependency.trim().split("/");
+      if (parts.length > 2 || !parts.every((part) => COMPONENT_NAME.test(part))) throw invalidYaml(entry, "names a dependency that is neither a component name nor <repository>/<component>.");
+      component.dependsOn.push(dependency.trim());
+    }
+    declared.push(component);
+  }
+  const sharedPaths = [];
+  for (const item of data.sharedPaths ?? []) {
+    const shared = componentPath(item);
+    if (shared === null) throw invalidYaml(`sharedPaths: ${item}`, "lists a shared path that is not a project-relative path.");
+    sharedPaths.push(shared);
+  }
+  return { repository, root, declared, sharedPaths };
+}
 function readComponents(config) {
+  const data = yamlData(config);
+  const { repository, root, declared, sharedPaths } = data ? yamlDeclaration(data) : markdownDeclaration(config);
+  const file = data ? ".prism/workflow.yaml" : ".prism/workflow.md";
+  return checkedDeclaration(repository.name, root, declared, sharedPaths, file);
+}
+function markdownDeclaration(config) {
   const lines = config?.lines ?? {};
   const repository = repositoryOf(lines.Workspace ?? []);
   if (repository.line !== void 0) throw invalid(repository.line, "names the repository with a name that is not lowercase letters, digits, hyphens, or underscores of at most 64 characters that start and end with a letter or digit.");
@@ -82,10 +125,14 @@ function readComponents(config) {
       throw invalid(line, "uses a label other than Test command or Depends on.");
     }
   }
+  return { repository, root, declared, sharedPaths };
+}
+function checkedDeclaration(repositoryName, root, declared, sharedPaths, file) {
+  const repository = { name: repositoryName };
   for (const [index, left] of declared.entries()) {
     for (const right of declared.slice(index + 1)) {
       if (inside(left.folder, right.folder) || inside(right.folder, left.folder)) {
-        throw new ComponentError("component_overlap", `The components ${left.name} (${left.folder}) and ${right.name} (${right.folder}) declared in .prism/workflow.md overlap: each component needs a folder of its own, outside every other component's folder.`, { components: [{ name: left.name, folder: left.folder }, { name: right.name, folder: right.folder }] });
+        throw new ComponentError("component_overlap", `The components ${left.name} (${left.folder}) and ${right.name} (${right.folder}) declared in ${file} overlap: each component needs a folder of its own, outside every other component's folder.`, { components: [{ name: left.name, folder: left.folder }, { name: right.name, folder: right.folder }] });
       }
     }
   }
@@ -97,7 +144,7 @@ function readComponents(config) {
   for (const component of declared) {
     for (const dependency of component.dependsOn) {
       const name = local(dependency);
-      if (name !== null && !names.has(name)) throw new ComponentError("component_dependency_unknown", `The component ${component.name} declared in .prism/workflow.md depends on ${dependency}, which is neither a declared component nor the root component ${root.name}.`, { component: component.name, dependency });
+      if (name !== null && !names.has(name)) throw new ComponentError("component_dependency_unknown", `The component ${component.name} declared in ${file} depends on ${dependency}, which is neither a declared component nor the root component ${root.name}.`, { component: component.name, dependency });
     }
   }
   const edges = (component) => [...new Set(component.dependsOn.map(local).filter((name) => name !== null))].map((name) => names.get(name));
@@ -123,7 +170,7 @@ function readComponents(config) {
     const back = [start];
     for (let node = previous.get(start); node !== start; node = previous.get(node)) back.push(node);
     const cycle = [start, ...back.slice(1).reverse(), start].map((component) => component.name);
-    throw new ComponentError("component_cycle", `The components declared in .prism/workflow.md depend on each other in a cycle: ${cycle.join(" -> ")}.`, { cycle });
+    throw new ComponentError("component_cycle", `The components declared in ${file} depend on each other in a cycle: ${cycle.join(" -> ")}.`, { cycle });
   }
   const view = ({ name, identity, folder, testCommand, dependsOn }) => ({ name, identity, folder, testCommand, dependsOn: [...dependsOn] });
   const rootComponent = view(root);
@@ -131,6 +178,8 @@ function readComponents(config) {
   return { repository: repository.name, root: rootComponent, declared: components, components: [rootComponent, ...components], sharedPaths };
 }
 function listsComponents(config) {
+  const data = yamlData(config);
+  if (data) return data.components !== null && typeof data.components === "object" && Object.keys(data.components).length > 0;
   return (config?.lines?.Components ?? []).some((line) => {
     const top = /^-\s+(.*?)\s*$/.exec(line);
     return top !== null && label(/^([^:]*)/.exec(top[1])[1]) !== "shared paths";
@@ -142,7 +191,8 @@ function listComponents(config) {
     declaration = readComponents(config);
   } catch (error) {
     if (!(error instanceof ComponentError)) throw error;
-    return { repository: repositoryOf(config?.lines?.Workspace ?? []).name ?? null, declared: [], problem: { code: error.code, message: error.message } };
+    const data = yamlData(config);
+    return { repository: (data ? yamlRepositoryOf(data) : repositoryOf(config?.lines?.Workspace ?? [])).name ?? null, declared: [], problem: { code: error.code, message: error.message } };
   }
   const identity = (dependency) => dependency.includes("/") ? dependency : `${declaration.repository}/${dependency}`;
   return {

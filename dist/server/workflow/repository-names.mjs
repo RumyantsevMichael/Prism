@@ -81,10 +81,12 @@ async function registrationsFolder(base, fail) {
   if (info.isSymbolicLink() || !info.isDirectory()) throw fail("invalid_path", `The registration location ${REPOSITORIES} must be a folder inside the record store, not a symbolic link or a file.`, { storeLayout: true });
   return folder;
 }
-async function registrationBytes(target) {
+async function readRegistrationFile(target, unchanged = () => false) {
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
-    if (!(await handle.stat()).isFile()) return null;
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile()) return null;
+    if (unchanged(info)) return { info, bytes: null };
     const buffer = Buffer.alloc(REGISTRATION_MAX_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -92,10 +94,13 @@ async function registrationBytes(target) {
       if (bytesRead === 0) break;
       length += bytesRead;
     }
-    return length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length);
+    return { info, bytes: length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length) };
   } finally {
     await handle.close();
   }
+}
+async function registrationBytes(target) {
+  return (await readRegistrationFile(target))?.bytes ?? null;
 }
 async function readRegistrations(base, fail) {
   const folder = await registrationsFolder(base, fail);
@@ -309,6 +314,70 @@ async function confirmRegistration(base, name, facts, fail, contents, mark) {
     await mark.release();
   }
 }
+const REPOSITORY_NAME_RULE = `A repository name uses lowercase letters, digits, hyphens, or underscores, starting and ending with a letter or digit, with at most ${NAME_MAX} characters, and is no Windows device name, which is con, prn, aux, nul, com0 to com9, or lpt0 to lpt9.`;
+async function writeRegistration(base, name, change, fail) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  return withRegistrationLock(base, fail, async () => {
+    const contents = await change(await readRegistrations(base, fail));
+    await writeAtomically(registrationFile(base, name), serialize(contents));
+    return contents;
+  });
+}
+const syncConfirms = (status) => CONFIRMING.has(status?.state);
+async function registerConfirmed(base, name, decide2, fail, unconfirmed2, { sync = true } = {}) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  if (!sync) return writeRegistration(base, name, decide2, fail);
+  const written = await withRegistrationLock(base, fail, async () => {
+    const contents2 = await decide2(await readRegistrations(base, fail));
+    const mark2 = await markPending(base, name);
+    try {
+      await writeAtomically(registrationFile(base, name), serialize(contents2));
+    } catch (error) {
+      await mark2.release();
+      throw error;
+    }
+    return { contents: contents2, mark: mark2 };
+  });
+  const { contents, mark } = written;
+  const withdrawn = async () => {
+    await withRegistrationLock(base, fail, () => withdraw(base, name, contents)).catch(() => withdraw(base, name, contents)).catch(() => {
+    });
+    scheduleRecordSync(base);
+  };
+  try {
+    let status;
+    try {
+      status = await syncRecordStoreNow(base);
+    } catch (error) {
+      status = { state: "sync_failed", message: error?.message };
+    }
+    if (!syncConfirms(status)) {
+      await withdrawn();
+      throw unconfirmed2(status);
+    }
+    let refusal2 = null;
+    await withRegistrationLock(base, fail, async () => {
+      const registrations = await readRegistrations(base, fail);
+      const own = registrations.find((item) => item.name === name);
+      if (!own || own.unreadable || JSON.stringify(own.document) !== JSON.stringify(contents)) {
+        refusal2 = fail("repository_exists", `Another computer registered a repository named ${name} in this workspace meanwhile. Choose another name.`, { field: "name" });
+        return;
+      }
+      try {
+        await decide2(registrations.filter((item) => item.name !== name));
+      } catch (error) {
+        refusal2 = error;
+        await withdraw(base, name, contents);
+        scheduleRecordSync(base);
+      }
+    });
+    if (refusal2) throw refusal2;
+    return contents;
+  } finally {
+    await mark.release();
+  }
+}
+const readStoreRegistrations = (base, fail) => readRegistrations(base, fail);
 async function checkRepositoryName(options) {
   const checked = await checkName(options);
   if (checked.repository) await recordAccepted(options.root, options.base, checked.repository);
@@ -371,10 +440,16 @@ async function checkName({ root, base, name, fail, beforeWrite = async () => {
 export {
   REPOSITORIES,
   REPOSITORY_NAME,
+  REPOSITORY_NAME_RULE,
   REPOSITORY_REFUSALS,
   checkRepositoryName,
   portableRepositoryName,
+  readRegistrationFile,
+  readStoreRegistrations,
+  registerConfirmed,
   remoteIdentity,
   repositoryId,
-  sameRemote
+  sameRemote,
+  syncConfirms,
+  writeRegistration
 };
