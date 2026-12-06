@@ -79,7 +79,7 @@ const initialized = new Promise<void>((resolve) => { hostInitialized = resolve; 
 let initializeRequest: any = null;
 setTimeout(() => hostInitialized(), INITIALIZE_GRACE_MS).unref();
 
-const hello = () => relayHello({ release, client, hostSession: process.env.CLAUDE_CODE_SESSION_ID || null });
+const hello = () => relayHello({ release, client, hostSession: process.env.CLAUDE_CODE_SESSION_ID || null, commands: true });
 
 type Session = { discovery: any; id: string; seq: number };
 

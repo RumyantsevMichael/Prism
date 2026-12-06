@@ -8,6 +8,7 @@ import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
+import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
@@ -288,9 +289,11 @@ export function killGroup(child: any, signal: any) {
 // directories for the server. A test command inherits none of them, so it runs as it would in the user's shell: Node would warn on
 // stderr under the proxy setting, and a project that reads plugin data, such as Prism itself, would read the host's.
 // The store Git settings that the personal server hands a context are its store clones' alone, so a test command never sees them either.
+// Under the personal server, a context runs with only the machine's variables and Prism's own, so a test command takes the environment of
+// the session that asked for the run, which the server handed this context alone, as it would run in that session's own shell.
 const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
-function commandEnvironment() {
-  return Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
+export function commandEnvironment(session: Readonly<Record<string, string>> | null = sessionCommandEnvironmentOf()) {
+  return Object.fromEntries(Object.entries<any>(session ?? process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
 
 function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any }) {
