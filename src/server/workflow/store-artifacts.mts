@@ -11,6 +11,7 @@ import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
 import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
+import { proposedFile } from "./proposed-files.mjs";
 import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
@@ -1472,6 +1473,9 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
     const seen = await seenScopes(projectRoot);
     const held = await holders(seen, address, scopesFor(seen, address.kind, null));
     if (held.length > 1) throw ambiguous(normalized, held);
+    // While a format migration run asks, the page of a file it writes shows the proposed file, also before the file exists.
+    const proposal = await proposedFile(projectRoot, normalized, held.length ? { scope: held[0].scope } : {});
+    if (proposal) return reviewedProposal(seen, address, normalized, held[0] ?? null, proposal, { commentOffset, noteOffset });
     if (!held.length) return null;
     const [{ scope, target, record }] = held;
     const modifiedAt = (await lstat(target).catch(() => null))?.mtimeMs ?? null;
@@ -1490,6 +1494,39 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
   });
+}
+
+/**
+ * What the review browser shows of a file that an asking format migration run proposes, as reviewStoreArtifact answers for a stored one:
+ * the proposed text with its version, blocks, and notes in place of the stored ones, compared with the source as the migration read it,
+ * and proposed { run, migration, version, proposedAt, source, points, open }; the stored artifact, when the target holds one, keeps its acceptance and comments.
+ */
+async function reviewedProposal(seen: any, address: any, name: string, stored: any, proposal: any, { commentOffset, noteOffset }: { commentOffset: number; noteOffset: number }) {
+  const scope = stored?.scope ?? seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  const bytes = Buffer.from(proposal.content, "utf8");
+  const record = { version: proposal.version };
+  let acceptance: any = { accepted: null, changed: true, acceptedFrom: null };
+  let modifiedAt = null;
+  if (stored) {
+    modifiedAt = (await lstat(stored.target).catch(() => null))?.mtimeMs ?? null;
+    const status = await withMovedAcceptance(seen, scope, address, name, await statusRecordOf(seen, scope, address), contentOf(name, stored.record));
+    const { acceptedVersion } = status;
+    const acceptedText = acceptedVersion === null ? null : await acceptedBytes(seen, name, acceptedVersion).then((kept) => artifactText(kept), () => null);
+    acceptance = {
+      accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
+      changed: acceptedVersion !== proposal.version,
+      acceptedFrom: statusFields(address.kind, status, stored.record.version).acceptedFrom ?? null
+    };
+  }
+  // The proposed file compares with its source as the migration read it, which the run keeps; a run that kept no source text compares with nothing it can show.
+  const held = typeof proposal.sourceText === "string";
+  const baseline = { kind: "source", version: held ? proposal.sourceVersion : null, content: held ? proposal.sourceText : null, at: proposal.proposedAt, by: null, gate: null, held, source: proposal.source };
+  const { content: _content, sourceText: _sourceText, sourceVersion: _sourceVersion, target: _target, ...proposed } = proposal;
+  return {
+    path: name, scope, bytes, version: proposal.version, modifiedAt, ...acceptance, baseline, approvals: [], proposed,
+    ...(stored ? await listComments(seen, scope, address, commentOffset) : { comments: [], totalComments: 0, nextCommentOffset: null }),
+    ...(await listNotes(seen, scope, address, { name, content: proposal.content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true }))
+  };
 }
 
 const NO_BASELINE = Object.freeze({ kind: "none", version: null, content: null, at: null, by: null, gate: null, held: false });
