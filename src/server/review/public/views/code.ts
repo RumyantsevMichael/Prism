@@ -169,16 +169,16 @@ const filesUrl = (current: any, folder: string | null) => `./api/code/files?${qu
 // A file's versions are read with the difference of the version it opens, the one the person chose or else the first, so the file opens with one request.
 const chosenVersion = (current: any) => memory.versions.get(`${current.file.repository}:${current.file.path}`) ?? "first";
 const versionsUrl = (current: any) => `./api/code/versions?${query(current, { scope: current.scope, repository: current.file.repository, path: current.file.path, diff: chosenVersion(current) })}`;
-// A file of a repository whose code content is off is read as a record's link reads it, from a checkout on this machine.
-const checkoutUrl = (current: any) => `./api/artifact?ref=${encodeURIComponent(`code:${current.file.repository}:${current.file.path}`)}`;
 
 const filesChoice = (current: any) => current.unknown ? "all" : memory.files.get(current.scope) ?? (current.scope === "all" ? "all" : "touched");
 const answered = (entry: any) => entry?.status === 200 ? entry.json : null;
 const failed = (entry: any) => entry?.status === 503;
 const preparing = (entry: any) => entry?.status === 202 || entry?.status === 0;
 
-// The repositories whose files the tree can list: those whose top-level entry has no error and whose code content is not off.
-const browsable = (entry: any) => entry.state !== "off" && !entry.error;
+// The repositories whose files the tree can list: those whose top-level entry has no error and that Prism holds a clone of, so neither one it still clones nor one whose clone never succeeded.
+const browsable = (entry: any) => entry.state !== "preparing" && entry.cloned !== false && !entry.error;
+// Whether the tree lists a repository that Prism still clones, whose row opens its files once the clone ends.
+const cloning = (cache: Map<string, any>, current: any) => (answered(cache.get(filesUrl(current, null)))?.entries ?? []).some((entry: any) => entry.state === "preparing");
 
 // The listings that the tree needs: each repository's root in Touched, to know whether it holds a touched file, and each open folder that a shown listing holds.
 function neededListings(current: any, cache: Map<string, any>) {
@@ -216,7 +216,6 @@ function neededUrls(current: any, cache: Map<string, any>) {
   if (current.file) {
     const url = versionsUrl(current);
     urls.push(url);
-    if (cache.get(url)?.json?.code === "code_off") urls.push(checkoutUrl(current));
   }
   return urls;
 }
@@ -259,9 +258,11 @@ async function sync(current: any, { fresh = false } = {}) {
     if (generation !== current.generation) return;
     current.cache = cache;
     draw(current);
-    if ([...cache.values()].some(preparing)) {
+    // A repository that Prism still clones is asked about again too, so its row opens its files once the clone ends, without a reload.
+    if ([...cache.values()].some(preparing) || cloning(cache, current)) {
       current.retry = setTimeout(() => {
         for (const [url, entry] of current.cache) if (preparing(entry)) current.cache.delete(url);
+        if (cloning(current.cache, current)) current.cache.delete(filesUrl(current, null));
         void sync(current);
       }, RETRY_MS);
     }
@@ -307,7 +308,6 @@ function treeHtml(current: any) {
     const href = current.ctx.pageHref?.(ref);
     return `<prism-tree-item label="${escapeHtml(nameOf(entry.path))}" value="${escapeHtml(entry.path)}" data-code-file="${escapeHtml(ref)}"${href ? ` href="${escapeHtml(href)}"` : ""}>${icon("file")}${word}${marks(entry.people)}</prism-tree-item>`;
   };
-  const writable = current.ctx.canWrite?.() ?? false;
   const rows = answered(top).entries.map((entry: any) => {
     const name = entry.path;
     const root = browsable(entry) ? cache.get(filesUrl(current, name)) : null;
@@ -318,8 +318,14 @@ function treeHtml(current: any) {
     let children = "";
     let tip = "";
     if (entry.error) end = quietNote(`Prism could not read ${name} just now.`, `repository:${name}`);
-    else if (entry.state === "off") end = `${flag("Off", "is-muted")}${writable ? `<prism-button slot="end" size="sm" variant="ghost" data-code-on="${escapeHtml(name)}">Turn code content on</prism-button>` : ""}`;
-    else {
+    // A repository that Prism still clones, or whose clone never succeeded, is a row without children, which says so and why.
+    else if (entry.state === "preparing") {
+      end = flag("Preparing", "is-muted");
+      tip = [name, "Preparing", `Prism is cloning the code of ${name}.`].join(" · ");
+    } else if (!browsable(entry)) {
+      end = flag("Unreachable");
+      tip = [name, "Unreachable", entry.message].filter(Boolean).join(" · ");
+    } else {
       end = badges(entry.components, name);
       if (entry.state === "unreachable") {
         end += flag("Unreachable");
@@ -454,18 +460,6 @@ function notesOf(versions: any, open: any) {
   return { html: html ? `<div class="code-place-notes">${html}</div>` : "", own };
 }
 
-// With code content off, Prism keeps no versions of the file, so the view shows the file as a checkout on this machine holds it, or says why it cannot.
-function checkoutHtml(current: any) {
-  const entry = current.cache.get(checkoutUrl(current));
-  if (!entry || preparing(entry)) return message(`<prism-spinner label="Reading the file"></prism-spinner>`);
-  const read = answered(entry);
-  const off = `The code content of ${current.file.repository} is off, so Prism shows no versions of this file.`;
-  if (typeof read?.content !== "string") return message(emptyState("No versions to show", `${off} Turn code content on from the repository's row to see them.`));
-  const content = read.content.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  const rows = content.split("\n").map((text: string) => ({ text }));
-  return `${message(`<prism-inline-note tone="info">${icon("info", "start", "xs")}<span>${escapeHtml(`${off} This is the file as a checkout on this machine holds it.`)}</span></prism-inline-note>`)}${codeRowsHtml(read, rows, current.file.path)}`;
-}
-
 // The versions answer that the file pane shows: the one read for the version that the person chose, or, while that read goes on, the one shown last for the same file.
 function shownVersions(current: any) {
   const entry = current.cache.get(versionsUrl(current));
@@ -490,7 +484,8 @@ function fileHtml(current: any) {
   let body;
   if (!entry || preparing(entry)) body = `${head()}${message(`<prism-spinner label="Reading the file's versions"></prism-spinner>`)}`;
   else if (failed(entry)) body = `${head()}${message(quietNote("Prism could not read this file just now.", "file").replace(' slot="end"', ""))}`;
-  else if (entry.json?.code === "code_off") body = `${head()}${checkoutHtml(current)}`;
+  // A repository whose clone never succeeded has no versions of the file, and the view gives Git's reason.
+  else if (entry.json?.code === "code_unreachable") body = `${head()}${message(emptyState("Unreachable", entry.json.message ?? `Prism could not clone the code of ${current.file.repository}.`))}`;
   else if (!versions) body = `${head()}${message(notShown(entry, "The review app could not read this file."))}`;
   else {
     const open = openVersion(versions) ?? { id: versions.diff?.version ?? null, base: true };
@@ -630,7 +625,7 @@ function bind(current: any) {
   }
   container.addEventListener("click", (event: any) => {
     keep = Boolean(event.ctrlKey || event.metaKey);
-    const target = event.target.closest?.("[data-code-retry], [data-code-on], [data-code-back]");
+    const target = event.target.closest?.("[data-code-retry], [data-code-back]");
     if (!target || !page) return;
     if (target.dataset.codeRetry !== undefined) {
       event.preventDefault();
@@ -642,16 +637,6 @@ function bind(current: any) {
         page.cache.delete(filesUrl(page, which));
         void sync(page);
       }
-    } else if (target.dataset.codeOn !== undefined) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (target.hasAttribute("disabled")) return;
-      target.setAttribute("disabled", "");
-      void Promise.resolve(page.ctx.setCode?.(target.dataset.codeOn, true)).catch((error: any) => ({ message: error.message })).then((answer: any) => {
-        if (answer?.message) page.ctx.showToast?.(answer.message);
-        page.ctx.refresh?.();
-        refreshCodePage();
-      });
     } else if (target.dataset.codeBack !== undefined) {
       memory.screen = "tree";
       draw(page);

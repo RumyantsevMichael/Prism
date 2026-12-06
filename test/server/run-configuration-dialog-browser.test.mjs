@@ -132,7 +132,9 @@ test("clause 3: confirming saves every changed choice as the initiative's settin
   const actions = history.map((entry) => entry.action).filter(Boolean);
   assert.ok(actions.indexOf("launch.run") > actions.lastIndexOf("initiative.models"), `the settings are saved before the launch: ${JSON.stringify(actions)}`);
   await s.open();
-  assert.match(await s.dialog.locator("[data-launch-latest]").innerText(), /Latest run · Claude Code/, "the latest run leads the dialog once there is one");
+  // The dialog reads the run listing after it opens, so the latest run fills in a moment later.
+  const latest = await settled(() => s.dialog.locator("[data-launch-latest]").innerText(), (text) => /Latest run · Claude Code/.test(text));
+  assert.match(latest, /Latest run · Claude Code/, "the latest run leads the dialog once there is one");
   assert.deepEqual(s.page.errors, []);
 });
 

@@ -1,7 +1,9 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { parseYamlConfig, yamlValue } from "../workflow/workflow-config.mjs";
 
 const WORKFLOW_CONFIG_RELATIVE_PATH = path.join(".prism", "workflow.md");
+const YAML_CONFIG_RELATIVE_PATH = path.join(".prism", "workflow.yaml");
 const WORKFLOW_CONFIG_MAX_BYTES = 256 * 1024;
 const REPOSITORY_INTELLIGENCE_HEADING = "Repository intelligence";
 
@@ -76,6 +78,10 @@ function parseCodeNibCommand(markdown: string) {
     throw invalidConfig("The CodeNib command setting has invalid Markdown quoting.");
   }
 
+  return checkedCommand(command);
+}
+
+function checkedCommand(command: string) {
   if (command === "n/a") return null;
   if (!command || !path.isAbsolute(command) || command.includes("\0")) {
     throw invalidConfig("The CodeNib command setting must be an absolute executable path or n/a.");
@@ -83,9 +89,18 @@ function parseCodeNibCommand(markdown: string) {
   return command;
 }
 
-export async function readCodeNibCommand(projectRoot: string) {
-  const canonicalRoot = await realpath(projectRoot);
-  const workflowConfigPath = path.join(canonicalRoot, WORKFLOW_CONFIG_RELATIVE_PATH);
+// The CodeNib command of a YAML configuration: repositoryIntelligence.codenibCommand, or null when the file gives none.
+function yamlCodeNibCommand(text: string) {
+  let data;
+  try { data = parseYamlConfig(text).data; }
+  catch (error) { throw invalidConfig(`The Prism workflow config cannot be read: ${error.message}`, error); }
+  const command = yamlValue(data, "repositoryIntelligence.codenibCommand");
+  return typeof command === "string" ? checkedCommand(command.trim()) : null;
+}
+
+// The text of one configuration file below the project root, or null when it does not exist.
+async function readConfigText(canonicalRoot: string, relative: string) {
+  const workflowConfigPath = path.join(canonicalRoot, relative);
   let canonicalConfigPath;
   try {
     canonicalConfigPath = await realpath(workflowConfigPath);
@@ -108,11 +123,18 @@ export async function readCodeNibCommand(projectRoot: string) {
     throw invalidConfig("The Prism workflow config is not a supported regular file.");
   }
 
-  let markdown;
   try {
-    markdown = await readFile(canonicalConfigPath, "utf8");
+    return await readFile(canonicalConfigPath, "utf8");
   } catch (error) {
     throw invalidConfig("The Prism workflow config could not be read.", error);
   }
-  return parseCodeNibCommand(markdown);
+}
+
+// The YAML configuration decides when the checkout holds one, else the Markdown one.
+export async function readCodeNibCommand(projectRoot: string) {
+  const canonicalRoot = await realpath(projectRoot);
+  const yaml = await readConfigText(canonicalRoot, YAML_CONFIG_RELATIVE_PATH);
+  if (yaml !== null) return yamlCodeNibCommand(yaml);
+  const markdown = await readConfigText(canonicalRoot, WORKFLOW_CONFIG_RELATIVE_PATH);
+  return markdown === null ? null : parseCodeNibCommand(markdown);
 }

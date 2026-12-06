@@ -8,7 +8,7 @@ sdm: "0.3"
 
 ## 1. Prepare
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read [EARS authoring](references/ears-authoring.md), the glossary, related requirements, relevant Accepted ADRs, features, and any configured product strategy.
 3. If durable sources conflict, stop with the conflict for user resolution.
 

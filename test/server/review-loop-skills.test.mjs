@@ -28,7 +28,7 @@ test("clause 30: orchestration waits for Prism's review loop gate and acts on ea
 test("clause 30: orchestration files one follow-up per deferred finding in the configured tracker, or a roadmap open question", async () => {
   const review = section(await skill("orchestrate"), "5. Review");
   assert.match(review, /tracker/i);
-  assert.match(review, /`\.prism\/workflow\.md`/);
+  assert.match(review, /the project.s settings/);
   assert.match(review, /open question/i);
   assert.ok(review.includes("`roadmap: <question>`"));
 });

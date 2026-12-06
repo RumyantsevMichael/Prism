@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readlink, realpath, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { writeAtomically } from "./artifact-store.mjs";
 import { ARTIFACT_MIGRATIONS, ARTIFACT_NAME_FORM, artifactAddress, artifactLocation, locationExcess, malformedArtifactName, repositoryScope, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { hasStatus, writtenStatus } from "./artifact-status.mjs";
@@ -14,6 +12,7 @@ import { generatedNotice } from "./projection.mjs";
 import { ARTIFACT_CONTENT_MAX, artifactText, artifactVersion, collidingPath, createMovedArtifacts, pathIndex, recordMovedStatus, seenArtifacts, storedArtifactIn, writeMovedView } from "./store-artifacts.mjs";
 import { roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGitAsync } from "../git.mjs";
 
 // On a checkout's first access to its store, the files Git tracks under its artifact paths move into its repository's scope once, and every file the move cannot take stays where it is.
 // The move writes the store and its ledger first and removes a checkout file only then, right before a tool result that reports the removal is written, and only while it holds the bytes the store took,
@@ -32,14 +31,13 @@ const BATCH_BYTES = 16 * 1024 * 1024;
 const MOVE_LOCK = Object.freeze({ renew: true, timeoutMs: 120000 });
 const LEDGER_SCHEMA = 1;
 const LIST_BUFFER = 256 * 1024 * 1024;
-const run = promisify(execFile);
 
 const byPath = (left: any, right: any) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 
 // The checkout's files that Git lists, as project-relative paths: tracked from the index, and with others the untracked ones that Git does not ignore, or with ignored the ignored ones.
 // Git runs without the checkout's file system monitor, so listing runs no program that the checkout's configuration names.
 async function gitFiles(root: string, args: string[], pathspecs = []) {
-  const { stdout } = await run("git", ["-c", "core.fsmonitor=false", "-C", root, "ls-files", "-z", ...args, "--", ...pathspecs], { maxBuffer: LIST_BUFFER, windowsHide: true });
+  const { stdout } = await execGitAsync(["-c", "core.fsmonitor=false", "-C", root, "ls-files", "-z", ...args, "--", ...pathspecs], { maxBuffer: LIST_BUFFER });
   return [...new Set(stdout.split("\0").filter(Boolean))].sort();
 }
 
@@ -99,7 +97,7 @@ const MARKER_READ_MAX = 64 * 1024;
  * Throws when Git cannot locate the markers, so a caller that cannot tell moves and removes nothing.
  */
 async function operationInProgress(root: string) {
-  const { stdout } = await run("git", ["-c", "core.fsmonitor=false", "-C", root, "rev-parse", ...OPERATION_MARKERS.flatMap((marker) => ["--git-path", marker])], { maxBuffer: LIST_BUFFER, windowsHide: true });
+  const { stdout } = await execGitAsync(["-c", "core.fsmonitor=false", "-C", root, "rev-parse", ...OPERATION_MARKERS.flatMap((marker) => ["--git-path", marker])], { maxBuffer: LIST_BUFFER });
   const located = stdout.split("\n").filter(Boolean);
   if (located.length !== OPERATION_MARKERS.length) throw new Error("git rev-parse did not locate every marker");
   const at = new Map<string, string>(OPERATION_MARKERS.map((marker, index) => [marker, path.resolve(root, located[index])]));
@@ -821,7 +819,7 @@ async function pruneCheckoutFolders(access: any, kinds: any, removed: any) {
  * Each tracked file left in the checkout, apart from the workflow configuration, whose text names the former path of a moved file or a file moved earlier, or the configured folder of a kind that lost either, as { file, lines, more },
  * with at most REFERENCE_LINES_MAX line numbers and the number of its other matching lines, at most REFERENCE_FILES_MAX files, with the count of the rest.
  */
-const WORKFLOW_CONFIG = ".prism/workflow.md";
+const WORKFLOW_CONFIGS = new Set([".prism/workflow.md", ".prism/workflow.yaml"]);
 async function referencesOf(access: any, kinds: any, tracked: any, movedFiles: any) {
   const none = { references: [], moreReferences: 0 };
   if (!movedFiles.length) return none;
@@ -832,7 +830,7 @@ async function referencesOf(access: any, kinds: any, tracked: any, movedFiles: a
   let more = 0;
   for (const file of tracked) {
     // The workflow configuration names the configured folders as the artifacts' addresses, which stay after the move, so its lines are no reference to update.
-    if (file === WORKFLOW_CONFIG) continue;
+    if (WORKFLOW_CONFIGS.has(file)) continue;
     const bytes = (await access.read(file, REFERENCE_BYTES_MAX).catch(() => null))?.bytes ?? null;
     if (bytes === null || bytes.includes(0)) continue;
     const lines: any[] = [];

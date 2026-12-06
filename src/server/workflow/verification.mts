@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +17,7 @@ import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 
 export { publicRemote };
 
@@ -197,7 +198,9 @@ async function pendingGate(projectRoot: string, initiative: string, id: string) 
 }
 
 // The approval gates follow the rule for every decision gate: the situation, each option's consequence, and a recommendation.
-const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. The command comes from `.prism/workflow.md`, and Prism has not run it in this folder before, so it asks you once. Whatever the command runs, runs with your shell, so check that it is the test command you expect.";
+// The gate names the configuration file the command came from, which a person or the settings screen may have changed.
+const approvalContext = (file: string) => `A slice is done only when Prism itself runs the project's tests and they pass. The command comes from \`${file}\`, and Prism has not run it in this folder before, so it asks you once. Whatever the command runs, runs with your shell, so check that it is the test command you expect.`;
+const configFileOf = (config: any) => (typeof config?.file === "string" ? config.file : ".prism/workflow.md");
 const APPROVAL_RECOMMENDATION = { option: ALLOW, reason: "Allow it when it is the test command you configured for this project; decline when you do not recognize it." };
 
 // The folder is the one the command runs in, project-relative, and a component folder that leads there through a link is named beside it, so the question holds no path of the user's machine.
@@ -221,7 +224,7 @@ export function reviewBrowserUnreachable(env = process.env) {
 // Only the review browser records gate answers, so an Allow choice on the server's own gate is the user's approval.
 // Where the person cannot open the browser, the agent records the person's chat answer instead, quoted in the approval and the gate's history.
 // An approval is keyed by the real working folder and the command text, so an approval given before components existed, keyed by the project root, still allows that command there.
-async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; chatApproval: any; dataDirectory: any }) {
+async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, configFile = ".prism/workflow.md" }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; chatApproval: any; dataDirectory: any; configFile?: string }) {
   const key = approvalKey(cwd, command);
   if (chatApproval && !reviewBrowserUnreachable()) throw fail("chat_approval_unavailable", "This session can open the review browser, so the user allows the test command there, not in chat. Call verify_slice without chatApproval.");
   return withApprovals(dataDirectory, async (store: any) => {
@@ -255,7 +258,7 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
         return { approved: false, key, status: "approval_needed", gateId: requested };
       }
     }
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: APPROVAL_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: approvalContext(configFile), artifacts: [configFile], options: [
       { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification that uses this exact command in this folder." },
       { id: DECLINE, label: "Decline", consequence: "Prism does not run it, and the slice stays unverified until the command changes or you allow it." }
     ], recommended: APPROVAL_RECOMMENDATION }] });
@@ -473,7 +476,7 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
 // Git answers about the checkout are optional, so any error is an unknown value rather than a failed run.
 function gitValue(root: string, args: string[]) {
   return new Promise<string | null>((resolve) => {
-    execFile("git", ["-C", root, ...args], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
+    execGit(["-C", root, ...args], { timeout: 10000 }, (error, stdout) => resolve(error ? null : stdout.trim() || null));
   });
 }
 
@@ -544,7 +547,7 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
-  const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory });
+  const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, configFile: configFileOf(target.config) });
   if (!allowed.approved) {
     if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user declined this test command, so it did not run." };
     if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };
@@ -670,7 +673,7 @@ async function completeSlice(root: string, initiative: string, slice: string, de
 // A dependents' run checks, once a fit scope's leaves are done, every component of this repository that depends on the scope's components.
 // It runs other components' commands behind one approval gate, so the gate lists each command with the folder it runs in, and allowing it allows exactly the listed pairs.
 const GATE_QUESTION_LIMIT = 4000;
-const DEPENDENTS_CONTEXT = "Every slice of the scope passed its own tests. Before the initiative can ship, Prism runs the tests of the components that depend on the changed ones, so a break there shows now rather than after release. These commands come from `.prism/workflow.md`, and Prism has not run them in these folders before. Whatever they run, runs with your shell.";
+const dependentsContext = (file: string) => `Every slice of the scope passed its own tests. Before the initiative can ship, Prism runs the tests of the components that depend on the changed ones, so a break there shows now rather than after release. These commands come from \`${file}\`, and Prism has not run them in these folders before. Whatever they run, runs with your shell.`;
 const DEPENDENT_TAILS = 5;
 
 // The commands of a dependents' run as the gate and its results name them: { command, folder, components } in run order.
@@ -741,7 +744,8 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       }
     }
     const key = digest(pending.map((pair: any) => pair.key).sort().join("\n"));
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const configFile = configFileOf(await readWorkflowConfig(root).catch(() => null));
+    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: dependentsContext(configFile), artifacts: [configFile], options: [
       { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there." },
       { id: DECLINE, label: "Decline", consequence: "Prism runs none of them, and the components they test block shipping until a later run passes." }
     ], recommended: APPROVAL_RECOMMENDATION }] });

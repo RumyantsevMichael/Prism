@@ -1,9 +1,9 @@
 import path from "node:path";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import type { Diagnostic, Progress } from "./repository-unit-types.mjs";
+import { execGit } from "../git.mjs";
 
 export interface GitFingerprint { head: string | null; worktree: string }
 export interface ProgressRecord { schemaVersion: 1; pid: number; preparationId: string; state: "preparing" | "failed"; startedAt: string; updatedAt: string; finishedAt?: string; progress: Progress | null; diagnostics: Diagnostic[] }
@@ -135,7 +135,7 @@ export async function lockHolder(directory: string, self?: ProgressRecorder): Pr
 function git(root: string, args: string[]): Promise<string | null> {
   return new Promise(resolve => {
     // Optional locks stay off, so a status check never competes with the user's own Git commands for the index lock.
-    execFile("git", ["--no-optional-locks", ...args], { cwd: root, timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout));
+    execGit(["--no-optional-locks", ...args], { cwd: root, timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout));
   });
 }
 

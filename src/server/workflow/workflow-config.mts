@@ -1,8 +1,12 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isRemoteStore } from "./remote-url.mjs";
+import { ConfigError, parseYamlConfig, YAML_CONFIG_FILE, type YamlConfig } from "./yaml-config.mjs";
 
+export { ConfigError, parseYamlConfig, YAML_CONFIG_FILE };
+export const MARKDOWN_CONFIG_FILE = ".prism/workflow.md";
 const CONFIG_PATH = path.join(".prism", "workflow.md");
+const YAML_PATH = path.join(".prism", "workflow.yaml");
 const CONFIG_MAX_BYTES = 256 * 1024;
 
 // Labels match on the text before any parenthesized note, so "Plans (scratch)" and "Plans (coordination scratch)" both name the plans path.
@@ -17,7 +21,12 @@ export interface WorkflowConfig {
   lines: Record<string, string[]>;
   workspace: { store: string | null; repository: string | null; sync: boolean };
   diagnostics: ConfigDiagnostic[];
+  /** Which file gave the configuration: yaml, markdown, or none; a parsed text without a file is markdown. */
+  format?: ConfigFormat;
+  /** The parsed YAML file, for a YAML configuration. */
+  yaml?: YamlConfig;
 }
+export type ConfigFormat = "yaml" | "markdown" | "none";
 
 const PATH_KEYS = new Map<string, PathKey>([
   ["requirements", "requirements"],
@@ -41,8 +50,26 @@ export const DEFAULT_PATHS: Readonly<WorkflowPaths> = Object.freeze({
   productStrategy: null
 });
 
+/** The tracker kinds, in the order the settings offer them. */
+export const TRACKER_KINDS: readonly string[] = Object.freeze(["github", "gitlab", "jira", "linear", "other"]);
+
+/** A tracker's kind from a Markdown System line or a legacy system value: the kind its first word names in any letter case, else other, and null for an empty or n/a text. */
+export function trackerKind(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed === "" || /^n\/a$/i.test(trimmed)) return null;
+  const first = trimmed.split(/\s+/)[0].toLowerCase();
+  return ["github", "gitlab", "jira", "linear"].includes(first) ? first : "other";
+}
+
+/** A list setting's text as a Markdown line gives it: split at commas and line breaks, each item trimmed and empty items dropped, with n/a and free-form in any letter case reading as null. */
+export function listFromText(text: string): string[] | null {
+  if (/^\s*(n\/a|free-form)\s*$/i.test(text)) return null;
+  const items = text.split(/[,\r\n]/).map((item) => item.trim()).filter((item) => item !== "");
+  return items.length ? items : null;
+}
+
 // Each section keeps its raw lines too, with their indentation, for readers such as the component reader that give nested items a meaning of their own.
-function sections(markdown: string) {
+export function markdownSections(markdown: string) {
   const result = new Map<string, ConfigEntry[]>();
   const lines = new Map<string, string[]>();
   let current: string | null = null;
@@ -104,7 +131,7 @@ function workspaceValue(parsed: Map<string, ConfigEntry[]>, key: string) {
 
 export function parseWorkflowConfig(markdown: string | null | undefined): WorkflowConfig {
   const diagnostics: ConfigDiagnostic[] = [];
-  const { entries: parsed, lines } = sections(markdown ?? "");
+  const { entries: parsed, lines } = markdownSections(markdown ?? "");
   const paths: WorkflowPaths = { ...DEFAULT_PATHS };
   const configured = new Set<string>();
   if (!parsed.has("Paths")) {
@@ -131,29 +158,155 @@ export function parseWorkflowConfig(markdown: string | null | undefined): Workfl
   const repository = store === null ? null : workspaceValue(parsed, "repository");
   // Only the sections whose nesting a reader interprets keep their raw lines, so the parsed result stays small.
   const raw = Object.fromEntries(["Components", "Workspace"].filter((name) => lines.has(name)).map((name) => [name, lines.get(name)!]));
-  return { paths, configured: [...configured].sort(), sections: values, lines: raw, workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) }, diagnostics };
+  return { paths, configured: [...configured].sort(), sections: values, lines: raw, workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) }, diagnostics, format: "markdown" };
 }
 
-export async function readWorkflowConfig(projectRoot: string): Promise<WorkflowConfig & { exists: boolean }> {
-  let markdown = "";
-  let exists = true;
+// The Markdown section and line label of each YAML setting that a reader of the Markdown shape looks up, so every consumer reads one shape whichever file gave it.
+const YAML_SECTIONS: readonly (readonly [string, string, string])[] = Object.freeze([
+  ["stack.languages", "Stack", "Languages"],
+  ["stack.testCommand", "Stack", "Test command"],
+  ["stack.bddHarness", "Stack", "BDD harness"],
+  ["stack.typecheck", "Stack", "Typecheck"],
+  ["stack.lint", "Stack", "Lint/format"],
+  ["repositoryIntelligence.codenibCommand", "Repository intelligence", "CodeNib command"],
+  ["project.product.name", "Product", "Name"],
+  ["project.product.description", "Product", "One-line description"],
+  ["project.tracker.kind", "Tracker", "System"],
+  ["project.tracker.address", "Tracker", "Address"],
+  ["project.tracker.labels", "Tracker", "Labels"],
+  ["project.commits.scopes", "Commits", "Scopes"],
+  ["project.commits.notes", "Commits", "Notes"],
+  ["project.runStatistics.collection", "Run statistics", "Collection"]
+]);
+
+const YAML_PATH_KEYS: readonly PathKey[] = Object.freeze(["requirements", "adrs", "plans", "features", "roadmap", "glossary", "userGuide", "productStrategy"]);
+
+/** The value at a dotted key of a YAML configuration's data, or undefined when the file does not hold it. */
+export function yamlValue(data: Record<string, any>, key: string): unknown {
+  let value: any = data;
+  for (const part of key.split(".")) {
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, part)) return undefined;
+    value = value[part];
+  }
+  return value;
+}
+
+/**
+ * Read the text of .prism/workflow.yaml into the configuration shape that the Markdown reader gives, with format yaml and the parsed file under yaml.
+ * Project-wide settings take part only when the file names no record store; with a store the file's project key is ignored and reported.
+ * Throws ConfigError config_invalid or config_unsupported for a file that cannot be read as a configuration.
+ */
+export function parseYamlWorkflowConfig(text: string): WorkflowConfig {
+  const yaml = parseYamlConfig(text);
+  const { data } = yaml;
+  const diagnostics: ConfigDiagnostic[] = [];
+  const paths: WorkflowPaths = { ...DEFAULT_PATHS };
+  const configured: string[] = [];
+  for (const key of YAML_PATH_KEYS) {
+    const value = yamlValue(data, `paths.${key}`);
+    if (value === undefined) continue;
+    configured.push(key);
+    paths[key] = typeof value === "string" ? normalizePath(value, `paths.${key}`, diagnostics) : null;
+  }
+  const given = (value: unknown) => typeof value === "string" && value.trim() !== "" && !/^n\/a$/i.test(value.trim()) ? value.trim() : null;
+  // A list reads as its items separated by commas, as a Markdown line holds it.
+  const lineOf = (value: unknown) => Array.isArray(value) ? given(value.filter((item) => typeof item === "string").join(", ")) : given(value);
+  const store = given(data.store);
+  if (store !== null && data.project !== undefined && data.project !== null) {
+    diagnostics.push({ code: "project_settings_in_store", message: `${YAML_CONFIG_FILE} names a record store, so its project key is ignored and the project-wide settings are read from the store.` });
+  }
+  const values: Record<string, Record<string, string>> = {};
+  for (const [key, section, label] of YAML_SECTIONS) {
+    if (store !== null && key.startsWith("project.")) continue;
+    const value = lineOf(yamlValue(data, key)) ?? (key === "project.tracker.kind" ? given(yamlValue(data, "project.tracker.system")) : null);
+    if (value === null) continue;
+    (values[section] ??= {})[label] = value;
+  }
+  const workspace: Record<string, string> = {};
+  if (store !== null) workspace.Store = store;
+  if (given(data.storeSync) !== null) workspace["Store sync"] = data.storeSync;
+  if (given(data.repository) !== null) workspace.Repository = data.repository.trim();
+  if (Object.keys(workspace).length) values.Workspace = workspace;
+  const sync = given(data.storeSync) ?? "";
+  const repository = store === null ? null : given(data.repository);
+  return {
+    paths, configured: configured.sort(), sections: values, lines: {},
+    workspace: { store, repository, sync: isRemoteStore(store) ? !/^off$/i.test(sync) : /^on$/i.test(sync) },
+    diagnostics, format: "yaml", yaml
+  };
+}
+
+/**
+ * A YAML configuration that names a record store, with the project-wide settings of the store's record in the sections every reader looks them up in, such as run statistics.
+ * settings maps each setting key to its value, as the store's project-wide record keeps them; a Markdown configuration, or one without a store, comes back as it is.
+ */
+export function withProjectValues<T extends WorkflowConfig>(config: T, settings: Record<string, unknown> | null | undefined): T {
+  if (config.format !== "yaml" || config.workspace.store === null || !settings || typeof settings !== "object") return config;
+  const sections = structuredClone(config.sections);
+  for (const [key, section, label] of YAML_SECTIONS) {
+    if (!key.startsWith("project.")) continue;
+    const held = settings[key] ?? (key === "project.tracker.kind" ? settings["project.tracker.system"] : undefined);
+    const value = Array.isArray(held) ? held.filter((item) => typeof item === "string").join(", ") : held;
+    if (typeof value !== "string" || value.trim() === "" || /^n\/a$/i.test(value.trim())) continue;
+    (sections[section] ??= {})[label] = value.trim();
+  }
+  return { ...config, sections };
+}
+
+/** Parse a configuration file's text by its project-relative name: .prism/workflow.yaml as YAML, anything else as Markdown. */
+export function parseConfigFile(file: string, text: string): WorkflowConfig {
+  return file === YAML_CONFIG_FILE ? parseYamlWorkflowConfig(text) : parseWorkflowConfig(text);
+}
+
+async function readConfigBytes(projectRoot: string, relative: string) {
   try {
-    const bytes = await readFile(path.join(projectRoot, CONFIG_PATH));
+    const bytes = await readFile(path.join(projectRoot, relative));
     if (bytes.length > CONFIG_MAX_BYTES) {
-      throw Object.assign(new Error("The workflow config exceeds 256 KiB."), { code: "config_too_large" });
+      throw Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
     }
-    markdown = bytes.toString("utf8");
+    return bytes;
   } catch (error) {
     if (error.code !== "ENOENT") {
       throw error;
     }
-    exists = false;
+    return null;
   }
-  const result = parseWorkflowConfig(markdown);
-  if (!exists) {
+}
+
+/** The largest configuration file Prism reads, in bytes. */
+export const CONFIG_FILE_MAX_BYTES = CONFIG_MAX_BYTES;
+
+/**
+ * A configuration read from the bytes of its files, as a checkout or a commit holds them: .prism/workflow.yaml when given, else .prism/workflow.md, else the defaults.
+ * markdownPresent says, for a YAML configuration, whether a Markdown file sits beside it, which the diagnostics report.
+ */
+export function workflowConfigOf(yaml: Buffer | null, markdown: Buffer | null, { markdownPresent = markdown !== null }: { markdownPresent?: boolean } = {}): { config: WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }; bytes: Buffer | null } {
+  if (yaml !== null) {
+    const result = parseYamlWorkflowConfig(yaml.toString("utf8"));
+    if (markdownPresent) {
+      result.diagnostics.unshift({ code: "config_markdown_ignored", message: `The project has both ${YAML_CONFIG_FILE} and ${MARKDOWN_CONFIG_FILE}; Prism reads only ${YAML_CONFIG_FILE}.` });
+    }
+    return { config: { exists: true, ...result, format: "yaml", file: YAML_CONFIG_FILE }, bytes: yaml };
+  }
+  const result = parseWorkflowConfig(markdown === null ? "" : markdown.toString("utf8"));
+  if (markdown === null) {
     result.diagnostics.unshift({ code: "config_missing", message: "The project has no .prism/workflow.md, so defaults apply." });
   }
-  return { exists, ...result };
+  return { config: { exists: markdown !== null, ...result, format: markdown === null ? "none" : "markdown", file: markdown === null ? null : MARKDOWN_CONFIG_FILE }, bytes: markdown };
+}
+
+/**
+ * Read a checkout's configuration with the bytes it came from: .prism/workflow.yaml when it exists, else .prism/workflow.md, else the defaults.
+ * file is the project-relative file read, or null, and bytes its content.
+ */
+export async function loadWorkflowConfig(projectRoot: string): Promise<{ config: WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }; bytes: Buffer | null }> {
+  const yaml = await readConfigBytes(projectRoot, YAML_PATH);
+  if (yaml !== null) return workflowConfigOf(yaml, null, { markdownPresent: await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true) });
+  return workflowConfigOf(null, await readConfigBytes(projectRoot, CONFIG_PATH));
+}
+
+export async function readWorkflowConfig(projectRoot: string): Promise<WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }> {
+  return (await loadWorkflowConfig(projectRoot)).config;
 }
 
 // Run statistics are collected unless "Collection: off" sits under "## Run statistics"; a config that cannot be read reports unknown.

@@ -27,6 +27,8 @@ function menuFor(items: any, { caption = "Open the menu", heading = "", keys = "
   return `<prism-button id="${trigger}">${caption}<prism-icon name="chevron-down" size="sm"></prism-icon></prism-button><prism-menu for="${trigger}"${title}${wide ? " size=\"wide\" sheet" : ""}>${items}</prism-menu>`;
 }
 
+// A menu item's trailing settings gear, as the context selector gives each workspace.
+const gearOf = (name: string) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
 const themeItems = `<prism-menu-group label="Theme"><prism-menu-item type="radio" value="system" checked>System</prism-menu-item><prism-menu-item type="radio" value="light">Light</prism-menu-item><prism-menu-item type="radio" value="dark">Dark</prism-menu-item></prism-menu-group>`;
 const densityItems = `<prism-menu-group label="Density"><prism-menu-item type="radio" value="compact" checked>Compact</prism-menu-item><prism-menu-item type="radio" value="comfortable">Comfortable</prism-menu-item></prism-menu-group>`;
 const themeTiles = `<prism-menu-group label="Theme" layout="tiles"><prism-menu-item type="radio" variant="tile" preview="system" value="system" checked><prism-icon name="monitor" size="xs"></prism-icon>System</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="light" value="light"><prism-icon name="sun" size="xs"></prism-icon>Light</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="dark" value="dark"><prism-icon name="moon" size="xs"></prism-icon>Dark</prism-menu-item></prism-menu-group>`;
@@ -313,7 +315,7 @@ const SPECIMENS: Record<string, any> = {
     "unbroken-name": menuFor(`<prism-menu-group label="${UNBROKEN}"><prism-menu-item value="a">First</prism-menu-item></prism-menu-group>`)
   },
   "prism-menu-item": {
-    action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item>`),
+    action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item><prism-menu-item type="radio" value="exports" checked>Exports${gearOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}${gearOf("the long workspace")}</prism-menu-item>`),
     radio: menuFor(`<prism-menu-item type="radio" value="light">Light</prism-menu-item>`),
     checked: menuFor(`<prism-menu-item type="radio" value="dark" checked>Dark</prism-menu-item>`),
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
@@ -343,8 +345,17 @@ const SPECIMENS: Record<string, any> = {
     hint: `<prism-field type="text" label="Reviewer" name="reviewer" hint="Optional unless you request changes"></prism-field>`,
     invalid: `<prism-field type="text" label="Name" name="required" required invalid error="A name is required"></prism-field>`,
     disabled: `<prism-field type="text" label="Locked" name="locked" value="fixed" disabled></prism-field>`,
+    readonly: `<prism-field type="text" label="Workspace address" name="address" value="git@github.com:acme/exports-prism.git" readonly></prism-field>`,
     "long-text": `<prism-field type="text" label="${LONG}" hint="${LONG}" value="${LONG}"></prism-field>`,
     "unbroken-name": `<prism-field type="select" label="${UNBROKEN}"><prism-option value="u">${UNBROKEN}</prism-option></prism-field>`
+  },
+  "prism-chip-list": {
+    default: `<prism-chip-list label="Labels of a filed issue" placeholder="Add a label" hint="Press Enter to add one." data-values='["type:bug","area:exports"]'></prism-chip-list>`,
+    empty: `<prism-chip-list label="Commit scopes" placeholder="Add a scope"></prism-chip-list>`,
+    disabled: `<prism-chip-list label="Labels that cannot change" disabled data-values='["type:bug"]'></prism-chip-list>`,
+    invalid: `<prism-chip-list label="Labels with a problem" invalid error="Each label is at most 100 characters." data-values='["type:bug"]'></prism-chip-list>`,
+    "long-text": `<prism-chip-list label="${LONG}" placeholder="${LONG}" data-values='${JSON.stringify([LONG, "short"])}'></prism-chip-list>`,
+    "unbroken-name": `<prism-chip-list label="${UNBROKEN}" data-values='${JSON.stringify([UNBROKEN])}'></prism-chip-list>`
   },
   "prism-option": {
     default: `<prism-field type="select" label="Theme"><prism-option value="system">System</prism-option><prism-option value="light">Light</prism-option></prism-field>`,
@@ -509,6 +520,8 @@ const SPECIMENS: Record<string, any> = {
     end: opener("Open the evidence drawer", `<prism-dialog heading="Evidence" placement="end" modeless><p>The evidence of a finding, beside the page.</p></prism-dialog>`),
     modeless: opener("Open a modeless dialog", `<prism-dialog heading="Evidence" placement="end" modeless><p>The page behind stays usable; Escape closes this.</p></prism-dialog>`),
     "fixed-height": opener("Open a fixed-height dialog", `<prism-dialog heading="Settings" size="lg" height="fixed"><p>The dialog keeps its height whatever it shows; on a phone it fills the window.</p></prism-dialog>`),
+    subheading: opener("Open a dialog with a subheading", `<prism-dialog heading="Workspace settings" subheading="Exports" size="lg" height="fixed"><p>The subheading names what the dialog configures.</p></prism-dialog>`),
+    alert: opener("Open an alert dialog", `<prism-dialog heading="Discard 2 unsaved changes?" size="sm" alert><p>The workspace name and the issue labels go back to their saved values.</p><prism-button slot="footer" variant="danger">Discard</prism-button><prism-button slot="footer" variant="primary" autofocus>Keep editing</prism-button></prism-dialog>`),
     "long-content": opener("Open a long dialog", `<prism-dialog heading="Command palette" size="lg">${repeat(30, (index: number) => `<p>Paragraph ${index + 1} of a body that scrolls inside the dialog.</p>`)}</prism-dialog>`),
     "long-text": opener(LONG, `<prism-dialog heading="${LONG}"><p>${LONG} ${LONG}</p></prism-dialog>`),
     "unbroken-name": opener(UNBROKEN, `<prism-dialog heading="${UNBROKEN}"><p>${UNBROKEN}</p></prism-dialog>`)
@@ -987,6 +1000,8 @@ toolbar();
 apply();
 // The entries are drawn before the stored preferences arrive, so the catalog is whole once the page has loaded.
 scope!.innerHTML = [designValues(), ...KIT_ELEMENTS.map(entryMarkup)].join("");
+// A chip list takes its values as a property, so its specimens carry them as JSON for this to set.
+for (const list of scope!.querySelectorAll<HTMLElement>("prism-chip-list[data-values]")) (list as any).values = JSON.parse(list.dataset.values ?? "[]");
 paintSwatches(scope);
 await loadPreferences();
 apply();

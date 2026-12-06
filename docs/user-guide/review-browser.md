@@ -12,8 +12,8 @@ Ask the agent to open the viewer at any time during an active session.
 Start a review from a Prism checkout when no agent session is active:
 
 ```bash
-./bin/prism review
-./bin/prism review docs/requirements/reports.md
+node dist/server/cli.mjs review
+node dist/server/cli.mjs review docs/requirements/reports.md
 ```
 
 The browser opens on Attention, or on the artifact you name, and later visits restore the tabs you left open.
@@ -39,7 +39,8 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+A workspace's own settings open from its gear in the workspace switcher, as [Workspace settings](#workspace-settings) describes, and the record store's details open from the store button in the status bar.
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
 When a section suggests a change, the Settings button shows it after the gear in the accent color, such as **Update Prism plugins**, or a shorter form such as **Update plugins** in a window 720 pixels wide or narrower, and its tooltip lists what the suggestion is about.
 With two or more suggestions it reads **2 suggested changes**, or **2 suggestions** in a narrow window, shows the count on the gear, and its tooltip lists each suggestion in the order of the sections.
@@ -55,7 +56,6 @@ A choice saves at once on this machine, reaches no one else, and the row then sa
 Settings reads your settings again each time it opens, so it shows a change an agent made meanwhile.
 Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled, under the read-only banner at the top of the page.
 When Prism cannot read `personal-settings.json` in its application folder, the section warns that it uses the repository's values and its defaults, and it refuses every change until you fix or remove the file, so nothing in it is overwritten.
-**Record store** says where the project's records live and opens the store's details.
 **Prism's own runs** chooses, once for this computer, the host and model of the runs that Prism starts on its own, such as a run that moves records to a new format.
 Its **Host** select offers **Any available host** and every host Prism supports, a host this computer lacks shown as unavailable with its reason, and its **Model** picker offers the models, efforts, and provider that the chosen host reports, as the models of an initiative's **Settings** do, or a model name typed as written.
 **Any available host**, like no stored choice, starts each run with Codex and its GPT-6 Luna model where Codex lists it, and otherwise on the first host Prism finds on this computer with a small model, Claude Code's `haiku` or Codex's first listed model whose name ends in `-luna` or `-mini`, so its **Model** picker takes no choice.
@@ -65,7 +65,7 @@ When the chosen host is no longer found, or the stored choice cannot be read, a 
 **Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [The Prism plugin of each harness](#the-prism-plugin-of-each-harness) describes.
 **About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
 While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
-For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `bin/prism`.
+For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `dist/server/cli.mjs`.
 With every session on the server's release, the list and its heading are absent, and About Prism reads the list again each time you open it.
 **Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
 The catalog's own toolbar changes its theme, density, and width for that tab only, and stores nothing.
@@ -173,7 +173,7 @@ Claims are read-only in the browser.
 
 A banner appears when the review server stops responding, and it clears when the connection returns.
 When the server stays silent for about 15 seconds, the banner says that the review app stopped and the page is no longer live, and actions that need the server say so instead of failing silently.
-A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `./bin/prism review` from a Prism checkout.
+A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `node dist/server/cli.mjs review` from a Prism checkout.
 Opening an old link after a restart, or the app's port without a link, shows a page that says the link no longer works; it cannot list your projects, because the link is what keeps other users of the computer from reading them.
 The app's own address opens the workspace an agent session used most recently, and a link to a workspace or checkout the app no longer lists opens that workspace too, with a notice to choose another from the workspace switcher; with no workspace yet, it opens the page that offers to add one.
 The page keeps checking and recovers on its own when the same app or its upgraded successor answers.
@@ -328,7 +328,7 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 ### Format migration runs
 
-A [format migration run](workflow.md#format-migrations) that waits for your answers is a question on Attention, which counts its asked points.
+A [format migration run](workflow.md#format-migrations) that holds a point waiting for your answer is a question on Attention, also while Prism already applies another of its files, and Attention counts only those open points and lists only the files that hold one.
 A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
 A run that applied some of its files and not the others is partly applied, and lists as a failed run does, with only the files that did not apply and a card that says how many applied, such as `Prism applied 1 of the run's 2 files. Its 1 other file still breaks the format.`
 Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
@@ -336,10 +336,13 @@ The page is titled `Format migration` with the kind of file, and for a record st
 For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
 Text that an agent wrote, such as a summary, a recommendation, or a path inside it, is shown as plain text and never becomes a link.
 
-While the run asks, the page is its one question.
+While the run holds a point that waits for your answer, the page shows its question under **Answer each point on its own**.
 It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press **Send answers** once for the rest of the run.
-Prism then applies each file once its answers are in, and a file that fails holds back only itself.
+Each answer already holds that recommendation, so you change only what you disagree with and press the point's own **Send answer**, which records that one point and shows `Answer recorded.`
+**Accept Prism's recommendations** on a file records Prism's recommendation as the answer to each of that file's points that has none yet.
+An answered point shows `Answered by` with who answered and when, and each answer it replaced, and its button reads **Change answer**, so you can change it until its file's last point is answered.
+Once a file's last point is answered, Prism applies that file with the files linked to it, while the run's other files keep asking: the file shows `Prism applies your answers` with each answer and who gave it, and takes no further answer.
+A file that fails holds back only itself, and when Prism refuses a send or an accept, the page shows why at that point or file and shows the run as it is now.
 The files that Prism already applied, because none of their points asked you, are listed under **1 file already applied**, or the number of files.
 A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
 When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.
@@ -352,7 +355,7 @@ A file in a record store that a run migrated says on its page `Prism migrated th
 
 Every change that the review page makes is an action: answering a question, changing an initiative setting, writing or changing a note on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
 The page sends each action with the version of the record it showed you, so when an agent or another tab changed that record in the meantime, Prism refuses your action and changes nothing.
-Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), and the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
+Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, and the settings actions of [Project and repository settings](#project-and-repository-settings), which write, commit, and push only a checkout's Prism configuration file, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
 Answering the approval of a requirement or ADR also needs a tab that can make changes, and Prism records nothing when the file changed since the approval was asked.
 When more than one pending approval holds the same id, as a copied status record or a scope move that stopped halfway can leave, Prism lists each one, names every file and scope that holds the id, and refuses an answer to any of them, so the agent asks again for the file it means.
 A note needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your note unsent.
@@ -458,6 +461,125 @@ Each component that `## Components` declares has its own index target, named `<r
 Rebuilding a component's index prepares only that component, also one that has no index yet, retries it when its last build failed, and reuses its index without a build while it is up to date.
 A rebuild is refused while that component's index is already being built, and a rebuild of another component waits for the running build without stopping it.
 In a repository without components, the root component's rebuild prepares the checkout's one index.
+
+### Workspace settings
+
+Each workspace in the workspace switcher ends with a gear named **Settings of <workspace>**, which shows without hovering.
+Choosing the gear, or ArrowRight on the workspace and then Enter, opens the **Workspace settings** window of that workspace over the page you are on, without opening its page, and choosing the workspace's name still opens its page.
+The window reads and saves the settings at that workspace's own address, so configuring another workspace leaves the open page as it was.
+
+The window lists **Project** and **Repositories**, and under the heading **Repositories** one item per repository that the workspace's store registers.
+**Project** holds what everyone in the workspace shares: **Workspace name**, **Workspace address** with **Copy**, the store's address to paste into Add workspace on another computer, and then, under **Product**, **Issues**, **Commits**, and **Rules for agents**, each project-wide setting with a sentence on what it is for.
+**Issue tracker** is a choice of GitHub Issues, GitLab Issues, Jira, Linear, or Other beside its **Project address**, **Issue labels** and **Commit scopes** are lists where Enter adds a value and each value's button removes it, and **Run statistics** is On or Off.
+**Repositories** lists each repository with its address, default branch, and number of components, or its state while Prism is still cloning it or cannot reach it, and **Settings** opens that repository's section.
+
+**Add repository** opens the small **Add a repository** dialog, which needs only the **Repository address**, the HTTPS or SSH address you would clone it from.
+**Name in this workspace** follows the address's last part without `.git`, such as `billing-worker` for `git@github.com:acme/billing-worker.git`, until you type a name of your own.
+**Add** clones the repository into Prism's own folder with this computer's Git credentials, so you must be able to clone it, and only then registers it in the workspace's record store; it needs no working copy of yours.
+A refused add marks the field it is about with the reason and keeps the dialog open: an address that is not HTTPS or SSH, or that holds a password, token, query, or fragment, a name that is not lowercase letters, digits, hyphens, and underscores of at most 64 characters, or that another repository of the workspace already has, an address already in the workspace, or a repository that Git could not clone, with Git's reason.
+An added repository shows in the list and under the heading **Repositories** at once, and when it has no Prism configuration yet, its settings file counts as one unsaved change, which **Save** commits and pushes to its default branch as `.prism/workflow.yaml`, naming the repository and the workspace's store.
+
+**Remove** on a repository's row first asks **Remove <repository> from this workspace?**, with **Cancel** focused.
+While a work item that is not shipped yet has a slice in the repository, the removal is refused, and the section names those work items, such as `api holds slices of exports, which is not shipped yet, so it stays in this workspace.`
+Otherwise **Remove** ends the repository's registration at once: the registration stays in the store with the time it was removed, every record that names the repository stays, and Prism deletes its own clone of the repository's code.
+A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
+A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
+
+**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name**, its **Folder**, and **Uses**, a list of the components whose code it calls, in this repository or another of the workspace, such as `web/ui`.
+**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that overlaps another component's, is marked with the reason beside its field, and Done stays off until the values pass.
+An edited component's dialog also offers **Remove component**.
+A passing edit, or a removal, closes the dialog, shows in the component rows at once, and counts as one unsaved change of that repository's components, which Save commits with its other settings, while **Cancel** and Escape close the dialog without changing anything.
+
+Every change waits for **Save**, and the footer counts the unsaved changes, adding `running agents keep the settings they started with` while agent sessions of the workspace run.
+Leaving a field checks every change, and a value that breaks a rule is marked with the reason beside it and holds Save back until it passes.
+Save stores the project settings in the record store and commits and pushes each changed repository's settings to its default branch with this computer's Git credentials, through the clone that Prism keeps, without asking again, since each repository's section says so.
+The window stays open, and its footer says what was saved and what was not, such as `Project settings saved · api not saved yet`, or `All changes saved`.
+
+- When a repository's settings changed since the window opened, its section says so, keeps your values, and shows `Saved now:` and the current value beside each setting that changed; Save then replaces it with yours.
+- When the default branch does not accept the change, such as a protected branch, your change is kept, **Show Git's message** shows why, and **Push to a new branch** pushes it to `prism/settings-<repository>` instead.
+  The section then offers **Open pull request**, which opens the link the Git server answered with in a new tab, and the change takes effect on the default branch once the pull request is merged.
+- When Git cannot finish the push, such as an unreachable remote, the section shows Git's reason and keeps your values.
+
+**Cancel**, **Close**, and Escape close a window without changes at once; with changes they first ask **Discard <n> unsaved changes?**, naming the settings that would go back to their saved values, and **Keep editing**, which has the focus, returns to the window with every change kept.
+A tab that [can only read](#which-tabs-can-make-changes) shows every value with its controls disabled, **Add repository** and every **Remove** among them, and the read-only notice.
+On a phone the window fills the screen and shows its sections first, and a chosen section shows alone with **All sections** to go back.
+
+### Project and repository settings
+
+The review app reads and changes the [project's settings](workflow.md#yaml-configuration) through its actions, so a change from the page passes the same checks as every other action.
+
+In the review app, `GET <base>/api/project-settings` of a listed workspace answers without a write session, and never names a folder of this computer:
+
+- `workspace`: the workspace's name, the record store's address it is listed by without credentials, and the name's revision, `none` while the store keeps no name.
+- `project`: the store's project-wide settings, each with its label and description, and the revision of the store's record, `none` while it holds none.
+- `repositories`: each repository the store registers, in name order, read from the configuration at the default branch tip of the clone that Prism keeps of it, never from a checkout.
+- `sessions`: how many agent sessions of the workspace run, and the notice they give.
+
+Each repository gives its address without credentials, its default branch, its code state and message, its configuration's format (`yaml`, `markdown`, or `none`) and revision, its `verification` and `components` settings, the languages of its files, and a Markdown configuration's conversion preview.
+The languages come from the clone's file names alone, most files first, at most five, so Prism fetches no file's contents for them.
+A repository whose clone is not ready or cannot be reached lists only its state and message.
+
+The target `settings:project` offers **Change a project-wide setting** (`settings.set`), which writes the setting into the record store and reaches everyone who shares the store.
+A workspace without a record store keeps its project-wide settings in each repository's configuration, so the action is unavailable there and says why.
+
+The target `settings:workspace` of a listed workspace offers `settings.check` and `settings.save`, which both take one field, `changes`: a JSON text of at most 200,000 characters of the form `{ workspaceName, project, repositories }`, each part optional.
+
+- `workspaceName` is `{ revision, value }`.
+- `project` is `{ revision, settings }`, mapping project-wide keys to values.
+- `repositories` lists `{ name, revision, settings, convert, push }`, where `settings` maps `verification` and `components` to values, `convert` is true to convert a Markdown configuration to YAML, and `push` is `default` or `new-branch`.
+
+A change of another form is refused with `invalid_request`.
+Both actions check every value first, and a value that breaks a rule refuses the whole request with `setting_invalid`, naming the repository, or null for a project-wide setting or the name, the key, the rule, and a message.
+`settings.check` then answers `problems: []` and writes nothing.
+
+`settings.save` writes the workspace name and the project-wide settings to the record store, each against its own revision, so a part that changed since the page read it is answered `stale_revision` alone while the other is saved.
+When the request holds a repository, the save first asks you to confirm with `Prism commits and pushes the settings of <repositories> to <default branches> with this computer's Git credentials.`
+Each repository is then saved on its own, so one repository's refusal never stops another's:
+
+1. Prism fetches its clone, and when the configuration at the default branch tip changed since the page read it, it writes nothing and answers `config_changed` with the repository's current entry.
+2. Otherwise it builds the commit in a temporary worktree of the clone without checking out any file, so no other file's contents are fetched, and no checkout of yours changes.
+3. A YAML file keeps every byte but the changed values, a Markdown file keeps every byte outside the bodies of the sections that change, including its line endings, or, with `convert`, becomes `.prism/workflow.yaml`, and a repository without a configuration gets a new `.prism/workflow.yaml` that names the repository and the workspace's store.
+   Prism stores the file's bytes as they are, so no `.gitattributes` filter, such as Git LFS, line-ending conversion, or encoding applies to them.
+4. Prism commits only the configuration with Git's own identity and every hook off, as `Change Prism settings: <keys>`, `Convert Prism settings to YAML`, or `Add Prism settings`.
+   A conversion gives the record store the project-wide values it moves out of the Markdown file before it pushes, and when the store refuses them Prism pushes nothing and answers `push_failed` with the store's reason, so no value is lost.
+5. It pushes the commit to the default branch, or with `push` `new-branch` to `prism/settings-<repository>`, then `-2`, `-3`, and so on when the remote already holds that branch.
+6. It removes the worktree whatever happened, leaving no folder, branch, or ref of its own in the clone.
+
+Each repository's outcome is one of these:
+
+| Outcome | What happened |
+| --- | --- |
+| `saved` | The default branch took the commit, which `commit` names. |
+| `pushed_branch` | The new branch in `branch` took the commit, and `link` is the pull request link the remote answered with, or null. |
+| `config_changed` | The configuration changed on the default branch since the page read it, and `current` holds its entry now. |
+| `push_refused` | The remote refused the push, such as a protected default branch, with Git's message in `reason`; save again with `push` `new-branch` to put the change on its own branch. |
+| `push_failed` | Git failed for another cause, such as an unreachable remote, with its message in `reason`. |
+| `git_identity_missing` | Git resolves no identity, so Prism commits nothing; set `user.name` and `user.email` and save again. |
+
+A push refused because the default branch moved meanwhile is tried again from the fetch at most twice.
+Every `reason` is Git's own message with every user name, password, token, query, and fragment of a URL taken out.
+A save that changed anything answers `takesEffect` with `Running sessions keep the settings they started with. Sessions started after this change use it.`, and while an agent session of the workspace runs, the read and `settings.set` say the same.
+
+Prism runs no command for a save but Git, with every argument built by Prism itself without a shell and every file path after `--`, an empty hooks folder of its own, and no terminal or SSH prompt, so no setting's value becomes part of a command line.
+A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is never written.
+
+The target `settings:workspace` also offers `repository.add`, with the fields `address` and `name`, and `repository.remove`, with the field `name`, and each asks you to confirm first:
+
+- `repository.add` asks `Prism clones <address> with this computer's Git credentials and adds it to this workspace as <name>.`
+  Before any Git command it refuses, writing nothing, an address that is not an `https` or SSH Git address, or that holds a user name other than an SSH login, a password, a token, a query, or a fragment, with 400 `address_invalid`; a name that breaks the repository name rule with 400 `name_invalid`; a name that a repository of the workspace already has with 409 `repository_exists`; and an address already registered with 409 `repository_registered`, naming that repository.
+  Each refusal names its `field`, `address` or `name`, and no credential.
+  It then clones the repository into the review app folder's `code/`, and a clone that fails is refused with 409 `clone_failed` and Git's `reason`, leaving no clone and no registration.
+  Only after the clone succeeds does it write `repositories/<name>.json` to the store, `{ schemaVersion: 1, name, remotes: [address], root, registeredAt }`, with `root` the root commit of the clone's default branch, and answer `repository`, the repository's entry as `GET <base>/api/project-settings` lists it, whose `format` is `none` when the default branch holds no Prism configuration.
+  The new registration is confirmed with the store's remote as a checkout's new registration is: when the store's remote cannot be reached, the add is refused with 409 `store_unreachable` and `reason`, and when another computer registered the same name meanwhile, with 409 `repository_exists`; either way the registration is withdrawn and Prism deletes the clone.
+- `repository.remove` asks `Prism removes <name> from this workspace. Its records stay, and Prism deletes its own copy of <name>'s code.`
+  It first brings the store up to date, and refuses with 409 `store_unreachable` and `reason` when the store's remote cannot be reached, since a teammate's work in the repository may be there alone.
+  It refuses a name that no current registration holds with 404 `repository_unknown`, and a repository in which a slice of an initiative that the roadmap does not record as shipped names its component, as `<name>/<component>`, with 409 `repository_in_use` and `initiatives`, those initiatives in name order; an initiative whose record Prism cannot read counts as one, and the check runs again just before the registration is written.
+  Otherwise it adds `removedAt` to the registration, keeping every other field and every record that names the repository, and Prism deletes its clone.
+
+A store whose sync is off is never synced by either action, as no other record change syncs it: its own records decide, so neither action is refused because its remote cannot be reached, and nothing is committed or pushed.
+
+On a session server, `GET api/project-settings` answers the record store's address, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, each with its id, repository, folder, branch, default branch, and settings.
+The session server offers no `settings:workspace` target, since a repository's settings are saved only through the clone that the review app keeps.
 
 ## ACP agents
 
@@ -1085,8 +1207,9 @@ The filter stays in the page's address as `scopes=<label>,<label>`, so it surviv
 
 A relative Markdown link in a store artifact opens the artifact it names, looked for first beside the artifact's place in the store, and then at the path the link names from the file's checkout path, as a checkout of its repository on this machine configures its folders, or as Prism's default folders do without one, in the file's own scope or else the workspace scope.
 A link whose path falls outside every artifact folder names a code file of the artifact's repository, or, for a workspace artifact, of the checkout the page reads through.
-It opens that file from a checkout of the repository on this machine that offers it for review, in a tab named `code:<repository>:<path>`.
-A file that no registered checkout offers opens from the repository's code clone, while its code content is on, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch; the tab shows that branch's label, and a checkout that offers the file always wins over the clone.
+It opens that file from the repository's code clone, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch, in a tab named `code:<repository>:<path>` that shows that branch's label.
+A file opens from the clone even when a checkout of the repository on this machine offers it, and never as that checkout's copy.
+When Prism could not clone the repository, the tab shows the **Unreachable** notice with Git's reason.
 A link to a secret by its file name, such as `.env` or a private key, never opens from the clone.
 A checkout never offers a symbolic link whose target is inside a `.git` folder or outside the checkout, so such a file neither lists nor opens from the checkout.
 A binary file or a file over 512 KiB still shows as a link, and opening it says that the file is not shown because it is binary or over 512 KiB, rather than that it was moved or deleted.
@@ -1133,40 +1256,64 @@ A store that holds no artifacts yet, because no Prism session moved a checkout's
 
 ### Code content
 
-A repository whose code content is off shows **Off** on its row in the Code page's tree, and an unreachable one **Unreachable** with Git's reason on hover.
-Choose **Turn code content on** on its row to have Prism keep a clone of its code on this machine, also when this machine has no checkout of it.
-Prism clones the first remote that the store's registration of the repository lists, with the machine's Git configuration and credential helpers and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+Prism keeps a copy of the code of every repository that a workspace's store registers, on this machine, also when this machine has no checkout of it, and nobody turns it on or off.
+It starts cloning a repository as soon as the workspace is listed, or at the workspace's next fetch after the store registers the repository, and each repository clones on its own, so one whose remote answers slowly holds no other.
+Prism runs at most four clones and fetches of code at once, and the others wait their turn, so a store that registers many repositories never starts many Git processes at once.
+Prism clones the first network remote that the store's registration of the repository lists, with this machine's credential helpers and SSH keys and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+A network remote is a URL `<scheme>://[<user>[:<password>]@]<host>[:<port>]/<path>` whose scheme is `https`, `http`, `ssh`, or `git` in lower case, such as `https://github.com/acme/lib.git` or `ssh://git@github.com/acme/lib.git`, or the scp form `[<user>@]<host>:<path>` such as `git@github.com:acme/lib.git`.
+A `git` URL has no user part, because Git looks up a `git` URL's whole authority as its host.
+A user or password holds only letters, digits, and `.`, `_`, `~`, `+`, and `-`, as in `https://x-access-token:<token>@github.com/acme/lib.git`, a host holds letters, digits, dots, and hyphens and starts with a letter or digit, a port holds digits, and a path holds those characters of a user and `/`, with no `.` or `..` segment between slashes.
+Any other remote, such as a path, a `file://` URL, a URL of another scheme or of an upper-case scheme, or a `<transport>::<address>` remote, counts as no network remote.
+So does a remote with any other character, such as a `%` escape, a bracket, a second `@`, a `\`, `?`, `#`, a space or another control character, or a character outside ASCII, because Prism and Git could read such a remote as naming different hosts or paths, and a clone is always named after the host that Git contacts and the path that Git asks it for.
+A remote whose path needs a percent escape, such as `%20` for a space in a project name, is therefore not accepted, and its repository shows the no-network-remote message below; spell the remote without the escape where its host allows it.
+An IPv6 address in brackets as a host is not accepted either.
+Every Git command of a code clone uses only the `https`, `http`, `ssh`, `git`, and `file` transports, `file` for your own `url.<base>.insteadOf` that points a remote at a local mirror, and starts no remote helper other than Git's own for `https` and `http`.
+Of those, it uses only the ones that your own Git policy allows, so a stricter policy of yours holds for code clones too: your `GIT_ALLOW_PROTOCOL` when it is set, else `protocol.<name>.allow`, else `protocol.allow`, else Git's default.
+Prism reads a `protocol.allow` or `protocol.<name>.allow` value as Git does, `always`, `user`, or `never` in any letter case, and any other value refuses the transport.
+A `user` value allows the transport while `GIT_PROTOCOL_FROM_USER` is unset or true as Git reads a boolean, such as `true`, `yes`, `on`, or a nonzero number such as `2`, and refuses it while the variable is `false`, `no`, `off`, empty, zero, or a value that Git does not read as a boolean.
+Prism reads that policy again at the start of each clone and fetch, and a clone or fetch over a transport that your policy refuses fails, and the repository shows **Unreachable** with Git's reason.
 The clone is bare and blobless: it holds every branch of the remote with its commits and folders, and it fetches a file's contents only when someone opens the file, so it uses little disk.
-A repository whose registration lists no remote cannot take code content.
-Only a tab that can make changes turns code content on; see [Which tabs can make changes](#which-tabs-can-make-changes).
-Which repositories have code content on survives a restart of the app.
 
-While a page of the workspace is open, each fetch of the workspace also fetches every repository with code content on, bringing new branches and dropping branches that left the remote.
-When a repository's remote cannot be reached, the Code page shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last; when the first clone fails, Prism keeps no folder and tries the clone again at the next fetch.
+While Prism first clones a repository, its row in the Code page's tree shows **Preparing**, and once the clone ends the row opens its files in the same page, without a reload.
+When the first clone fails, the row shows **Unreachable** with Git's reason on hover and opens nothing, a file of that repository shows an **Unreachable** notice with the reason, and Prism keeps no folder and tries the clone again at a later fetch, after a wait that starts at one minute and doubles after each failure, up to one hour.
+A repository whose registration lists no network remote is **Unreachable** too, with `The store's registration of <repository> lists no network remote, so Prism keeps no clone of its code.`
+Prism cannot read a registration whose file in the store's `repositories/` folder is a link, a folder, or another file that is not a regular one, is larger than 64 KiB, is not JSON or nests more than 64 levels deep, or holds no JSON object with a `remotes` list, just as the store's own tools set such a file aside.
+Prism never reads such a registration as listing no network remote, and a `removedAt` in it removes nothing.
+A repository whose registration Prism cannot read is **Unreachable** too when Prism has not read that registration since the app started or never cloned the repository on this machine, with `Prism cannot read the store's registration of <repository> in repositories/<repository>.json, so it keeps no clone of its code.`
+That holds even when a clone of it from before a restart is still in `code/`: the Code page opens none of its files, and the clone stays on disk until Prism reads the registration again.
+
+Each fetch of the workspace also fetches every clone, bringing new branches and dropping branches that left the remote.
+When a repository's remote cannot be reached after a clone, the Code page shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last.
+The clones survive a restart of the app, which fetches each one again without any request.
+When the store's registration of a repository is removed, or an added workspace leaves the switcher, Prism deletes the clone unless another workspace on this machine still registers the same remote.
+A clone whose registration or workspace left while the app was stopped is deleted once every listed workspace has read its store's registrations after the start.
+A repository that Prism was already showing when its registration became unreadable keeps its state and clone until Prism reads the registration again.
+While any listed workspace has a registration that Prism cannot read, Prism deletes no clone whose registration or workspace left while the app was stopped, since that registration may name it.
+When the store's `repositories/` folder itself is a link, Prism never follows it, as the store's own tools refuse it, and keeps the repositories, states, and clones it read before.
 The Code page reads a file's line counts, differences, and conflicts only when you open the file.
 It shows no secret, binary file, or file over 512 KiB, and it never names the Git host's address.
-A code file of a repository whose code content is off opens in the file view as a checkout on this machine holds it, in the same rows with line numbers, with a note that Prism shows no versions of it.
-Removing an added workspace that leaves the switcher also turns code content off for each of its repositories and deletes each clone that no other workspace on this machine still uses.
 Code clones never show a password prompt or a credential dialog, because a teammate can change the remote they fetch from; they sign in only through a credential helper or SSH key that answers without asking.
 
 ### A slice's files after verification
 
 The **Files** tab of a slice page lists, under **Verified files**, every file that the slice's latest passing verification run recorded: each file whose content differs from the slice's start content, and its frozen tests.
 Each run records only a fingerprint of each file, its Git blob hash, and never its content.
-While the repository's code content is on, the page reads each file at the verified commit when a branch of the repository holds that commit.
+Once Prism has cloned the repository, the page reads each file at the verified commit when a branch of the repository holds that commit.
 After a squash merge or force push removes the verified commit, the page reads the files at the commit of the default branch that Prism recorded when the initiative shipped.
 Each file is marked **same as verified** when its content at that commit is the content the run tested, and **changed after verification** when it differs, as for a file the run tested with an uncommitted change.
 **On branches** names the branches that hold that commit, up to five besides the default branch.
 When the default branch does not hold it, as for a feature branch not merged yet or a ship commit that a force push took off the default branch, the card says **not on the default branch yet**, unless the commit recorded at ship is on the default branch, as after a squash merge that kept the feature branch.
-When neither commit is in the repository's code clone, or the repository's code content is off or unreachable, each file is **not available** and the card says why; a slice without a passing run has no verified files yet.
+When neither commit is in the repository's code clone, or Prism is still cloning the repository or could never clone it, each file is **not available** and the card says why; a slice without a passing run has no verified files yet.
 
 Work on a slice that exists only on the machine that holds it, unpushed or uncommitted, shows only as its presence under **Work in progress**, such as `in progress in feature-x on vm, not pushed`, named from the slice's latest verification run and its live claim, and never as its content.
 The review app shows no content of a commit that no branch of a code clone holds.
 
-### Add a workspace from its store
+### Connect to or create a workspace
 
-Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and give the store's address: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
+Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and answer **What do you want to do?**: **Connect to an existing workspace** when your team already uses Prism or you set it up on another computer, or **Create a new workspace** for a project that does not use Prism yet.
 Only a tab that can make changes adds or removes a workspace; see [Which tabs can make changes](#which-tabs-can-make-changes).
+
+To connect, give the **Workspace address**, which **Workspace settings** › **Project** shows with **Copy** on a computer that has the workspace: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
 Prism clones only the store, into `stores/` of its state directory, with the machine's Git configuration and credential helpers, and never asks for a password on a terminal.
 A store that this machine already keeps, because a checkout here names it, is added without cloning.
 An address that carries credentials is refused before Git runs: a user name, password, or token in an HTTP or HTTPS URL, any user name in a `git://` URL, a password in SSH user information, or a query or fragment, which can carry a token.
@@ -1174,13 +1321,24 @@ An SSH login name such as the `git` of `git@github.com:acme/store.git` is no cre
 Credentials come from the machine's Git configuration, such as a credential helper or SSH keys.
 When the clone fails, the dialog shows Git's reason without any user name, password, or token, and Prism keeps no folder and no workspace.
 Prism also refuses, and leaves as it is, a folder at the clone's place in `stores/` that is no clone of that store.
-A store with no commit yet is added only after you confirm it with **Add empty store**.
+A repository that holds no commit yet is refused beside the address with **This repository holds no commit yet. Choose Create a new workspace to start one there.**
 When the store turns out to be one this machine already keeps under another address, such as an SSH host alias, the address joins that workspace instead, which Prism tells by the store's first commit.
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
 An added workspace stays in the switcher across restarts of the app until you remove it.
 Until a checkout of one of its repositories is registered with the app, its page reads the records from the store's clone on this machine, and the switcher's button shows the workspace's name alone.
 An answer, note, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
 Those commits carry the clone's Git identity from the machine's Git configuration, or `Prism <prism@localhost>` when Git names none, and each change's history entry names you and this machine's review app.
+
+To create one, first make a new, empty repository on GitHub, GitLab, or your own Git server, with no README, licence, or `.gitignore`, then give a **Workspace name** and that **Empty repository address**, and choose **Create**.
+Prism clones the repository, makes it the workspace's store with a first commit holding the roadmap record that carries the name, and pushes that commit with the machine's Git credentials to the repository's default branch, or to `main` when the repository names none.
+A name that is empty, padded with spaces, longer than 64 characters, or more than one line is refused beside the name before Git runs.
+A repository that already holds a workspace, with `roadmap.json` or a `repositories` or `initiatives` folder at the root of its default branch, is connected instead, and nothing is written to it.
+A repository that holds other files is refused beside the address with **That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.**, and Prism keeps no clone of it.
+When the push fails, the dialog shows Git's reason and Prism keeps no clone.
+
+Once Prism answers, the dialog goes on into the workspace's settings window.
+After **Create** it opens on **Repositories**, where you add the workspace's code next, with **<name> created** in its footer; after connecting it opens on **Project**, so you can check that everything came across, with **Added <name>.**, or **<name> already holds this store, so the address joined it.** when the address joined a workspace this machine already keeps.
+**Open <name>** opens the workspace's page, and closing the window leaves the page you are on as it was; the switcher lists the workspace either way.
 
 ### Keep a workspace in sync
 
@@ -1222,14 +1380,16 @@ The record store clones are the review app's, so Git commands on a store clone i
 No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
 A connected session counts as a session for the 30 minutes, keeps its project marked as in use while it is open, and ends when it has not renewed its connection for 3 minutes.
 
-The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it.
+The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it, and up to 30 seconds while a start of the app is still under way, as on a busy Windows machine at a session's start.
 It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
 When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
 When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
 Each of the plugin's hook commands also sends its input to the app, which runs that hook of its own release with the session's project folder and settings, and the command writes and exits as the app's hook did.
 A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
+A session-start hook waits up to 10 seconds while a start of the app is still under way, and the plugin gives its session-start hooks a time limit of 15 seconds to fit that wait.
+On Windows, the session's MCP server and hooks that find no app share one start of it, and wait for that start rather than starting another for as long as the process that started it or the app it started still runs, for at most 30 seconds.
 A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
-A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or when the app that runs speaks an older protocol and the desktop app started it.
+A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or within 30 seconds while a start of it is under way, or when the app that runs speaks an older protocol and the desktop app started it.
 A session apart runs Prism in a process of its own, which the plugin's MCP server starts, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
 Its first tool result says that it runs apart and why, and no later result repeats it.
 A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.
@@ -1285,8 +1445,9 @@ A call that the stopping app refused, that reached an ended session, or whose co
 A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
 An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
 
-Run `node "<plugin folder>/bin/prism" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
-Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `./bin/prism restart-server` runs the same command.
+Run `node "<plugin folder>/dist/server/cli.mjs" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
+Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `node dist/server/cli.mjs restart-server` runs the same command.
+A personal Prism server of release 0.41.0 or earlier names the command as `<plugin folder>/bin/prism`, which a plugin of a later release no longer has, so run `dist/server/cli.mjs` of that plugin folder in its place.
 It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
 It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.

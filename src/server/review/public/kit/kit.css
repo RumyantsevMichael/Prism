@@ -638,6 +638,99 @@ input.prism-field-control[type="number"] {
   font-weight: var(--prism-font-weight-medium);
 }
 
+/* ---------- prism-chip-list: a list of values edited in place, framed as one field ---------- */
+
+prism-chip-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+.prism-chip-list-label {
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+/* The values and the field that adds the next one wrap inside one box drawn as a field's control. */
+.prism-chip-list-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  min-height: var(--prism-control-height);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line-control);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  cursor: text;
+}
+
+.prism-chip-list-box:focus-within {
+  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
+  outline-offset: var(--prism-stroke);
+}
+
+prism-chip-list[invalid] > .prism-chip-list-box {
+  border-color: var(--prism-color-danger);
+}
+
+prism-chip-list[disabled] > .prism-chip-list-box {
+  border-color: var(--prism-color-line-strong);
+  background: var(--prism-color-sunken);
+  cursor: default;
+}
+
+.prism-chip-list-chip {
+  cursor: default;
+}
+
+.prism-chip-list-field {
+  flex: 1 1 calc(var(--prism-control-height) * 3);
+  min-width: calc(var(--prism-control-height) * 2);
+  min-height: var(--prism-control-height-sm);
+  margin: 0;
+  padding: 0 var(--prism-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--prism-color-ink);
+  font: inherit;
+  font-size: var(--prism-font-size-md);
+  letter-spacing: inherit;
+}
+
+.prism-chip-list-field:focus,
+.prism-chip-list-field:focus-visible {
+  outline: none;
+}
+
+.prism-chip-list-field::placeholder {
+  color: var(--prism-color-ink-muted);
+  opacity: 1;
+}
+
+.prism-chip-list-field:disabled {
+  color: var(--prism-color-ink-muted);
+}
+
+.prism-chip-list-hint,
+.prism-chip-list-error {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.prism-chip-list-error {
+  color: var(--prism-color-danger);
+  font-weight: var(--prism-font-weight-medium);
+}
+
 /* ---------- prism-choice: radio options drawn as cards with an indicator ---------- */
 
 prism-choice {
@@ -1851,6 +1944,24 @@ prism-list-item mark {
   letter-spacing: var(--prism-tracking-heading);
   line-height: var(--prism-line-height-tight);
   overflow-wrap: anywhere;
+}
+
+/* A subheading follows the heading in a quieter tone, such as the name of what the dialog configures, and takes the room before the Close button. */
+.prism-dialog-subheading {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-md);
+  overflow-wrap: anywhere;
+}
+
+.prism-dialog-subheading[hidden] {
+  display: none;
+}
+
+/* The dialog marks its header while a subheading shows, since a :has() rule on it makes every attribute change in the page restyle it, which slows a page full of elements. */
+.prism-dialog-head[data-subheading] > .prism-dialog-heading {
+  flex: 0 1 auto;
 }
 
 /* A long heading wraps rather than squeezing the Close button below its own size. */

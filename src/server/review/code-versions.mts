@@ -170,10 +170,12 @@ async function componentsOf(contents: Contents, repository: string, shown: { nam
     if (!names.has(name)) names.set(name, []);
     if (!names.get(name)!.includes(branch)) names.get(name)!.push(branch);
   };
+  // A repository with no Prism configuration on any shown branch has no component, and otherwise a branch that declares none holds the repository's root component.
+  const configured = declared.some((declaration) => declaration?.file);
   shown.forEach((branch, at) => {
     const declaration = declared[at];
     if (!declaration) return;
-    if (!declaration.declared.length) put("", repository, branch.name);
+    if (!declaration.declared.length && configured) put("", repository, branch.name);
     for (const component of declaration.declared) put(component.folder.replace(/^\/+|\/+$/g, ""), component.name, branch.name);
   });
   const answer = new Map<string, { name: string; branches: number; declaredOn: string[] }[]>();
@@ -218,8 +220,8 @@ export function answerKey(state: PlaceState, lines: Line[]) {
 }
 
 /**
- * The answer of GET ./api/code/files for a scope's lines: with folder null, every registered repository as { path, type: "repository", state, message, components, error },
- * where error is null, or { code: "read_failed", message } with no component for a repository whose read failed;
+ * The answer of GET ./api/code/files for a scope's lines: with folder null, every registered repository as { path, type: "repository", state, message, cloned, components, error },
+ * where state is preparing, on, or unreachable, cloned whether Prism holds a clone of it whose files a folder lists, and error null, or { code: "read_failed", message } with no component for a repository whose read failed;
  * otherwise the files and folders of <repository>/<path>, folders first and each in name order, as { path, type, change, people, touched, components },
  * or { error } with a status and code for a folder that the place cannot list.
  */
@@ -227,13 +229,15 @@ export async function listFiles(state: PlaceState, lines: Line[], folder: string
   if (folder === null) {
     const entries = await Promise.all(state.answer.repositories.map(async (repository: any) => {
       const contents = state.models.has(repository.name) ? await contentsOf(repository.name) : null;
+      // A repository is cloned once its first clone ended with a clone, whether its branches are read yet or not, and one whose first clone failed has none.
+      const cloned = repository.state !== "preparing" && (state.models.has(repository.name) || state.answer.preparing.includes(repository.name));
       // A repository whose read fails is marked by its error with no component, and the others answer as usual.
       try {
         const components = contents ? (await componentsOf(contents, repository.name, shownBranches(state, lines, repository.name))).get("") ?? [] : [];
-        return { path: repository.name, type: "repository", state: repository.state, message: repository.message ?? null, components, error: null };
+        return { path: repository.name, type: "repository", state: repository.state, message: repository.message ?? null, cloned, components, error: null };
       } catch (error) {
         if (!(error instanceof ReadFailed)) throw error;
-        return { path: repository.name, type: "repository", state: repository.state, message: repository.message ?? null, components: [], error: { code: error.code, message: error.message } };
+        return { path: repository.name, type: "repository", state: repository.state, message: repository.message ?? null, cloned, components: [], error: { code: error.code, message: error.message } };
       }
     }));
     return { entries };
@@ -247,7 +251,9 @@ export async function listFiles(state: PlaceState, lines: Line[], folder: string
   const model = state.models.get(repository);
   const contents = model ? await contentsOf(repository) : null;
   const main = model?.branches.find((branch: any) => branch.default);
-  if (!model || !contents || !main) return { error: { status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` } };
+  // A repository that Prism still clones answers preparing, and one whose clone never succeeded answers with its state's message.
+  if (listed.state === "preparing") return { preparing: true };
+  if (!model || !contents || !main) return { error: { status: 404, code: "code_unreachable", message: listed.message ?? `Prism keeps no clone of ${repository} whose default branch it can read now, so it cannot list its files.` } };
   const prefix = below ? `${below}/` : "";
   const index = changeIndex(lines, repository);
   // The default branch's entries, then the files and folders that a shown version adds below the folder.

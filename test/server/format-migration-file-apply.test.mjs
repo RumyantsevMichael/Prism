@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs";
-import { AUDIT, AUDIT_SOURCE, auditProposal, entryFor, listedTools, readRun, runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
+import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, entryFor, listedTools, readRun, runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
 
 // A format migration run applies each file, with the files linked to it, as soon as it is ready, asks only about the files with open points,
 // and a failure holds back only its own file, so a run can end partly applied.
@@ -106,11 +106,19 @@ test("clauses 7, 10, 15: once the answer is in, the run applies the rest, refuse
   assert.notEqual(await read(root, AUDIT), AUDIT_SOURCE);
 });
 
-test("clauses 9, 15, 16: a file that still asks after the answer fails alone, and the run ends partly applied", { skip: posixOnly }, async (context) => {
+test("clauses 9, 15, 16: a partly answered file keeps asking, a file whose continuation finds a point the person was not asked fails alone, and the run ends partly applied", { skip: posixOnly }, async (context) => {
   const { root, call, run } = await mixed(context);
   const { audit } = await proposeBoth(call, run);
   await call("finish_migration_run", { run });
   await answer(root, run, audit.points.slice(1));
+  assert.equal((await readRun(call, run)).status, "asking", "a file with an open point keeps asking");
+  await answer(root, run, audit.points.slice(0, 1));
+  assert.equal((await readRun(call, run)).status, "continuing", "the file's last answer continues it");
+  const leftovers = [{ statement: "Administrators change settings that nobody can trace.", home: "Problem" }];
+  const bare = await call("propose_migration", auditProposal(run, { content: auditContent({ problem: "unknown" }), leftovers }));
+  assert.equal(bare.value?.code, "migration_unsettled", bare.text);
+  const asked = bare.value.points.map((point) => ({ point, recommendation: RECOMMENDATION }));
+  assert.equal((await call("propose_migration", auditProposal(run, { content: auditContent({ problem: "unknown" }), leftovers, asked }))).refused, false);
   assert.equal((await call("finish_migration_run", { run })).refused, false);
   const record = await readRun(call, run);
   assert.equal(record.status, "partly-applied");

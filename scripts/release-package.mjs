@@ -9,7 +9,7 @@ import { PLATFORMS, publishedManifest } from "./native-build/published-manifest.
 // The package is committed on its own history line and tagged `prism--v<version>`, and both catalog entries pin that tag and commit.
 export const PACKAGE_ENTRIES = [
   ".claude-plugin", ".codex-plugin", ".agents", ".claude-mcp.json", ".codex-mcp.json",
-  "skills", "hooks", "dist", "bin", "vendor", "assets",
+  "skills", "hooks", "dist", "vendor", "assets",
   "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"
 ];
 export const PACKAGE_TAG_PREFIX = "prism--v";

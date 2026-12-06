@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
+import { codexTurnMetadata } from "./codex-turn-metadata.mjs";
 import { runGit } from "./record-store-sync.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -91,11 +92,11 @@ export async function callHarness(root: string, initiative: string | null) {
 const callSession = new AsyncLocalStorage<string>();
 
 /**
- * The host session a tool call's metadata names, or null: Codex sends it as sessionId, and releases before that field name it only in x-codex-turn-metadata as session_id.
+ * The host session a tool call's metadata names, or null: Codex sends it as sessionId, and releases before that field name it only in x-codex-turn-metadata as session_id, which may arrive as an object or as JSON text.
  * Both give a sub-agent its root session, while threadId names the sub-agent's own thread, so it is never used.
  */
 export function callSessionId(metadata: any) {
-  for (const value of [metadata?.sessionId, metadata?.["x-codex-turn-metadata"]?.session_id]) if (typeof value === "string" && value.trim()) return value;
+  for (const value of [metadata?.sessionId, codexTurnMetadata(metadata)?.session_id]) if (typeof value === "string" && value.trim()) return value;
   return null;
 }
 

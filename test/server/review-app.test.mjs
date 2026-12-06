@@ -18,7 +18,7 @@ import { withFileLock } from "../../dist/server/workflow/artifact-store.mjs";
 import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url));
-const CLI_PATH = fileURLToPath(new URL("../../bin/prism", import.meta.url));
+const CLI_PATH = fileURLToPath(new URL("../../dist/server/cli.mjs", import.meta.url));
 const POSIX = process.platform !== "win32";
 
 async function project(context, name) {

@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { openBrowser } from "./browser-opener.mjs";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -15,6 +14,8 @@ import { storeFormatMessage } from "../workflow/store-format.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
+import { readProjectSettingsView } from "./project-settings-view.mjs";
+import { readWorkspaceSettings } from "./workspace-settings.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -44,6 +45,7 @@ import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
 import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
+import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 // A line of work is quiet after this many days without a commit, unless a Code request names another threshold.
@@ -51,6 +53,9 @@ const QUIET_DAYS = 30;
 
 const PUBLIC_DIR = path.join(SERVER_DIR, "public");
 const VENDOR_DIR = path.join(PLUGIN_ROOT, "vendor", "plantuml");
+// The JSON Schema of a repository's .prism/workflow.yaml, which every review app serves to anyone, since it holds no project data.
+const CONFIG_SCHEMA_ROUTE = "/schemas/workflow-config.schema.json";
+const CONFIG_SCHEMA_FILE = path.join(SERVER_DIR, "..", "workflow", "workflow-config.schema.json");
 const VIEWS_DIR = path.join(PUBLIC_DIR, "views");
 const KIT_DIR = path.join(PUBLIC_DIR, "kit");
 // The kit and the area stylesheets are served by extension, and any other file in their folders answers 404.
@@ -151,7 +156,7 @@ const BINARY_EXTENSION = /\.(png|jpe?g|gif|webp|ico|bmp|pdf|zip|gz|tgz|bz2|xz|7z
 
 function gitListFiles(projectRoot: string) {
   return new Promise<any>((resolve) => {
-    execFile("git", ["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execGit(["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
       resolve(error ? [] : stdout.split("\0").filter(Boolean));
     });
   });
@@ -660,6 +665,10 @@ export async function sendUnavailable(response: any, reason: string) {
  * and a page load gets the page that says the link no longer works, so a stale tab or a bare address shows the app's own page rather than a line of text.
  */
 export async function serveOutsideSession(request: any, response: any, pathname: string) {
+  if (pathname === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
+    return;
+  }
   if (pathname === "/favicon.svg" || pathname === "/prism-mark.svg") {
     await serveFile(response, path.join(PUBLIC_DIR, pathname.slice(1)), "image/svg+xml");
     return;
@@ -766,12 +775,12 @@ function checkGroups(value: any, openTabs: any, follow = (tab: any) => tab, open
 }
 
 // Reads a request body of at most 64 KiB as text; the review app needs the exact text because control requests sign it.
-export async function readBody(request: any) {
+export async function readBody(request: any, limit = 64 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 64 * 1024) {
+    if (size > limit) {
       throw new Error("The request body is too large.");
     }
     chunks.push(chunk);
@@ -812,6 +821,7 @@ const ACTION_STATUS: Record<string, any> = {
   note_open_on_block: 409,
   agent_mention_session: 409,
   already_answered: 409,
+  answer_closed: 409,
   // A store of a newer format than this process understands refuses every store action.
   store_format_newer: 409,
   // A format migration run's answer and rerun are refused by the run's state.
@@ -851,10 +861,43 @@ const ACTION_STATUS: Record<string, any> = {
   install_running: 409,
   install_refused: 409,
   install_failed: 500,
-  agent_running: 409
+  agent_running: 409,
+  // The refusals of the settings actions: a change of another form, a setting or value the rules refuse, and a configuration that cannot be read or edited.
+  invalid_request: 400,
+  setting_unknown: 400,
+  setting_invalid: 409,
+  validation_failed: 400,
+  config_changed: 409,
+  config_file_unsafe: 409,
+  config_edit_unsupported: 409,
+  config_invalid: 409,
+  config_unsupported: 409,
+  conversion_required: 409,
+  conversion_not_needed: 409,
+  component_invalid: 409,
+  component_overlap: 409,
+  component_dependency_unknown: 409,
+  component_cycle: 409,
+  project_settings_invalid: 409,
+  settings_changed: 409,
+  git_identity_missing: 409,
+  git_hooks_unsafe: 409,
+  push_failed: 409,
+  // The refusals of adding and removing a repository of a workspace.
+  address_invalid: 400,
+  name_invalid: 400,
+  repository_exists: 409,
+  repository_registered: 409,
+  clone_failed: 409,
+  repository_in_use: 409,
+  repository_unknown: 404,
+  store_unreachable: 409
 };
 // A refusal of an approval that would break the format names each artifact with its findings, as update_artifact names them.
-const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts"];
+// A settings refusal also names the setting, the rule it breaks, and the line of the file it concerns, and a push refusal the count and the newest of the commits Prism did not make.
+// The largest body an action request may have, which holds a settings save's changes of 200,000 characters however they are escaped.
+const ACTION_BODY_MAX = 2 * 1024 * 1024;
+const ACTION_FIELDS = ["current", "reason", "field", "accepted", "artifacts", "repository", "key", "rule", "line", "count", "commits", "initiatives"];
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
 
 export function sendJson(response: any, statusCode: any, body: any) {
@@ -886,8 +929,8 @@ export function fromPage(request: any) {
   }
 }
 
-export async function readJson(request: any) {
-  const text = await readBody(request);
+export async function readJson(request: any, limit?: number) {
+  const text = await readBody(request, limit);
   try {
     return parseStoreJson(text);
   } catch {
@@ -987,6 +1030,8 @@ export async function servePageRoute(request: any, response: any, route: string)
     await serveFile(response, path.join(VENDOR_DIR, "viz-global.js"), "text/javascript; charset=utf-8");
   } else if (route === "/c4.min.js" || route === "/vendor/c4.min.js") {
     await serveFile(response, path.join(VENDOR_DIR, "c4.min.js"), "text/javascript; charset=utf-8");
+  } else if (route === CONFIG_SCHEMA_ROUTE && (request.method === "GET" || request.method === "HEAD")) {
+    await serveFile(response, CONFIG_SCHEMA_FILE, "application/schema+json; charset=utf-8");
   } else if (route === "/kit/catalog") {
     await serveFile(response, path.join(KIT_DIR, "catalog.html"), "text/html; charset=utf-8");
   } else if (route.startsWith("/kit/") || route.startsWith("/styles/")) {
@@ -1321,12 +1366,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
 
   // The Code place's state of the work in progress and the other branches, read from every repository's branch model at once,
   // since a repository whose fetch is due holds its read for up to the fetch's wait: { answer, models, owners, slice }, or null while every repository with a clone is still read.
+  // A repository that Prism is still cloning is preparing as one whose branches it still reads is, and one whose clone never succeeded has no model.
   async function codePlaceState(shown: { quietDays: number; showQuiet: boolean }) {
     const names = await storeRepositories();
     const owners = await branchOwners(projectRoot);
     const read = await Promise.all(names.map(async (name) => {
-      const code = workspace?.code ? await workspace.code.state(name) : { state: "off" };
-      const model = workspace?.code && code.state !== "off" ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
+      const code = await codeStateOf(name);
+      const model = code.state === "preparing" ? { state: "preparing" } : workspace?.code ? await workspace.code.branches(name, ownedIn(owners, name), { waitMs: PLACE_READ_WAIT_MS }) : null;
       return { repository: { name, state: code.state, message: code.message ?? null }, model };
     }));
     const models = new Map<string, any>();
@@ -1391,6 +1437,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     }
   };
 
+  // The refusal of a Code request about a repository whose clone never succeeded, with the message of its code state.
+  const unreachable = (state: any, repository: string) => ({ status: 404, code: "code_unreachable", message: state.answer.repositories.find((each: any) => each.name === repository)?.message
+    ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
+
   // The Code place's files tree, a file's versions, and a version's difference, for the lines of work of the scope that a request names.
   async function serveCodeFiles(response: any, route: string, url: any, shown: { quietDays: number; showQuiet: boolean }) {
     const state = await codePlaceState(shown);
@@ -1406,7 +1456,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       if (!repository || !state.answer.repositories.some((each: any) => each.name === repository)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
       if (state.answer.preparing.includes(repository)) return sendJson(response, 202, { state: "preparing" });
       const contents = state.models.has(repository) ? await contentsOf(repository) : null;
-      if (!contents) return fail({ status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+      if (!contents) return fail(unreachable(state, repository));
       if (!file) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
       const answer: any = await fileDiff(state, repository, file, url.searchParams.get("branch") ?? "", contents).catch((error) => {
         if (error instanceof ReadFailed) return { error };
@@ -1439,7 +1489,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     if (!repository || !state.answer.repositories.some((each: any) => each.name === repository)) return fail({ status: 404, code: "repository_unknown", message: "The workspace has no repository of that name." });
     if (state.answer.preparing.includes(repository)) return sendJson(response, 202, { state: "preparing" });
     const contents = state.models.has(repository) ? await contentsOf(repository) : null;
-    if (!contents) return fail({ status: 404, code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    if (!contents) return fail(unreachable(state, repository));
     if (!file) return fail({ status: 404, code: "file_unavailable", message: "The path must name a file below the repository's root." });
     // One read at a time for each file and key of what it reads, which a later request joins.
     // The verified marks are read for each request, so a run that a store sync brings shows on an answer kept for unchanged tips.
@@ -1509,12 +1559,17 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       sendJson(response, 404, { code: "repository_unknown", message: "The workspace has no repository of that name." });
       return;
     }
-    const off = () => sendJson(response, 404, { code: "code_off", message: `The code content of ${repository} is off or not fetched yet, so this machine keeps no clone of it.` });
+    // A repository without a clone answers 202 while Prism first clones it, and 404 code_unreachable with its state's message once that clone failed.
+    const off = async () => {
+      const code = await codeStateOf(repository);
+      if (code.state === "preparing") sendJson(response, 202, { state: "preparing" });
+      else sendJson(response, 404, { code: "code_unreachable", message: code.message ?? `Prism keeps no clone of ${repository} that it can read now, so it cannot show its code.` });
+    };
     if (route === "/api/code/branches") {
       const owners = await branchOwners(projectRoot);
       const owned = (branch: string) => owners.get(ownerKey(repository, branch)) ?? [];
       const model = await workspace.code.branches(repository, ownedIn(owners, repository));
-      if (model === null) off();
+      if (model === null) await off();
       else if (model.state === "preparing") sendJson(response, 202, { state: "preparing" });
       else {
         const now = Date.now();
@@ -1533,16 +1588,17 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         return;
       }
       const entries = await workspace.code.tree(repository, folder);
-      if (entries === null) off();
+      if (entries === null) await off();
       else sendJson(response, 200, { repository, folder, entries });
     } else if (route === "/api/code/file") {
       const read = await workspace.code.file(repository, { branch: url.searchParams.get("branch"), commit: url.searchParams.get("commit"), path: url.searchParams.get("path") });
       if (read?.withheld) sendJson(response, 404, withheldAnswer(read));
       else if (read) sendJson(response, 200, read);
+      else if (!(await workspace.code.contents(repository))) await off();
       else sendJson(response, 404, { code: "file_unavailable", message: "The clone holds no such file to show: the branch or commit is unknown, the path is no file there, or the file is a secret, binary, or over 512 KiB." });
     } else {
       const components = await workspace.code.components(repository);
-      if (components === null) off();
+      if (components === null) await off();
       else sendJson(response, 200, { repository, ...components });
     }
   }
@@ -1619,13 +1675,21 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     return { code, leftOut };
   }
 
-  // The repositories a workspace's store registers, with those its registered checkouts name, by name.
+  // The repositories a workspace's store registers, with those its registered checkouts name, by name;
+  // while the store's repositories/ cannot be read, or is a link, which is never followed, the workspace's clones give the registrations they keep from before.
   async function storeRepositories() {
     const store = await recordStoreOf(projectRoot).catch(() => null);
-    const names = new Set(store?.external ? await registeredRepositories(store.base) : []);
+    const kept: string[] | null = await workspace?.code?.keptRepositories?.() ?? null;
+    const names = new Set(kept ?? (store?.external ? await registeredRepositories(store.base) : []));
     for (const member of await workspace?.checkouts?.() ?? []) if (member.repository) names.add(member.repository);
     if (store?.repository) names.add(store.repository);
     return [...names].sort();
+  }
+
+  // A repository's code state: the workspace's clones give it, and a checkout's own page, which keeps no clone, gives unreachable with why.
+  async function codeStateOf(repository: string) {
+    if (workspace?.code) return workspace.code.state(repository);
+    return { state: "unreachable", message: `This page shows one checkout, and Prism keeps clones of a repository's code only for a workspace's page, so it keeps none of ${repository}.`, branches: [], fetchedAt: null };
   }
 
   // A workspace's code clones as a slice's files and presence read them, for the workspace's own repositories only, or null for a checkout's own page.
@@ -1633,16 +1697,16 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     if (!workspace?.code) return null;
     const known = new Set(await storeRepositories());
     return {
-      state: async (repository: string) => known.has(repository) ? workspace.code.state(repository) : { state: "off" },
+      state: async (repository: string) => known.has(repository) ? workspace.code.state(repository) : { state: "unreachable", message: `The workspace has no repository ${repository}, so Prism keeps no clone of its code.`, branches: [], fetchedAt: null },
       reachable: async (repository: string, commit: string) => known.has(repository) ? workspace.code.reachable(repository, commit) : null,
       branchesHolding: async (repository: string, commit: string) => known.has(repository) ? workspace.code.branchesHolding(repository, commit) : null,
       blobs: async (repository: string, commit: string, paths: string[]) => known.has(repository) ? workspace.code.blobs(repository, commit, paths) : null
     };
   }
 
-  // Each repository of the workspace with its code content state.
+  // Each repository of the workspace with its code state: preparing, on, or unreachable with why.
   async function codeRepositories() {
-    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: workspace?.code ? await workspace.code.state(name) : { state: "off" } })));
+    return Promise.all((await storeRepositories()).map(async (name) => ({ name, code: await codeStateOf(name) })));
   }
 
   // What resolves the links of a scope's artifacts: the configured artifact kinds of a registered checkout of its repository, of the checkout the page reads through for the workspace scope, or else Prism's default paths,
@@ -1984,7 +2048,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       send(response, 200, JSON.stringify(await inSessionOrder(() => updateSession(body))), "application/json; charset=utf-8");
     } else if (route === "/api/actions" && request.method === "GET") {
       try {
-        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads });
+        const listed = await listActions({ projectRoot, target: url.searchParams.get("target"), indexer, checkouts: await checkoutRoots(), reads: actionListingReads, workspace: workspace?.settings ?? null });
         sendJson(response, 200, { target: listed.target, writable: writableRequest(request), actions: listed.actions });
       } catch (error) {
         sendActionError(response, error);
@@ -2018,6 +2082,11 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         return;
       }
       sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
+    } else if (route === "/api/project-settings" && request.method === "GET") {
+      // A workspace of the review app reads its settings from its store and from the clones Prism keeps; a session server reads the project-wide settings
+      // and every checkout of the store this machine records, each named by its id. Reading needs no write session.
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
@@ -2040,18 +2109,24 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      const body = await readJson(request);
+      // A settings save carries the window's whole change, a JSON text of up to 200,000 characters, which its JSON escaping can make several times as many bytes.
+      let body;
+      try { body = await readJson(request, ACTION_BODY_MAX); } catch (error) {
+        sendJson(response, 400, { code: "invalid_request", message: error.message });
+        return;
+      }
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
       try {
-        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots() });
+        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
         // A wake changes what the page shows even when its history entry could not be recorded.
         if (result.applied || result.wake !== undefined) forgetWorkspace();
         // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
         // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}) });
+        // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
+        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
         if (result.applied) {
           const target = parseTarget(result.applied.target);
           // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.

@@ -8,11 +8,11 @@ sdm: "0.3"
 # Implement a slice
 
 An implementation session receives one slice whose design is accepted and whose frozen tests are in place.
-It works from files and the project's own tools, and its only Prism calls are `verify_slice` and `wait_for_user_gate`, apart from `get_artifact`, through which it reads `slice.md` files, requirements, and ADRs as [store artifacts](../workflow/SKILL.md#common-terms) in a project with a store.
+It works from files and the project's own tools, and its only Prism calls are `verify_slice` and `wait_for_user_gate`, apart from `get_project_settings` and `get_artifact`, through which it reads `slice.md` files, requirements, and ADRs as [store artifacts](../workflow/SKILL.md#common-terms) in a project with a store.
 
 ## 1. Prepare
 
-1. Read `.prism/workflow.md` and the project instructions.
+1. Read the project's settings with `get_project_settings` and the project instructions.
 2. Read the contract's `slice.md`: its **Contract** wins wherever it differs from the requirements wording, and its **Assumptions** record what was verified about the system.
 3. Read the slice's own `slice.md` and its frozen tests.
 4. Read the assigned Approved requirements and the ADRs that the contract links, and cite a shipped initiative's contracts, slice documents, frozen tests, and reviews only as history, because current intent lives only in Approved requirements, Accepted ADRs, the glossary, and feature files.

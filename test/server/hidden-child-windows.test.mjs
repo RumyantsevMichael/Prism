@@ -81,3 +81,22 @@ test("every process Prism starts is started with windowsHide, so Windows opens n
   assert.ok(calls > 10, `found only ${calls} process starts, so the check no longer finds them`);
   assert.deepEqual(unhidden, []);
 });
+
+// Starting a process is slow, on Windows above all, so Prism's servers start Git only through src/server/git.mts,
+// which answers object reads from one Git process that stays open for each repository instead of one process for each read.
+test("Prism starts Git only through its Git module, which answers object reads without a process for each read", async () => {
+  const outside = [];
+  let starts = 0;
+  for (const file of await sources(SOURCE)) {
+    const text = await readFile(file, "utf8");
+    const names = starterNames(text);
+    if (!names.size) continue;
+    const call = new RegExp(`(?<![\\w.])(${[...names].join("|")})\\s*\\(\\s*["'\`]git(?:\\.exe)?["'\`]|promisify\\((${[...names].join("|")})\\)\\s*\\(\\s*["'\`]git(?:\\.exe)?["'\`]`, "g");
+    for (const match of text.matchAll(call)) {
+      starts += 1;
+      if (path.relative(SOURCE, file) !== path.join("server", "git.mts")) outside.push(`${path.relative(SOURCE, file)}:${text.slice(0, match.index).split("\n").length} ${match[0]}`);
+    }
+  }
+  assert.ok(starts >= 3, `found only ${starts} Git starts, so the check no longer finds them`);
+  assert.deepEqual(outside, [], "start Git with execGit, execGitAsync, or spawnGit from src/server/git.mts");
+});

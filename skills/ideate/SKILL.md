@@ -12,7 +12,7 @@ Rejecting an idea or recognizing existing coverage is a valid result.
 
 ## 1. Prepare
 
-1. Read `.prism/workflow.md` when present, the [workflow](../workflow/SKILL.md), glossary, roadmap, product strategy, and related requirements, ADRs, and features.
+1. Read the project's settings with `get_project_settings` first, then the [workflow](../workflow/SKILL.md), glossary, roadmap, product strategy when present, and related requirements, ADRs, and features.
 2. If Approved requirements or Accepted ADRs conflict with the idea, stop with the conflict.
 
 With a store, the glossary, requirements, and ADRs are [store artifacts](../workflow/SKILL.md#common-terms).

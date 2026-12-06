@@ -6,6 +6,7 @@ import { loadStyles } from "./elements/base.js";
 import { PrismButton } from "./elements/prism-button.js";
 import { PrismIcon } from "./elements/prism-icon.js";
 import { PrismChip } from "./elements/prism-chip.js";
+import { PrismChipList } from "./elements/prism-chip-list.js";
 import { PrismBadge } from "./elements/prism-badge.js";
 import { PrismTab } from "./elements/prism-tab.js";
 import { PrismTabs } from "./elements/prism-tabs.js";
@@ -104,6 +105,7 @@ export const KIT_ELEMENTS = [
   PrismMenu,
   PrismMenuGroup,
   PrismField,
+  PrismChipList,
   PrismOption,
   PrismChoice,
   PrismChoiceOption,

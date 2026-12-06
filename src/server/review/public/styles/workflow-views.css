@@ -2122,7 +2122,7 @@
   }
 }
 
-/* A format migration run's page: its figures, its files, each asked point with its prefilled answer, the statement map, and the one answer of the run. */
+/* A format migration run's page: its figures, its files, each asked point with its prefilled answer and its own send, and the statement map. */
 .run-view {
   display: grid;
   gap: var(--prism-space-6);
@@ -2331,26 +2331,33 @@
   margin: 0;
 }
 
-/* The one answer of the run stays in view at the foot of the page while the person reads the points above it. */
-.run-answer-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--prism-layer-sticky);
+/* A point's own send, and a file's accept of Prism's recommendations, at the end of their block with a refusal before them. */
+.run-point-actions,
+.run-file-accept {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--prism-space-3);
-  margin: 0;
-  padding: var(--prism-space-4);
-  border-top: var(--prism-stroke) solid var(--prism-color-line);
-  background: var(--prism-color-surface);
+  min-width: 0;
 }
 
-.run-answer-bar .gate-hint {
-  flex: 1 1 calc(var(--prism-sidebar-width) / 1.2);
-  min-width: 0;
+.run-error[hidden] {
+  display: none;
+}
+
+/* Who answered a point and when, and each answer it replaced. */
+.run-answered-by,
+.run-replaced {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-replaced {
+  display: grid;
+  gap: var(--prism-space-1);
+  padding-left: var(--prism-space-5);
+  font-size: var(--prism-font-size-sm);
 }
 
 .run-error {

@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace settings mockup</title>
+<!--
+  Workspace settings: the window the gear beside each workspace in the context selector opens, and that Add workspace continues into.
+  It is one form for a person who may be new to Prism: every field says what it does, Save stores every change at once, and closing with unsaved changes asks first.
+  Project settings live in the workspace's store; a repository's settings and components live in its own file, which Save commits and pushes through Prism's own clone.
+  Composed from the real kit elements and the real shell stylesheet. The removable chip and the chip list's add field are new kit options this work adds.
+  Build dist/ with npm run build:native, then serve the repository root over HTTP and open this file, for example:
+    npx http-server -p 8080 .   then   http://localhost:8080/scripts/review-demo/mockups/workspace-management/mockup.html
+  The page follows the system theme; add ?theme=dark or ?theme=light to force one.
+  The frames below only place each scene side by side; every control inside them is a prism-* element of the kit.
+-->
+<link rel="stylesheet" href="../../../../src/server/review/public/kit/tokens.css">
+<link rel="stylesheet" href="../../../../src/server/review/public/kit/kit.css">
+<link rel="stylesheet" href="../../../../src/server/review/public/styles/shell.css">
+<style>
+/* Mockup page only: it frames each scene and reads tokens alone. */
+html { background: var(--prism-color-bg); color: var(--prism-color-ink); }
+/* The shell stylesheet pins the app to one screen; this page of scenes scrolls instead. */
+html, body { height: auto; }
+body { overflow: visible; }
+body { margin: 0; background: var(--prism-color-bg); color: var(--prism-color-ink); font-family: var(--prism-font-ui); font-size: var(--prism-font-size-md); line-height: var(--prism-line-height); }
+.mock-intro { max-width: 960px; margin: 0 auto; padding: var(--prism-space-6) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); box-sizing: border-box; }
+.mock-intro h1 { margin: 0 0 var(--prism-space-2); font-size: var(--prism-font-size-xl, 1.4rem); font-weight: var(--prism-font-weight-semibold); }
+.mock-intro p { margin: 0; color: var(--prism-color-ink-muted); max-width: 65ch; }
+.mock-frames { display: grid; gap: var(--prism-space-8); padding-block: var(--prism-space-6); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); max-width: 960px; margin: 0 auto; box-sizing: border-box; }
+.mock-frames > section { min-width: 0; }
+.mock-caption { margin: 0 0 var(--prism-space-2); font-size: var(--prism-font-size-sm); font-weight: var(--prism-font-weight-medium); color: var(--prism-color-ink-muted); letter-spacing: var(--prism-tracking-caps); text-transform: uppercase; }
+.mock-note { margin: 0 0 var(--prism-space-4); font-size: var(--prism-font-size-sm); color: var(--prism-color-ink-muted); max-width: 70ch; }
+/* The window: 800 wide, a fixed height whose section list stays put while the section scrolls, and a footer that holds Save. */
+.mock-window { display: flex; flex-direction: column; box-sizing: border-box; width: min(800px, 100%); height: 640px; padding: var(--prism-space-6) var(--prism-space-6) 0; border: var(--prism-stroke) solid var(--prism-color-line); border-radius: var(--prism-radius-overlay); background: var(--prism-color-surface); box-shadow: var(--prism-shadow-dialog); }
+.mock-window.is-small { width: min(520px, 100%); height: auto; }
+.mock-window.is-phone { width: min(390px, 100%); height: 760px; border-radius: 0; padding: var(--prism-space-5) var(--prism-space-5) 0; }
+.mock-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--prism-space-1) var(--prism-space-3); margin: 0 0 var(--prism-space-5); }
+.mock-title h2 { margin: 0; font-size: var(--prism-font-size-lg); font-weight: var(--prism-font-weight-semibold); }
+.mock-title span { color: var(--prism-color-ink-muted); }
+.mock-window .settings { flex: 1 1 auto; min-height: 0; grid-template-columns: 11rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.mock-window.is-phone .settings { grid-template-columns: minmax(0, 1fr); }
+/* On a narrow screen every window shows its chosen section alone, as the phone scene does. */
+@media (max-width: 640px) { .mock-window .settings { grid-template-columns: minmax(0, 1fr); } .mock-window .mock-nav { display: none; } .mock-window { height: auto; max-height: 760px; padding-inline: var(--prism-space-4); } }
+.mock-nav { height: 100%; overflow: auto; }
+.mock-nav .prism-group-heading:first-child { margin-top: 0; }
+.mock-window .settings-body { height: 100%; min-height: 0; overflow: auto; padding: 0 var(--prism-space-3) var(--prism-space-5) 0; }
+/* A section: its name, one line saying where it is kept and whom a change reaches, then its fields one under another. */
+.mock-section-head { margin: 0 0 var(--prism-space-5); }
+.mock-section-head h3 { margin: 0; font-size: var(--prism-font-size-md); font-weight: var(--prism-font-weight-semibold); }
+.mock-section-head p { margin: var(--prism-space-1) 0 0; color: var(--prism-color-ink-muted); font-size: var(--prism-font-size-sm); max-width: 36rem; }
+.mock-form { display: grid; gap: var(--prism-space-5); max-width: 36rem; }
+.mock-form > prism-banner { display: block; }
+.mock-group-title { margin: var(--prism-space-2) 0 calc(-1 * var(--prism-space-2)); font-size: var(--prism-font-size-sm); font-weight: var(--prism-font-weight-semibold); color: var(--prism-color-ink-muted); letter-spacing: var(--prism-tracking-caps); text-transform: uppercase; }
+/* A setting the kit has no single field for: its label, its control, and its description, laid out as prism-field lays out its own. */
+.mock-setting { display: grid; gap: var(--prism-space-2); min-width: 0; }
+.mock-setting > .mock-label { font-weight: var(--prism-font-weight-medium); }
+.mock-setting > .mock-desc { color: var(--prism-color-ink-muted); font-size: var(--prism-font-size-sm); }
+.mock-pair { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); gap: var(--prism-space-3); align-items: start; }
+@media (max-width: 520px) { .mock-pair { grid-template-columns: minmax(0, 1fr); } }
+.mock-chips { display: flex; flex-wrap: wrap; gap: var(--prism-space-2); align-items: center; }
+/* A list of values edited in place: its chips and a bare field for the next value, framed as one control, since the kit has no chip-list input yet. */
+.mock-chips.is-input { padding: var(--prism-space-1) var(--prism-space-2); border: var(--prism-stroke) solid var(--prism-color-line-strong, var(--prism-color-line)); border-radius: var(--prism-radius-control, 6px); background: var(--prism-color-surface); min-height: 2.5rem; box-sizing: border-box; }
+.mock-chips.is-input > prism-field { flex: 1 1 8rem; min-width: 6rem; }
+/* The bare field is drawn for the command palette row; inside this proposed chip-list input it keeps only its text. */
+.mock-chips.is-input > prism-field[variant="bare"] > .prism-field-control { min-height: var(--prism-control-height); padding: 0 var(--prism-space-1); border-width: 0; font-size: inherit; }
+.mock-readonly { display: flex; flex-wrap: wrap; align-items: center; gap: var(--prism-space-2) var(--prism-space-3); padding: var(--prism-space-2) var(--prism-space-3); border: var(--prism-stroke) solid var(--prism-color-line); border-radius: var(--prism-radius-control, 6px); font-family: var(--prism-font-mono); font-size: var(--prism-font-size-sm); overflow-wrap: anywhere; min-width: 0; }
+.mock-readonly > span { flex: 1 1 12rem; min-width: 0; }
+/* Lists of repositories and components: one row each, its name and details at the start and its actions at the end. */
+.mock-list { display: grid; border-top: var(--prism-stroke) solid var(--prism-color-line); }
+.mock-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--prism-space-2) var(--prism-space-4); padding: var(--prism-space-3) 0; border-bottom: var(--prism-stroke) solid var(--prism-color-line); min-width: 0; }
+.mock-row > div:first-child { flex: 1 1 16rem; min-width: 0; display: grid; gap: var(--prism-space-1); }
+.mock-row strong { font-weight: var(--prism-font-weight-medium); overflow-wrap: anywhere; }
+.mock-row .mock-sub { color: var(--prism-color-ink-muted); font-size: var(--prism-font-size-sm); overflow-wrap: anywhere; }
+.mock-row .mock-actions { display: flex; flex-wrap: wrap; gap: var(--prism-space-2); align-items: center; }
+.mock-list-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--prism-space-2) var(--prism-space-4); }
+.mock-buttons { display: flex; flex-wrap: wrap; gap: var(--prism-space-2); }
+/* The footer: a short note at its start, then Cancel and Save, as prism-dialog's footer-note and footer slots draw them. */
+.mock-footer { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: var(--prism-space-3); padding: var(--prism-space-4) 0; border-top: var(--prism-stroke) solid var(--prism-color-line); }
+.mock-footer-note { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: var(--prism-space-2); color: var(--prism-color-ink-muted); font-size: var(--prism-font-size-sm); }
+.mock-menu { box-sizing: border-box; width: min(340px, 100%); padding: var(--prism-space-2); border: var(--prism-stroke) solid var(--prism-color-line); border-radius: var(--prism-radius-overlay); background: var(--prism-color-surface); box-shadow: var(--prism-shadow-dialog); }
+.mock-small-body { display: grid; gap: var(--prism-space-5); padding-bottom: var(--prism-space-5); }
+.mock-small-body > p { margin: 0; color: var(--prism-color-ink-muted); }
+.mock-over { position: relative; }
+.mock-over > .mock-window.is-small { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(440px, 92%); }
+.mock-over > .mock-window:first-child { opacity: 0.45; }
+.mock-steps { margin: 0; padding-left: 1.2rem; display: grid; gap: var(--prism-space-1); color: var(--prism-color-ink-muted); font-size: var(--prism-font-size-sm); }
+</style>
+</head>
+<body>
+<header class="mock-intro">
+  <h1>Workspace settings</h1>
+  <p>One form per workspace, opened from the gear beside its name or after adding it. Every change waits for Save, which stores project settings for the whole team and commits and pushes repository settings to each repository's default branch.</p>
+</header>
+<main class="mock-frames">
+
+  <section data-scene="selector" aria-labelledby="scene-selector">
+    <p class="mock-caption" id="scene-selector">1 · The context selector</p>
+    <p class="mock-note">Choosing a name opens that workspace. The gear beside it opens its settings over the page you are on.</p>
+    <div class="mock-menu" role="menu" aria-label="Workspaces">
+      <prism-menu-group label="Workspaces">
+        <prism-menu-item type="radio" value="exports" checked>Exports<prism-button slot="hint" variant="ghost" size="sm" shape="square" label="Settings of Exports" value="configure"><prism-icon name="settings" size="sm"></prism-icon></prism-button><span slot="detail">2 repositories</span></prism-menu-item>
+        <prism-menu-item type="radio" value="billing">Billing records<prism-button slot="hint" variant="ghost" size="sm" shape="square" label="Settings of Billing records" value="configure"><prism-icon name="settings" size="sm"></prism-icon></prism-button><span slot="detail">1 repository</span></prism-menu-item>
+        <prism-menu-item type="radio" value="long">A workspace whose name is far longer than the menu is wide<prism-button slot="hint" variant="ghost" size="sm" shape="square" label="Settings of the long workspace" value="configure"><prism-icon name="settings" size="sm"></prism-icon></prism-button><span slot="detail">No repositories yet</span></prism-menu-item>
+      </prism-menu-group>
+      <prism-menu-group label="Manage">
+        <prism-menu-item value="workspace:add">Add workspace…</prism-menu-item>
+      </prism-menu-group>
+    </div>
+  </section>
+
+  <section data-scene="project" aria-labelledby="scene-project">
+    <p class="mock-caption" id="scene-project">2 · Project</p>
+    <p class="mock-note">Settings that describe the whole project. Every field says what it is for. Labels and scopes are lists of separate values, and the tracker is a kind plus its address. The workspace's own address is shown so a teammate can connect another computer.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, Project">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project" selected><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="project" aria-labelledby="project-heading-2">
+            <div class="mock-section-head"><h3 id="project-heading-2">Project</h3><p>Shared with everyone in this workspace. Agents read these when they plan and commit.</p></div>
+            <div class="mock-form">
+              <prism-field label="Workspace name" value="Exports" hint="How this workspace is named in the context selector and on every page."></prism-field>
+              <div class="mock-setting">
+                <span class="mock-label">Workspace address</span>
+                <div class="mock-readonly"><span>git@github.com:acme/exports-prism.git</span><prism-button variant="ghost" size="sm"><prism-icon slot="start" name="copy" size="sm"></prism-icon>Copy</prism-button></div>
+                <span class="mock-desc">The repository where Prism keeps this workspace's plans and records. Paste it into Add workspace on another computer to connect it.</span>
+              </div>
+              <p class="mock-group-title">Product</p>
+              <prism-field label="Product name" value="Exports" hint="The name agents use for what you are building, in plans and in documentation."></prism-field>
+              <prism-field type="textarea" label="What it does" value="Signed CSV exports for finance teams." hint="One or two sentences. Agents read it to understand who the product is for."></prism-field>
+              <p class="mock-group-title">Issues</p>
+              <div class="mock-setting">
+                <span class="mock-label">Issue tracker</span>
+                <div class="mock-pair">
+                  <prism-picker label="Kind" value="github" display="GitHub Issues" heading="Issue trackers">
+                    <prism-option value="github" selected>GitHub Issues</prism-option>
+                    <prism-option value="gitlab">GitLab Issues</prism-option>
+                    <prism-option value="jira">Jira</prism-option>
+                    <prism-option value="linear">Linear</prism-option>
+                    <prism-option value="other">Other</prism-option>
+                  </prism-picker>
+                  <prism-field label="Project address" value="https://github.com/acme/exports/issues"></prism-field>
+                </div>
+                <span class="mock-desc">Where bugs and follow-ups are filed. Agents open and link issues here.</span>
+              </div>
+              <div class="mock-setting">
+                <span class="mock-label">Issue labels</span>
+                <div class="mock-chips is-input">
+                  <prism-chip>type:bug<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove type:bug"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+                  <prism-chip>type:enhancement<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove type:enhancement"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+                  <prism-chip>area:exports<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove area:exports"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+                  <prism-field variant="bare" label="Add a label" placeholder="Add a label…"></prism-field>
+                </div>
+                <span class="mock-desc">Labels agents put on the issues they file. Press Enter to add one.</span>
+              </div>
+              <p class="mock-group-title">Commits</p>
+              <div class="mock-setting">
+                <span class="mock-label">Commit scopes</span>
+                <div class="mock-chips is-input">
+                  <prism-chip>exports<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove exports"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+                  <prism-chip>signing<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove signing"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+                  <prism-field variant="bare" label="Add a scope" placeholder="Add a scope…"></prism-field>
+                </div>
+                <span class="mock-desc">The scopes agents may write in commit messages, as in fix(exports): … Leave it empty to let agents choose.</span>
+              </div>
+              <prism-field type="textarea" label="Commit rules" value="Changes under skills use feat or fix, never docs." hint="Anything else agents must follow when they write a commit message."></prism-field>
+              <p class="mock-group-title">Rules for agents</p>
+              <prism-field type="textarea" label="Constraints" value="Never log customer data.&#10;Keep one sentence per line in Markdown files." hint="Rules every agent must keep, one per line. They apply to every repository of the workspace."></prism-field>
+              <div class="mock-setting">
+                <span class="mock-label">Run statistics</span>
+                <prism-segmented label="Run statistics" value="on"><span value="on">On</span><span value="off">Off</span></prism-segmented>
+                <span class="mock-desc">Whether Prism records how long each agent run took and how many tokens it used, so you can compare runs.</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note">2 unsaved changes · running agents keep the settings they started with</span>
+        <prism-button>Cancel</prism-button><prism-button variant="primary">Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="repositories" aria-labelledby="scene-repositories">
+    <p class="mock-caption" id="scene-repositories">3 · Repositories</p>
+    <p class="mock-note">The repositories this workspace works in. Prism keeps its own light copy of each on this computer, so none of them needs a working copy of yours. Remove is refused while a repository holds unfinished work.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, Repositories">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories" selected><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repositories" aria-labelledby="repositories-heading-3">
+            <div class="mock-section-head"><h3 id="repositories-heading-3">Repositories</h3><p>The code this workspace works on. Agents plan and change code in these repositories.</p></div>
+            <div class="mock-form">
+              <div class="mock-list-head"><span></span><prism-button><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add repository</prism-button></div>
+              <div class="mock-list">
+                <div class="mock-row"><div><strong>api</strong><span class="mock-sub">github.com/acme/api · main · 3 components</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Settings</prism-button><prism-button variant="ghost" size="sm">Remove</prism-button></div></div>
+                <div class="mock-row"><div><strong>web</strong><span class="mock-sub">github.com/acme/web · main · 1 component</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Settings</prism-button><prism-button variant="ghost" size="sm">Remove</prism-button></div></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note">No unsaved changes</span>
+        <prism-button>Close</prism-button><prism-button variant="primary" disabled>Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="add-repository" aria-labelledby="scene-add-repository">
+    <p class="mock-caption" id="scene-add-repository">4 · Add a repository</p>
+    <p class="mock-note">Only the address is needed. Prism copies the repository and, if it has never used Prism, adds a small settings file to it with the next Save.</p>
+    <div class="mock-window is-small" role="dialog" aria-label="Add a repository">
+      <div class="mock-title"><h2>Add a repository</h2></div>
+      <div class="mock-small-body">
+        <prism-field label="Repository address" value="git@github.com:acme/billing-worker.git" hint="The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it."></prism-field>
+        <prism-field label="Name in this workspace" value="billing-worker" hint="How agents and pages refer to it. Taken from the address; change it if another repository already has this name."></prism-field>
+      </div>
+      <div class="mock-footer"><prism-button>Cancel</prism-button><prism-button variant="primary">Add</prism-button></div>
+    </div>
+  </section>
+
+  <section data-scene="repository" aria-labelledby="scene-repository">
+    <p class="mock-caption" id="scene-repository">5 · One repository and its components</p>
+    <p class="mock-note">Settings that belong to this repository's code. They are saved in a file inside the repository, so Save commits them to main. Languages are found by Prism. The Plans folder and the store's address are not asked for, because Prism manages them itself.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, api">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api" selected><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repository:api" aria-labelledby="repository-heading-5">
+            <div class="mock-section-head"><h3 id="repository-heading-5">api</h3><p>Saved in this repository and committed to main, so every branch made from main gets it.</p></div>
+            <div class="mock-form">
+              <div class="mock-setting">
+                <div class="mock-list-head"><span class="mock-label">Components</span><prism-button size="sm"><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add component</prism-button></div>
+                <span class="mock-desc">The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component.</span>
+                <div class="mock-list">
+                  <div class="mock-row"><div><strong>server</strong><span class="mock-sub">packages/server · uses signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
+                  <div class="mock-row"><div><strong>signing</strong><span class="mock-sub">packages/signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
+                  <div class="mock-row"><div><strong>cli</strong><span class="mock-sub">packages/cli · uses server, signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
+                </div>
+              </div>
+              <div class="mock-setting">
+                <span class="mock-label">Languages</span>
+                <div class="mock-chips"><prism-chip>TypeScript</prism-chip><prism-chip>SQL</prism-chip></div>
+                <span class="mock-desc">Found by Prism from the repository's files.</span>
+              </div>
+              <prism-field type="textarea" label="How to check a change" value="Run the exporter against the fixtures and compare the signatures." hint="Anything an agent should do to check its work beyond the tests, such as a manual step. Prism finds the tests itself."></prism-field>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note">No unsaved changes</span>
+        <prism-button>Close</prism-button><prism-button variant="primary" disabled>Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="component" aria-labelledby="scene-component">
+    <p class="mock-caption" id="scene-component">6 · Edit a component</p>
+    <p class="mock-note">A component's name, its folders, and the components it uses. A folder that overlaps another component's is refused beside the field. The change joins the form and is saved with Save.</p>
+    <div class="mock-window is-small" role="dialog" aria-label="Edit component server">
+      <div class="mock-title"><h2>Edit component</h2><span>api</span></div>
+      <div class="mock-small-body">
+        <prism-field label="Name" value="server" hint="Short and unique in this repository. Agents name it in plans, as api/server."></prism-field>
+        <prism-field label="Folder" value="packages/signing" invalid error="packages/signing already belongs to the component signing. Pick a folder no other component uses."></prism-field>
+        <div class="mock-setting">
+          <span class="mock-label">Uses</span>
+          <div class="mock-chips is-input">
+            <prism-chip>signing<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove signing"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
+            <prism-field variant="bare" label="Add a component" placeholder="Add a component…"></prism-field>
+          </div>
+          <span class="mock-desc">Components whose code this one calls, in this repository or another of the workspace, such as web/ui. Agents check them when this one changes.</span>
+        </div>
+      </div>
+      <div class="mock-footer"><prism-button variant="danger">Remove component</prism-button><span class="mock-footer-note"></span><prism-button>Cancel</prism-button><prism-button variant="primary" disabled>Done</prism-button></div>
+    </div>
+  </section>
+
+  <section data-scene="push-refused" aria-labelledby="scene-push-refused">
+    <p class="mock-caption" id="scene-push-refused">7 · When main does not accept the change</p>
+    <p class="mock-note">The window stays open after Save, so the outcome is always in view. Here main is protected. The change is kept, and the window offers the usual way through: a branch and a pull request.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, push refused">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api" selected><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repository:api" aria-labelledby="repository-heading-7">
+            <div class="mock-section-head"><h3 id="repository-heading-7">api</h3><p>Saved in this repository and committed to main, so every branch made from main gets it.</p></div>
+            <div class="mock-form">
+              <prism-banner tone="warning" heading="main only accepts changes through a pull request">Your change to api is kept but not saved yet. Prism can put it on its own branch, and you open a pull request from there.</prism-banner>
+              <div class="mock-buttons"><prism-button variant="primary">Push to a new branch</prism-button><prism-button variant="ghost">Show Git's message</prism-button></div>
+              <prism-field type="textarea" label="How to check a change" value="Run the exporter against the fixtures, compare the signatures, and open one file in a spreadsheet." hint="Anything an agent should do to check its work beyond the tests, such as a manual step. Prism finds the tests itself."></prism-field>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note"><prism-icon name="check" size="sm"></prism-icon>Project settings saved · api not saved yet</span>
+        <prism-button>Close</prism-button><prism-button variant="primary" disabled>Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="pull-request" aria-labelledby="scene-pull-request">
+    <p class="mock-caption" id="scene-pull-request">8 · After pushing to a new branch</p>
+    <p class="mock-note">The branch is pushed, and the link the Git server answered with opens the pull request. The setting takes effect once the pull request is merged.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, pushed to a branch">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api" selected><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repository:api" aria-labelledby="repository-heading-8">
+            <div class="mock-section-head"><h3 id="repository-heading-8">api</h3><p>Saved in this repository and committed to main, so every branch made from main gets it.</p></div>
+            <div class="mock-form">
+              <prism-banner tone="success" heading="Pushed to prism/settings-api">Open the pull request and merge it to make the change take effect on main.</prism-banner>
+              <div class="mock-buttons"><prism-button variant="primary"><prism-icon slot="start" name="external" size="sm"></prism-icon>Open pull request</prism-button></div>
+              <prism-field type="textarea" label="How to check a change" value="Run the exporter against the fixtures, compare the signatures, and open one file in a spreadsheet." hint="Anything an agent should do to check its work beyond the tests, such as a manual step. Prism finds the tests itself."></prism-field>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note">No unsaved changes</span>
+        <prism-button>Close</prism-button><prism-button variant="primary" disabled>Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="discard" aria-labelledby="scene-discard">
+    <p class="mock-caption" id="scene-discard">9 · Closing with unsaved changes</p>
+    <p class="mock-note">Close, Escape or Cancel asks first. Keep editing is the default.</p>
+    <div class="mock-over">
+      <div class="mock-window" aria-hidden="true">
+        <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+        <div class="settings">
+          <nav class="mock-nav" aria-label="Sections">
+            <prism-tree label="Sections">
+              <prism-tree-item value="project" label="Project" selected><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+              <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+            </prism-tree>
+          </nav>
+          <div class="settings-body">
+            <div class="mock-section-head"><h3>Project</h3><p>Shared with everyone in this workspace. Agents read these when they plan and commit.</p></div>
+            <div class="mock-form"><prism-field label="Workspace name" value="Exports EU"></prism-field><prism-field label="Product name" value="Exports"></prism-field></div>
+          </div>
+        </div>
+        <div class="mock-footer"><span class="mock-footer-note">2 unsaved changes</span><prism-button>Cancel</prism-button><prism-button variant="primary">Save</prism-button></div>
+      </div>
+      <div class="mock-window is-small" role="alertdialog" aria-label="Discard changes?">
+        <div class="mock-title"><h2>Discard 2 unsaved changes?</h2></div>
+        <div class="mock-small-body"><p>The workspace name and the issue labels go back to their saved values.</p></div>
+        <div class="mock-footer"><prism-button variant="danger">Discard</prism-button><prism-button variant="primary">Keep editing</prism-button></div>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="convert" aria-labelledby="scene-convert">
+    <p class="mock-caption" id="scene-convert">10 · A repository set up with an older Prism</p>
+    <p class="mock-note">Its settings show but cannot change until they are moved to the new format. Nothing is lost: lines Prism cannot place are kept as notes in the new file.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings, web in the older format">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories"><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Repositories</span></h3>
+          <prism-tree label="Repositories">
+            <prism-tree-item value="repository:api" label="api"><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repository:web" label="web" selected><prism-icon slot="start" name="branch" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repository:web" aria-labelledby="repository-heading-10">
+            <div class="mock-section-head"><h3 id="repository-heading-10">web</h3><p>Saved in this repository and committed to main, so every branch made from main gets it.</p></div>
+            <div class="mock-form">
+              <prism-banner tone="info" heading="These settings use an older format">Update them to change them here. Shared settings move to Project, and Save commits the new file to main.</prism-banner>
+              <div class="mock-buttons"><prism-button variant="primary">Update format</prism-button></div>
+              <prism-field type="textarea" label="How to check a change" value="Open the export page and download one file." disabled hint="Anything an agent should do to check its work beyond the tests, such as a manual step."></prism-field>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note">No unsaved changes</span>
+        <prism-button>Close</prism-button><prism-button variant="primary" disabled>Save</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="add-connect" aria-labelledby="scene-add-connect">
+    <p class="mock-caption" id="scene-add-connect">11 · Add workspace: connect to one your team already has</p>
+    <p class="mock-note">The first choice says what each path is for. Connecting needs only the workspace address that a teammate copies from Project.</p>
+    <div class="mock-window is-small" role="dialog" aria-label="Add a workspace, connect">
+      <div class="mock-title"><h2>Add a workspace</h2></div>
+      <div class="mock-small-body">
+        <prism-choice label="What do you want to do?" value="connect">
+          <prism-choice-option value="connect">Connect to an existing workspace<span slot="detail">Your team already uses Prism, or you set it up on another computer.</span></prism-choice-option>
+          <prism-choice-option value="create">Create a new workspace<span slot="detail">Start a workspace for a project that does not use Prism yet.</span></prism-choice-option>
+        </prism-choice>
+        <prism-field label="Workspace address" placeholder="git@github.com:acme/exports-prism.git" value="git@github.com:acme/exports-prism.git" hint="Find it in Workspace settings › Project on a computer that has the workspace, or ask a teammate. Your own Git access is used."></prism-field>
+      </div>
+      <div class="mock-footer"><prism-button>Cancel</prism-button><prism-button variant="primary">Connect</prism-button></div>
+    </div>
+  </section>
+
+  <section data-scene="add-create" aria-labelledby="scene-add-create">
+    <p class="mock-caption" id="scene-add-create">12 · Add workspace: create a new one</p>
+    <p class="mock-note">Creating says exactly what to prepare first: an empty repository on a Git server. Prism keeps the workspace's plans and records there, apart from the code.</p>
+    <div class="mock-window is-small" role="dialog" aria-label="Add a workspace, create">
+      <div class="mock-title"><h2>Add a workspace</h2></div>
+      <div class="mock-small-body">
+        <prism-choice label="What do you want to do?" value="create">
+          <prism-choice-option value="connect">Connect to an existing workspace<span slot="detail">Your team already uses Prism, or you set it up on another computer.</span></prism-choice-option>
+          <prism-choice-option value="create">Create a new workspace<span slot="detail">Start a workspace for a project that does not use Prism yet.</span></prism-choice-option>
+        </prism-choice>
+        <div class="mock-setting">
+          <span class="mock-label">Before you start</span>
+          <ol class="mock-steps">
+            <li>On GitHub, GitLab or your own Git server, create a new repository, for example exports-prism.</li>
+            <li>Leave it empty: no README, no licence, no .gitignore.</li>
+            <li>Paste its address below. Your code repositories are added in the next step.</li>
+          </ol>
+        </div>
+        <prism-field label="Workspace name" value="Exports" hint="How this workspace is named in the context selector. You can change it later."></prism-field>
+        <prism-field label="Empty repository address" value="git@github.com:acme/exports-prism.git" hint="Prism keeps this workspace's plans and records in it and shares them with your team through it."></prism-field>
+      </div>
+      <div class="mock-footer"><prism-button>Cancel</prism-button><prism-button variant="primary">Create</prism-button></div>
+    </div>
+  </section>
+
+  <section data-scene="add-configure" aria-labelledby="scene-add-configure">
+    <p class="mock-caption" id="scene-add-configure">13 · The new workspace, ready to fill in</p>
+    <p class="mock-note">The same window opens on Repositories, because a new workspace has none yet. A connected workspace opens on Project instead, so you can check that everything came across.</p>
+    <div class="mock-window" role="dialog" aria-label="Workspace settings of the new workspace">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Sections">
+          <prism-tree label="Sections">
+            <prism-tree-item value="project" label="Project"><prism-icon slot="start" name="layers" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="repositories" label="Repositories" selected><prism-icon slot="start" name="store" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="repositories" aria-labelledby="repositories-heading-13">
+            <div class="mock-section-head"><h3 id="repositories-heading-13">Repositories</h3><p>The code this workspace works on. Agents plan and change code in these repositories.</p></div>
+            <prism-empty-state heading="No repositories yet">Add the repositories of your project, such as its backend and its frontend. You can add more at any time.<prism-button slot="actions" variant="primary"><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add repository</prism-button></prism-empty-state>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer">
+        <span class="mock-footer-note"><prism-icon name="check" size="sm"></prism-icon>Exports created</span>
+        <prism-button>Close</prism-button><prism-button variant="primary">Open Exports</prism-button>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="settings" aria-labelledby="scene-settings">
+    <p class="mock-caption" id="scene-settings">14 · Settings keeps your own and this computer's sections</p>
+    <p class="mock-note">Workspace settings are no longer here; they open from the context selector.</p>
+    <div class="mock-window" role="dialog" aria-label="Settings">
+      <div class="mock-title"><h2>Settings</h2></div>
+      <div class="settings">
+        <nav class="mock-nav" aria-label="Settings sections">
+          <h3 class="prism-group-heading"><span>You</span></h3>
+          <prism-tree label="You">
+            <prism-tree-item value="appearance" label="Appearance" selected><prism-icon slot="start" name="contrast" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="layout" label="Layout"><prism-icon slot="start" name="panel-left" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="personal" label="Personal"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>This computer</span></h3>
+          <prism-tree label="This computer">
+            <prism-tree-item value="prism-runs" label="Prism's own runs"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="agents" label="Coding agents"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
+            <prism-tree-item value="harnesses" label="Harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+          <h3 class="prism-group-heading"><span>Prism</span></h3>
+          <prism-tree label="Prism">
+            <prism-tree-item value="about" label="About Prism"><prism-icon slot="start" name="info" size="sm"></prism-icon></prism-tree-item>
+          </prism-tree>
+        </nav>
+        <div class="settings-body">
+          <section class="settings-section" data-section="appearance" aria-labelledby="appearance-heading-14">
+            <h3 id="appearance-heading-14">Appearance</h3>
+            <div class="settings-row">
+              <div><strong>Theme</strong><span class="settings-hint">System follows your operating system's light or dark setting.</span></div>
+              <prism-segmented label="Theme" value="system"><span value="system">System</span><span value="light">Light</span><span value="dark">Dark</span></prism-segmented>
+            </div>
+            <div class="settings-row">
+              <div><strong>Density</strong><span class="settings-hint">Comfortable gives every row and control more room.</span></div>
+              <prism-segmented label="Density" value="compact"><span value="compact">Compact</span><span value="comfortable">Comfortable</span></prism-segmented>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section data-scene="phone" aria-labelledby="scene-phone">
+    <p class="mock-caption" id="scene-phone">15 · On a phone</p>
+    <p class="mock-note">The window fills the screen and shows its sections first. A chosen section shows alone, with Save in the footer.</p>
+    <div class="mock-window is-phone" role="dialog" aria-label="Workspace settings on a phone, the Project section">
+      <div class="mock-title"><h2>Workspace settings</h2><span>Exports</span></div>
+      <div class="settings">
+        <div class="settings-body">
+          <prism-button variant="ghost" size="sm"><prism-icon slot="start" name="chevron-left" size="sm"></prism-icon>All sections</prism-button>
+          <section class="settings-section" data-section="project" aria-labelledby="project-heading-15">
+            <div class="mock-section-head"><h3 id="project-heading-15">Project</h3><p>Shared with everyone in this workspace. Agents read these when they plan and commit.</p></div>
+            <div class="mock-form">
+              <prism-field label="Workspace name" value="Exports" hint="How this workspace is named in the context selector and on every page."></prism-field>
+              <prism-field label="Product name" value="Exports" hint="The name agents use for what you are building, in plans and in documentation."></prism-field>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="mock-footer"><span class="mock-footer-note">1 unsaved change</span><prism-button>Cancel</prism-button><prism-button variant="primary">Save</prism-button></div>
+    </div>
+  </section>
+
+</main>
+<script type="module">
+import "../../../../dist/server/review/public/kit/kit.js";
+
+// The kit applies this browser's stored appearance when it loads, so the theme is set again once the kit is defined: the query wins, then the system setting.
+const asked = new URLSearchParams(location.search).get("theme");
+const system = () => (globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+const applyTheme = () => {
+  const theme = asked === "dark" || asked === "light" ? asked : system();
+  Object.assign(document.documentElement.dataset, { theme, themeChoice: theme });
+};
+applyTheme();
+customElements.whenDefined("prism-field").then(applyTheme);
+globalThis.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
+</script>
+</body>
+</html>

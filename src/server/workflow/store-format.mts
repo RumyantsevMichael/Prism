@@ -1,4 +1,4 @@
-import { lstat, open, readdir, rm } from "node:fs/promises";
+import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -130,6 +130,28 @@ async function tipStamp(gitDirectory: string): Promise<string | null> {
  * Only Git's answer that a tip holds no such file, or that there is no upstream or no commit yet, means no format there: when Git cannot answer, as when it is missing, times out, or refuses the repository, the store's format is unknown.
  * A check whose stamp of the store's refs is unchanged since a check that Git answered takes that answer again without running Git.
  */
+type GitRun = (base: string, args: string[], options?: { input?: string }) => Promise<{ ok: boolean; code: number; missing: boolean; text: string; stdout: Buffer }>;
+
+// The upstream ref of each store's branch that Git named, kept while the repository's config and HEAD stay as they were, since only they change which ref it is.
+// A missing upstream is not kept, as a fetch can create the ref that the config names without changing either.
+const upstreams = new Map<string, { key: string; name: string }>();
+
+/** The full name of the upstream of a store's branch, null when it has none or Git cannot name it, or undefined when Git is missing or stopped. */
+async function upstreamOf(base: string, runGit: GitRun): Promise<string | null | undefined> {
+  const folder = path.join(base, ".git");
+  const [config, head] = await Promise.all([lstat(path.join(folder, "config")).catch(() => null), readFile(path.join(folder, "HEAD"), "utf8").catch(() => null)]);
+  const key = config?.isFile() && head !== null ? `${config.mtimeMs}\0${config.size}\0${head}` : null;
+  const kept = upstreams.get(base);
+  if (key !== null && kept?.key === key) return kept.name;
+  const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
+  // A branch without an upstream, or whose upstream was never fetched, fails with Git's own exit status; a missing or stopped Git leaves the upstream's file unread.
+  if (!upstream.ok && (upstream.missing || upstream.code === -1)) return undefined;
+  const name = upstream.ok && upstream.text ? upstream.text : null;
+  if (name === null || key === null) upstreams.delete(base);
+  else upstreams.set(base, { key, name });
+  return name;
+}
+
 async function branchFormats(base: string): Promise<Found[]> {
   const gitDirectory = path.join(base, ".git");
   const own = await lstat(gitDirectory).catch(() => null);
@@ -139,12 +161,10 @@ async function branchFormats(base: string): Promise<Found[]> {
   if (stamp !== null && cached?.stamp === stamp) return cached.found;
   const { runGit } = await import("./record-store-sync.mjs");
   const unknown = [{ format: null, release: null }];
-  const upstream = await runGit(base, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}"]);
-  // A branch without an upstream, or whose upstream was never fetched, fails with Git's own exit status; a missing or stopped Git leaves the upstream's file unread.
-  if (!upstream.ok && (upstream.missing || upstream.code === -1)) return unknown;
-  const revisions = ["HEAD", ...(upstream.ok && upstream.text ? [upstream.text] : [])];
-  // A listing that Git refuses, such as outside a repository, leaves the format unknown; a HEAD without a commit lists the file missing.
-  const listed = await runGit(base, ["cat-file", "--batch-check"], { input: revisions.map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
+  const upstream = await upstreamOf(base, runGit);
+  if (upstream === undefined) return unknown;
+  // A folder that is not a repository, or a missing or stopped Git, fails the listing.
+  const listed = await runGit(base, ["cat-file", "--batch-check"], { input: ["HEAD", ...(upstream ? [upstream] : [])].map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
   if (!listed.ok) return unknown;
   const found: Found[] = [];
   let answered = true;

@@ -17,8 +17,10 @@ type WorkItem = { initiative: string; title: string; root: string | null; childr
 
 /**
  * The answer of GET ./api/code/place: { lines, repositories, work, branches, quiet, preparing }.
- * repositories lists each registered repository as { name, state, message }, models holds the branch model of each repository whose branches are read,
- * preparing names those whose branches are still being read, owners maps ownerKey to the slices that own that line of work, and work lists Work's In progress initiatives in order.
+ * repositories lists each registered repository as { name, state, message }, with state preparing while Prism first clones it, on, or unreachable with message, and never off,
+ * models holds the branch model of each repository whose branches are read, preparing names those that Prism still clones or whose branches are still being read,
+ * so a Code request about one answers 202 preparing while one whose clone never succeeded answers 404 code_unreachable with its message,
+ * owners maps ownerKey to the slices that own that line of work, and work lists Work's In progress initiatives in order.
  */
 export function placeAnswer({ repositories, models, preparing, owners, work, quietDays, showQuiet, now = Date.now() }:
   { repositories: { name: string; state: string; message: string | null }[]; models: Map<string, Model>; preparing: string[]; owners: Map<string, Owner[]>; work: WorkItem[]; quietDays: number; showQuiet: boolean; now?: number }) {

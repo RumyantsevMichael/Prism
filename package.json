@@ -2,9 +2,6 @@
   "name": "prism-workflow-plugin",
   "private": true,
   "type": "module",
-  "bin": {
-    "prism": "./bin/prism"
-  },
   "scripts": {
     "build:native": "node scripts/native-build/compile.mjs",
     "check:native": "node scripts/native-build/compile.mjs --check",

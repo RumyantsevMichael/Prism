@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rm, utimes } from "node:fs/promises";
@@ -11,6 +10,7 @@ import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { execGit } from "../git.mjs";
 
 // A checkout names its repository to its record store, which registers each name with the remotes and root commit that prove which repository it is.
 // The registrations live in a folder of their own at the store root, never under a .prism address, so no record path can collide with them.
@@ -27,7 +27,7 @@ export const REPOSITORY_REFUSALS = Object.freeze(["repository_name_missing", "re
 const CONFIRMING = new Set(["ok", "conflicts", "no_upstream", "not_a_repository"]);
 
 const git = (root: string, args: string[]) => new Promise<string | null>((resolve) => {
-  execFile("git", ["-C", root, ...args], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? null : stdout.trim()));
+  execGit(["-C", root, ...args], { timeout: 10000 }, (error, stdout) => resolve(error ? null : stdout.trim()));
 });
 
 /** The identity every full clone of one repository shares, its first root commit in sorted order, or null outside Git, before the first commit, or in a shallow clone, whose oldest fetched commits only look like roots. */
@@ -98,11 +98,17 @@ async function registrationsFolder(base: string, fail: any) {
   return folder;
 }
 
-// A registration's bytes, read without following a link and never past the size limit, or null when it is no regular file or is too large.
-async function registrationBytes(target: string) {
+/**
+ * A registration file opened without following a link and without blocking, as { info, bytes }: info is the open file's bigint stat,
+ * and bytes its contents, or null when it is larger than the size limit or when unchanged(info) says the caller already holds them; never more than the limit plus one byte is read.
+ * Null when the entry is no regular file, such as a FIFO or a device.
+ */
+export async function readRegistrationFile(target: string, unchanged: (info: any) => boolean = () => false) {
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
-    if (!(await handle.stat()).isFile()) return null;
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile()) return null;
+    if (unchanged(info)) return { info, bytes: null };
     const buffer = Buffer.alloc(REGISTRATION_MAX_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -110,8 +116,13 @@ async function registrationBytes(target: string) {
       if (bytesRead === 0) break;
       length += bytesRead;
     }
-    return length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length);
+    return { info, bytes: length > REGISTRATION_MAX_BYTES ? null : buffer.subarray(0, length) };
   } finally { await handle.close(); }
+}
+
+// A registration's bytes, or null when it is no regular file or is too large.
+async function registrationBytes(target: string) {
+  return (await readRegistrationFile(target))?.bytes ?? null;
 }
 
 // Every registration in the store, in name order; a file Prism cannot read still holds its name and accepts no checkout.
@@ -353,6 +364,81 @@ async function confirmRegistration(base: string, name: string, facts: any, fail:
     return { repository: name, created: true };
   } finally { await mark.release(); }
 }
+
+/** The repository name rule as a sentence, which a refused name quotes. */
+export const REPOSITORY_NAME_RULE = `A repository name uses lowercase letters, digits, hyphens, or underscores, starting and ending with a letter or digit, with at most ${NAME_MAX} characters, and is no Windows device name, which is con, prn, aux, nul, com0 to com9, or lpt0 to lpt9.`;
+
+/**
+ * Write one registration of the store at base under the registration lock, so no checkout registers the same name meanwhile:
+ * change takes every registration as read now, { name, remotes, root, document, unreadable }, and answers the registration to write, or throws a refusal that writes nothing.
+ * Answers the registration written; the caller syncs the store.
+ */
+export async function writeRegistration(base: string, name: string, change: (registrations: any[]) => any, fail: any) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  return withRegistrationLock(base, fail, async () => {
+    const contents = await change(await readRegistrations(base, fail));
+    await writeAtomically(registrationFile(base, name), serialize(contents));
+    return contents;
+  });
+}
+
+/** Whether a sync's outcome leaves the store holding what its remote holds, or only locally because nothing else shares its remote. */
+export const syncConfirms = (status: any) => CONFIRMING.has(status?.state);
+
+/**
+ * Register a new repository in the synced store at base as a checkout's new registration is registered: under the registration lock, decide takes every registration
+ * as read now and answers the registration to write or throws a refusal; the registration is marked pending before it is written, so every other check waits on it,
+ * and is then confirmed with the store's remote by a sync of its own and decided again under the lock against what the store then holds.
+ * A sync that cannot confirm withdraws the registration and refuses with unconfirmed(status); a registration that another machine's won, or that decide now refuses, is withdrawn and refused.
+ * A store whose sync is off, sync false, is never synced here, as no other record write syncs it, so the registration decided under the lock is final.
+ * Answers the registration written.
+ */
+export async function registerConfirmed(base: string, name: string, decide: (registrations: any[]) => any, fail: any, unconfirmed: (status: any) => Error, { sync = true }: { sync?: boolean } = {}) {
+  if (!portableRepositoryName(name)) throw fail("repository_name_invalid", REPOSITORY_NAME_RULE);
+  if (!sync) return writeRegistration(base, name, decide, fail);
+  const written = await withRegistrationLock(base, fail, async () => {
+    const contents = await decide(await readRegistrations(base, fail));
+    const mark = await markPending(base, name);
+    try { await writeAtomically(registrationFile(base, name), serialize(contents)); }
+    catch (error) { await mark.release(); throw error; }
+    return { contents, mark };
+  });
+  const { contents, mark } = written;
+  const withdrawn = async () => {
+    await withRegistrationLock(base, fail, () => withdraw(base, name, contents)).catch(() => withdraw(base, name, contents)).catch(() => {});
+    scheduleRecordSync(base);
+  };
+  try {
+    let status;
+    try { status = await syncRecordStoreNow(base); }
+    catch (error) { status = { state: "sync_failed", message: error?.message }; }
+    if (!syncConfirms(status)) {
+      await withdrawn();
+      throw unconfirmed(status);
+    }
+    // Another machine's registration that won the race replaced this one, or a registration that arrived with the sync refuses it now.
+    let refusal: any = null;
+    await withRegistrationLock(base, fail, async () => {
+      const registrations = await readRegistrations(base, fail);
+      const own = registrations.find((item: any) => item.name === name);
+      if (!own || own.unreadable || JSON.stringify(own.document) !== JSON.stringify(contents)) {
+        refusal = fail("repository_exists", `Another computer registered a repository named ${name} in this workspace meanwhile. Choose another name.`, { field: "name" });
+        return;
+      }
+      try { await decide(registrations.filter((item: any) => item.name !== name)); }
+      catch (error) {
+        refusal = error;
+        await withdraw(base, name, contents);
+        scheduleRecordSync(base);
+      }
+    });
+    if (refusal) throw refusal;
+    return contents;
+  } finally { await mark.release(); }
+}
+
+/** Every registration of the store at base as read now, in name order: { name, remotes, root, document, unreadable }. */
+export const readStoreRegistrations = (base: string, fail: any) => readRegistrations(base, fail);
 
 /**
  * Check a checkout's repository name against its record store before any record operation touches the store.
