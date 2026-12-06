@@ -34,8 +34,18 @@ export function helloEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([name, value]) => typeof value === "string" && helloVariable(name))) as Record<string, string>;
 }
 
+/**
+ * The whole environment of the session that a relay serves, which a hello carries apart from its context's environment: the session's
+ * context keeps it in memory for the commands it runs on that session's behalf, such as verify_slice's test command, so a test runs with
+ * the variables it would see in the session's own shell, and no other session's context and no record ever holds it.
+ */
+export function sessionCommandEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === "string")) as Record<string, string>;
+}
+
 /** A relay's hello, as §4 of the personal server's contract names it, for a host session that the relay knows or null. */
-export function relayHello({ release, client = null, hostSession, env = process.env }: { release: string | null; client?: { name: string; version: string } | null; hostSession: string | null; env?: NodeJS.ProcessEnv }) {
+/** A hook runs no command on its session's behalf, so only a session relay's hello, with commands, carries the session's whole environment. */
+export function relayHello({ release, client = null, hostSession, env = process.env, commands = false }: { release: string | null; client?: { name: string; version: string } | null; hostSession: string | null; env?: NodeJS.ProcessEnv; commands?: boolean }) {
   return {
     release: release ?? "unknown",
     protocol: RELAY_PROTOCOL,
@@ -48,7 +58,8 @@ export function relayHello({ release, client = null, hostSession, env = process.
       pluginData: env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || null,
       hostSession,
       environment: helloEnvironment(env),
-      arguments: process.argv.slice(2)
+      arguments: process.argv.slice(2),
+      ...(commands ? { commandEnvironment: sessionCommandEnvironment(env) } : {})
     }
   };
 }

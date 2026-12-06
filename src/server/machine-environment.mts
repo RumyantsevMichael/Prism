@@ -95,3 +95,25 @@ function takeReleaseNotice() {
 
 /** The release sentence that the personal server gave this hook, or null. */
 export const releaseNotice = takeReleaseNotice();
+
+/**
+ * The notification by which the personal server hands a session's context the whole environment of that session, for the commands the
+ * context runs on the session's behalf, such as verify_slice's test command. The context keeps it in memory, takes it only while the
+ * personal server started it, and no record, log, or other session's context ever holds it.
+ */
+export const COMMAND_ENVIRONMENT_METHOD = "notifications/prism/commandEnvironment";
+
+let sessionCommandEnvironment: Readonly<Record<string, string>> | null = null;
+
+/** Keeps the environment of the session that this context serves, as the personal server handed it; only a personal context takes one. */
+export function setSessionCommandEnvironment(environment: unknown) {
+  if (!personalContext || environment === null || typeof environment !== "object" || Array.isArray(environment)) return false;
+  const entries = Object.entries(environment as Record<string, unknown>).filter(([, value]) => typeof value === "string") as [string, string][];
+  sessionCommandEnvironment = Object.freeze(Object.fromEntries(entries));
+  return true;
+}
+
+/** The environment of the session that this context serves, or null when this process serves its session directly or the session sent none. */
+export function sessionCommandEnvironmentOf() {
+  return sessionCommandEnvironment;
+}
