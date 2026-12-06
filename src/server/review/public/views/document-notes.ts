@@ -164,7 +164,16 @@ type Options = {
   openRef: (ref: string) => void;
   // The agent sessions a mention may name, each with its holder id, as the review server serves them to the mention picker alone.
   mentionSessions?: () => Promise<any[]>;
+  // Notes that the page supplies beside the stored ones, such as Prism's questions about a format migration's proposed file.
+  supplied?: SuppliedNote[];
 };
+
+/**
+ * A note that the page supplies beside the artifact's stored notes, such as Prism's question about one point of a format migration:
+ * it shows under its block on every width, authored as author says, with its text and the nodes body draws, and takes no reply, since no session waits on it.
+ * An addressed one starts collapsed; block null, or a block the page does not show, puts it after the document.
+ */
+export type SuppliedNote = { id: string; block: number | null; type: "question" | "comment"; state: "open" | "addressed"; author: any; at: string | null; text: string; body?: () => Node[] };
 
 // The sessions the picker lists, kept across redraws so a reopened composer lists them at once, and read again once they are this old.
 const SESSIONS_FRESH_MS = 15000;
@@ -287,6 +296,7 @@ class Controller {
       if (this.narrow) this.drawInline();
     }
     this.drawAfter();
+    this.drawSupplied();
     this.bindDocument();
     if (!this.narrow) this.reopen();
     else this.restorePhoneComposer();
@@ -751,7 +761,8 @@ class Controller {
     const agent = author?.type === "agent";
     const name = author?.name ?? "An unknown author";
     const span = make("span", { slot: "author" });
-    const avatar = make("prism-avatar", agent ? { name } : { kind: "person", name, hue: hueOf(name) });
+    // Prism itself is no person and no agent session: its avatar shows the Prism mark and offers no agent facts.
+    const avatar = make("prism-avatar", author?.type === "prism" ? { kind: "prism", name } : agent ? { name } : { kind: "person", name, hue: hueOf(name) });
     const strong = make("strong", {}, name);
     span.append(avatar, strong);
     if (agent) {
@@ -1288,6 +1299,37 @@ class Controller {
     );
     for (const note of gone) section.append(this.noteElement(note, { collapsible: true, inline: true }));
     slot.append(section);
+  }
+
+  // ---------- Supplied notes ----------
+
+  drawSupplied() {
+    const supplied = this.options.supplied ?? [];
+    if (!supplied.length) return;
+    let after: HTMLElement | null = null;
+    for (const note of supplied) {
+      const element = this.suppliedElement(note);
+      const block = note.block === null ? null : this.blockElement(note.block);
+      if (block && !this.isFile()) {
+        this.insertAfterBlock(block, element);
+        continue;
+      }
+      if (!after) {
+        after = make("section", { class: "notes-after", "data-supplied-notes": "" });
+        this.options.root.querySelector("[data-notes-after]")?.append(after);
+      }
+      after.append(element);
+    }
+  }
+
+  suppliedElement(note: SuppliedNote) {
+    const element: any = make("prism-note", { type: note.type, state: note.state, "data-note": note.id, "data-supplied": "" });
+    if (note.state === "addressed" && !this.view.expanded.includes(note.id)) element.setAttribute("collapsed", "");
+    element.addEventListener("toggle", (event: any) => {
+      if (event.detail?.open && !this.view.expanded.includes(note.id)) this.view.expanded.push(note.id);
+    });
+    element.append(this.authorHtml(note.author, note.at ?? ""), make("p", { class: "note-text" }, note.text), ...(note.body?.() ?? []));
+    return element;
   }
 
   // ---------- Applying ----------

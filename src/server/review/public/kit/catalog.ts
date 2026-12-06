@@ -178,6 +178,8 @@ function anchoredFor(caption: any, body: any, { heading, foot = "", below = fals
 
 // Notes on a document: an author line, a note, a thread, the actions, and the reply box with its mention picker.
 const noteAuthor = (name: string, { agent = false, item = "", time = "2 min" }: any = {}) => `<span slot="author"><prism-avatar${agent ? "" : ` kind="person" hue="2"`} name="${html(name)}"></prism-avatar><strong>${html(name)}</strong>${item ? `<span>${html(item)}</span>` : ""}<prism-time>${time}</prism-time></span>`;
+// Prism's own author line: the Prism mark and the name Prism, without agent facts.
+const prismAuthor = (time = "9 min") => `<span slot="author"><prism-avatar kind="prism" name="Prism"></prism-avatar><strong>Prism</strong><prism-time>${time}</prism-time></span>`;
 const noteActions = (author = false) => `<div slot="actions"><prism-button size="sm" variant="ghost">Reply</prism-button><prism-button size="sm" variant="ghost">Mark addressed</prism-button>${author ? `<prism-button size="sm" variant="ghost">Edit</prism-button>` : ""}</div>`;
 const noteThread = (count: number) => `<ol slot="thread">${repeat(count, (index: number) => `<li><strong>${index % 2 ? "Claude" : "Dana Okafor"}</strong> Reply ${index + 1} on the export's signature.</li>`)}</ol>`;
 const mentionKinds = `<prism-mention-kind value="item" label="Work item" hint="Reaches the sessions working on it now"><prism-list-item value="billing">Billing</prism-list-item><prism-list-item value="reports">Export activity reports</prism-list-item></prism-mention-kind><prism-mention-kind value="session" label="Agent session" hint="Continues that session's work"><prism-list-item value="session-0123456789abcdef">Claude · Authorize report access</prism-list-item><prism-list-item value="session-fedcba9876543210">Codex · Retry timed-out requests</prism-list-item></prism-mention-kind>`;
@@ -419,6 +421,7 @@ const SPECIMENS: Record<string, any> = {
   },
   "prism-avatar": {
     workspace: `<prism-avatar kind="workspace" name="payments"></prism-avatar><prism-avatar kind="workspace" name="demo"></prism-avatar>`,
+    prism: `<prism-avatar kind="prism" name="Prism"></prism-avatar><prism-avatar kind="prism" name="Prism" size="sm"></prism-avatar><prism-avatar kind="prism" name="Prism" size="lg"></prism-avatar>`,
     agent: `<prism-avatar kind="agent" name="Claude on build-2"></prism-avatar><prism-avatar kind="agent" name="Codex on ci" size="sm"></prism-avatar><prism-avatar kind="agent" name="Claude on vm" size="lg"></prism-avatar>`,
     person: repeat(4, (index: number) => `<prism-avatar kind="person" name="Ada Lovelace" hue="${index + 1}"></prism-avatar>`) + `<prism-avatar kind="person" name="Grace Hopper" hue="3" size="lg"></prism-avatar>`,
     live: `<prism-avatar kind="agent" name="Claude on build-2" live></prism-avatar><prism-avatar kind="agent" name="Codex on ci" live breathing></prism-avatar>`,
@@ -827,6 +830,8 @@ const third = 3;</code></pre></prism-code>`,
   "prism-note": {
     open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
     question: `<prism-note type="question" state="open">${noteAuthor("Claude", { agent: true, item: "Authorize report access" })}<p>Should links expire after one hour?</p>${noteActions()}</prism-note>`,
+    "prism-question": `<prism-note type="question" state="open">${prismAuthor()}<p class="note-text">Which value is missing?</p><div class="note-gate"><p class="note-gate-context">The source never gave this value, so the format marks it unknown until you give it.</p><p class="note-gate-recommended"><prism-icon name="info" size="xs"></prism-icon><span><strong>Recommended: </strong>Ubiquitous: the requirement holds at all times.</span></p><div class="note-gate-form"><prism-field type="text" label="Value" value="Ubiquitous"></prism-field><p class="note-gate-hint muted">Prism applies this file once its last point is answered.</p><div class="note-gate-actions"><prism-button variant="primary">Send answer</prism-button></div></div></div></prism-note>`,
+    "prism-settled": `<prism-note type="comment" state="addressed" collapsed>${prismAuthor()}<p class="note-text">The source's entry and this file's entry say the same in other words, so the file keeps its own.</p></prism-note>`,
     changed: `<prism-note type="comment" state="open" changed>${noteAuthor("Dana Okafor")}<p slot="on">Written on “links expire”</p><blockquote slot="earlier">Requirement: links expire.</blockquote><p>Is an hour enough?</p>${noteActions()}</prism-note>`,
     gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on “<s>Scheduled exports</s>”</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
     addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,

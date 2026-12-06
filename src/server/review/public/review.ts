@@ -25,7 +25,8 @@ import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWrite
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
-import { artifactChangesView, artifactReviewHtml, mountArtifactReview } from "./views/artifact-review.js";
+import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
+import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
 import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
 import { approvalPanelHtml, mountApprovalPanel } from "./views/approval-panel.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -3521,6 +3522,7 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         ${data.location ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.location)}</p>` : ""}
       </div>
       <div class="artifact-meta">
+        ${proposedChipHtml(data)}
         ${data.scope ? `<prism-chip tone="accent" data-scope-label tip="The scope that holds this artifact in the record store">${escapeHtml(data.scope.label)}</prism-chip>` : ""}
         ${data.unresolvedLinks ? `<prism-chip tone="warning" tip="Links in this file that name no artifact in the record store and no file">${escapeHtml(countText(data.unresolvedLinks, "link not found", "links not found"))}</prism-chip>` : ""}
         ${unavailableLinks(data) ? `<prism-chip tip="Links to code files that no checkout of their repository on this machine holds">${escapeHtml(countText(unavailableLinks(data), "code link not available on this machine", "code links not available on this machine"))}</prism-chip>` : ""}
@@ -3530,7 +3532,8 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         ${data.artifact ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
-    ${formatBanner(data.format)}
+    ${proposedBannerHtml(data)}
+    ${data.artifact?.proposed ? "" : formatBanner(data.format)}
     ${migratedNote(data.artifact)}
     ${view ? viewNoteHtml(view, "view-note view-header-note") : ""}
     ${approvalPanelHtml(data)}
@@ -3542,8 +3545,12 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   mountArtifactReview(memory.stage, state);
   // An approval that waits on the file is answered on its page, with the form Attention shows; the page reads the file again once the answer is recorded.
   mountApprovalPanel(memory.stage, { data, api: actionApi, state, renderMarkdown: (source: any) => renderText("document.md", source, markdownOptions(null)), refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } });
+  // A format migration's proposed file is answered on its page: the banner accepts Prism's recommendations, and Prism's notes take each point's answer.
+  const migration = { api: actionApi, state, refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } };
+  mountProposedBanner(memory.stage, data, migration);
   if (data.artifact) {
     memory.afterSwap = () => mountDocumentNotes({
+      supplied: migrationNotes(data, migration),
       path: data.path,
       data,
       root: artifact!,

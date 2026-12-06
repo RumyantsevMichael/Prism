@@ -31,6 +31,8 @@ function baselineWords(baseline: any) {
   const when = baseline.at ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(baselineTime(baseline.at))}</time>` : "";
   const who = baseline.by?.name ? `by ${escapeHtml(baseline.by.name)}` : "";
   if (baseline.kind === "accepted") return { text: "the accepted version", detail: ["accepted", when, who].filter(Boolean).join(" "), icon: "check-circle" };
+  // A migration's proposed file compares with its source as the migration read it when it proposed the file.
+  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail: when ? `proposed ${when}` : "", icon: "layers" };
   const answered = ANSWERS[baseline.choice] ?? "Answered";
   return { text: "the version answered at a gate", detail: [answered, when, who].filter(Boolean).join(" "), icon: "gate" };
 }
@@ -80,7 +82,9 @@ export function artifactChangesView(data: any, state: any, render: any) {
   const row = `${baselineLine(words.icon, `Compared with ${words.text}`, words.detail, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
   if (!shown) return { row, marked: null, body: null };
   if (as === "rendered") return { row, marked: diff!.html, body: null };
-  const labels = baseline.kind === "accepted" ? { beforeLabel: "accepted version", afterLabel: "current version" } : { beforeLabel: "answered version", afterLabel: "current version" };
+  const labels = baseline.kind === "accepted" ? { beforeLabel: "accepted version", afterLabel: "current version" }
+    : baseline.kind === "source" ? { beforeLabel: "source as the migration read it", afterLabel: "proposed file" }
+    : { beforeLabel: "answered version", afterLabel: "current version" };
   return { row, marked: null, body: `<div class="artifact-source-diff" data-diff-view>${diffHtml(baseline.content, data.content, labels)}</div>` };
 }
 
@@ -155,4 +159,28 @@ export function artifactReviewHtml(data: any, state: any = {}) {
 export function mountArtifactReview(root: any, state: any) {
   root.querySelector("[data-artifact-lines]")?.addEventListener("toggle", (event: any) => { state.artifactLinesOpen = event.detail.open === true; });
   keepLinesInView(root.querySelector(".artifact-lines-scroll"), state);
+}
+
+/**
+ * The banner above a format migration's proposed file, or "" for any other file: it says that the file is proposed and not applied yet, names the run's state,
+ * and holds Accept Prism's recommendations while a point of the file is open, which the migration notes view binds.
+ */
+export function proposedBannerHtml(data: any) {
+  const proposed = data.artifact?.proposed;
+  if (!proposed) return "";
+  const asked = (proposed.points ?? []).filter((point: any) => !point.settled).length;
+  const state = proposed.open
+    ? `Prism rewrote this file into its format and waits for your answers to ${proposed.open === asked ? plural(asked, "point") : `${proposed.open} of its ${plural(asked, "point")}`}. It applies the file, and the files linked to it, once the last point is answered.`
+    : "Prism rewrote this file into its format and has every answer it asked for here. It applies the file once the files linked to it are answered too.";
+  const accept = proposed.open ? '<prism-button slot="actions" variant="primary" size="sm" data-accept-recommendations>Accept Prism\'s recommendations</prism-button>' : "";
+  return `<prism-banner class="artifact-proposed" tone="info" heading="Proposed by a format migration, not applied yet" data-proposed>
+    <span>${escapeHtml(state)}</span>
+    <p class="artifact-proposed-error" role="alert" data-accept-error hidden></p>
+    ${accept}
+  </prism-banner>`;
+}
+
+/** The page head's chip that marks a format migration's proposed file, or "" for any other file. */
+export function proposedChipHtml(data: any) {
+  return data.artifact?.proposed ? '<prism-chip tone="accent" tip="This file is not written yet: it shows what a format migration proposes">Proposed</prism-chip>' : "";
 }

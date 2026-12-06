@@ -167,6 +167,36 @@
   overflow-wrap: anywhere;
 }
 
+/* The banner above a format migration's proposed file, which says it is not applied yet and holds the accept of Prism's recommendations. */
+.artifact-proposed {
+  display: block;
+  margin: 0 0 var(--prism-space-4);
+}
+
+.artifact-proposed-error {
+  margin: var(--prism-space-2) 0 0;
+  color: var(--prism-color-danger);
+  overflow-wrap: anywhere;
+}
+
+/* The answer form of Prism's question note on a proposed file: the control, the hint, a refusal, and the send at the end. */
+.migration-answer {
+  display: grid;
+  gap: var(--prism-space-2);
+}
+
+.migration-answer-hint {
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+}
+
+.migration-answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--prism-space-2);
+}
+
 @media (max-width: 720px) {
   .document-approval-body {
     grid-template-columns: minmax(0, 1fr);
