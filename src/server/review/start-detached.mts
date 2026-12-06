@@ -14,6 +14,8 @@ const done = (code: number | null, signal: string | null) => {
   process.exit(0);
 };
 if (!entry || !pidFile) process.exit(2);
+// This starter's own pid, so the reader of the exit file waits while the starter still runs to write it, however long a loaded machine takes.
+try { writeFileSync(`${pidFile}.starter`, String(process.pid)); } catch {}
 const child = spawn(process.execPath, [entry], { detached: true, stdio: "ignore", windowsHide: true, env: process.env });
 child.once("spawn", () => {
   try { writeFileSync(pidFile, String(child.pid)); } catch {}
