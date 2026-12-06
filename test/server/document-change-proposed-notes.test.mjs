@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { CONFORMING } from "./fixtures/artifact-formats.mjs";
 import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, readRun, runFor, runStore } from "./fixtures/format-migration-runs.mjs";
-import { actionOf, apply, get, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
+import { AUTHOR, actionOf, apply, get, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
 import { version } from "./fixtures/workspace-artifacts.mjs";
 
 // Requirements: docs/requirements/document-changes.md §11; contract clause 20 of docs/plans/document-change-view/slice.md.
@@ -23,6 +24,8 @@ const PATTERN_LINE = CONTENT.split("\n").findIndex((line) => line === "Pattern: 
 
 test("clause 20: a note on a proposed file's block is stored on the proposed version and stays on the migrated artifact once it applies", { skip, timeout: 180000 }, async (context) => {
   const { root, call, hosts } = await runStore(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE });
+  // The checkout names a Git user, as a person's checkout does, because a note records who wrote it.
+  execFileSync("git", ["config", "user.name", AUTHOR.name], { cwd: root, stdio: "pipe" });
   const saved = { ...process.env };
   Object.assign(process.env, hosts.env, { PRISM_REVIEW_APP_DIR: hosts.app, PLUGIN_DATA: privateData });
   context.after(() => {
@@ -43,7 +46,7 @@ test("clause 20: a note on a proposed file's block is stored on the proposed ver
   assert.equal(read.artifact?.proposed?.version, version(CONTENT), "the page reads the proposed file");
   const block = read.artifact.blocks.find((item) => item.text.includes("Pattern: unknown"));
   assert.ok(block, "the answer lists the proposed file's blocks");
-  const target = `artifact:${read.scope.label}:${AUDIT}`;
+  const target = `artifact:${read.artifact.scope.label}:${AUDIT}`;
   const listed = await listing(base, target, headers);
   const write = actionOf(listed, "note.write");
   assert.equal(write?.revision, version(CONTENT), "a note on the proposed file is written against the proposed version");
