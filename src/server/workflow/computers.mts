@@ -2,6 +2,7 @@ import { claudeAccountId, inCloudSession, thisClaudeAccount } from "../session/c
 import { hostAvailability } from "../session/launch-hosts.mjs";
 import { thisMachine } from "./gate-continuations.mjs";
 import { listComputerRecords, writeRecord } from "./record-store.mjs";
+import { validUntil } from "./view-validity.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // The computers of the person that can run sessions: each review app that runs on a computer with Claude Code or Codex says so in a
@@ -57,6 +58,8 @@ function validComputer(value: any, id: string): ComputerRecord | null {
 
 /** Every computer record that reads, by machine id; a damaged record, or one that names another machine id than its file, is left out. */
 export async function readComputers(projectRoot: string): Promise<Map<string, ComputerRecord>> {
+  // A computer's record changes no view's version, since each review app renews its own every COMPUTER_RENEW_MS, so a view that reads them holds that long.
+  validUntil(Date.now() + COMPUTER_RENEW_MS);
   const records = await listComputerRecords(projectRoot).catch((): { id: string; bytes: Buffer }[] => []);
   const computers = new Map<string, ComputerRecord>();
   for (const { id, bytes } of records) {
