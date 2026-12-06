@@ -14,6 +14,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
+import { reviewAppReach } from "../session/review-app-reach.mjs";
 import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
@@ -123,6 +124,7 @@ export const HISTORY_LIMIT = 200;
 // Closed gates stay readable so the user can see what they answered and why a question went away.
 const CLOSED_LIMIT = 20;
 const REASON_LIMIT = 1000;
+const QUOTE_LIMIT = 800;
 const REVIEW_CHOICES = new Set(["approve", "request-changes"]);
 const STATE_MAX_BYTES = 1024 * 1024;
 const SETTING_VALUES: Record<string, Set<string>> = {
@@ -620,6 +622,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
   const closed: any[] = [];
   const superseded: any[] = [];
   const decided = new Set<string>();
+  const quoted = new Map<string, string>();
   operations.forEach((operation: any, index: number) => {
     if (!isRecord(operation)) {
       throw error("invalid_changes", `gateOperations[${index}] must be an object.`);
@@ -668,7 +671,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       decided.add(gate.id);
       closed.push(gate);
     } else if (operation.op === "resolve") {
-      const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
+      const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice", "quote"].includes(key));
       if (unknown.length) {
         throw error("invalid_changes", `gateOperations[${index}] has unsupported fields: ${unknown.join(", ")}.`);
       }
@@ -676,12 +679,23 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       if (position === -1) {
         throw error("unknown_gate", `No pending user gate has the id ${operation.id}.`);
       }
-      const reason = typeof operation.reason === "string" ? operation.reason.trim() : "";
+      // A quote is the person's own words from the conversation, which close the gate with a reason that names them as the agent's quote.
+      const quote = typeof operation.quote === "string" ? operation.quote.trim() : "";
+      if (operation.quote !== undefined && (!quote || quote.length > QUOTE_LIMIT)) {
+        throw error("invalid_changes", `gateOperations[${index}].quote must be the person's words of 1 to ${QUOTE_LIMIT} characters.`);
+      }
+      if (quote && operation.reason !== undefined) {
+        throw error("invalid_changes", `gateOperations[${index}] gives both a quote and a reason; a quoted answer closes the gate with the person's words as its reason, so give only the quote.`);
+      }
+      if (quote && next[position].answer) {
+        throw error("gate_answered", `The gate ${operation.id} already has the person's answer from a review app, so a quoted answer cannot resolve it; resolve it without a quote to act on that answer.`);
+      }
+      const reason = quote ? `The person answered in the conversation, as the agent quoted: "${quote}"` : typeof operation.reason === "string" ? operation.reason.trim() : "";
       if (operation.reason !== undefined && (!reason || reason.length > REASON_LIMIT)) {
         throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
       }
       if (!next[position].answer && !reason) {
-        throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give a reason, such as the user's answer in the conversation or why the question no longer applies.`);
+        throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give the person's words from the conversation as quote, or a reason why the question no longer applies.`);
       }
       // A choice the user gave in the conversation stays on the closed gate, so a later operation can act on it.
       if (operation.choice !== undefined && (next[position].kind !== "decision" || !(next[position].options ?? []).some((option: any) => option?.id === operation.choice))) {
@@ -691,13 +705,18 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       if (operation.choice !== undefined && conflictingChoice(next[position].answer, operation.choice)) {
         throw error("invalid_changes", `gateOperations[${index}].choice ${operation.choice} differs from the option ${next[position].answer.choice} that the user chose for the gate ${operation.id} in the review browser.`);
       }
+      // A choice on an unanswered gate is the person's answer, which only the person's quoted words carry; an agent's own closing gives none.
+      if (operation.choice !== undefined && !next[position].answer && !quote) {
+        throw error("quote_required", `gateOperations[${index}] gives the unanswered gate ${operation.id} a choice without the person's words; record the person's answer from the conversation with quote, which Prism takes only where no review app is reachable, or let the person answer in the review app.`);
+      }
+      if (quote) quoted.set(next[position].id, quote);
       closed.push(closedGate(next[position], reason, operation.choice));
       next.splice(position, 1);
     } else {
       throw error("invalid_changes", `gateOperations[${index}].op must be ask, decide, or resolve.`);
     }
   });
-  return { pending: next, opened, closed, superseded: superseded.sort(), decided };
+  return { pending: next, opened, closed, superseded: superseded.sort(), decided, quoted };
 }
 
 // Under full autonomy a run decides an undoable step by itself: the decision is checked as a decision ask and kept as a closed gate
@@ -1248,7 +1267,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     }
     await refuseReusedGateIds(resolved.root, resolved.initiative, before, changes.pending, gateResult);
     const ended = [...dropped, ...gateResult.closed];
-    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy);
+    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy, gateResult.quoted);
     const contents = stateContents(candidate);
     await ending.recordThen(async () => {
       if (!current.exists || contents !== current.contents) {
@@ -1296,7 +1315,7 @@ async function refuseReusedGateIds(projectRoot: string, initiative: string, befo
  * Each resolver is checked against what the gate's kind accepts before anything is written, so a refused one leaves every record as it was.
  * recordThen(write) records them, then writes the state; a record or state write that fails takes back the records it wrote and fails the update, so the gates stay as they were.
  */
-async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Set<string>, autonomy: string) {
+async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Set<string>, autonomy: string, quoted: Map<string, string> = new Map()) {
   if (!ended.length) return { recordThen: async (write: () => Promise<unknown>) => { await write(); } };
   const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
   const writes: { key: ResolutionKeyOf; fields: any }[] = [];
@@ -1322,11 +1341,16 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
       throw error("invalid_changes", `The gate ${gate.id} already has a ${record.resolver} resolution of this asking, which a store sync may have brought before the gate's answer, so an agent cannot close it without an answer; read the gate's resolution with get_coordination_state, or ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
     }
     const kind = gateKindOf(gate, { workItems, record });
-    const resolver = decided.has(gate.id) ? "policy" : "agent";
+    const quote = quoted.get(gate.id);
+    const resolver = decided.has(gate.id) ? "policy" : quote !== undefined ? "quoted-answer" : "agent";
     assertAccepted(gate.id, kind, resolver);
+    // A quote rests on the agent's word alone, so Prism takes it only where this session cannot reach a review app in which the person could answer.
+    if (resolver === "quoted-answer") assertReviewAppUnreachable();
     const fields = resolver === "policy"
       ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting: autonomyEntries.at(-1)?.id ?? null }, recordedBy, at: gate.closedAt }
-      : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
+      : resolver === "quoted-answer"
+        ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { quote }, recordedBy, at: gate.closedAt }
+        : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
     writes.push({ key, fields });
   }
   return {
@@ -1353,11 +1377,19 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
 
 type ResolutionKeyOf = { initiative: string; gate: string; askedAt?: string | null };
 
+const QUOTE_REFUSED_MESSAGE = "This session can reach a review app, or Prism cannot tell whether it can, so the person answers this gate in a review app on this or any machine that shares the records; Prism takes a quote only where no review app is reachable.";
+
+/** Refuses a quoted answer while this session can reach a review app or Prism cannot tell whether it can, naming what Prism read. */
+function assertReviewAppUnreachable() {
+  const reviewApp = reviewAppReach();
+  if (reviewApp.reachable !== "unreachable") throw error("quote_refused", QUOTE_REFUSED_MESSAGE, { reviewApp });
+}
+
 /** Refuses a resolver that a gate's kind does not accept, naming the gate, its kind, the resolver, and what the kind accepts. */
 function assertAccepted(gate: string, kind: string, resolver: string) {
   const accepts = [...(KIND_ACCEPTS[kind] ?? KIND_ACCEPTS.correctness)];
   if (accepts.includes(resolver)) return;
-  const names = accepts.map((name) => ({ "review-app": "an answer in a review app", "quoted-answer": "a quoted answer", policy: "a policy", agent: "an agent's closing without an answer" } as Record<string, string>)[name]);
+  const names = accepts.map((name) => `${({ "review-app": "an answer in a review app", "quoted-answer": "a quoted answer", policy: "a policy", agent: "an agent's closing without an answer" } as Record<string, string>)[name]} (${name})`);
   throw error("resolution_not_accepted", `The ${kind} gate ${gate} accepts only ${names.join(", ").replace(/, ([^,]*)$/, ", or $1")}, so ${resolver} cannot resolve it.`, { gate, kind, resolver, accepts });
 }
 

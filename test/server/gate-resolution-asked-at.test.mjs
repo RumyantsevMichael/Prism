@@ -38,7 +38,8 @@ test("an agent cannot move a gate's asking later and then close it so that its c
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
   assert.equal(refusal(await replaced(server, id, { askedAt: FUTURE })).code, "invalid_changes");
-  const closed = result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "I decided myself.", choice: "drop" }] }));
+  assert.equal(refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: "I decided myself.", choice: "drop" }] })).code, "quote_required");
+  const closed = result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "I decided myself." }] }));
   const record = readJson(resolutionPath(root, id));
   assert.equal(record.resolver, "agent");
   assert.equal(closed.resolutions[id].resolver, "agent");
