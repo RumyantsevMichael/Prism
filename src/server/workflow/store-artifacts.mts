@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -953,9 +953,12 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     }
   };
   // Each artifact's notes move and go with it in the same update too, each change file with its bytes as they are, since a note records the location it was written at.
-  const takeNotes = async (scope: any, address: any, file: string) => {
+  // A note whose first change was written on one of the kept versions stays where it is.
+  const takeNotes = async (scope: any, address: any, file: string, keep: string[] = []) => {
     const files = await noteFilesOf(seen, scope, address);
+    const kept = keptNotes(files, keep);
     for (const entry of files) {
+      if (kept.has(entry.relative.split("/")[0])) continue;
       if (!original.has(entry.target)) original.set(entry.target, { version: "held" });
       state.set(entry.target, null);
       names.set(entry.target, file);
@@ -1050,7 +1053,8 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       }
       // A created artifact never shows a comment made on an earlier artifact at its path, such as one a sync brought after another machine removed that artifact.
       const removed = current === null ? await takeComments(scope, address, file) : [];
-      if (current === null) await takeNotes(scope, address, file);
+      // A format migration's apply that creates its target keeps the notes people wrote on the proposed versions it names, and those alone.
+      if (current === null) await takeNotes(scope, address, file, operation.keepNotes ?? []);
       // A moved checkout file keeps its exact bytes, which need not be text.
       const next = operation.bytes ?? Buffer.from(operation.content, "utf8");
       state.set(target, stored(next));
@@ -1754,12 +1758,15 @@ export async function storeNoteTarget(projectRoot: string, label: string, below:
   return refusing(async () => {
     const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
     const location = seen && belowScope(seen, label, below);
-    const held = location && await atLocation(seen, location);
+    const held = location && await placeAt(seen, location);
     if (!held || held.scope.label !== label) return null;
+    // While a format migration run proposes the file, its notes are read on the proposed version, as applyPersonNote changes them, also before the file exists.
+    const proposal = await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null);
+    if (!held.record && !proposal) return null;
     const name = checkoutPath(seen.kinds, held.address) ?? location;
-    const artifact = { name, content: Buffer.from(contentOf(name, held.record)).toString("utf8"), version: held.record.version };
+    const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: Buffer.from(contentOf(name, held.record!)).toString("utf8"), version: held.record!.version };
     const found = await noteOf(seen, held.scope, held.address, artifact, id);
-    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version, ...found } : null;
+    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: artifact.version, ...found } : null;
   });
 }
 
@@ -1846,11 +1853,24 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       const candidates = (given ? [scopeOf(seen, given)] : seen.all).filter((scope: any) => kindInScope(address.kind, scope));
       const held = await holders(seen, address, candidates);
       if (held.length > 1) throw ambiguous(file, held);
-      if (held.length === 0) throw notFound(file);
-      const [{ scope, record }] = held;
-      const content = decode(contentOf(file, record), file);
+      let scope, artifact;
+      if (held.length) {
+        const [{ scope: holder, record }] = held;
+        scope = holder;
+        artifact = { name: file, content: decode(contentOf(file, record), file), version: record.version };
+      } else {
+        // A file the store does not hold yet takes notes on its proposed version while a format migration run proposes it, as the review app writes them on its page.
+        const proposed = [];
+        for (const candidate of candidates) {
+          const proposal = await proposalIn(input.projectRoot, seen, candidate, address, false);
+          if (proposal) proposed.push({ scope: candidate, proposal });
+        }
+        if (proposed.length !== 1) throw notFound(file);
+        scope = proposed[0].scope;
+        artifact = { name: file, content: proposed[0].proposal.content, version: proposed[0].proposal.version };
+      }
       const initiative = typeof input.initiative === "string" ? input.initiative : null;
-      const applied = await applyNoteOperations(seen, scope, address, { name: file, content, version: record.version }, input.operations, { author, itemExists, initiative });
+      const applied = await applyNoteOperations(seen, scope, address, artifact, input.operations, { author, itemExists, initiative });
       // The session that wrote is recorded as the asker of its notes, so the review app that a person's reply to it reaches can tell how to continue it.
       if (author?.type === "agent") {
         const { recordNoteSession } = await import("./note-deliveries.mjs");
@@ -2921,15 +2941,31 @@ export async function applyStoreRun(projectRoot: any, { writes, removes = [], ap
     const { config, kinds } = await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
     const operations = [
-      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom })),
+      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom, ...(target.keepNotes?.length ? { keepNotes: target.keepNotes } : {}) })),
       ...removes.map((source: any) => ({ op: "remove", path: source.path, expectedVersion: source.expectedVersion, ...scopeFieldsOf(source.scope) }))
     ];
     const checked = operations.map((operation) => {
-      const { writtenStatus, acceptedFrom: from, ...plain } = operation;
+      const { writtenStatus, acceptedFrom: from, keepNotes, ...plain } = operation;
       return { ...checkOperation(config, kinds, plain), operation };
     });
     return withArtifactStoreLock(seen, () => applyOperations(seen, checked, { noteWrites: true, formatCheck: { unknownAside: false, appliedMigration } }));
   });
+}
+
+// The ids of the notes among a notes folder's files whose first change is a note written on one of the given versions.
+function keptNotes(files: any[], versions: string[]) {
+  const kept = new Set<string>();
+  if (!versions.length) return kept;
+  const first = new Map<string, any>();
+  for (const entry of files) {
+    const [note, name] = entry.relative.split("/");
+    if (!first.has(note) || name < first.get(note).name) first.set(note, { name, bytes: entry.bytes });
+  }
+  for (const [note, { name, bytes }] of first) {
+    const change = storedChange(name, bytes);
+    if (change?.kind === "note" && versions.includes(change.version)) kept.add(note);
+  }
+  return kept;
 }
 
 /** The store's base folder, where a sync of its records runs, and whether it syncs, in a project with a record store; null without one. */

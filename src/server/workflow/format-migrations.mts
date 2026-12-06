@@ -791,6 +791,25 @@ function withAnsweredValues(content: any, points: any, answers: any) {
   return lines.join("\n");
 }
 
+// A run and the runs it reruns, newest first, as far as their records can be read.
+async function runLineage(root: any, run: any) {
+  const lineage = [run];
+  const seen = new Set([run.id]);
+  for (let id = run.rerunOf; typeof id === "string" && !seen.has(id);) {
+    seen.add(id);
+    const earlier = await storedRun(root, id).catch(() => null);
+    if (!earlier) break;
+    lineage.push(earlier);
+    id = earlier.rerunOf;
+  }
+  return lineage;
+}
+
+// The versions of every proposed file that the runs' migrations wrote to a target, which the review app wrote notes on while the runs asked.
+const proposedVersions = (runs: any[], target: any) => [...new Set(runs.flatMap((record: any) => (record.migrations ?? [])
+  .filter((migration: any) => migration.target?.path === target.path && sameScope(migration.target.scope, target.scope) && typeof migration.content === "string")
+  .map((migration: any) => `sha256:${createHash("sha256").update(Buffer.from(migration.content, "utf8")).digest("hex")}`)))];
+
 const SCOPE_KINDS = new Set(["workspace", "repository", "component"]);
 
 // A migration's source and target as a proposal would place them now, since a record is untrusted when it applies: another checkout or a store's remote may have written it.
@@ -885,9 +904,12 @@ export async function applyGroup(root: any, run: any, migrations: any, at: any, 
     if (storePlans.length) {
       // The store's earlier changes are committed first, so the group's own commit holds its files alone.
       if (store?.sync) await syncRecordStoreNow(store.base);
+      const lineage = await runLineage(root, run);
       const writes = plans.filter((plan) => plan.target.store).map((plan) => ({
         path: plan.target.path, scope: plan.target.scope, content: plan.content, expectedVersion: plan.target.version,
-        status: plan.migration.type === "requirements" || plan.migration.type === "adr" ? headerValue(plan.content, "Status") : null
+        status: plan.migration.type === "requirements" || plan.migration.type === "adr" ? headerValue(plan.content, "Status") : null,
+        // A target that the store does not hold yet keeps the notes people wrote on its proposed file, in this run or a run it reruns, and no other note at its location.
+        keepNotes: plan.target.version === null ? proposedVersions(lineage, plan.migration.target) : []
       }));
       const removes = plans.filter((plan) => plan.removeSource && plan.source.store).map((plan) => ({ path: plan.source.path, scope: plan.source.scope, expectedVersion: plan.source.version }));
       try {
