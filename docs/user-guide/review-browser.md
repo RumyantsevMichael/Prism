@@ -1434,9 +1434,11 @@ A hook of a session apart runs the release that the host started it from, which 
 A session that the personal server answers never moves this way.
 
 Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
-It looks for one when a tool call of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
 It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
-When it finds one whose folder passes the check, it refuses that call before anything of it runs, so the plugin's MCP server sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
+This matters in Codex, which removes the folder of the release it replaces: a server of that release can then run no hook of its own, so the first hook of the upgraded session moves it.
 By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
 With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
 `end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.

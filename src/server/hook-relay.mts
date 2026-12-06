@@ -2,7 +2,7 @@
 import { personalContext } from "./machine-environment.mjs";
 import { Readable } from "node:stream";
 import { pluginVersion } from "./plugin-root.mjs";
-import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
+import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, sleep, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { controlRequest } from "./review/review-app-client.mjs";
 
@@ -17,6 +17,7 @@ const REACH_MS = 3000;
 // How long a session-start hook waits for a start under way: a busy Windows machine took about four seconds from a relay's start to a
 // listening server, and the hook still needs time to start Node and run, within the 15 seconds hooks.json gives each session-start hook.
 const STARTING_MS = 10 * 1000;
+const REFUSED_POLL_MS = 250;
 const ANSWER_LIMIT = 64 * 1024 * 1024;
 const CONNECTION_LOST = "Prism lost its connection to the personal server during this hook, so it cannot tell whether the hook finished.";
 
@@ -73,19 +74,30 @@ export async function runHookCommand(hook: string, main: (input: NodeJS.Readable
   const problem = await folderProblem(directory);
   const waited = { starting: false };
   const startingUntil = eventOf(input) === "SessionStart" ? () => started + STARTING_MS : undefined;
-  const reached = problem ? { apart: problem.reason } : await reach(directory, () => started + REACH_MS, { startingUntil, waited });
+  const until = () => started + REACH_MS;
+  let reached = problem ? { apart: problem.reason } : await reach(directory, until, { startingUntil, waited });
   if (reached && "discovery" in reached) {
     const body = { hello: relayHello({ release: pluginVersion(), hostSession: hostSessionOf(input) }), hook, input };
-    try {
-      const answer: any = await controlRequest(reached.discovery, "POST", "/control/hooks", body, null, { limit: ANSWER_LIMIT });
-      const exitCode = Number.isSafeInteger(answer?.exitCode) ? answer.exitCode : 0;
-      await finish(typeof answer?.stdout === "string" ? answer.stdout : "", typeof answer?.stderr === "string" ? answer.stderr : "", exitCode);
-    } catch (error) {
-      // The server answered with a refusal, such as a hook it does not have, or the connection broke: the host's turn goes on either way.
-      const message = error.reachable && typeof error.status === "number" ? error.message : CONNECTION_LOST;
-      await finish("", `${message}\n`, 0);
+    // A stopping server, such as one that moves to a newer release, refuses the hook before it runs, so the hook goes to the server that
+    // answers next while its time budget lasts, the longer one of a session-start hook included.
+    const deadline = () => Math.max(until(), startingUntil?.() ?? 0);
+    for (;;) {
+      try {
+        const answer: any = await controlRequest(reached.discovery, "POST", "/control/hooks", body, null, { limit: ANSWER_LIMIT });
+        const exitCode = Number.isSafeInteger(answer?.exitCode) ? answer.exitCode : 0;
+        await finish(typeof answer?.stdout === "string" ? answer.stdout : "", typeof answer?.stderr === "string" ? answer.stderr : "", exitCode);
+      } catch (error) {
+        if (error.reachable && error.status === 503 && Date.now() < deadline()) {
+          await sleep(REFUSED_POLL_MS);
+          const next = await reach(directory, deadline);
+          if (next && "discovery" in next) { reached = next; continue; }
+        }
+        // The server answered with a refusal, such as a hook it does not have, or the connection broke: the host's turn goes on either way.
+        const message = error.reachable && typeof error.status === "number" ? error.message : CONNECTION_LOST;
+        await finish("", `${message}\n`, 0);
+      }
+      return;
     }
-    return;
   }
   const reason = reached?.apart ?? timeoutReason(waited.starting && startingUntil ? STARTING_MS : REACH_MS);
   const folder = apartFolder();
