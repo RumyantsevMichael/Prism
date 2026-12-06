@@ -1111,6 +1111,13 @@ Prism's questions take no reply, so to say more about a block, write a note of y
 **Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
 Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
 
+A **Made from** row in the page head names the files a format migration made the file from, while it is proposed and after it applied, each as a link to that file's page.
+The file itself is named `this file before the migration` when the migration rewrote it in place, and a source that the migration removed is named as removed, without a link.
+The page of a source whose text moves into other files names them in a **Text moves to** row.
+While the migration asks whether to remove that source, a **Prism asks about this file** panel below the page head asks `Remove the source document?` with Prism's recommendation and **Send answer**.
+After the source's text, **Text with no place in the new files** lists each statement of the source that the new files leave out, as written.
+Each one shows Prism's question `Where does this text belong?` with its recommended home and an answer that already holds it, or the home Prism settled with its reason, or your answer with who gave it and when.
+
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
 The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.
 
