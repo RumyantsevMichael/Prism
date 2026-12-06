@@ -127,6 +127,8 @@ test("clause 10: a cloud asker whose account is unknown says so in its state too
   const page = await attention(t, review, id);
   const state = page.locator(".attention-detail .gate-asker .gate-asker-state");
   assert.equal(await state.getAttribute("tip"), UNVERIFIED_TIP);
+  assert.equal(await state.getAttribute("label"), "Owner not verified", "the icon no longer says Prism can't see a session it knows");
+  assert.equal(await state.getAttribute("aria-label"), "Owner not verified");
   await chip(page).click();
   const dialog = page.getByRole("dialog", { name: NAME });
   await settled(() => dialog.isVisible(), true);
@@ -136,9 +138,11 @@ test("clause 10: a cloud asker whose account is unknown says so in its state too
 test("clause 10: a cloud asker whose account is known keeps its own tooltip", { skip, timeout: 120000 }, async (t) => {
   const { id, review } = await askedGate(t, { env: CLOUD_ENV });
   const page = await attention(t, review, id);
-  const tip = await page.locator(".attention-detail .gate-asker .gate-asker-state").getAttribute("tip");
+  const state = page.locator(".attention-detail .gate-asker .gate-asker-state");
+  const tip = await state.getAttribute("tip");
   assert.notEqual(tip, UNVERIFIED_TIP);
   assert.match(tip, /It runs in the cloud/);
+  assert.equal(await state.getAttribute("aria-label"), "Prism can't see this session", "every other unknown asker keeps its label");
 });
 
 // The served component catalog, where the kit loads as it ships.
