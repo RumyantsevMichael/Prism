@@ -150,7 +150,7 @@ export function migrationNotes(data: any, ctx: Context): SuppliedNote[] {
   if (!proposed) return [];
   return (proposed.points ?? []).map((point: any) => point.settled
     ? { id: `prism-${point.id}`, block: point.block ?? null, type: "comment", state: "addressed", author: PRISM, at: proposed.proposedAt, text: String(point.settled.reason ?? "") }
-    : { id: `prism-${point.id}`, block: point.block ?? null, type: "question", state: point.open || (point.answer && !point.closed) ? "open" : "addressed", author: PRISM, at: proposed.proposedAt, text: String(point.question ?? ""), body: () => questionBody(point, proposed.run, ctx) });
+    : { id: `prism-${point.id}`, block: point.block ?? null, type: "question", state: point.open ? "open" : "addressed", author: PRISM, at: proposed.proposedAt, text: String(point.question ?? ""), body: () => questionBody(point, proposed.run, ctx) });
 }
 
 /** Binds the proposed file's banner: its Accept Prism's recommendations records each open point's recommendation for this file in one step, then reads the page again. */
