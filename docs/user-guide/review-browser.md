@@ -221,14 +221,27 @@ Agents in other checkouts or on other machines are not told, but any agent that 
 
 Under its question each card names the session that asked it, as `Asked by <harness> on <machine> · <repository>/<branch>`, such as `Asked by Claude Code on studio · shop/main`, with ` · cloud session` added for a Claude Code on the web session.
 A question asked before Prism recorded who asks, or whose record is missing or damaged, reads `Asked by an unknown session`.
-Beside that line a chip names the state of the asking session, and its description says why when Prism cannot tell:
+The name of a known asker is a button that opens a popover headed with that name, which lists the asking session's details:
 
-| Chip | Meaning |
+| Term | Value |
+|---|---|
+| Harness | The harness, such as `Claude Code`. |
+| Computer | The machine it ran on. |
+| Checkout | Its repository and branch, with ` · cloud session` added for a Claude Code on the web session. |
+| Asked | When it asked, in words that keep themselves current, such as `14 min ago`. |
+
+For a Claude Code on the web session the popover ends with an **Open session** link, which opens that session at `claude.ai/code` in a new tab.
+The link opens only for the Claude account that started the session, and the shared records hold only the session's id, never its address.
+Escape or a click outside closes the popover, and Escape returns focus to the name.
+Beside the name an icon names the state of the asking session, and its tooltip says why when Prism cannot tell:
+
+| Icon | Meaning |
 |---|---|
 | Waits for your answer | A wait of an agent, on any machine that shares the records, holds the question, so your answer reaches it on its own. |
 | Open, not waiting | The session is open on this computer but no wait holds the question. |
 | Not running | The session is not open on this computer. |
-| Prism cannot tell | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Prism can't see this session | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Owner not verified | The session is a cloud session whose question an older Prism asked, so Prism does not know which Claude account started it; the tooltip says that your answer tries to wake it from this computer, that Claude Code refuses if another account owns it and the card then says so, and that you can always open it from the link. |
 
 Prism tells whether a Claude Code session is open from `claude agents --json`, run in the checkout that asked, a Codex session from its thread lock under `CODEX_HOME`, or `~/.codex` without it, and a session that Prism launched from its launch.
 Only the machine that asked can tell, because the session's id stays in that machine's review app folder and never reaches the shared records.
@@ -246,7 +259,8 @@ A continuation is one of three ways, each on one named computer:
    The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
    It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
    It also applies only when this computer's Claude Code is signed in to the Claude account that started the cloud session: the cloud session's Prism records that account with the question, and Prism compares it with `oauthAccount.accountUuid` in `.claude.json` of the folder that `CLAUDE_CONFIG_DIR` names, or of your home folder.
-   A question whose record names no account, such as one that an earlier release asked, is woken from no computer, and a computer signed in to another account, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
+   A question whose record names no account, such as one that an earlier release asked, is woken from any of your computers whose Claude Code is signed in to an account, and Claude Code itself refuses the wake when another account started that session, so the card then stays in **Needs you** with Claude Code's reason and **Try again**.
+   A computer signed in to an account other than the one that the record names, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
    Prism waits for the wake for at most 120 seconds.
 2. **Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
    It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there.
@@ -258,7 +272,7 @@ None of the three asks you outside the browser: the write session of the review 
 
 **Goes to** lists where the answer can go, in this order, and is preset to the first one that is available, so an answer sent without picking goes there:
 
-1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it.
+1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it, also for a question whose record names no account, as `Cloud session · <computer> wakes it`.
    A review app that runs in a cloud session cannot send a wake, and with none of your computers online that can, the wake is unavailable with `A wake must be sent from your own computer, and none of yours that can send it is online.`.
 2. For a Claude Code or Codex session that asked, its resume on the computer where it ran, which is unavailable while that computer is offline, and with `Prism does not know which computer this session ran on.` for a question that an earlier release asked on another computer.
    A session of another harness cannot be resumed by its id.
