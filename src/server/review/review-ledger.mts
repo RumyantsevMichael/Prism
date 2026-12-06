@@ -185,7 +185,9 @@ async function assertReviewMayContinue(input: SliceInput, review: ReviewRecord, 
   const stops = gate?.kind === "decision" ? ["return-to-design", "accept-deferred"].find(option => gateChose(gate, option)) : undefined;
   if (stops) throw conservationError("gate_blocked", `The decision gate ${gate!.id} chose ${stops}, so it does not allow another review wave.`);
   const asked = gate?.askedAt ?? "", lastStart = waves.at(-1)?.startedAt ?? acceptedAt;
-  if (!gate || gate.kind !== "decision" || gate.slice !== input.slice || !(gate.answer || gate.closedAt) || asked < lastStart) throw conservationError("gate_blocked", `afterGate must name a decision gate for slice ${input.slice} that was asked after the last review wave started and that the user answered.`);
+  // Only a recorded choice of continue-review allows another wave: the person's answer in a review app, their quoted answer, or a decision that autonomy made,
+  // never an agent's closing without an answer or the person's withdrawal, which carry no choice.
+  if (!gate || gate.kind !== "decision" || gate.slice !== input.slice || !gateChose(gate, "continue-review") || asked < lastStart) throw conservationError("gate_blocked", `afterGate must name a decision gate for slice ${input.slice} that was asked after the last review wave started and whose answer chose continue-review; a gate closed without an answer or withdrawn allows no wave.`);
 }
 
 // Returning to design blocks the slice exactly as a contract defect report does, with each unresolved finding as a defect the revised contract answers.
