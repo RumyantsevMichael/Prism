@@ -758,11 +758,14 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     return view.registrations;
   }
 
-  // The registrations followed, read again at once when they lack the repository and were read over a second ago,
-  // so a repository whose registration a store sync just brought in is not answered as unregistered until the next fetch interval.
+  // The registrations followed, followed again at once when they lack the repository and the store's folder registers it now,
+  // so a repository whose registration a store sync just brought in is not answered as unregistered until the next fetch interval,
+  // however recently the registrations were followed, while a repository the store does not register costs one folder read and no clone sync.
   async function registrationsNaming(view: any, repository: string) {
     const registrations = await followRegistrations(view);
-    if (registrations.has(repository) || Date.now() - view.registrationsAt < 1000) return registrations;
+    if (registrations.has(repository)) return registrations;
+    const now = await storeRegistrationsOf(view).catch(() => null);
+    if (!now?.remotes.has(repository) && !now?.unreadable.has(repository)) return registrations;
     return followRegistrations(view, { now: true });
   }
 
