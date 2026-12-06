@@ -1096,6 +1096,7 @@ An answered point shows the answer with who gave it and when, and **Change answe
 When Prism refuses an answer, the question shows why.
 A point that Prism settled without asking shows at its block as an addressed note by Prism, collapsed, whose text is Prism's reason.
 Prism's questions take no reply, so to say more about a block, write a note of your own on it.
+A note you write on a proposed file is a note of that file, so it stays on the file once the migration applies, at the block that best matches the one you wrote it on, and is marked as written on text that changed since when your answers changed that block.
 **Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
 Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
 

@@ -1611,14 +1611,32 @@ export async function workspaceArtifacts(projectRoot: string) {
 
 // The artifact at a location below artifacts/ of a scope the store holds, as { scope, address, target, record }, or null when the location names no stored artifact.
 async function atLocation(seen: any, location: any) {
+  const placed = await placeAt(seen, location);
+  return placed?.record ? { ...placed, record: placed.record } : null;
+}
+
+// The scope, address, and file of a location below artifacts/ of a seen scope, with record null when the store holds no artifact there, or null for a malformed location or an unseen scope.
+async function placeAt(seen: any, location: any) {
   const found = typeof location === "string" ? locationArtifact(location) : null;
   if (!found || location.split("/").some((name: string) => !wellFormedName(name))) return null;
   const scope = seen.all.find((candidate: any) => candidate.label === found.scope.label);
   if (!scope) return null;
   const address = { kind: found.kind, rest: found.rest };
   const target = await resolveArtifactFile(seen, location);
-  const record = await readStored(target, seen.base);
-  return record === null ? null : { scope, address, target, record };
+  return { scope, address, target, record: await readStored(target, seen.base) };
+}
+
+/**
+ * The proposed file that the page of an artifact in a scope shows while a format migration run asks, as proposedFile answers, or null:
+ * a held artifact shows the proposal of a migration that writes it in its scope, and a file the store does not hold yet the one that reviewStoreArtifact places in that scope.
+ */
+async function proposalIn(projectRoot: string, seen: any, scope: any, address: any, held: boolean) {
+  const file = checkoutPath(seen.kinds, address);
+  if (file === null) return null;
+  const proposal = await proposedFile(projectRoot, file, held ? { scope } : {}).catch(() => null);
+  if (!proposal || held) return proposal;
+  const placed = seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  return placed?.label === scope.label ? proposal : null;
 }
 
 /**
@@ -1677,9 +1695,13 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     if (typeof file === "string" && normalizeArtifactPath(file) === file) {
       const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
       const location = seen && belowScope(seen, label, file);
-      const held = location && await atLocation(seen, location);
+      const placed = location && await placeAt(seen, location);
       // The location names its own scope, so a target names it only under that scope's label, and an artifact has one comment target.
-      if (held && held.scope.label === label) return { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version };
+      // While a format migration run proposes the file, its version is the proposed one, which a note on its page is written on.
+      if (placed && placed.scope.label === label) {
+        const proposal = await proposalIn(projectRoot, seen, placed.scope, placed.address, placed.record !== null);
+        if (placed.record || proposal) return { path: checkoutPath(seen.kinds, placed.address), location, scope: placed.scope, kind: placed.address.kind, version: proposal?.version ?? placed.record!.version };
+      }
     }
     let checked;
     try { checked = await ownArtifact(projectRoot, file); }
@@ -1689,7 +1711,8 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     const scope = labeledScope(seen, label);
     if (!scope || !kindInScope(checked.address.kind, scope)) return null;
     const [held] = await holders(seen, checked.address, [scope]);
-    return held ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: held.record.version } : null;
+    const proposal = await proposalIn(projectRoot, seen, scope, checked.address, Boolean(held));
+    return held || proposal ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: proposal?.version ?? held.record.version } : null;
   });
 }
 
@@ -1750,11 +1773,14 @@ export async function applyPersonNote(projectRoot: string, { location, label, ve
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     return withArtifactStoreLock(seen, async () => {
-      const held = await atLocation(seen, location);
-      if (!held || held.scope.label !== label) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
+      const held = await placeAt(seen, location);
+      // While a format migration run proposes the file, a note is written on the proposed text and its version, which the page shows, also before the file exists,
+      // so it is a note of the migrated artifact from the start and places by its block's text once the migration applies.
+      const proposal = held && held.scope.label === label ? await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null) : null;
+      if (!held || held.scope.label !== label || (!held.record && !proposal)) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
       const name = checkoutPath(seen.kinds, held.address) ?? location;
-      const artifact = { name, content: decode(contentOf(name, held.record), name), version: held.record.version };
-      if (version !== null && held.record.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: held.record.version });
+      const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: decode(contentOf(name, held.record!), name), version: held.record!.version };
+      if (version !== null && artifact.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: artifact.version });
       if (operation.note !== undefined) {
         const current = await noteOf(seen, held.scope, held.address, artifact, operation.note);
         if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
