@@ -33,8 +33,11 @@ function liveTime(time: any, { format = "ago", className = "", slot = "" }: any 
 
 const shortTime = (time: any) => liveTime(time, { format: "short" });
 
+// A question an agent asked at a block of a store artifact is the target note-gate:<scope>:<location>#<id> of the review app's actions.
+const isQuestion = (item: any) => typeof item.target === "string" && item.target.startsWith("note-gate:");
+
 function location(item: any, ctx: any) {
-  if (item.kind === "approval" && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
+  if ((item.kind === "approval" || isQuestion(item)) && item.artifact) return artifactChip(item.artifact.path, ctx, item.artifact.path.split("/").pop());
   const parts = [];
   if (item.initiative) parts.push(artifactChip(`initiative:${item.initiative.id}`, ctx, item.initiative.title));
   if (item.slice) parts.push(artifactChip(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title));
@@ -121,7 +124,7 @@ function gateHead(item: any, ctx: any, time: any) {
   const tag = phase !== null && phase < PHASES.length ? `<prism-phase variant="tag" phase="${PHASES[phase][0]}">${escapeHtml(PHASE_GATES[PHASES[phase][0]])}</prism-phase>` : "";
   return `<div class="gate-chips">${kindChip(item)}${tag}${when(time, "attention-time gate-time")}</div>
     <h3 class="gate-question">${escapeHtml(item.question)}</h3>
-    ${item.kind === "approval" ? servedWork(item, ctx) : gateWork(item, ctx)}`;
+    ${item.kind === "approval" || isQuestion(item) ? servedWork(item, ctx) : gateWork(item, ctx)}`;
 }
 
 // The work a question belongs to, as a row under the question: the slice with its initiative below it, or the initiative alone.
@@ -375,13 +378,14 @@ function bindDocuments(container: any, ctx: any) {
 }
 
 // An approval gate is the target approval:<id> of the review app's actions, every other gate the target gate:<initiative>/<id>.
-const answerTarget = (item: any) => item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
+const answerTarget = (item: any) => isQuestion(item) ? item.target : item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
 
 // The answer's place in the card: the shared action renderer draws the gate.answer listing of its target into it once the page is drawn.
 // The panel beside the question opens with who asked, then the answer, then Withdraw, which a question rarely needs.
 function answerSlot(item: any) {
-  const owner = item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
-  return `<div class="gate-answer">${gateAsker(item)}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading…</p></div>${gateWithdraw(item)}</div>`;
+  const owner = isQuestion(item) ? " data-question" : item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
+  const notes = item.kind === "approval" && item.artifact?.path ? `<div class="approval-open-notes" data-approval-notes="${escapeHtml(item.artifact.path)}" hidden></div>` : "";
+  return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading…</p></div>${gateWithdraw(item)}</div>`;
 }
 
 const ARCHIVE_SESSION = (launch: any) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
@@ -451,8 +455,39 @@ function unavailableAnswer(item: any) {
   return `<prism-banner class="gate-unavailable" tone="warning" heading="Cannot be answered"><p>${escapeHtml(item.unavailable)}</p></prism-banner>`;
 }
 
+// The block a question is about, as a reader sees it, with the words it names marked, and the document it sits in, which opens at the question's note.
+function questionSubject(item: any, ctx: any) {
+  const path = item.artifact?.path ?? null;
+  const name = item.artifact?.title || (path ?? item.artifact?.location ?? "").split("/").pop();
+  const title = path && ctx.hasArtifact(path) ? `<a class="title-link" href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">${escapeHtml(name)}</a>` : `<span>${escapeHtml(name)}</span>`;
+  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"></prism-button>` : "";
+  const document = `<div class="prism-rows gate-documents" role="list" aria-label="Document"><prism-row wrap reveal icon="document" tone="accent">${title}<span slot="description"><span data-code-subject>${escapeHtml(path ?? item.artifact?.location ?? "")}</span></span>${open}</prism-row></div>`;
+  const text = item.block?.text ?? null;
+  const at = text !== null && item.words ? text.indexOf(item.words) : -1;
+  const shown = text === null ? `<p class="muted">The block is too large to show here; read it in the file.</p>`
+    : at < 0 ? `<p>${escapeHtml(text)}</p>`
+    : `<p>${escapeHtml(text.slice(0, at))}<mark>${escapeHtml(item.words)}</mark>${escapeHtml(text.slice(at + item.words.length))}</p>`;
+  return `${keyValues([["Document", document], ["Scope", chip(escapeHtml(item.artifact?.scope?.label ?? "workspace"))]])}
+    <div class="gate-block"><p class="label-caps">Asked about</p><blockquote class="gate-question-block">${shown}</blockquote></div>`;
+}
+
 export function gateDetail(item: any, ctx: any) {
   if (item.kind === "assistance" && item.launch) return noResultDetail(item, ctx);
+  if (isQuestion(item)) {
+    return `<article class="gate attention-item gate-decision gate-question-note" aria-label="${escapeHtml(GATE_LABELS.decision)}">
+    <header class="gate-head">
+      ${gateHead(item, ctx, item.askedAt)}
+    </header>
+    <div class="gate-body">
+      <div class="gate-main">
+        ${questionSubject(item, ctx)}
+        ${gateContext(item, ctx)}
+        ${gateGuidance(item)}
+      </div>
+      ${answerSlot(item)}
+    </div>
+  </article>`;
+  }
   if (item.kind === "approval") {
     return `<article class="gate attention-item gate-approval" aria-label="${escapeHtml(GATE_LABELS.approval)}">
     <header class="gate-head">
@@ -625,6 +660,44 @@ export function answerError(error: any) {
   if (error.code === "approval_ambiguous") return { message: "Another pending approval holds this question's id, so nothing was recorded. The agent asks again for the file it means.", rerender: true };
   if (error.code === "author_unknown") return { message: "Git names no user for this checkout, so the approval cannot record who gave it. Set one with git config user.name, then answer again.", rerender: false };
   return { message: error.message, rerender: false };
+}
+
+// An approval gate on a file with open notes says how many are open beside its answer controls; they do not block approving.
+// The count is read from the file's notes, 20 at a time, and kept a few seconds, since Attention draws again as live data changes.
+const OPEN_NOTES_MS = 5000;
+const openNoteCounts = new Map<string, { at: number; count: Promise<number | null> }>();
+
+async function countOpenNotes(path: string) {
+  let count = 0;
+  let offset: number | null = 1;
+  for (let reads = 0; offset !== null && reads < 50; reads += 1) {
+    const response: Response = await fetch(`./api/artifact?path=${encodeURIComponent(path)}&noteOffset=${offset}`, { cache: "no-store" });
+    if (!response.ok) return null;
+    const artifact: any = (await response.json())?.artifact;
+    if (!artifact) return null;
+    count += (artifact.notes ?? []).filter((note: any) => note.state === "open").length;
+    offset = artifact.nextNoteOffset ?? null;
+  }
+  return count;
+}
+
+function showOpenNotes(container: any) {
+  const filled: Promise<void>[] = [];
+  for (const slot of container.querySelectorAll("[data-approval-notes]")) {
+    const path = slot.dataset.approvalNotes;
+    let kept = openNoteCounts.get(path);
+    if (!kept || Date.now() - kept.at > OPEN_NOTES_MS) {
+      kept = { at: Date.now(), count: countOpenNotes(path).catch(() => null) };
+      openNoteCounts.set(path, kept);
+    }
+    filled.push(kept.count.then((count) => {
+      if (!count) return;
+      const words = count === 1 ? "1 note is still open" : `${count} notes are still open`;
+      slot.innerHTML = `<prism-inline-note tone="warning"><prism-icon slot="start" name="info" size="xs"></prism-icon><span><strong>${escapeHtml(words)}</strong> on this file. Approving leaves them open; they do not block it. <a href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">Read them in the file</a></span></prism-inline-note>`;
+      slot.hidden = false;
+    }));
+  }
+  return Promise.all(filled);
 }
 
 // Each open gate's answer is the shared action renderer's form of its gate.answer listing; the person's unsent answer survives the page
@@ -874,7 +947,11 @@ function bindPermissions(container: any, ctx: any) {
 }
 
 // A change's action reads by its own name: the last part of its id in words, such as "Security review" for initiative.securityReview.
+// A note action names what it did to the note, since its last word alone, such as write, would not say it.
+const NOTE_LABELS: Record<string, string> = { "note.write": "Note", "note.reply": "Note reply", "note.edit": "Note edit", "note.address": "Note addressed", "note.reopen": "Note reopened" };
+
 function changeLabel(action: any) {
+  if (Object.hasOwn(NOTE_LABELS, action)) return NOTE_LABELS[action];
   const words = String!(action ?? "").split(".").pop()!.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return words ? `${words[0].toUpperCase()}${words.slice(1)}` : "Change";
 }
@@ -905,8 +982,17 @@ function changeWhere(entry: any, ctx: any) {
 }
 
 const isObject = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
-// The characters of a comment that Recent changes shows.
+// The characters of a comment or a note that Recent changes shows.
 const COMMENT_SHOWN = 280;
+const shortText = (text: string) => escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}…` : text);
+// What a note action changed, named as a comment was: the block or words a note is on, and the start of a note's, reply's, or edit's text.
+const NOTE_ACTIONS: Record<string, (after: any) => string> = {
+  "note.write": (after) => `${after.words && typeof after.words.text === "string" ? `On “${shortText(after.words.text)}”` : `Block ${escapeHtml(String(after.block ?? ""))}`}: ${shortText(String(after.text ?? ""))}`,
+  "note.reply": (after) => `Reply: ${shortText(String(after.text ?? ""))}`,
+  "note.edit": (after) => `Edited to: ${shortText(String(after.text ?? ""))}`,
+  "note.address": () => "Marked addressed",
+  "note.reopen": () => "Reopened"
+};
 
 function changeStep(before: any, after: any) {
   return `<span class="recent-change-before">${escapeHtml(before)}</span> <span aria-hidden="true">→</span><span class="sr-only">to</span> <span class="recent-change-after">${escapeHtml(after)}</span>`;
@@ -915,11 +1001,12 @@ function changeStep(before: any, after: any) {
 // Two object values, such as model names, show only the parts that changed, so a long value does not hide what differs.
 function changeValues(entry: any) {
   if (entry.action === "gate.answer") return escapeHtml(changeValue(entry.after));
-  // A comment changes no value, so it shows the line it names and the start of its text, which the file's page shows whole.
+  // A comment from before notes changes no value, so it shows the line it names and the start of its text, which the file's page shows whole.
   if (entry.action === "artifact.comment" && isObject(entry.after)) {
-    const text = String(entry.after.text ?? "");
-    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${escapeHtml(text.length > COMMENT_SHOWN ? `${text.slice(0, COMMENT_SHOWN)}…` : text)}</span>`;
+    return `<span class="recent-change-part">Line ${escapeHtml(String(entry.after.line ?? ""))}: ${shortText(String(entry.after.text ?? ""))}</span>`;
   }
+  // A note action changes no value either, so it shows what it wrote, which the file's page shows whole.
+  if (Object.hasOwn(NOTE_ACTIONS, entry.action) && isObject(entry.after)) return `<span class="recent-change-part">${NOTE_ACTIONS[entry.action](entry.after)}</span>`;
   if (isObject(entry.before) && isObject(entry.after)) {
     const keys = [...new Set([...Object.keys(entry.before), ...Object.keys(entry.after)])].filter((key) => JSON.stringify(entry.before[key] ?? null) !== JSON.stringify(entry.after[key] ?? null));
     if (keys.length) return keys.map((key) => `<span class="recent-change-part">${escapeHtml(key)}: ${changeStep(changeValue(entry.before[key]), changeValue(entry.after[key]))}</span>`).join("; ");
@@ -933,13 +1020,14 @@ function authorText(by: any) {
   return by?.email && by.email !== name ? `${escapeHtml(name)} <span class="muted">(${escapeHtml(by.email)})</span>` : escapeHtml(name);
 }
 
+// A note action names the host its person wrote from where another change names its checkout, since a note's file records no checkout.
 export function changeHtml(entry: any, ctx: any) {
   const values = changeValues(entry);
   return `<li class="recent-change" data-change="${escapeHtml(entry.id)}">
     <div class="attention-head">${badge(changeLabel(entry.action))}<span class="attention-where">${changeWhere(entry, ctx)}</span>${when(entry.at)}</div>
     ${entry.question ? `<p class="recent-change-question">${escapeHtml(entry.question)}</p>` : ""}
     <p class="recent-change-values">${values}</p>
-    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> · <span>${escapeHtml(entry.by?.checkout ?? "an unknown checkout")}</span></p>
+    <p class="recent-change-by muted"><span>${authorText(entry.by)}</span> · <span>${escapeHtml(entry.by?.checkout ?? (entry.by?.host ? `host ${entry.by.host}` : "an unknown checkout"))}</span></p>
   </li>`;
 }
 
@@ -1374,10 +1462,12 @@ export function render(container: any, entity: any, ctx: any) {
   bindPermissions(container, ctx);
   bindArchiveSession(container, ctx);
   bindDocuments(container, ctx);
+  // An approval card shows its open-note count as it arrives, so the page waits for it as it waits for the answer forms.
+  const noteCounts = showOpenNotes(container);
   // A change applied while the page is open names its question from the questions the page shows.
   const questions = new Map([...gates, ...(data.shippedGates ?? []), ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
   // A redraw of Attention over itself does not wait, since the page built out of sight would lie beside the page showing, with the same forms,
   // for as long as a listing takes to read; a Withdraw or Continue that a redraw adds shows in place once read.
-  return ctx.redrawing ? undefined : Promise.all(actionLists.map((list: any) => list.loaded));
+  return ctx.redrawing ? undefined : Promise.all([...actionLists.map((list: any) => list.loaded), noteCounts]);
 }

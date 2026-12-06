@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { forgetAskedGates } from "./approval-deliveries.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
-import { holdGates } from "./gate-askers.mjs";
+import { holdGates, readGateAsker, type GateTarget } from "./gate-askers.mjs";
+import { DELIVERY_HOLD, HOW, holdDeliveries, sessionAskerKey } from "./note-deliveries.mjs";
+
+// Whether a session wrote notes, so Prism keeps a record of it as their asker.
+const notesAsker = (projectRoot: string, session: string) => readGateAsker(projectRoot, sessionAskerKey(session)).then((asker) => asker.known, () => false);
 
 export const DEFAULT_WAIT_MINUTES = 720;
 export const MAX_WAIT_MINUTES = 1440;
@@ -48,9 +52,16 @@ export function gateSource({ projectRoot, initiative, artifact, scope }: { proje
   if (typeof artifact === "string" && artifact) {
     let since = false;
     return async () => {
-      const { artifactApprovalGates } = await import("./store-artifacts.mjs");
+      const { artifactApprovalGates, artifactQuestionGates } = await import("./store-artifacts.mjs");
       let gates;
-      try { gates = await artifactApprovalGates(projectRoot, artifact, scope, undefined, { since }); }
+      // Any store artifact holds question gates with its notes, and only a requirement or ADR holds approval gates too.
+      try {
+        const approvals = await artifactApprovalGates(projectRoot, artifact, scope, undefined, { since }).catch((error: any) => {
+          if (error?.code === "not_a_status_artifact") return [];
+          throw error;
+        });
+        gates = [...approvals, ...await artifactQuestionGates(projectRoot, artifact, scope, undefined)];
+      }
       catch (error) { if (since && ["scope_invalid", "component_unknown"].includes(error?.code)) return []; throw error; }
       since = true;
       return gates.map((gate: any) => ({ ...gate, artifact }));
@@ -107,6 +118,11 @@ export async function peekWithdrawn({ projectRoot, initiative, artifact, scope, 
   }
 }
 
+/** The text of a wait that a note delivered to the session ended. */
+export function notedText(value: any, deliveredText: (list: any[]) => string) {
+  return [deliveredText(value.deliveredNotes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}; call wait_for_user_gate again for them once you have acted on the notes.` : ""].filter(Boolean).join("\n");
+}
+
 /** The text of a wait that the person's changes ended. */
 export function changedText(value: any) {
   return [personChangesText(value.changes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n");
@@ -151,7 +167,7 @@ export async function waitForUserGates(input: any) {
   return result;
 }
 
-async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 60000, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true }: { projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes?: any; signal: any; onProgress: any; heartbeatMs?: number; pollMs?: number; settleMs?: number; knownEntries: any; notices?: any; watchChanges?: boolean; leaseMs?: any; holdAskers?: boolean }) {
+async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 60000, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }: { projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes?: any; signal: any; onProgress: any; heartbeatMs?: number; pollMs?: number; settleMs?: number; knownEntries: any; notices?: any; watchChanges?: boolean; leaseMs?: any; holdAskers?: boolean; deliveries?: { session: string; items: string[] } | null }) {
   if (!Array.isArray(gateIds) || !gateIds.length || gateIds.length > MAX_WAIT_GATES || gateIds.some((id) => typeof id !== "string" || !id)) {
     throw new Error(`Pass one to ${MAX_WAIT_GATES} gate ids.`);
   }
@@ -214,6 +230,12 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       // Gates resolved after an answer was found still return that answer.
       if (result?.status === "resolved" && last) return (value = { ...last, gateIds: ids });
       if (result && result.status !== "answered") return (value = { ...result, gateIds: ids });
+      // A note that a person's reply or mention delivered to the waiting session ends the wait with it, once, while no answer has been found.
+      // The deliveries stay held, not delivered, until the wait's result is written: the caller commits the hold under DELIVERY_HOLD then, or releases it when the result is dropped.
+      if (!result && !last && deliveries && !signal?.aborted) {
+        const hold = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => null);
+        if (hold?.delivered.length) return (value = { status: "noted", deliveredNotes: hold.delivered, waiting: ids, gateIds: ids, [DELIVERY_HOLD]: hold });
+      }
       if (result) {
         last = result;
         settleUntil ??= Math.min(Date.now() + settleMs, deadline);
@@ -222,7 +244,8 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       if (signal?.aborted) {
         return (value = { status: "cancelled", gateIds: ids });
       }
-      if (holdAskers && !askerHold) askerHold = holdGates(projectRoot, ids.map((gate) => (readArtifactGates ? { gate } : { initiative, gate })));
+      // A session that wrote notes is held too, so the review app that a person's reply to it reaches knows that it waits and reads the reply here.
+      if (holdAskers && !askerHold) askerHold = holdGates(projectRoot, [...ids.map((gate): GateTarget => (readArtifactGates ? { gate } : { initiative, gate })), ...(deliveries && await notesAsker(projectRoot, deliveries.session) ? [sessionAskerKey(deliveries.session)] : [])]);
       if (Date.now() >= deadline) {
         return (value = last ? { ...last, gateIds: ids } : { status: "timeout", gateIds: ids });
       }

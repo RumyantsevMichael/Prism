@@ -65,11 +65,13 @@ export function confirmationText({ label, initiative, checkout }: { label: strin
 
 /** The text of a resume's dialog: the host, the question, what it belongs to, and the asker's own checkout. */
 export function resumeConfirmationText({ label, resume, checkout }: { label: string; resume: AskerResume; checkout: string }) {
+  if (resume.gate === null) return `Resume the ${label} session that your note ${resume.note} on ${resume.artifact} is sent to, in ${checkout}? Further launches in the next 30 minutes will start without asking.`;
   return `Resume the ${label} session that asked question ${resume.gate} of ${askerSubject(resume)} in ${checkout}? Further launches in the next 30 minutes will start without asking.`;
 }
 
 /** The text of a wake's dialog: the cloud session's link, the question, what it belongs to, and that only a pointer is sent. */
 export function wakeConfirmationText({ subject, link }: { subject: AskerResume; link: string }) {
+  if (subject.gate === null) return `Wake the Claude Code cloud session ${link} about your note ${subject.note} on ${subject.artifact}? Prism sends it only a pointer to the note in Prism's records, nothing else of it. Further launches in the next 30 minutes will start without asking.`;
   return `Wake the Claude Code cloud session ${link} about question ${subject.gate} of ${askerSubject(subject)}? Prism sends it only a pointer to your answer in Prism's records, nothing else of the question. Further launches in the next 30 minutes will start without asking.`;
 }
 

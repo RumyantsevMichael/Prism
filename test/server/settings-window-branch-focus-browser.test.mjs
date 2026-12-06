@@ -18,6 +18,12 @@ async function slowProtect(bare) {
   await chmod(hook, 0o755);
 }
 
+// Waits until Prism's clone of api holds the teammate's push, which a workspace fetch brings in on its own schedule, so the window's next read is sure to show it.
+async function fetchedTeammate(repository) {
+  const value = async () => String((await repository("api"))?.settings?.find((setting) => setting.key === "verification")?.value ?? "");
+  await settled(value, (shown) => shown.includes("Teammate check."), { timeout: 60000 });
+}
+
 // Saves api's check, which main refuses, and pushes it to a new branch.
 async function pushToBranch({ openSection, window }, value) {
   const api = await openSection("api");
@@ -113,6 +119,7 @@ test("a teammate's change on the default branch after a push shows beside the fi
   await pushToBranch(settings, "Pushed value.");
   await rm(path.join(remotes.api, "hooks", "pre-receive"));
   await teammatePush(where, remotes.api, { ".prism/workflow.yaml": API_CONFIG.replace("Run the exporter against the fixtures.", "Teammate check.") });
+  await fetchedTeammate(repository);
 
   const project = await openSection("Project");
   await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports");
@@ -170,6 +177,7 @@ test("a setting the person never changed takes a teammate's newer value after a 
   const { openSection, window, note, remotes, where, repository } = await settingsPage(context);
   await openSection("api");
   await teammatePush(where, remotes.api, { ".prism/workflow.yaml": API_CONFIG.replace("Run the exporter against the fixtures.", "Teammate check.") });
+  await fetchedTeammate(repository);
   const project = await openSection("Project");
   await project.getByRole("textbox", { name: "Workspace name", exact: true }).fill("Exports");
   await window().getByRole("button", { name: "Save", exact: true }).click();

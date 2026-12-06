@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
@@ -156,7 +156,7 @@ const isQuietConflict = (relative: string) => isClaimFile(relative) || isContinu
 const isArtifactFile = (relative: string) => relative.startsWith(`${ARTIFACTS}/`);
 // An artifact's status record, its identity, and its accepted bytes change with the artifact under the artifact lock, so a sync stages them with the artifacts, and a status record that changed on both sides keeps the upstream one as a record does.
 // The ledger of a move of a checkout's artifacts, and each comment on an artifact, are written under the same lock, so no commit holds the ledger without the artifacts it lists.
-const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
+const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
 const isStatusFile = (relative: string) => STATUS_FOLDERS.some((folder) => relative.startsWith(`${folder}/`));
 const isGuardedFile = (relative: string) => isArtifactFile(relative) || isStatusFile(relative);
 const guardedFolder = (relative: string) => [ARTIFACTS, ...STATUS_FOLDERS].find((folder) => relative.startsWith(`${folder}/`)) ?? null;
@@ -1086,9 +1086,89 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
  * It holds the store's sync lock, so no sync moves the branch or replaces a file meanwhile; a store that is no Git checkout is left as it is.
  */
 export async function prepareStoreFiles(base: string) {
-  if (migrated.has(base) || await rawFilesRecorded(base)) return;
+  if (!(migrated.has(base) || await rawFilesRecorded(base))) {
+    await mkdir(syncPath(base), { recursive: true });
+    await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+  }
+  if (adopted.has(base)) return;
   await mkdir(syncPath(base), { recursive: true });
-  await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+  await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+}
+
+// The clones this process adopted, or found a disk record of its own version in, so it checks each once,
+// and for each clone the files an adoption wrote back from the branch, which the next sync's status names.
+const adopted = new Set();
+const adoptionRestored = new Map<string, string[]>();
+
+/**
+ * Adopt a clone for this version of Prism before any Prism write in this process reaches it, where this version keeps no disk record of the clone yet.
+ * Another version, which moves the branch without writing the files it does not share, or a Git command such as a pull, may have left files on disk that the branch has since changed,
+ * and nothing tells such a file from a change of this machine's, so every shared file whose disk state differs from the branch takes the branch's version:
+ * a changed or extra file's bytes are saved as a copy that the next tool result of this machine's Prism servers names, a missing file is written back, and the disk record then names the branch's commit,
+ * so no later sync of this version pushes a file that the disk never received. A file at the store's root, one withheld, and one above its kind's bound are left as they are.
+ * An older version keeps writing the clone as before, and a write of its that waits for its own sync is saved as a copy rather than lost.
+ */
+async function adoptClone(base: string) {
+  if (adopted.has(base)) return;
+  if (await readDiskCommit(base) !== null) { adopted.add(base); return; }
+  const top = await git(base, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok || path.resolve(top.text) !== path.resolve(base)) return;
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  if (!head.ok || !head.text) { adopted.add(base); return; }
+  let listed;
+  try { listed = await treeFiles(base, head.text); }
+  catch (error) { if (error.treeTooLarge || error.longPath) return; throw error; }
+  const { shared } = await partition(listed);
+  const withheld = new Map();
+  const oversized = new Map();
+  const { rootFile } = await storeLayout();
+  const left = (file: string) => rootFile(file) || withheld.has(file) || oversized.has(file);
+  const found: any = await withFileLock(path.join(base, ARTIFACTS), () => localFiles(base, shared, withheld, oversized), undefined, { timeoutMs: SETTINGS.applyLockMs });
+  const changed = [...found.keys()].filter((file) => !left(file) && shared.has(file) && found.get(file).object !== shared.get(file).object);
+  const extra = [...found.keys()].filter((file) => !left(file) && !shared.has(file));
+  const missing = [...shared.keys()].filter((file) => !left(file) && !found.has(file) && !withheld.has(file));
+  if (changed.length || extra.length || missing.length) {
+    const wanted = [...changed, ...missing];
+    const contents = await readBlobs(base, wanted.map((file) => ({ file, entry: shared.get(file) })));
+    const bytesOf = new Map(wanted.map((file, index) => [file, contents[index]]));
+    const stage = syncPath(base, `adopt-${randomBytes(6).toString("hex")}`);
+    const saved: string[] = [];
+    // Each file is replaced under the lock that a write of it takes, and only while it still holds the bytes that the adoption read, so a write meanwhile is kept as this machine's change.
+    const replace = async (file: string) => {
+      const target = path.join(base, ...file.split("/"));
+      if (await outsideStore(base, file)) return;
+      const next = bytesOf.get(file);
+      if (shared.has(file) && !Buffer.isBuffer(next)) return;
+      if (found.has(file)) {
+        if (!(await holdsBlob(base, file, found.get(file)))) return;
+        const copy = path.join(stage, "files", ...file.split("/"));
+        await mkdir(path.dirname(copy), { recursive: true });
+        await copyFile(target, copy);
+        saved.push(file);
+        if (next) await writeAtomically(target, next); else await rm(target, { force: true });
+        return;
+      }
+      if (await lstat(target).catch(() => null)) return;
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeAtomically(target, next);
+    };
+    const files = [...changed, ...extra, ...missing];
+    const guarded = files.filter((file) => isGuardedFile(file));
+    try {
+      if (guarded.length) await holdLocks([path.join(base, ARTIFACTS)], async () => { for (const file of guarded) await replace(file); });
+      for (const file of files.filter((file) => !isGuardedFile(file))) {
+        const target = path.join(base, ...file.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await holdLocks([target], () => replace(file));
+      }
+      if (saved.length) await publishCopies(base, path.join(stage, "files"));
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
+  await recordDiskCommit(base, head.text);
+  adopted.add(base);
+  if (missing.length) adoptionRestored.set(base, [...new Set([...(adoptionRestored.get(base) ?? []), ...missing])].sort());
 }
 
 async function rawFilesRecorded(base: string) {
@@ -2090,6 +2170,8 @@ async function sync(base: string, options: any) {
   // Local versions that a sync stopped while saving or replacing are saved for good, or dropped when no file was replaced, before anything else changes.
   const conflicts = await recoverSaved(base);
   const run: any = {};
+  // The files that adopting the clone wrote back before any write of this process are named by this sync, the first since.
+  if (adoptionRestored.has(base)) { run.restored = adoptionRestored.get(base); adoptionRestored.delete(base); }
   const report = (status: any) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run.restored, run.unapplied));
   const checked = await checkedTip(base);
   const started = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -2551,23 +2633,31 @@ const identityPath = (location: any) => `${ARTIFACT_IDENTITY}/${location}`;
 const statusPath = (location: any) => `${ARTIFACT_STATUS}/${location}/${STATUS_RECORD_NAME}`;
 const isIdentityFile = (relative: string) => relative.startsWith(`${ARTIFACT_IDENTITY}/`);
 
-/** The artifact location that a status record or a comment file belongs to, or null for any other path. */
+/** The artifact location that a status record, a comment file, or a note's change file belongs to, or null for any other path. */
 function derivedLocation(file: string) {
   if (file.startsWith(`${ARTIFACT_STATUS}/`) && file.endsWith(`/${STATUS_RECORD_NAME}`)) return file.slice(ARTIFACT_STATUS.length + 1, -(STATUS_RECORD_NAME.length + 1)) || null;
+  // A note's change file sits in its note's folder, so its location is the path between artifact-notes/ and that folder.
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) {
+    const folder = file.lastIndexOf("/", file.lastIndexOf("/") - 1);
+    return folder > ARTIFACT_NOTES.length ? file.slice(ARTIFACT_NOTES.length + 1, folder) : null;
+  }
   if (!file.startsWith(`${ARTIFACT_COMMENTS}/`)) return null;
   const location = file.slice(ARTIFACT_COMMENTS.length + 1, file.lastIndexOf("/"));
   return file.lastIndexOf("/") > ARTIFACT_COMMENTS.length ? location : null;
 }
 
-// What a file of a location is to its artifact, the same at every location: its bytes, its status record, or one comment by its file name.
+// What a file of a location is to its artifact, the same at every location: its bytes, its status record, one comment by its file name, or one change to a note by its note's id and file name.
+// A note's change file keeps its bytes wherever its artifact goes, since a note records the location it was written at.
 function roleOf(file: string, location: any) {
   if (file === `${ARTIFACTS}/${location}`) return "artifact";
   if (file === statusPath(location)) return "status";
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) return `note/${file.slice(ARTIFACT_NOTES.length + location.length + 2)}`;
   return `comment/${file.slice(ARTIFACT_COMMENTS.length + location.length + 2)}`;
 }
 function rolePath(role: any, location: any) {
   if (role === "artifact") return `${ARTIFACTS}/${location}`;
   if (role === "status") return statusPath(location);
+  if (role.startsWith("note/")) return `${ARTIFACT_NOTES}/${location}/${role.slice("note/".length)}`;
   return `${ARTIFACT_COMMENTS}/${location}/${role.slice("comment/".length)}`;
 }
 

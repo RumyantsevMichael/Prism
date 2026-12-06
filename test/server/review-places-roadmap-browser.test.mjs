@@ -30,14 +30,14 @@ test("§41, §44, §47: the Roadmap opens with one toolbar for the view, the gro
   assert.deepEqual((await group.getByRole("radio").allInnerTexts()).map((text) => text.trim()), ["Band", "Status"]);
   assert.equal(await view.getByRole("radio", { name: "Board" }).getAttribute("aria-checked"), "true");
   assert.equal(await group.getByRole("radio", { name: "Band" }).getAttribute("aria-checked"), "true");
-  assert.equal(await bar.getByRole("button", { name: /^Show shipped and superseded/ }).count(), 1, "the toolbar holds the archive toggle");
+  assert.deepEqual((await bar.getByRole("radiogroup", { name: "Show" }).getByRole("radio").allInnerTexts()).map((text) => text.trim()), ["Open", "All, with 2 shipped or superseded"], "the toolbar's Show filter offers open work alone or with shipped and superseded work, counted");
   const lanes = () => page.locator("#artifact .roadmap-band-name").allInnerTexts();
   assert.deepEqual(await lanes(), ["Now", "Next", "Later", "Parked"]);
   await group.getByRole("radio", { name: "Status" }).click();
   assert.deepEqual(await eventually(lanes, ["In progress", "Planned", "Envisioned"]), ["In progress", "Planned", "Envisioned"], "grouped by status, the board shows the statuses in the order work moves");
   assert.equal(await card(page, "Export activity reports").locator("prism-chip").first().innerText(), "Next", "a card grouped by status names its band");
   assert.equal((await preferences(base))["roadmap.groupBy"], "status", "the grouping is kept as a preference");
-  await toolbar(page).getByRole("button", { name: /^Show shipped and superseded/ }).click();
+  await toolbar(page).getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: /^All, with/ }).click();
   assert.deepEqual(await eventually(lanes, ["In progress", "Planned", "Envisioned", "Shipped", "Superseded"]), ["In progress", "Planned", "Envisioned", "Shipped", "Superseded"], "shipped work joins as its own groups");
   await toolbar(page).getByRole("radiogroup", { name: "View" }).getByRole("radio", { name: "List" }).click();
   const list = page.locator("#artifact prism-lib-table.roadmap-list");
@@ -123,6 +123,20 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   await related.locator(".roadmap-related-entry").first().click();
   await page.locator("#artifact").getByRole("heading", { level: 1, name: "Harden request retries" }).waitFor();
   assert.equal(await related.isHidden(), true, "opening an initiative closes the hover card");
+  assert.deepEqual(page.errors, []);
+});
+
+test("a roadmap card's state badge says what the state means, each slice segment names its slice and status, and its signals are one kind of chip apart from its holders", { skip, timeout: 60000 }, async (context) => {
+  const { base, browser } = await placesDemo(context);
+  const page = await open(browser, base, "roadmap");
+  const retries = card(page, "Harden request retries");
+  assert.equal(await retries.locator(".roadmap-item-top prism-status").getAttribute("tip"), "In progress: at least one slice has started");
+  const tips = await retries.locator("prism-slice-bar").evaluate((bar) => [...bar.shadowRoot.querySelectorAll("prism-status")].map((segment) => segment.getAttribute("tip")));
+  assert.equal(tips.length, 4);
+  assert.ok(tips.includes("Retry dropped connections · Blocked"), `a segment names its slice and status: ${tips.join(" | ")}`);
+  const signals = await page.locator("#artifact article.roadmap-item .roadmap-item-signals > *").evaluateAll((chips) => chips.map((chip) => ({ tag: chip.localName, icon: Boolean(chip.querySelector(':scope > prism-icon[slot="start"]')), tip: Boolean(chip.getAttribute("tip")), inFoot: Boolean(chip.closest(".roadmap-item-foot")) })));
+  assert.ok(signals.length > 0, "the demo board shows signals");
+  assert.deepEqual(signals.filter((signal) => signal.tag !== "prism-chip" || !signal.icon || !signal.tip || signal.inFoot), [], "every signal is a chip with an icon and a tooltip, outside the footer that holds the claims");
   assert.deepEqual(page.errors, []);
 });
 

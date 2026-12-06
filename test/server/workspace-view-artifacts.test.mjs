@@ -175,7 +175,7 @@ test("clause 39: a store without artifacts says that the repositories keep them 
   assert.match(index.notes[0].message ?? index.notes[0], /checkouts/);
 });
 
-test("clause 40: a comment on a store artifact from the workspace page targets its scope label and location", async (context) => {
+test("clause 40: a note on a store artifact from the workspace page targets its scope label and location", async (context) => {
   const { api, prism, id } = await combined(context);
   git(process.cwd(), "config", "--global", "user.name", "Ada Reviewer");
   git(process.cwd(), "config", "--global", "user.email", "ada@example.invalid");
@@ -184,9 +184,9 @@ test("clause 40: a comment on a store artifact from the workspace page targets i
   const target = "artifact:api:requirements/billing.md";
   const listed = await prism.get(`/w/${id}/api/actions?target=${encodeURIComponent(target)}`);
   assert.equal(listed.status, 200, listed.body);
-  const action = listed.json.actions.find((item) => item.id === "artifact.comment");
-  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "artifact.comment", target, input: { line: "1", text: "Looks right" }, revision: action.revision });
+  const action = listed.json.actions.find((item) => item.id === "note.write");
+  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "note.write", target, input: { block: "0", text: "Looks right", mentions: "[]" }, revision: action.revision });
   assert.equal(applied.status, 200, applied.body);
   const read = ok(await api.call("get_artifact", { path: "docs/requirements/billing.md", scope: "repository" }));
-  assert.deepEqual(read.comments.map((comment) => [comment.text, comment.author.name]), [["Looks right", "Ada Reviewer"]]);
+  assert.deepEqual(read.notes.map((note) => [note.text, note.author.name, note.block.index]), [["Looks right", "Ada Reviewer", 0]]);
 });

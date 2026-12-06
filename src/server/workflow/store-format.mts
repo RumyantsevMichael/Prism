@@ -1,4 +1,4 @@
-import { lstat, open, readFile, rm } from "node:fs/promises";
+import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -64,9 +64,71 @@ async function diskFormat(base: string): Promise<Found | null> {
   } finally { await handle.close(); }
 }
 
+// The formats found at a store's branch tips, by the store's folder, with the stamp of the Git files that name those tips when they were read,
+// so a check whose refs did not change since runs no Git; a sync, fetch, checkout, or any other change of a ref or the configuration changes the stamp.
+const tipFormats = new Map<string, { stamp: string; found: Found[] }>();
+// What a store-format.json blob holds, by its object id, which names its bytes for good, so a tip that moved to a commit with the same file reads no blob again.
+const blobFormats = new Map<string, Found>();
+const BLOB_FORMATS_MAX = 256;
+const STAMP_FILES = ["HEAD", "config", "packed-refs", "FETCH_HEAD", "ORIG_HEAD"];
+const GIT_SETTINGS = ["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH"];
+// The most remote-tracking refs a stamp lists; a store with more is checked with Git every time.
+const STAMP_REFS_MAX = 1000;
+const STAMP_DEPTH_MAX = 16;
+
+async function fileStamp(target: string) {
+  const info = await lstat(target, { bigint: true }).catch(() => null);
+  return info ? `${info.isFile() ? "f" : info.isDirectory() ? "d" : "o"}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : "-";
+}
+
+/**
+ * The stamp of the Git files that decide which commits a store's branch and its upstream name: HEAD, the configuration, packed-refs, FETCH_HEAD, ORIG_HEAD,
+ * the ref file that HEAD names, and every remote-tracking ref file, by inode, size, and change times, read without running Git; null when the store's .git
+ * is not a folder of its own or holds more refs than a stamp lists, so such a store is checked with Git every time.
+ */
+async function tipStamp(gitDirectory: string): Promise<string | null> {
+  // A repository whose refs live in a reftable keeps them in files this stamp does not read.
+  if (await lstat(path.join(gitDirectory, "reftable")).catch(() => null)) return null;
+  // Which Git answers, and with which of the person's settings, is part of the stamp too, so a check under another PATH or Git configuration asks Git again.
+  const parts: string[] = [JSON.stringify(GIT_SETTINGS.map((name) => process.env[name] ?? null))];
+  for (const name of STAMP_FILES) parts.push(`${name}=${await fileStamp(path.join(gitDirectory, name))}`);
+  let head = "";
+  try {
+    const handle = await open(path.join(gitDirectory, "HEAD"), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > 4096) return null;
+      head = (await handle.readFile()).toString("utf8");
+    } finally { await handle.close(); }
+  } catch { return null; }
+  const named = /^ref: (refs\/[^\s]+)\s*$/.exec(head)?.[1];
+  if (named) {
+    if (named.split("/").some((part) => part === ".." || part === "." || part === "")) return null;
+    parts.push(`${named}=${await fileStamp(path.join(gitDirectory, ...named.split("/")))}`);
+  }
+  let listed = 0;
+  const walk = async (folder: string, relative: string, depth: number): Promise<boolean> => {
+    if (depth > STAMP_DEPTH_MAX) return false;
+    let entries;
+    try { entries = await readdir(folder, { withFileTypes: true }); }
+    catch (error) { return ["ENOENT", "ENOTDIR"].includes(error.code); }
+    parts.push(`${relative}/=${await fileStamp(folder)}`);
+    for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))) {
+      if (++listed > STAMP_REFS_MAX) return false;
+      const target = path.join(folder, entry.name);
+      if (entry.isDirectory()) { if (!(await walk(target, `${relative}/${entry.name}`, depth + 1))) return false; }
+      else parts.push(`${relative}/${entry.name}=${await fileStamp(target)}`);
+    }
+    return true;
+  };
+  if (!(await walk(path.join(gitDirectory, "refs", "remotes"), "refs/remotes", 0))) return null;
+  return parts.join("\n");
+}
+
 /**
  * The store-format.json at the tip of the store's branch and at the upstream tip that its last fetch brought, of those that exist, when the store is a Git repository of its own.
  * Only Git's answer that a tip holds no such file, or that there is no upstream or no commit yet, means no format there: when Git cannot answer, as when it is missing, times out, or refuses the repository, the store's format is unknown.
+ * A check whose stamp of the store's refs is unchanged since a check that Git answered takes that answer again without running Git.
  */
 type GitRun = (base: string, args: string[], options?: { input?: string }) => Promise<{ ok: boolean; code: number; missing: boolean; text: string; stdout: Buffer }>;
 
@@ -91,26 +153,36 @@ async function upstreamOf(base: string, runGit: GitRun): Promise<string | null |
 }
 
 async function branchFormats(base: string): Promise<Found[]> {
-  if (!(await lstat(path.join(base, ".git")).catch(() => null))) return [];
+  const gitDirectory = path.join(base, ".git");
+  const own = await lstat(gitDirectory).catch(() => null);
+  if (!own) return [];
+  const stamp = own.isDirectory() ? await tipStamp(gitDirectory) : null;
+  const cached = tipFormats.get(base);
+  if (stamp !== null && cached?.stamp === stamp) return cached.found;
   const { runGit } = await import("./record-store-sync.mjs");
   const unknown = [{ format: null, release: null }];
   const upstream = await upstreamOf(base, runGit);
   if (upstream === undefined) return unknown;
-  // A folder that is not a repository, or a missing or stopped Git, fails the listing.
+  // A listing that Git refuses, such as outside a repository, leaves the format unknown; a HEAD without a commit lists the file missing.
   const listed = await runGit(base, ["cat-file", "--batch-check"], { input: ["HEAD", ...(upstream ? [upstream] : [])].map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
   if (!listed.ok) return unknown;
   const found: Found[] = [];
-  const wanted: string[] = [];
+  let answered = true;
   for (const line of listed.text.split("\n")) {
     const [object, type, size] = line.split(" ");
     if (type === undefined || size === undefined) continue;
-    if (type !== "blob" || Number(size) > STORE_FORMAT_BYTES_MAX) found.push({ format: null, release: null });
-    else wanted.push(object);
-  }
-  for (const object of wanted) {
+    if (type !== "blob" || Number(size) > STORE_FORMAT_BYTES_MAX) { found.push({ format: null, release: null }); continue; }
+    const known = blobFormats.get(object);
+    if (known) { found.push(known); continue; }
     const read = await runGit(base, ["cat-file", "blob", object]);
-    found.push(read.ok ? parseStoreFormat(read.stdout) : { format: null, release: null });
+    if (!read.ok) { answered = false; found.push({ format: null, release: null }); continue; }
+    const value = parseStoreFormat(read.stdout);
+    if (blobFormats.size >= BLOB_FORMATS_MAX) blobFormats.delete(blobFormats.keys().next().value!);
+    blobFormats.set(object, value);
+    found.push(value);
   }
+  if (stamp !== null && answered) tipFormats.set(base, { stamp, found });
+  else tipFormats.delete(base);
   return found;
 }
 

@@ -1103,8 +1103,10 @@ prism-tree-item[aria-expanded] > .prism-tree-row {
 
 /* sticky: each open item's row stays at the top of the scrolling tree, one row below its parent's, while its children scroll under it,
    until its last child leaves; a page whose scroller has padding gives the offset as --prism-tree-sticky-top. */
+/* A stuck row always renders: Safari skips a content-visibility: auto row whose place in the flow has scrolled away, so a stuck row would vanish or leave a stale copy behind. */
 prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row {
   position: sticky;
+  content-visibility: visible;
   top: calc(var(--prism-tree-sticky-top, 0px) + var(--prism-tree-level, 0) * var(--prism-row-height));
   z-index: var(--prism-layer-sticky);
   background: var(--prism-tree-sticky-background, var(--prism-color-surface));
@@ -2207,6 +2209,54 @@ prism-popover:focus-visible {
 
 .prism-popover-body > :last-child {
   margin-bottom: 0;
+}
+
+.prism-popover-close {
+  display: none;
+}
+
+.prism-popover-foot {
+  min-width: 0;
+  margin-top: var(--prism-space-4);
+}
+
+/* Anchored beside words: the heading and the Close button stay, the body scrolls, and the foot, such as a reply box, stays pinned under it. */
+prism-popover[anchored]:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+prism-popover[anchored] > .prism-popover-heading {
+  flex: none;
+  min-height: var(--prism-control-height-sm);
+  padding-inline-end: calc(var(--prism-control-height-sm) + var(--prism-space-3));
+  font-size: var(--prism-font-size-sm);
+  color: var(--prism-color-ink-muted);
+}
+
+prism-popover[anchored] > .prism-popover-close {
+  position: absolute;
+  top: var(--prism-space-4);
+  inset-inline-end: var(--prism-space-4);
+  display: inline-flex;
+}
+
+prism-popover[anchored] > .prism-popover-close::part(control) {
+  border-radius: calc(var(--prism-radius-overlay) - var(--prism-space-4) - var(--prism-stroke));
+}
+
+prism-popover[anchored] > .prism-popover-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+prism-popover[anchored] > .prism-popover-foot {
+  flex: none;
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
 /* ---------- prism-hover-card: glass beside a link, whose head stays while its body scrolls ---------- */
@@ -3542,6 +3592,477 @@ prism-doc del.prism-doc-del {
   background: var(--prism-color-diff-removed-soft);
   color: var(--prism-color-diff-removed);
   text-decoration: line-through;
+}
+
+/* The notes mode: the gutter a fold toggle takes stays, also without one, so a block's note button has its place; highlights fill words or a whole block and are never underlined,
+   and a marker counts a block's notes past the end of the text column, so notes never move the text. */
+prism-doc[notes] {
+  padding-inline-start: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+}
+
+prism-doc[notes] [data-block] {
+  position: relative;
+}
+
+prism-doc[notes] mark[data-notes] {
+  border-radius: var(--prism-radius-xs);
+  background: var(--prism-color-note);
+  color: inherit;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  cursor: pointer;
+}
+
+prism-doc[notes] mark[data-notes] mark[data-notes] {
+  background: var(--prism-color-note-shared);
+}
+
+prism-doc[notes] [data-block][data-notes] {
+  --note-fill: var(--prism-color-note);
+  border-radius: var(--prism-radius-sm);
+  background: var(--note-fill);
+  box-shadow: 0 0 0 var(--prism-space-1) var(--note-fill);
+  text-decoration: none;
+}
+
+prism-doc[notes] [data-block][data-notes][data-current] {
+  --note-fill: var(--prism-color-note-current);
+}
+
+prism-doc[notes] mark[data-notes][data-current],
+prism-doc[notes] mark[data-notes] mark[data-notes][data-current] {
+  background: var(--prism-color-note-current);
+}
+
+prism-doc[notes] [data-block][data-notes][data-tone="changed"] {
+  --note-fill: var(--prism-color-note-changed);
+}
+
+prism-doc[notes] mark[data-notes][data-tone="changed"] {
+  background: var(--prism-color-note-changed);
+}
+
+prism-doc[notes] mark[data-notes]:focus-visible {
+  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
+}
+
+prism-doc[notes] [data-block] > prism-note-marker {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(100% + var(--prism-space-4));
+}
+
+/* A block's note button, class md-note, takes the gutter slot of a fold toggle and shows while the block is hovered, holds focus, or was tapped;
+   a heading keeps its fold toggle there and shows the button right after its text, and a list item reaches back past its list's indent. */
+prism-doc[notes] [data-block] > .md-note {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  visibility: hidden;
+}
+
+prism-doc[notes] li[data-block] > .md-note {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+}
+
+prism-doc[notes] :is(h1, h2, h3, h4, h5, h6)[data-block] > .md-note {
+  position: static;
+  margin-inline-start: var(--prism-space-2);
+  vertical-align: middle;
+}
+
+prism-doc[notes] [data-block]:is(:hover, :focus-within, [data-noting]) > .md-note {
+  visibility: visible;
+}
+
+/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+prism-doc[notes] prism-note:not([collapsed]),
+prism-doc[notes] .note-inline {
+  margin-block: 0 var(--prism-space-4);
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  box-shadow: var(--prism-shadow-lift);
+}
+
+prism-doc[notes] prism-note[collapsed] {
+  margin-block: 0 var(--prism-space-4);
+}
+
+prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
+  border-inline-start-color: var(--prism-color-success);
+}
+
+prism-doc[notes] prism-note:is([changed], [gone]) {
+  border-inline-start-color: var(--prism-color-warning);
+}
+
+prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {
+  list-style: none;
+}
+
+/* ---------- prism-note-nav: the open-note count with previous and next ---------- */
+
+prism-note-nav {
+  --note-nav-inset: var(--prism-space-2);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--note-nav-inset);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-lg);
+  background: var(--prism-color-surface);
+}
+
+prism-note-nav > .prism-note-nav-step::part(control) {
+  border-radius: calc(var(--prism-radius-lg) - var(--note-nav-inset) - var(--prism-stroke));
+}
+
+.prism-note-nav-count {
+  min-width: 0;
+  padding-inline: var(--prism-space-3);
+  overflow: hidden;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-regular);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--prism-control-height-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- prism-note: a note with its author, the words it is on, its thread, its composer, and its actions ---------- */
+
+prism-note {
+  --note-indent: calc(var(--prism-avatar-size) + var(--prism-space-2));
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-note [hidden] {
+  display: none !important;
+}
+
+.prism-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+/* One line: the avatar, the name, an agent's work item, which shortens first, and the time. */
+.prism-note-author,
+.prism-note-author > * {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.prism-note-author > * > * {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  text-overflow: ellipsis;
+}
+
+.prism-note-author > * > :is(prism-avatar, prism-time, time) {
+  flex: none;
+}
+
+.prism-note-author > * > :is(strong, b, a) {
+  flex: 0 1 auto;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.prism-note-labels {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-2);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+  white-space: nowrap;
+}
+
+prism-note[type="question"] .prism-note-kind {
+  color: var(--prism-color-accent-text);
+}
+
+/* The note's content lines up with the author's name, past the avatar. */
+prism-note > :not(.prism-note-head) {
+  min-width: 0;
+  margin-inline-start: var(--note-indent);
+}
+
+.prism-note-text > :first-child,
+.prism-note-on > :first-child,
+.prism-note-earlier > :first-child {
+  margin-top: 0;
+}
+
+.prism-note-text > :last-child,
+.prism-note-on > :last-child,
+.prism-note-earlier > :last-child {
+  margin-bottom: 0;
+}
+
+.prism-note-on {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+.prism-note-changed {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.prism-note-changed > prism-icon {
+  color: var(--prism-color-warning);
+}
+
+.prism-note-earlier {
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+  color: var(--prism-color-ink-muted);
+}
+
+.prism-note-earlier blockquote {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.prism-note-thread > :is(ol, ul) {
+  display: grid;
+  gap: var(--prism-space-3);
+  margin: 0;
+  padding: 0 0 0 var(--prism-space-3);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  list-style: none;
+}
+
+.prism-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.prism-note-actions > * {
+  display: contents;
+}
+
+.prism-note-composer {
+  display: grid;
+  gap: var(--prism-space-2);
+}
+
+/* Collapsed: one line of its author, its text cut to that line, its state, and the button that opens the whole thread. */
+prism-note[collapsed] {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  padding: var(--prism-space-1) var(--prism-space-2) var(--prism-space-1) var(--prism-space-1);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+}
+
+prism-note[collapsed] > .prism-note-head {
+  display: contents;
+}
+
+prism-note[collapsed] > :is(.prism-note-on, .prism-note-changed, .prism-note-earlier, .prism-note-thread, .prism-note-actions, .prism-note-composer) {
+  display: none;
+}
+
+prism-note[collapsed] .prism-note-author {
+  flex: 0 1 auto;
+  max-width: 40%;
+}
+
+prism-note[collapsed] .prism-note-author > * > :not(prism-avatar, strong, b) {
+  display: none;
+}
+
+prism-note[collapsed] > .prism-note-text {
+  flex: 1 1 0;
+  order: 1;
+  margin: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+prism-note[collapsed] > .prism-note-text > * {
+  display: inline;
+}
+
+prism-note[collapsed] .prism-note-labels {
+  order: 2;
+  font-weight: var(--prism-font-weight-regular);
+}
+
+prism-note[collapsed] .prism-note-expand {
+  order: 3;
+}
+
+/* ---------- prism-mention: a mention chip with the kind's glyph, its name, and its delivery ---------- */
+
+prism-mention {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--prism-space-1);
+  max-width: 100%;
+  padding: 0 var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-xs);
+  line-height: var(--prism-line-height-tight);
+  vertical-align: baseline;
+}
+
+prism-mention[kind="item"] {
+  color: var(--prism-color-accent-text);
+}
+
+.prism-mention-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-state {
+  flex: none;
+  color: var(--prism-color-ink-muted);
+}
+
+prism-mention:is([state="delivered"], [state="reached"]) .prism-mention-state {
+  color: var(--prism-color-success);
+}
+
+prism-mention[state="not-reached"] {
+  border-color: var(--prism-color-warning);
+  background: var(--prism-color-warning-soft);
+}
+
+prism-mention[state="not-reached"] .prism-mention-state {
+  color: var(--prism-color-warning);
+}
+
+.prism-mention-reason {
+  flex-basis: 100%;
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+prism-mention [hidden] {
+  display: none !important;
+}
+
+/* ---------- prism-mention-picker: the kinds, then the names, inside the composer under its text box ---------- */
+
+prism-mention-picker {
+  position: static;
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  padding: var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-surface);
+  font-size: var(--prism-font-size-sm);
+}
+
+prism-mention-picker:not([open]),
+prism-mention-picker [hidden] {
+  display: none !important;
+}
+
+prism-mention-kind {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+.prism-mention-kind-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--prism-space-4);
+  padding: var(--prism-space-2) var(--prism-space-4);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
+  cursor: pointer;
+}
+
+.prism-mention-kind-head:hover {
+  background: var(--prism-color-hover);
+}
+
+.prism-mention-kind-head[aria-selected="true"] {
+  background: var(--prism-color-selected);
+  box-shadow: inset 0 0 0 var(--prism-stroke) var(--prism-color-focus);
+}
+
+.prism-mention-kind-label {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--prism-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-mention-kind-count {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-mention-kind-hint {
+  grid-column: 1 / -1;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-kind-title {
+  margin: 0;
+  padding: var(--prism-space-1) var(--prism-space-4);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-picker-empty {
+  margin: 0;
+  padding: var(--prism-space-2) var(--prism-space-4);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
 }
 
 /* ---------- prism-maximize: the icon button that maximizes a region and restores it ---------- */
