@@ -187,7 +187,7 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention.
+Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -1085,11 +1085,19 @@ A maximized document keeps its Restore button in view while it scrolls, in its c
 In a project whose `.prism/workflow.md` names a record store, a requirement, ADR, plan file, glossary, or roadmap view opens with a Review card above its content.
 The card names the file's scope, `workspace`, the repository, or `<repository>/<component>`, and says whether a person accepted the file and whether it changed since.
 A file is accepted when a person approves it, when the design of the slices whose folder holds it is accepted, when its initiative ships, or when it moves in from the checkout with a status that a person already moved on, such as `Approved`.
-When the file changed since the accepted version, or no version was accepted yet, a line above the file's text says so, and **Show changes** names how many blocks changed.
+A line above the file's text names the version the page compares it with, the version you last decided on: the accepted version, otherwise the version last answered at an approval or at a question on the file, otherwise none.
+It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
+A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
+Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
 It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
-A file that no version was accepted for shows every block as added.
-While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text; **Hide changes** shows the file as it is.
-The changes stay shown, in the way you chose, while notes arrive and the file changes.
+An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
+The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
+While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
+A file that waits for your approval opens with its changes shown, and any other file opens with them hidden.
+The changes stay shown or hidden, in the way you chose, while the page is open, notes arrive, and the file changes.
+
+While an approval waits on the file, a **Waiting for your approval** panel above the Review card shows its question and context, how many notes on the file are still open, and the answer controls that Attention shows: **Approve** or **Request changes**, an optional note, and **Send answer**.
+The answer is recorded exactly as an answer on Attention is, and open notes never take it away.
 
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
 The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.

@@ -364,8 +364,8 @@ function answerSlot(item: any) {
 
 const ARCHIVE_SESSION = (launch: any) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
 
-/** The form options of a gate's answer for the shared action renderer: its cards, its words, and Archive session after a no-result gate's submit. */
-export function answerFormOptions(item: any, { beside = null }: { beside?: (() => any) | null } = {}) {
+/** The form options of a gate's answer for the shared action renderer: its cards, its words, and Archive session after a no-result gate's submit; submitLabel keeps one label on the submit button whatever the choice. */
+export function answerFormOptions(item: any, { beside = null, submitLabel = null }: { beside?: (() => any) | null; submitLabel?: string | null } = {}) {
   return {
     heading: "Your answer",
     // The answer ends in its Deliver group: where it goes, then Withdraw beside its submit button, with no hint line.
@@ -378,7 +378,7 @@ export function answerFormOptions(item: any, { beside = null }: { beside?: (() =
       const words = answerState(item, { choice: form.input.choice ?? null, note: form.input.note ?? "" });
       return {
         field: { note: { label: noteLabel(words), placeholder: words.notePlaceholder } },
-        submit: { label: words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
+        submit: { label: submitLabel ?? words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
         ready: form.ready
       };
     }
@@ -683,19 +683,16 @@ function mountAnswers(container: any, ctx: any, gates: any) {
   for (const slot of container.querySelectorAll(".gate-answer-form[data-answer-target]")) {
     const item = gates.find((gate: any) => gate.id === slot.dataset.gate && answerTarget(gate) === slot.dataset.answerTarget);
     if (!item) continue;
-    const target = slot.dataset.answerTarget;
     // Withdraw is its own list's form, which the answer's Deliver group places beside its submit button on each draw.
     const withdraw = slot.closest(".gate-answer")?.querySelector(".gate-withdraw[data-withdraw-target]") ?? null;
-    lists.push(createActionList({
+    lists.push(answerList({
       root: slot,
-      targets: [target],
+      item,
       api: ctx.actionApi,
       drafts,
       renderMarkdown: ctx.renderMarkdown ?? null,
-      groups: ["Question"],
-      actions: ["gate.answer"],
-      emptyText: "This question takes no answer here.",
-      form: answerFormOptions(item, { beside: withdraw ? () => withdraw : null }),
+      rerender: () => ctx.rerender(),
+      beside: withdraw ? () => withdraw : null,
       // The card confirms the answer in place at once, so the question never shows its form or a refusal between the send and the redraw;
       // the redraw then lists it under Answered, still picked, with the same confirmation, or under Needs you again when its continuation failed.
       onApplied: (_action: any, input: any, result: any) => {
@@ -720,16 +717,35 @@ function mountAnswers(container: any, ctx: any, gates: any) {
         if (item.launch) ctx.showToast("Answer recorded. The launched session resumes with it.");
         else if (continuation) ctx.showToast(`Answer recorded. ${continuedToast(continuation)}`);
         ctx.rerender();
-      },
-      // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
-      onRefused: (_action: any, result: any) => {
-        const refusal = answerError({ code: result.code === "unknown_target" ? "unknown_gate" : result.code, message: result.reason ?? result.message ?? "The answer was not recorded." });
-        if (refusal.rerender) queueMicrotask(() => ctx.rerender());
-        return refusal.message;
       }
     }));
   }
   return lists;
+}
+
+/**
+ * The answer form of one gate, drawn by the shared action renderer from its gate.answer listing into root, as Attention and a document's approval panel show it.
+ * rerender reads the question again after a refusal that says it changed; onApplied replaces the toast of a recorded answer, and submitLabel keeps one label on the submit button.
+ */
+export function answerList({ root, item, api, drafts, renderMarkdown = null, rerender, beside = null, submitLabel = null, onApplied }: { root: any; item: any; api: any; drafts: any; renderMarkdown?: any; rerender: () => void; beside?: (() => any) | null; submitLabel?: string | null; onApplied: (action: any, input: any, result: any) => void }) {
+  return createActionList({
+    root,
+    targets: [answerTarget(item)],
+    api,
+    drafts,
+    renderMarkdown,
+    groups: ["Question"],
+    actions: ["gate.answer"],
+    emptyText: "This question takes no answer here.",
+    form: answerFormOptions(item, { beside, submitLabel }),
+    onApplied,
+    // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
+    onRefused: (_action: any, result: any) => {
+      const refusal = answerError({ code: result.code === "unknown_target" ? "unknown_gate" : result.code, message: result.reason ?? result.message ?? "The answer was not recorded." });
+      if (refusal.rerender) queueMicrotask(rerender);
+      return refusal.message;
+    }
+  });
 }
 
 // Withdraw and Continue are the shared action renderer's forms of a gate's gate.withdraw and gate.continue listings, beside its answer.

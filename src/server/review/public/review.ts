@@ -27,6 +27,7 @@ import { createHarnesses } from "./views/harnesses.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, mountArtifactReview } from "./views/artifact-review.js";
 import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
+import { approvalPanelHtml, mountApprovalPanel } from "./views/approval-panel.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
 import { currentPhase } from "./views/slice.js";
@@ -3291,20 +3292,22 @@ async function showError(response: any) {
   setBusy(false);
 }
 
-// A Markdown or text file's sheet: the file as rendered, and for a store artifact the line above it that shows its changes, on the rendered blocks or as numbered source lines.
+// A Markdown or text file's sheet: the file as rendered, and for a store artifact the line above it that names the version it compares with and shows its changes.
 // A store artifact's document takes notes: each top-level block carries its number, the document keeps the notes' gutter, and the notes whose text is gone follow it.
+// Its change marks show on that same document, so notes stay at their blocks while the changes show; only the numbered source lines leave the notes out.
 function documentSheet(data: any, state: any) {
   const options = markdownOptions(data.path, data.links);
-  const changes = artifactChangesView(data, state, (content: any) => renderText(data.path, content, options));
+  const notesOptions = data.artifact ? { ...options, blocks: true } : options;
+  const changes = artifactChangesView(data, state, (content: any) => renderText(data.path, content, notesOptions));
   const notes = Boolean(data.artifact) && !changes.body;
-  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}>${renderText(data.path, data.content, notes ? { ...options, blocks: true } : options)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
+  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}${changes.marked !== null ? " data-diff-view" : ""}>${changes.marked ?? renderText(data.path, data.content, notesOptions)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
   return `${changes.row}<section class="document-sheet">${changes.body ?? doc}</section>`;
 }
 
 // Showing or hiding a file's changes, or choosing how they show, draws the page again and keeps the choice in the file's view state.
 function bindChanges(root: any, state: any, path: any) {
   const redraw = () => { lastSnapshot = ""; void showArtifact(path); };
-  root.querySelector("[data-changes-toggle]")?.addEventListener("click", () => { state.changesShown = !state.changesShown; redraw(); });
+  root.querySelector("[data-changes-toggle]")?.addEventListener("click", (event: any) => { state.changesShown = event.currentTarget.getAttribute("aria-pressed") !== "true"; redraw(); });
   root.querySelector("[data-changes-as]")?.addEventListener("change", (event: any) => { state.changesAs = event.detail?.value === "source" ? "source" : "rendered"; redraw(); });
 }
 
@@ -3530,12 +3533,15 @@ async function showArtifact(path: any, { check = false }: any = {}) {
     ${formatBanner(data.format)}
     ${migratedNote(data.artifact)}
     ${view ? viewNoteHtml(view, "view-note view-header-note") : ""}
+    ${approvalPanelHtml(data)}
     ${artifactReviewHtml(data, state)}
     <div class="document-history" data-shipped-history>${documentHistoryHtml(path)}</div>
     ${documentCard}`;
   // A store artifact shows its review view above its content, and its notes on the document once the page shows it.
   if (view) bindViewLinks(memory.stage, openClause);
   mountArtifactReview(memory.stage, state);
+  // An approval that waits on the file is answered on its page, with the form Attention shows; the page reads the file again once the answer is recorded.
+  mountApprovalPanel(memory.stage, { data, api: actionApi, state, renderMarkdown: (source: any) => renderText("document.md", source, markdownOptions(null)), refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } });
   if (data.artifact) {
     memory.afterSwap = () => mountDocumentNotes({
       path: data.path,

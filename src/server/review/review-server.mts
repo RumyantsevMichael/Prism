@@ -564,16 +564,16 @@ async function readReviewed(projectRoot: string, file: any) {
   return { content: await readFile(absolutePath, "utf8"), modifiedAt: (await stat(absolutePath)).mtimeMs, absolutePath };
 }
 
-// What the review view shows of a store artifact beside its content: its scope, version, the version a person last accepted with its text, whether it changed since, its comments, its notes, and its blocks.
+// What the review view shows of a store artifact beside its content: its scope, version, the version a person last accepted with its text, whether it changed since, the version it compares with, its pending approvals, its comments, its notes, and its blocks.
 // The comments and the notes each come one page at a time, from the 1-based commentOffset and noteOffset, with their total and the offset of the next page, and the blocks are every block of the version, whole.
 async function reviewedStoreArtifact(projectRoot: string, file: string, options: any) {
   const stored = await reviewStoreArtifact(projectRoot, file, options);
   if (stored === null) throw Object.assign(new Error(`${file} is not in the record store.`), { code: "ENOENT" });
-  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
+  const { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
   // The page names the artifact's notes and questions by its location below its scope's folder, as it does for an artifact it opens by location, since their targets take that form.
   const location = await artifactStoreLocation(projectRoot, { path: file, scope }).catch(() => null);
   const target = typeof location === "string" ? { target: `artifact:${scope.label}:${location.slice(scopePrefix(scope).length)}` } : {};
-  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, ...target } };
+  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, ...target } };
 }
 
 export async function loadArtifact(projectRoot: string, artifactPath: string, { commentOffset = 1, noteOffset = 1 }: any = {}) {
@@ -1744,9 +1744,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     const content = read.bytes.toString("utf8");
     // Only a Markdown artifact's text is rendered with links, as the page renders it.
     const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate: any) => held.has(candidate) }) : [];
-    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
+    const { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
     const below = location.slice(scopePrefix(scope).length);
-    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
+    const artifact = { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
     const answer: any = { ref, path: ref, location, scope, content, modifiedAt: read.modifiedAt, artifact, links, unresolvedLinks: links.filter((link) => link.resolved === false).length };
     if (path.posix.extname(location).toLowerCase() === ".json") Object.assign(answer, { diagrams: [] }, await loadJsonArtifact(projectRoot, location, content));
     else answer.diagrams = await storeDiagrams(location, content, links, held);

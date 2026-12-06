@@ -4,12 +4,12 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { answerQuestionGate, applyNoteOperations, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
-import { acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
+import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
@@ -1127,6 +1127,8 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     } else if (operation.op === "answer_approval") {
       const status = await statusOf(source.scope, address);
       const answered = answerApproval(address.kind, file, status.record, { ...operation.answer, version: source.record.version, text: decode(contentOf(file, source.record), file) });
+      // The version the person answered is kept by its hash, as an accepted version is, so the file's page compares a later version with it in a store without history.
+      await keepAccepted(file, contentOf(file, source.record));
       let record = answered.record;
       let version = source.record.version;
       if (answered.text !== null) {
@@ -1482,10 +1484,45 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       changed: acceptedVersion !== record.version,
       // The format migration run that recorded the accepted version, so the page says that Prism migrated the file.
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
+      baseline: await changeBaseline(seen, scope, address, normalized, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
       ...(await listComments(seen, scope, address, commentOffset)),
       ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
   });
+}
+
+const NO_BASELINE = Object.freeze({ kind: "none", version: null, content: null, at: null, by: null, gate: null, held: false });
+
+/**
+ * The version a reader last decided on, which the review app compares an artifact with: { kind, version, content, at, by, gate, held }.
+ * kind is accepted while the artifact has an accepted version, otherwise answered while a person answered an approval gate or a question note's gate of it on some version,
+ * the one answered last by answer time, with its choice and note, otherwise none, whose other fields are null.
+ * content is the version's text, held whether the record store still holds it: the accepted or answered bytes kept by their hash, the store's history, or the current bytes when they are that version.
+ */
+async function changeBaseline(seen: any, scope: any, address: any, name: string, status: any, record: any, acceptedText: string | null) {
+  const current = Buffer.from(contentOf(name, record)).toString("utf8");
+  const textOf = async (version: string) => {
+    if (version === record.version) return current;
+    const kept = await acceptedBytes(seen, name, version).then((bytes) => artifactText(bytes), () => null);
+    return kept ?? await historyText(seen, scope, address, version).catch(() => null);
+  };
+  if (status.acceptedVersion !== null) {
+    const content = acceptedText ?? await textOf(status.acceptedVersion);
+    const { at, by } = acceptanceOf(status)!;
+    return { kind: "accepted", version: status.acceptedVersion, content, at, by, gate: null, held: content !== null };
+  }
+  const approval = lastAnsweredApproval(status);
+  const question = await lastAnsweredQuestion(seen, scope, address).catch(() => null);
+  const answered = approval && question ? (question.at > approval.at ? { ...question, choice: "answered" } : approval) : approval ?? (question ? { ...question, choice: "answered" } : null);
+  if (!answered) return { ...NO_BASELINE };
+  const content = await textOf(answered.version);
+  return { kind: "answered", version: answered.version, content, at: answered.at, by: answered.by, gate: answered.gate, held: content !== null, choice: answered.choice, note: answered.note };
+}
+
+/** The pending approval gates of an artifact as its page offers them: { id, status, question, context, askedAt, version, changed }, changed whether the artifact changed since the gate asked. */
+function pendingApprovals(status: any, record: any) {
+  return status.pending.map((gate: any) => ({ id: gate.id, status: gate.status, question: gate.question, context: gate.context ?? null, askedAt: gate.askedAt ?? null, version: gate.version, changed: gate.version !== record.version }));
 }
 
 /**
@@ -1550,6 +1587,8 @@ export async function reviewStoreArtifactAt(projectRoot: string, location: any, 
       accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
       changed: acceptedVersion !== record.version,
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
+      baseline: await changeBaseline(seen, scope, address, file ?? location, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
       ...(await listComments(seen, scope, address, commentOffset)),
       ...(await reviewedNotes(seen, scope, address, file ?? location, record, noteOffset))
     };

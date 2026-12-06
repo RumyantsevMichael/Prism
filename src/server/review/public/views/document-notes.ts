@@ -22,8 +22,9 @@ export function deliveryReason(mention: any, delivery: any, now = Date.now()) {
 const PHONE_REPLIES = 3;
 // The tags whose boundary a reader sees as a break between words, as the block module reads rendered HTML.
 const BREAKING = new Set(["P", "LI", "UL", "OL", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "DIV", "PRE", "BR", "PRISM-CODE"]);
-// The note controls a block holds, which are no part of its text.
-const CONTROLS = "prism-note-marker, .md-note, .md-fold, prism-note, .note-inline, .md-anchor";
+// The note controls a block holds, and the words a change mark puts back that the version no longer has, which are no part of its text,
+// so highlights and new notes on a block marked as changed read the words of the current version.
+const CONTROLS = "prism-note-marker, .md-note, .md-fold, prism-note, .note-inline, .md-anchor, del.prism-doc-del";
 const MENTION_TOKEN = /@(item|session):([^\s@]+)/g;
 const HOVER_DELAY_MS = 300;
 

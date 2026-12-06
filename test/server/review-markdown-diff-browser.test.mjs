@@ -77,13 +77,13 @@ async function changedFile(context) {
 
 const blocks = (page) => page.locator("#artifact [data-diff-view] > [data-diff]").evaluateAll((items) => items.map((item) => `${item.dataset.diff}: ${item.textContent.replace(/\s+/g, " ").trim()}`));
 
-test("a changed store file says so above its text, and Show changes marks the changed blocks and words on the rendered text", { skip, timeout: 120000 }, async (context) => {
+test("a changed store file names the version it compares with above its text, and Show changes marks the changed blocks and words on the rendered text", { skip, timeout: 120000 }, async (context) => {
   const { review } = await changedFile(context);
   const browser = await launch(context);
   const page = await openPage(browser, pageUrl(review, FILE), { viewport: { width: 1280, height: 900 } });
-  const changes = page.locator("#artifact [data-artifact-changes]");
+  const changes = page.locator("#artifact [data-baseline]");
   await changes.waitFor({ timeout: 15000 });
-  assert.match(await changes.innerText(), /Changed since the accepted version/);
+  assert.match(await changes.innerText(), /Compared with the accepted version/);
   const toggle = changes.locator("[data-changes-toggle]");
   assert.equal((await toggle.innerText()).trim(), "Show 4 changes", "the button counts the changed blocks: one changed, one removed, and a heading and a paragraph added");
   assert.equal(await page.locator("#artifact [data-diff-view]").count(), 0, "the text shows as it is until the changes are asked for");
