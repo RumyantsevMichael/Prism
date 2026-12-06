@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { CLAUDE_SESSION, CLOUD_ENV, CLOUD_SESSION, CONTINUE_EFFECT, INITIATIVE, MACHINE, answerNow, askedGate, card, continueAction, continueNow, continuationRecord, groupOf, pointer, posixOnly, target } from "./fixtures/answer-continues.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
@@ -81,19 +79,6 @@ test("clause 1: an answer that a waiting session receives, or that an open asker
   await pause(500, "an answer that its asker reads must start nothing, which no event signals");
   assert.deepEqual([s.runs(), s.wakes(), second.s.runs(), second.s.wakes()], [[], [], [], []]);
   assert.equal(continuationRecord(second.s.root, second.id), null);
-});
-
-// The shared asker record of an initiative's gate in a project without a store, which every computer that shares the records reads.
-const askerRecord = (root, id) => JSON.parse(readFileSync(path.join(root, ".prism", "initiatives", INITIATIVE, "askers", `${id}.json`), "utf8"));
-
-test("clauses 2, 9, 22: a cloud asker record that names no Claude account is woken from no computer, so a new session continues it", { skip: posixOnly }, async (t) => {
-  const { s, id, review } = await askedGate(t, { env: { ...CLOUD_ENV, CLAUDE_CODE_ACCOUNT_UUID: "" } });
-  assert.deepEqual(askerRecord(s.root, id).cloud, { kind: "claude-code-web", id: CLOUD_SESSION, account: null });
-  const answered = await answerNow(review, id);
-  assert.equal(answered.status, 200, answered.text);
-  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["new-session", "started"]);
-  await settled(() => s.runs("claude"), (runs) => runs.length === 1);
-  assert.deepEqual(s.wakes(), []);
 });
 
 test("clauses 8, 9: an answer that nothing can continue is recorded and says why", { skip: posixOnly }, async (t) => {

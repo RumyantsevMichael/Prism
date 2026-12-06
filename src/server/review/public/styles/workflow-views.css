@@ -774,6 +774,8 @@
 
 .gate-asker-text {
   display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-1);
   min-width: 0;
 }
@@ -784,10 +786,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The Asked by button shortens its name so that it and the state icon after it share one line. */
 .gate-asker-who {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--prism-space-2);
   font-size: var(--prism-font-size-sm);
 }
@@ -795,6 +798,11 @@
 .gate-asker-where {
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
+}
+
+/* The link that opens the asker's cloud session stands clear of its details. */
+.gate-asker-session {
+  margin: var(--prism-space-5) 0 0;
 }
 
 .gate-asker-state:focus-visible {
