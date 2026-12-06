@@ -36,5 +36,8 @@ test("a tab from before a cold restart of the app shows that its link no longer 
   assert.equal(app.port, Number(new URL(url).port), "the restarted app serves the same port");
 
   await page.waitForFunction(() => document.body?.dataset.reason === "expired" || document.querySelector("[data-reason='expired']"), null, { timeout: 30000 });
-  assert.ok(await page.getByRole("heading", { name: "This review link no longer works" }).isVisible());
+  // The page's reason is in its markup from the first byte, but the heading is drawn by the kit's panel once its module script defines it, so the test waits for the heading.
+  const heading = page.getByRole("heading", { name: "This review link no longer works" });
+  await heading.waitFor({ state: "visible", timeout: 30000 });
+  assert.ok(await heading.isVisible());
 });
