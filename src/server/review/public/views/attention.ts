@@ -5,7 +5,7 @@ import { isExpired } from "./claim-index.js";
 import { currentPhase } from "./slice.js";
 import { agoText, sinceText, timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
-import { POINT_KINDS, rerunRun, scopeWords, whereChip } from "./format-migration.js";
+import { askingSheet, failedSheet, groupFile, groupTitle, rerunRun, whereChip } from "./migration-groups.js";
 import { createActionList } from "./actions.js";
 
 const GATE_LABELS: Record<string, any> = {
@@ -1063,44 +1063,30 @@ function noteEntry(item: any, ctx: any) {
   };
 }
 
-// A format migration run on Attention: its open points, each answered on its own on the run's page, its failure with the rerun, or its wait for a host.
-const runRef = (item: any) => `migration-run:${item.run}`;
-const runTitle = (item: any) => `Format migration · ${item.label} ${scopeWords(item.scope)}`;
-const runCode = (path: any) => `<span class="run-code" data-code-subject>${escapeHtml(path)}</span>`;
-const openRun = (item: any, label: string, variant = "") => `<prism-button${variant ? ` variant="${variant}"` : ""} data-artifact="${escapeHtml(runRef(item))}">${escapeHtml(label)}</prism-button>`;
-
+// A group of linked format migrations on Attention: its open points, answered on its files' pages, or its failure with the rerun of its run;
+// a run that waits for a host is a problem to watch. Nothing links to the run itself, which has no page.
 function runEntry(item: any, ctx: any) {
   const where = `<span class="attention-where">${whereChip(item.scope)}</span>`;
+  const title = escapeHtml(groupTitle(item));
   if (item.type === "migration-question") {
-    const files = item.asking ?? [];
-    const title = escapeHtml(runTitle(item));
-    const rows = `<div class="prism-rows" role="list" aria-label="Files that ask you">${files.map((file: any) => `<prism-row icon="document" tone="accent">${runCode(file.path)}<span slot="description">${escapeHtml(file.kinds.map((kind: any) => POINT_KINDS[kind] ?? kind).join(", "))}</span><prism-badge slot="kind" tone="accent">${file.points}</prism-badge></prism-row>`).join("")}</div>`;
-    const note = `Prism could not settle ${plural(item.points, "point")} in ${files.length} of the run's ${plural(item.files, "file")}. Answer each point on its own on the run's page, or accept Prism's recommendations for a whole file; Prism applies each file once its last point is answered.`;
+    const sheet = askingSheet(item, ctx);
     return {
-      row: { icon: "layers", tone: "accent", unread: true, title, meta: escapeHtml(`${plural(item.points, "point")} in ${files.length} of ${plural(item.files, "file")} · Format migration`), end: shortTime(item.askedAt) },
-      detail: detailSheet({ className: "note-migration-question", head: `${badge("Format migration asks you", "accent")}${where}${when(item.askedAt, "attention-time gate-time")}`, title, body: `<p class="attention-note">${escapeHtml(note)}</p>${rows}<div class="gate-actions">${openRun(item, "Answer on the run's page", "primary")}</div>` })
+      row: { icon: "layers", tone: "accent", unread: true, title, meta: escapeHtml(`${plural(item.points, "open point")} · Format migration`), end: shortTime(item.askedAt) },
+      detail: detailSheet({ className: "note-migration-question", head: `${sheet.head}${where}${when(item.askedAt, "attention-time gate-time")}`, title, body: sheet.body })
     };
   }
-  const title = escapeHtml(`${runTitle(item)} failed`);
-  const files = item.artifacts ?? [];
-  // A partly applied run lists only the files that did not apply and counts those that did.
-  const partly = Number.isInteger(item.applied) && item.applied > 0;
-  const rows = `<div class="prism-rows" role="list" aria-label="${partly ? "Files that did not apply" : "Files in the run"}">${files.map((file: any) => `<prism-row icon="document" tone="neutral">${runCode(file.path)}</prism-row>`).join("")}</div>`;
-  const breaks = files.length === 1 ? "breaks" : "break";
-  const outcome = partly
-    ? `Prism applied ${item.applied} of the run's ${plural(item.files, "file")}. Its ${plural(files.length, "other file")} still ${breaks} the format.`
-    : `Nothing of the run was applied. Its ${plural(files.length, "file")} still ${breaks} the format.`;
+  const sheet = failedSheet(item, ctx);
   return {
-    row: { icon: "warning", tone: "danger", unread: true, title, meta: escapeHtml(`${item.reason ?? "The run failed"} · Failed`), end: shortTime(item.at) },
-    detail: detailSheet({ className: "note-migration-failed", head: `${badge(partly ? "Format migration partly applied" : "Format migration failed", partly ? "warning" : "danger")}${where}${when(item.at, "attention-time gate-time")}`, title, body: `<p class="attention-note run-reason">${escapeHtml(item.reason ?? "The run failed without a reason.")}</p><p class="muted">${escapeHtml(outcome)}</p>${rows}<div class="gate-actions">${openRun(item, "Open the run")}<prism-button variant="primary" data-migration-rerun="${escapeHtml(item.run)}">Run again</prism-button></div>` })
+    row: { icon: "warning", tone: "danger", unread: true, title: `${title} failed`, meta: escapeHtml(`${item.reason ?? "The run failed"} · Failed`), end: shortTime(item.at) },
+    detail: detailSheet({ className: "note-migration-failed", head: `${sheet.head}${where}${when(item.at, "attention-time gate-time")}`, title, body: sheet.body })
   };
 }
 
 function waitingRunEntry(item: any) {
-  const title = escapeHtml(`${runTitle(item)} waits for a host`);
+  const title = escapeHtml(`${groupTitle(item)} waits for a host`);
   return {
     row: { icon: "clock", tone: "warning", title, meta: escapeHtml(`${item.reason ?? "No host is available on this machine"} · Problem`) },
-    detail: detailSheet({ className: "watch-migration-waiting", head: `${badge("Waits for a host", "warning")}<span class="attention-where">${whereChip(item.scope)}</span>`, title, body: `<p class="watch-detail run-reason">${escapeHtml(item.reason ?? "No host is available on this machine.")}</p><div class="gate-actions">${openRun(item, "Open the run")}</div>` })
+    detail: detailSheet({ className: "watch-migration-waiting", head: `${badge("Waits for a host", "warning")}<span class="attention-where">${whereChip(item.scope)}</span>`, title, body: `<p class="watch-detail run-reason">${escapeHtml(item.reason ?? "No host is available on this machine.")}</p>` })
   };
 }
 
@@ -1211,9 +1197,9 @@ function filteredItem({ kind, item }: { kind: any; item: any }, ctx: any) {
     "roadmap-problem": () => ({ icon: "warning", tone: "danger", title: "The roadmap has a problem", ref: "roadmap", sub: messageHtml(item.message ?? ""), chip: ["Problem", "danger"] }),
     config: () => ({ icon: "warning", tone: "warning", title: "Check the workflow settings", ref: null, sub: messageHtml(item.message ?? ""), chip: ["Problem", "warning"] }),
     "format-findings": () => ({ icon: "document", tone: "warning", title: formatTitle(item), ref: "attention:formats", sub: escapeHtml(formatSummary(item)), chip: ["Format findings", "warning"] }),
-    "migration-question": () => ({ icon: "layers", tone: "accent", title: escapeHtml(runTitle(item)), ref: runRef(item), sub: escapeHtml(`${plural(item.points, "point")} to answer · Format migration`), chip: ["Question", "accent"], at: item.askedAt, action: "Answer" }),
-    "migration-failed": () => ({ icon: "warning", tone: "danger", title: escapeHtml(`${runTitle(item)} failed`), ref: runRef(item), sub: escapeHtml(item.reason ?? "The run failed"), chip: ["Failed", "danger"], at: item.at }),
-    "migration-waiting": () => ({ icon: "clock", tone: "warning", title: escapeHtml(`${runTitle(item)} waits for a host`), ref: runRef(item), sub: escapeHtml(item.reason ?? "No host is available on this machine"), chip: ["Problem", "warning"] })
+    "migration-question": () => ({ icon: "layers", tone: "accent", title: escapeHtml(groupTitle(item)), ref: groupFile(item), sub: escapeHtml(`${plural(item.points, "open point")} · Format migration`), chip: ["Question", "accent"], at: item.askedAt, action: "Answer" }),
+    "migration-failed": () => ({ icon: "warning", tone: "danger", title: escapeHtml(`${groupTitle(item)} failed`), ref: groupFile(item), sub: escapeHtml(item.reason ?? "The run failed"), chip: ["Failed", "danger"], at: item.at }),
+    "migration-waiting": () => ({ icon: "clock", tone: "warning", title: escapeHtml(`${groupTitle(item)} waits for a host`), ref: null, sub: escapeHtml(item.reason ?? "No host is available on this machine"), chip: ["Problem", "warning"] })
   } as Record<string, any>)[item.type]?.() ?? { icon: "info", tone: "neutral", title: escapeHtml(item.type), ref: null, sub: "", chip: [kind, "neutral"] };
   const linked = look.ref && ctx.hasArtifact(look.ref);
   const select = look.select ? ` data-attention-select="${escapeHtml(look.select)}"` : "";
@@ -1260,13 +1246,13 @@ function renderAnswered(container: any, answered: any, ctx: any) {
 const formatTitle = (item: any) => `${escapeHtml(item.label)} · ${escapeHtml(plural(item.count, "file"))} ${item.count === 1 ? "breaks" : "break"} the format`;
 const formatSummary = (item: any) => item.earlier ? `${item.earlier} of them ${item.earlier === 1 ? "keeps" : "keep"} an earlier Prism format.` : "None of them keeps a Prism format.";
 
-// The action of a nonconforming artifact's format migration: run a failed one again, answer one that asks, or open one that runs or waits.
+// The action of a nonconforming artifact's format migration: run a failed one again, or answer one that asks on the file's own page; one that runs or waits offers none.
 function migrationAction(artifact: any) {
   const migration = artifact.migration;
   if (!migration?.run) return "";
   if (migration.status === "failed") return `<prism-button slot="action" size="sm" data-migration-rerun="${escapeHtml(migration.run)}">Run again</prism-button>`;
-  const label = migration.status === "asking" ? "Answer" : "Open the run";
-  return `<prism-button slot="action" size="sm" data-artifact="${escapeHtml(runRef(migration))}">${label}</prism-button>`;
+  if (migration.status === "asking") return `<prism-button slot="action" size="sm" data-artifact="${escapeHtml(artifact.path)}">Answer</prism-button>`;
+  return "";
 }
 
 // One nonconforming artifact: its path with its format mark, the scope that holds it, each broken rule with its message and line, and its migration's action.

@@ -2146,7 +2146,12 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       send(response, 200, JSON.stringify(await entityContext(projectRoot, url.searchParams.get("ref"))), "application/json; charset=utf-8");
     } else if (route === "/api/entity") {
       const ref = url.searchParams.get("ref");
-      if (["initiative", "slice", "migration-run"].includes(parseEntityRef(ref)?.kind) && !(await entityExists(projectRoot, ref))) {
+      // A format migration run has no page: its groups list on Attention, and each of its files is answered on that file's own page.
+      if (typeof ref === "string" && ref.startsWith("migration-run:")) {
+        send(response, 404, "The review app shows no page for a format migration run; its files show it on their own pages.");
+        return;
+      }
+      if (["initiative", "slice"].includes(parseEntityRef(ref)?.kind) && !(await entityExists(projectRoot, ref))) {
         send(response, 404, "The item no longer exists in this project.");
         return;
       }

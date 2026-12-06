@@ -1932,9 +1932,6 @@ function describe(path: any) {
   return { ...recordLabel(path, titleIndex()), code: false };
 }
 
-// The names of the format migration runs whose pages were open, by ref.
-const runTitles = new Map<string, string>();
-
 function pageLabel(path: any) {
   const parsed = parseEntityRef(path);
   if (!parsed) {
@@ -1948,7 +1945,6 @@ function pageLabel(path: any) {
   const indexed = (navigation.index?.find((entry) => (entry as any).ref === path) as any)?.label;
   if (indexed) return indexed;
   if (currentContext?.ref === path) return currentContext.value.trail.at(-1)?.label ?? path;
-  if (parsed.kind === "migration-run") return runTitles.get(path) ?? "Format migration";
   return parsed.kind === "slice" ? parsed.slug : parsed.id;
 }
 
@@ -2952,8 +2948,6 @@ async function refreshContext(path: any) {
   }
   contextSnapshot = snapshot;
   currentContext = { ref: path, value };
-  // A format migration run's tab keeps the name its context gave it after another tab is selected.
-  if (parseEntityRef(path)?.kind === "migration-run") runTitles.set(path, value.trail?.at(-1)?.label ?? "Format migration");
   renderNavigation();
   pageBar.setTrail(trailOf(path), path);
   const history = artifact!.querySelector("[data-shipped-history]");
