@@ -211,16 +211,20 @@ test("a listing read while the page's own answer is on its way never shows the r
   let listedAfter = 0;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  await page.route("**/api/actions/apply", async (route) => {
+  // The page's periodic reads keep going through these routes until the test ends, so each one passes on quietly once the page is gone.
+  const pass = (handle) => async (route) => {
+    try { await handle(route); } catch (error) { if (!page.isClosed() && !/disposed|closed/i.test(String(error?.message))) throw error; }
+  };
+  await page.route("**/api/actions/apply", pass(async (route) => {
     const response = await route.fetch();
     await held;
     await route.fulfill({ response });
-  });
-  await page.route("**/api/actions?*", async (route) => {
+  }));
+  await page.route("**/api/actions?*", pass(async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response });
     if (listedAfter++ === 0) setTimeout(release, 300);
-  });
+  }));
   await page.evaluate(() => {
     window.seen = [];
     const record = () => {
@@ -238,6 +242,7 @@ test("a listing read while the page's own answer is on its way never shows the r
   const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 180).then(() => page.evaluate(() => window.seen));
   assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
