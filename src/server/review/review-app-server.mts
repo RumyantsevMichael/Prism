@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { realpathSync } from "node:fs";
 import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import { REPOSITORIES, portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConservationStore, conservationStore } from "../conservation/conservation-store.mjs";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { useManagedStores } from "../workflow/record-store-remote.mjs";
@@ -758,15 +759,18 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     return view.registrations;
   }
 
-  // The registrations followed, followed again at once when they lack the repository and the store's folder registers it now,
-  // so a repository whose registration a store sync just brought in is not answered as unregistered until the next fetch interval,
-  // however recently the registrations were followed, while a repository the store does not register costs one folder read and no clone sync.
+  // How far a registration's modification time may trail the latest read of the registrations and still count as written since, for file systems that keep times coarsely.
+  const REGISTRATION_CLOCK_MS = 2000;
+  // The registrations followed, read again at once when they lack the repository while the store holds its registration written since shortly before the latest read,
+  // as one that a store sync just brought in, so the repository is never answered as unregistered until the next fetch interval;
+  // a repository that the store does not register, such as one only a checkout names, or one whose registration is older, reads nothing again.
   async function registrationsNaming(view: any, repository: string) {
     const registrations = await followRegistrations(view);
-    if (registrations.has(repository)) return registrations;
-    const now = await storeRegistrationsOf(view).catch(() => null);
-    if (!now?.remotes.has(repository) && !now?.unreadable.has(repository)) return registrations;
-    return followRegistrations(view, { now: true });
+    if (registrations.has(repository) || view.kind !== "store" || !portableRepositoryName(repository)) return registrations;
+    const readAt = view.registrationsAt;
+    const file = path.join(await ownStoreFolder(view), REPOSITORIES, `${repository}.json`);
+    const recent = await stat(file).then((info) => info.mtimeMs >= readAt - REGISTRATION_CLOCK_MS, () => false);
+    return recent ? followRegistrations(view, { now: true }) : registrations;
   }
 
   // The remotes that the store of a workspace registers for each repository, as the registrations followed now give them, the earlier ones while repositories/ cannot be read,
