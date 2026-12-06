@@ -243,7 +243,9 @@ test("clause 35: each of many versions that change the same lines names at most 
   const crowd = Array.from({ length: 34 }, (_, index) => `crowd/${String(index).padStart(2, "0")}`);
   await applySteps(owner.root, crowd.map((branch, index) => ({ branch, author: "Lee Park", days: 1, files: { "src/retry/backoff.ts": `export const backoff = (attempt: number) => attempt * ${101 + index};\n` } })));
   const got = await eventually(async () => {
-    const answer = await (await workspace()).ready("versions?scope=all&repository=api&path=src%2Fretry%2Fbackoff.ts");
+    // A 202 counts as not yet, so this loop's own wait bounds the reading of the new branches rather than a shorter one inside it.
+    const answer = await (await workspace()).api("versions?scope=all&repository=api&path=src%2Fretry%2Fbackoff.ts");
+    if (answer.status === 202) return null;
     return answer.json?.versions?.length === crowd.length ? answer.json : null;
   }, 60000, "the 34 pushed versions of backoff.ts");
   const ids = got.versions.map((version) => version.id);
@@ -267,7 +269,9 @@ test("clause 35: a pair of versions that change many of the same lines names at 
     { branch: "wide/b", author: "Ana Ruiz", files: { "src/retry/wide.ts": wide("b") } }
   ]);
   const got = await eventually(async () => {
-    const answer = await (await workspace()).ready("versions?scope=all&repository=api&path=src%2Fretry%2Fwide.ts");
+    // A 202 counts as not yet, so this loop's own wait bounds the reading of the new branches rather than a shorter one inside it.
+    const answer = await (await workspace()).api("versions?scope=all&repository=api&path=src%2Fretry%2Fwide.ts");
+    if (answer.status === 202) return null;
     return answer.json?.versions?.length === 2 ? answer.json : null;
   }, 60000, "the two pushed versions of wide.ts");
   const [first, second] = got.versions.map((version) => version.id);
