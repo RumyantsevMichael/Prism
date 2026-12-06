@@ -526,6 +526,7 @@ See [Review browser](review-browser.md#attention) for how the agent receives the
 A question ends in one of four ways, and Prism records which one beside the question, once, in a record that no later change rewrites.
 When you answer or withdraw it in the review app, Prism records that the review app took your answer, with its history entry, your name and checkout, and the machine it ran on.
 When an agent closes it without your answer, Prism records the agent's closing with its reason, the harness, the checkout, and the machine.
+When you answer it in the conversation where no review app can reach you, the agent records your words as it quoted them, and Prism records that an agent took your answer from the conversation, with the quote and the machine.
 When the initiative's autonomy decides a step by itself, Prism records that autonomy settled it, with the autonomy value.
 A question that an earlier release closed reads the same way from what that release kept: your browser answer or withdrawal, a decision under full autonomy, an answer the agent took from the conversation, or an agent's closing.
 Reading these questions, a shipped initiative's included, writes nothing.
@@ -536,6 +537,18 @@ Each record belongs to one asking of its question, the question with the time it
 When two machines that share the record store each recorded how the same asking ended, the store sync keeps the same record on both, your answer in the review app over an answer the agent quoted, that over autonomy's decision, and that over an agent's closing, whichever machine's clock read earlier.
 An agent cannot close a question whose own asking already holds your answer from another machine, which the sync may bring before the question shows it.
 Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
+
+### Answering in the conversation
+
+An agent records your answer from the conversation only where its session cannot reach a review app, because a quote rests on the agent's word alone.
+Prism reads that from the first of these that answers:
+
+1. `PRISM_REVIEW_APP_REACHABLE` in the environment of Prism's MCP server, `yes` or `no`, which you or your harness set in the harness's MCP server configuration.
+2. A Claude Code cloud session, which no review app reaches.
+3. A session that this machine's review app launched, which reaches it.
+
+When none of them answers, Prism cannot tell, so it refuses the quote, as it does where a review app is reachable, and the agent asks you to answer in a review app on this or any machine that shares the records.
+An agent never gives a question your choice without your quoted words, and a ship's correctness question, an approval, and a work item's question never take a quote at all.
 
 ## Autonomy
 
