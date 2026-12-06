@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import { documentBlocks, blockAtLine } from "../review/public/views/document-blocks.js";
 import { entriesFor, recommendedChoice } from "./format-migrations.mjs";
 import { allRuns, groupStates, questionPoints, takesAnswers } from "./migration-runs.mjs";
+import { normalizeStatement } from "./statements.mjs";
 
 // A format migration's proposed file: while a run asks the person, the page of a file that one of its migrations writes shows the text that migration proposes,
 // with each of its points that is about a value or an entry placed at the block of the proposed text that holds it, so the person answers it where it is.
@@ -91,5 +92,84 @@ export async function proposedFile(projectRoot: string, file: string, { scope = 
     target: { path: migration.target.path, scope: migration.target.scope ?? null },
     points,
     open: points.filter((point: any) => point.open).length
+  };
+}
+
+const sameLabel = (left: any, right: any) => (labelOf(left) ?? null) === (labelOf(right) ?? null);
+const named = (entry: any) => ({ path: entry.path, scope: entry.scope ?? null });
+const answerOf = (run: any, id: string) => {
+  const recorded = isRecord(run.answers?.[id]) ? run.answers[id] : null;
+  return recorded ? { choice: recorded.choice ?? null, value: recorded.value ?? null, by: recorded.by ? { name: recorded.by.name ?? null } : null, at: recorded.at ?? null } : null;
+};
+
+/**
+ * The source files that a target was made from, each { path, scope, removed }, from the run that proposes it while one asks, else from the newest run whose migration applied to it:
+ * the source of every migration of that run that writes the target, the target itself first when a migration rewrites it in place, a removed source being one its migration's answer removed;
+ * [] when no run record names one. scope, when given, limits it to migrations that write the path in that scope.
+ */
+export async function migrationSources(projectRoot: string, file: string, { scope = undefined }: { scope?: any } = {}) {
+  const root = await realpath(projectRoot);
+  const writes = (migration: any) => migration.target?.path === file && (scope === undefined || scope === null || sameLabel(migration.target.scope, scope));
+  const runs = await allRuns(root);
+  const proposing = await proposingMigration(root, file, scope);
+  let chosen: any = proposing ? { run: proposing.run, migrations: (proposing.run.migrations ?? []).filter((migration: any) => writes(migration) && !migration.outcome) } : null;
+  if (!chosen) {
+    for (const run of runs) {
+      const applied = (run.migrations ?? []).filter((migration: any) => writes(migration) && migration.outcome?.status === "applied");
+      if (applied.length && (!chosen || String(applied.at(-1).outcome.at ?? "") >= String(chosen.at ?? ""))) chosen = { run, migrations: applied, at: applied.at(-1).outcome.at ?? "" };
+    }
+  }
+  if (!chosen) return [];
+  const sources = new Map<string, any>();
+  for (const migration of chosen.migrations) {
+    const key = `${labelOf(migration.source.scope) ?? ""}\0${migration.source.path}`;
+    if (sources.has(key)) continue;
+    const removal = (migration.points ?? []).find((point: any) => point.kind === "remove-source");
+    const removed = Boolean(migration.separateSource) && migration.outcome?.status === "applied" && removal !== undefined && chosen.run.answers?.[removal.id]?.choice === "remove";
+    sources.set(key, { ...named(migration.source), removed, self: !migration.separateSource });
+  }
+  // The target rewritten in place is named first, as this file before the migration.
+  return [...sources.values()].sort((left, right) => Number(right.self) - Number(left.self)).map(({ self: _self, ...source }) => source);
+}
+
+/**
+ * What a source file's page shows of the migration that moves its text into other files, or null when none does: the newest migration of a run that names the file as its source
+ * and has no outcome yet in a run that takes answers or continues, or that applied, and that holds a leftover point or asks whether to remove the file.
+ * Answers { run, migration, proposedAt, applied, targets, leftovers, removal }: targets [{ path, scope }] the files it writes, leftovers each leftover statement
+ * as { id, statement, home, recommendation, settled, answer, open, closed }, and removal, while the migration has no outcome, its question whether to remove the file
+ * as { id, kind, recommendation, recommended, answer, open, closed }, else null.
+ */
+export async function sourceQuestions(projectRoot: string, file: string, { scope = undefined }: { scope?: any } = {}) {
+  const root = await realpath(projectRoot);
+  let found: any = null;
+  for (const run of await allRuns(root)) {
+    const live = takesAnswers(run) || run.status === "continuing" || run.status === "running";
+    for (const migration of run.migrations ?? []) {
+      if (migration.source?.path !== file || (scope !== undefined && scope !== null && !sameLabel(migration.source.scope, scope))) continue;
+      if (migration.outcome ? migration.outcome.status !== "applied" : !live) continue;
+      const kinds = (migration.points ?? []).filter((point: any) => point.kind === "leftover" || (point.kind === "remove-source" && point.asked && !migration.outcome));
+      if (!kinds.length) continue;
+      if (!found || String(migration.proposedAt ?? "") >= String(found.migration.proposedAt ?? "")) found = { run, migration };
+    }
+  }
+  if (!found) return null;
+  const { run, migration } = found;
+  const entries = new Map<string, any>(questionPoints(run).map((entry: any) => [entry.point.id, entry]));
+  const state = (point: any) => {
+    const entry = entries.get(point.id) ?? null;
+    return { open: Boolean(point.asked) && entry !== null && entry.open, closed: !point.asked || entry === null || entry.closed };
+  };
+  const homes = new Map<string, string>((migration.leftovers ?? []).map((leftover: any) => [normalizeStatement(leftover.statement), leftover.home]));
+  const leftovers = (migration.points ?? []).filter((point: any) => point.kind === "leftover").map((point: any) => ({
+    id: point.id, kind: point.kind, statement: String(point.statement ?? ""), home: homes.get(normalizeStatement(point.statement ?? "")) ?? null,
+    recommendation: point.asked?.recommendation ?? null, recommended: null,
+    settled: point.settled ? { reason: point.settled.reason ?? null } : null,
+    answer: answerOf(run, point.id), ...state(point)
+  }));
+  const asked = migration.outcome ? undefined : (migration.points ?? []).find((point: any) => point.kind === "remove-source" && point.asked);
+  const removal = asked ? { id: asked.id, kind: asked.kind, recommendation: asked.asked.recommendation ?? null, recommended: "remove", answer: answerOf(run, asked.id), ...state(asked) } : null;
+  return {
+    run: run.id, migration: migration.id, proposedAt: migration.proposedAt ?? null, applied: migration.outcome?.status === "applied",
+    targets: migration.separateSource ? [named(migration.target)] : [], leftovers, removal
   };
 }

@@ -27,6 +27,7 @@ import { createHarnesses } from "./views/harnesses.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
 import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
+import { migrationSourcesHtml, migrationTargetsHtml, mountMigrationSource } from "./views/migration-sources.js";
 import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
 import { approvalPanelHtml, mountApprovalPanel } from "./views/approval-panel.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
@@ -3520,6 +3521,8 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         <h1${named.code ? " data-code-subject" : ""}>${escapeHtml(heading)}</h1>
         ${named.code ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.path)}</p>` : ""}
         ${data.location ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.location)}</p>` : ""}
+        ${migrationSourcesHtml(data)}
+        ${migrationTargetsHtml(data)}
       </div>
       <div class="artifact-meta">
         ${proposedChipHtml(data)}
@@ -3548,6 +3551,8 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   // A format migration's proposed file is answered on its page: the banner accepts Prism's recommendations, and Prism's notes take each point's answer.
   const migration = { api: actionApi, state, refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } };
   mountProposedBanner(memory.stage, data, migration);
+  // A source file's page asks whether to remove it and where its text with no place in the new files belongs.
+  mountMigrationSource(memory.stage, data, migration);
   if (data.artifact) {
     memory.afterSwap = () => mountDocumentNotes({
       supplied: migrationNotes(data, migration),

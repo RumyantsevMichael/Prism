@@ -11,7 +11,7 @@ import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
 import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
-import { proposedFile } from "./proposed-files.mjs";
+import { migrationSources, proposedFile, sourceQuestions } from "./proposed-files.mjs";
 import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
@@ -1475,7 +1475,7 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
     if (held.length > 1) throw ambiguous(normalized, held);
     // While a format migration run asks, the page of a file it writes shows the proposed file, also before the file exists.
     const proposal = await proposedFile(projectRoot, normalized, held.length ? { scope: held[0].scope } : {});
-    if (proposal) return reviewedProposal(seen, address, normalized, held[0] ?? null, proposal, { commentOffset, noteOffset });
+    if (proposal) return reviewedProposal(projectRoot, seen, address, normalized, held[0] ?? null, proposal, { commentOffset, noteOffset });
     if (!held.length) return null;
     const [{ scope, target, record }] = held;
     const modifiedAt = (await lstat(target).catch(() => null))?.mtimeMs ?? null;
@@ -1490,6 +1490,7 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
       baseline: await changeBaseline(seen, scope, address, normalized, status, record, acceptedText),
       approvals: pendingApprovals(status, record),
+      ...(await migrationLinks(projectRoot, seen, normalized, scope)),
       ...(await listComments(seen, scope, address, commentOffset)),
       ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
@@ -1497,11 +1498,27 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
 }
 
 /**
+ * What a store artifact's page shows of the format migrations that wrote it or moved its text out: sources, the files it was made from as migrationSources lists them,
+ * each with its location below artifacts/, or null for a checkout file, and sourceOf, the leftovers and removal question of a migration whose source it is, as sourceQuestions answers, or null.
+ */
+async function migrationLinks(projectRoot: string, seen: any, name: string, scope: any) {
+  const located = (entry: any) => {
+    const address = entry.scope ? artifactAddress(seen.kinds, entry.path) : null;
+    return { ...entry, location: address ? artifactLocation(entry.scope, address) : null };
+  };
+  const [sources, sourceOf] = await Promise.all([
+    migrationSources(projectRoot, name, { scope }).catch(() => []),
+    sourceQuestions(projectRoot, name, { scope }).catch(() => null)
+  ]);
+  return { sources: sources.map(located), sourceOf: sourceOf ? { ...sourceOf, targets: sourceOf.targets.map(located) } : null };
+}
+
+/**
  * What the review browser shows of a file that an asking format migration run proposes, as reviewStoreArtifact answers for a stored one:
  * the proposed text with its version, blocks, and notes in place of the stored ones, compared with the source as the migration read it,
  * and proposed { run, migration, version, proposedAt, source, points, open }; the stored artifact, when the target holds one, keeps its acceptance and comments.
  */
-async function reviewedProposal(seen: any, address: any, name: string, stored: any, proposal: any, { commentOffset, noteOffset }: { commentOffset: number; noteOffset: number }) {
+async function reviewedProposal(projectRoot: string, seen: any, address: any, name: string, stored: any, proposal: any, { commentOffset, noteOffset }: { commentOffset: number; noteOffset: number }) {
   const scope = stored?.scope ?? seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
   const bytes = Buffer.from(proposal.content, "utf8");
   const record = { version: proposal.version };
@@ -1524,6 +1541,7 @@ async function reviewedProposal(seen: any, address: any, name: string, stored: a
   const { content: _content, sourceText: _sourceText, sourceVersion: _sourceVersion, target: _target, ...proposed } = proposal;
   return {
     path: name, scope, bytes, version: proposal.version, modifiedAt, ...acceptance, baseline, approvals: [], proposed,
+    ...(await migrationLinks(projectRoot, seen, name, scope)),
     ...(stored ? await listComments(seen, scope, address, commentOffset) : { comments: [], totalComments: 0, nextCommentOffset: null }),
     ...(await listNotes(seen, scope, address, { name, content: proposal.content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true }))
   };

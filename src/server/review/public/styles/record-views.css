@@ -179,6 +179,63 @@
   overflow-wrap: anywhere;
 }
 
+/* The Made from row in the page head of a file a format migration writes, and the Text moves to row of its source, each file a link. */
+.artifact-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--prism-space-1) var(--prism-space-3);
+  margin: var(--prism-space-2) 0 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Prism's question whether to remove a source file, below its page head. */
+.artifact-remove-source {
+  display: block;
+  margin: 0 0 var(--prism-space-4);
+}
+
+.artifact-remove-source-body {
+  display: grid;
+  gap: var(--prism-space-3);
+}
+
+/* A source file's text with no place in the new files, after its document, each statement with Prism's question about its home. */
+.artifact-leftovers {
+  display: grid;
+  gap: var(--prism-space-3);
+  margin: var(--prism-space-6) 0 0;
+  padding: var(--prism-space-4) 0 0;
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.artifact-leftovers > p {
+  margin: 0;
+}
+
+.artifact-leftovers-heading {
+  margin: 0;
+  color: var(--prism-color-ink-strong);
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.artifact-leftover {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.artifact-leftover-text {
+  margin: 0;
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-warning);
+  background: var(--prism-color-warning-soft);
+  color: var(--prism-color-ink);
+  overflow-wrap: anywhere;
+}
+
 /* The answer form of Prism's question note on a proposed file: the control, the hint, a refusal, and the send at the end. */
 .migration-answer {
   display: grid;

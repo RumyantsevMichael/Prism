@@ -4,7 +4,7 @@
 // Every text from the run, an agent, or the file is set as text, never as markup.
 import type { SuppliedNote } from "./document-notes.js";
 
-const PRISM = Object.freeze({ type: "prism", name: "Prism" });
+export const PRISM = Object.freeze({ type: "prism", name: "Prism" });
 const APPLIES = "Prism applies this file once its last point is answered.";
 
 // The answers a choice point takes, worded as the run's answer action words them.
@@ -17,6 +17,9 @@ const CHOICES: Record<string, { value: string; label: string; detail: string }[]
   conflict: [
     { value: "target", label: "Keep the target's definition", detail: "The target's entry stays as it is." },
     { value: "source", label: "Take the source's definition", detail: "The source's version replaces the target's entry." }
+  ],
+  "remove-source": [
+    { value: "remove", label: "Remove the source", detail: "The source file is removed once its file applies, since its statements now live in the target." }
   ]
 };
 
@@ -24,10 +27,12 @@ const CHOICES: Record<string, { value: string; label: string; detail: string }[]
 const CONTEXTS: Record<string, string> = {
   unknown: "The source never gave this value, so the format marks it unknown until you give it.",
   entry: "The source and this file both hold this entry. Say whether they mean the same, or which one stays.",
-  conflict: "The source and this file define this entry differently. Say which definition stays."
+  conflict: "The source and this file define this entry differently. Say which definition stays.",
+  leftover: "The format of the new files has no place for this statement. Say where it belongs.",
+  "remove-source": "A format migration moves this file's text into other files. Say whether this file goes once they apply."
 };
 
-function make(tag: string, attributes: Record<string, string | boolean | null | undefined> = {}, ...children: (Node | string)[]) {
+export function make(tag: string, attributes: Record<string, string | boolean | null | undefined> = {}, ...children: (Node | string)[]) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes)) {
     if (value === null || value === undefined || value === false) continue;
@@ -38,7 +43,7 @@ function make(tag: string, attributes: Record<string, string | boolean | null | 
   return element;
 }
 
-type Context = { api: any; state: any; refresh: () => void };
+export type Context = { api: any; state: any; refresh: () => void };
 
 const isChoice = (point: any) => Object.hasOwn(CHOICES, point.kind);
 const choiceLabel = (point: any, value: string | null) => CHOICES[point.kind]?.find((option) => option.value === value)?.label ?? value ?? "";
@@ -63,6 +68,8 @@ async function applyRunAction(api: any, run: string, id: string, input: any) {
 
 // A value point's text box or an entry or conflict point's choice, starting from the person's unsent draft, else the answer, else Prism's recommendation.
 function control(point: any, value: string) {
+  // A leftover's home may take several lines, while a run refuses a missing value with a line break.
+  if (point.kind === "leftover") return make("prism-field", { type: "textarea", label: "Home", value, required: true, "data-point-field": point.id });
   if (!isChoice(point)) return make("prism-field", { type: "text", label: "Value", value, required: true, "data-point-field": point.id });
   const choice = make("prism-choice", { label: "Your answer", value, "data-point-field": point.id });
   for (const option of CHOICES[point.kind]) {
@@ -116,7 +123,7 @@ function answerForm(point: any, run: string, ctx: Context, label: string) {
 }
 
 // A question note's body: what the point is about, Prism's recommendation, and the answer control while it takes one, or the answer with who gave it and when.
-function questionBody(point: any, run: string, ctx: Context) {
+export function questionBody(point: any, run: string, ctx: Context) {
   const box = make("div", { class: "note-gate", "data-migration-point": point.id });
   box.append(make("p", { class: "note-gate-context" }, CONTEXTS[point.kind] ?? ""));
   const recommended = isChoice(point) ? `${choiceLabel(point, point.recommended)}: ${point.recommendation ?? ""}` : String(point.recommendation ?? "");
