@@ -518,7 +518,7 @@ Start new work on a shipped initiative as a new initiative that references it.
 ## Questions and answers
 
 Each question that waits on you is recorded, and the review browser's Attention page lists it with the artifacts to inspect.
-You can answer there instead of in the conversation.
+Answer there, on this or any machine that shares the records; the agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](#answering-in-the-conversation) explains.
 See [Review browser](review-browser.md#attention) for how the agent receives the answer.
 
 ### How a question ends
