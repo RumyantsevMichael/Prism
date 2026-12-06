@@ -92,6 +92,9 @@ test("clause 5: the avatar stands clear of the name, and the link clear of the d
 test("clause 5: at phone width the open popover stays inside the window", { skip, timeout: 120000 }, async (t) => {
   const { id, review } = await askedGate(t, { env: CLOUD_ENV });
   const page = await attention(t, review, id, 390);
+  // A phone-width Attention opens on its list, so the gate's Needs you item is picked first, which shows its card.
+  await page.locator("prism-inbox-item").filter({ hasText: "Keep the old export layout?" }).click();
+  await settled(() => chip(page).isVisible(), true);
   await chip(page).click();
   const dialog = page.getByRole("dialog", { name: NAME });
   await settled(() => dialog.isVisible(), true);
