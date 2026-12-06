@@ -476,8 +476,12 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
-  function hook(body: any) {
-    if (closing) return Promise.reject(stopping());
+  // A hook that finds a newer release this server moves to is refused before it runs, as a call is, so the relay sends it to the next
+  // server: a harness that installs a release may remove the folder of this one, and this server then has no hook left to run.
+  async function hook(body: any) {
+    if (closing) throw stopping();
+    await lookForNewer();
+    if (closing) throw stopping();
     const entry: HookEntry = { child: null, broken: false };
     const tracked: Promise<unknown> = runHook(body, entry).finally(() => hooks.delete(tracked));
     hooks.set(tracked, entry);
