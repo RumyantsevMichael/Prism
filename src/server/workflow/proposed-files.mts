@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { documentBlocks, blockAtLine } from "../review/public/views/document-blocks.js";
 import { entriesFor, recommendedChoice } from "./format-migrations.mjs";
-import { allRuns, questionPoints } from "./migration-runs.mjs";
+import { allRuns, groupStates, questionPoints, takesAnswers } from "./migration-runs.mjs";
 
 // A format migration's proposed file: while a run asks the person, the page of a file that one of its migrations writes shows the text that migration proposes,
 // with each of its points that is about a value or an entry placed at the block of the proposed text that holds it, so the person answers it where it is.
@@ -22,15 +22,17 @@ const versionOf = (text: string) => `sha256:${createHash("sha256").update(Buffer
 const labelOf = (scope: any) => scope?.label ?? null;
 
 /**
- * The migration whose proposed text a target's page shows: of every run whose status is asking, the migrations without an outcome that write path,
+ * The migration whose proposed text a target's page shows: of every run that takes answers, the migrations without an outcome whose group has not started to continue that write path,
  * in the given scope when scope is given, and of those the one proposed last; null when none does.
  */
 async function proposingMigration(root: string, file: string, scope: any) {
   let found: any = null;
   for (const run of await allRuns(root)) {
-    if (run.status !== "asking") continue;
+    if (!takesAnswers(run)) continue;
+    // A run continues one group while its other groups still ask, so a migration shows while its own group has not started to continue.
+    const continuing = new Set(groupStates(run).filter((group: any) => group.continuingAt !== null).flatMap((group: any) => group.migrations.map((migration: any) => migration.id)));
     for (const migration of run.migrations ?? []) {
-      if (migration.outcome || typeof migration.content !== "string" || migration.target?.path !== file) continue;
+      if (migration.outcome || continuing.has(migration.id) || typeof migration.content !== "string" || migration.target?.path !== file) continue;
       if (scope !== undefined && scope !== null && labelOf(migration.target.scope) !== labelOf(scope)) continue;
       if (!found || String(migration.proposedAt ?? "") >= String(found.migration.proposedAt ?? "")) found = { run, migration };
     }
@@ -50,7 +52,7 @@ function pointBlock(point: any, migration: any, blocks: any[]) {
 }
 
 /**
- * The proposed file at a project-relative path, or null when no asking run proposes one there:
+ * The proposed file at a project-relative path, or null when no run that takes answers proposes one there:
  * { run, migration, content, version, proposedAt, source, sourceText, sourceVersion, target, points, open }, where content is the proposed text and version its sha256: version,
  * source { path, scope } and sourceText and sourceVersion the source the migration read, target { path, scope } the file it writes,
  * points each point of kind unknown, entry, or conflict as { id, kind, block, question, recommendation, recommended, settled, answer, open, closed },
