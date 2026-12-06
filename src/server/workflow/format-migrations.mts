@@ -7,7 +7,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, followingRun, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -791,16 +791,19 @@ function withAnsweredValues(content: any, points: any, answers: any) {
   return lines.join("\n");
 }
 
-// A run and the runs it reruns, newest first, as far as their records can be read.
+// A run and every earlier run that it follows, directly or through another, as followingRun counts one: a rerun, or a later run of the same type over its set,
+// such as one that started after the person changed the source while the earlier run asked or after the format moved on.
 async function runLineage(root: any, run: any) {
+  const runs = await allRuns(root).catch(() => []);
   const lineage = [run];
   const seen = new Set([run.id]);
-  for (let id = run.rerunOf; typeof id === "string" && !seen.has(id);) {
-    seen.add(id);
-    const earlier = await storedRun(root, id).catch(() => null);
-    if (!earlier) break;
-    lineage.push(earlier);
-    id = earlier.rerunOf;
+  for (let index = 0; index < lineage.length; index += 1) {
+    const later = lineage[index];
+    for (const earlier of runs) {
+      if (seen.has(earlier.id) || followingRun(runs, earlier)?.id !== later.id) continue;
+      seen.add(earlier.id);
+      lineage.push(earlier);
+    }
   }
   return lineage;
 }
@@ -908,7 +911,7 @@ export async function applyGroup(root: any, run: any, migrations: any, at: any, 
       const writes = plans.filter((plan) => plan.target.store).map((plan) => ({
         path: plan.target.path, scope: plan.target.scope, content: plan.content, expectedVersion: plan.target.version,
         status: plan.migration.type === "requirements" || plan.migration.type === "adr" ? headerValue(plan.content, "Status") : null,
-        // A target that the store does not hold yet keeps the notes people wrote on its proposed file, in this run or a run it reruns, and no other note at its location.
+        // A target that the store does not hold yet keeps the notes people wrote on its proposed file, in this run or a run it follows, and no other note at its location.
         keepNotes: plan.target.version === null ? proposedVersions(lineage, plan.migration.target) : []
       }));
       const removes = plans.filter((plan) => plan.removeSource && plan.source.store).map((plan) => ({ path: plan.source.path, scope: plan.source.scope, expectedVersion: plan.source.version }));

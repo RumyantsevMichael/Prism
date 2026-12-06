@@ -1098,7 +1098,7 @@ A point that Prism settled without asking shows at its block as an addressed not
 Prism's questions take no reply, so to say more about a block, write a note of your own on it.
 A note you write on a proposed file is a note of that file, so it stays on the file once the migration applies, at the block that best matches the one you wrote it on, and is marked as written on text that changed since when your answers changed that block.
 You and agents can reply to it, edit it, and mark it addressed or reopen it while the run asks, also when the file does not exist yet.
-If the run fails before it creates the file, your notes show again when a rerun proposes the file, and a different file that someone else later creates at that path does not show them.
+If the run ends before it creates the file, because it fails or because you change its source while it asks, your notes show again when the run that follows it proposes the file and stay on the file that run creates, and a different file that someone else later creates at that path does not show them.
 **Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
 Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
 
