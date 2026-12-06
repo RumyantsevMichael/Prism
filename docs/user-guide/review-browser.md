@@ -1099,6 +1099,18 @@ The changes stay shown or hidden, in the way you chose, while the page is open, 
 While an approval waits on the file, a **Waiting for your approval** panel above the Review card shows its question and context, how many notes on the file are still open, and the answer controls that Attention shows: **Approve** or **Request changes**, an optional note, and **Send answer**.
 The answer is recorded exactly as an answer on Attention is, and open notes never take it away.
 
+While a format migration run waits for your answers, the page of each file it writes shows the file as the migration proposes it, also a file that does not exist yet, instead of the stored text.
+A **Proposed** chip in the page head and a banner that says `Proposed by a format migration, not applied yet` mark it, and the banner says how many of the file's points wait for your answer.
+The line above the text says `Compared with <source path> as the migration read it` with when the migration proposed the file, and its changes against that source stay hidden until you press **Show changes**.
+Each point about a missing value, an entry the source and the file both hold, or a definition they disagree on shows under its block as a question by Prism, with Prism's recommendation and an answer that already holds it.
+Change the answer if you disagree and press **Send answer**, which records that one point with your name and the time.
+An answered point shows the answer with who gave it and when, and **Change answer** lets you change it until the file's last point is answered.
+When Prism refuses an answer, the question shows why.
+A point that Prism settled without asking shows at its block as an addressed note by Prism, collapsed, whose text is Prism's reason.
+Prism's questions take no reply, so to say more about a block, write a note of your own on it.
+**Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
+Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
+
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
 The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.
 
