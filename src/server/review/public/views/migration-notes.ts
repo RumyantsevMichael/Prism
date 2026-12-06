@@ -99,7 +99,8 @@ function answerForm(point: any, run: string, ctx: Context, label: string) {
   };
   field.addEventListener("input", sync);
   field.addEventListener("change", sync);
-  if (!fieldValue(field).trim()) send.setAttribute("disabled", "");
+  // A choice reads its value only once it is in the page, so the send starts from the value it is given.
+  if (!String(value ?? "").trim()) send.setAttribute("disabled", "");
   send.addEventListener("click", async () => {
     if (send.hasAttribute("disabled")) return;
     const given = fieldValue(field).trim();
