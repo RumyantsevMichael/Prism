@@ -805,7 +805,6 @@ const NO_INITIATIVE = "The question names no initiative, so a new session has no
 const NOT_LISTED = "The roadmap does not list this initiative, so a new session has nothing to resume from.";
 const SUPERSEDED = "The initiative was superseded, so it is history.";
 const LAUNCHED_ASKER = "Prism launched the session that asked, so answering resumes it from its launched session.";
-const NO_ASKER_ACCOUNT = "Prism does not know which Claude account started the cloud session that asked, so no computer wakes it.";
 const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
 const OTHER_ACCOUNT = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
 const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Prism wakes the cloud session that asked, resumes the session that asked, or starts a new orchestration session, whichever applies first.";
@@ -956,16 +955,16 @@ function resumeReason(context: any, c: any) {
   return null;
 }
 
-// A wake posts a pointer into the asking cloud session, which only a computer signed in to the Claude account that started it sends,
-// since the shared asker record that names the session is not proof of whose it is.
+// A wake posts a pointer into the asking cloud session, which only a computer signed in to a Claude account sends, and never into a
+// session whose record names another account, since the shared asker record that names the session is not proof of whose it is;
+// a record that names no account is woken, and Claude Code itself refuses a session that another account started.
 function wakeReason(context: any, c: any) {
   if (!context.asker.cloud) return "The session that asked is not a cloud session.";
   if (c.remote) return "A wake must be sent from your own computer, not from a cloud session.";
   const claude = c.hosts.find((item: any) => item.host === "claude-code");
   if (!claude?.available) return claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
-  if (!context.asker.cloudAccount) return NO_ASKER_ACCOUNT;
   if (!c.account) return NO_LOCAL_ACCOUNT;
-  if (c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
+  if (context.asker.cloudAccount && c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
   return null;
 }
 
