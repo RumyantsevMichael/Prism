@@ -104,7 +104,7 @@ test("an agent's closing of the review loop gate without an answer allows no fur
   const gate = (await limitRefusal(review)).problems[0].gate;
   await assert.rejects(resolve(root, { id: gate, choice: "continue-review", reason: "The user wants another wave." }), (error) => error.code === "quote_required");
   await resolve(root, { id: gate, reason: "The question no longer applies." });
-  await assert.rejects(startThird(review, gate), (error) => error.code === "gate_blocked" && /chose continue-review/.test(error.message));
+  await assert.rejects(startThird(review, gate), (error) => error.code === "gate_blocked" && /that the user answered/.test(error.message));
   assert.ok((await getReview({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, section: "waves" })).entries.every((item) => item.id !== "w3"), "no third wave started");
 });
 
