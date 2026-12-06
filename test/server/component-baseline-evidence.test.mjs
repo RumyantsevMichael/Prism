@@ -17,8 +17,9 @@ const until = async (runtime, root, call, waiting) => {
   for (let attempt = 0; attempt < 20 && waiting(result); attempt++) { await settled(runtime, root); result = await call(); }
   return result;
 };
-// A search of the baseline prepares the baseline's component indexes, which a later live search may reuse.
-const prepareBaseline = (runtime, root, snapshotId) => until(runtime, root, () => searchRepositoryConcepts({ projectRoot: root, query: "retry the request", snapshotId }, { runtime, waitMs: 2000 }), result => result.status === "preparing");
+// A search of the baseline prepares the baseline's component indexes, which a later live search may reuse; it is read again until no component is still preparing,
+// since a slow runner can finish one component within the wait and leave the other preparing, which answers partial.
+const prepareBaseline = (runtime, root, snapshotId) => until(runtime, root, () => searchRepositoryConcepts({ projectRoot: root, query: "retry the request", snapshotId }, { runtime, waitMs: 2000 }), result => result.status === "preparing" || result.status === "partial");
 
 test("a component index reused between a baseline and the live project is as complete as the component's own content", async (t) => {
   const search = async (baselineFirst) => {

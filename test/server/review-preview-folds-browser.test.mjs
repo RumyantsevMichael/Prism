@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { demoProject, launch, openPage, reviewUrl, serveProject, skip, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
-import { pause } from "./fixtures/wait.mjs";
 
 // A link preview stays open while the pointer travels from its link to the buttons in the preview's corner, through the space beside the link and past neighboring links, so its buttons can be reached.
 // A Markdown heading's fold toggle stays inside the box that holds the document, at every width.
@@ -34,13 +33,17 @@ test("a link preview survives the pointer travelling past its link and the next 
   await button.waitFor();
   const target = await button.boundingBox();
   assert.ok(target.y > pair.y, "the preview opens below the link");
-  // A person moves the pointer down and across in a few steps; each step lands on whatever lies under it, including the next chip.
+  // A person moves the pointer down and across in a few steps, 40 ms apart; each step lands on whatever lies under it, including the next chip.
+  // The page's clock is held and moved on 40 ms per step, so the pace the preview's hover intent reads is a person's even when a loaded runner takes far longer for each move.
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const steps = 12;
   for (let step = 1; step <= steps; step += 1) {
     await page.mouse.move(pair.x + ((target.x + target.width / 2 - pair.x) * step) / steps, pair.y + ((target.y + target.height / 2 - pair.y) * step) / steps);
-    await pause(40, "the pointer travels at a person's pace, which the preview's hover intent reads");
+    await page.clock.runFor(40);
   }
   assert.equal(await preview.isVisible(), true, "the preview is still open when the pointer reaches it");
+  await page.clock.resume();
   await button.click();
   await page.locator("#side-panel").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#side-panel-body").getByText(/\S/).first().waitFor();
