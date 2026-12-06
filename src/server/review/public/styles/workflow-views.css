@@ -175,6 +175,7 @@
   max-width: 100%;
 }
 
+.row-list {
   display: grid;
   min-width: 0;
   margin: 0;
