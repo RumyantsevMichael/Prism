@@ -7,8 +7,8 @@ import { CONFORMING } from "./fixtures/artifact-formats.mjs";
 import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, readRun, runCheckout, runFor } from "./fixtures/format-migration-runs.mjs";
 import { actionOf, apply, get, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
 
-// Attention counts only the points of a format migration run that still wait for an answer, and keeps the run a question while a file of it
-// continues and another still asks; the run's page data says which points are open, which answer replaced which, and which file continues.
+// Attention lists each group of a format migration run that still holds an open point as its own question, counts only the points that still
+// wait for an answer, and keeps a group a question while another group of the run continues.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-point-answers-review-data-")));
 process.env.PLUGIN_DATA = privateData;
@@ -32,7 +32,6 @@ async function served(context) {
   const { review, base, opened } = await startActionReview(context, root);
   const headers = await pageSession(review, opened);
   const questions = async () => (await get(base, "api/entity?ref=attention:questions", headers)).json.data.filter.items.map((entry) => entry.item);
-  const view = async (run) => (await get(base, `api/entity?ref=${encodeURIComponent(`migration-run:${run}`)}`, headers)).json.data;
   const act = async (run, id, input) => {
     const action = actionOf(await listing(base, `migration-run:${run}`, headers), id);
     assert.ok(action, id);
@@ -48,48 +47,24 @@ async function served(context) {
   const record = await readRun(call, run);
   assert.equal(record.status, "asking");
   const pointsOf = (file) => record.migrations.find((migration) => migration.source.path === file).points.filter((point) => point.asked);
-  return { call, questions, view, act, run, record, audit: pointsOf(AUDIT), billing: pointsOf(BILLING) };
+  return { call, questions, act, run, record, audit: pointsOf(AUDIT), billing: pointsOf(BILLING) };
 }
 
-test("clause 25: Attention counts only the open points, and keeps the run a question while one file continues and another asks", { skip: posixOnly }, async (context) => {
+test("clause 25: Attention counts only the open points, one item per group, and keeps a group a question while another continues", { skip: posixOnly }, async (context) => {
   const { call, questions, act, run, record, audit, billing } = await served(context);
-  const total = audit.length + billing.length;
+  const groups = async () => Object.fromEntries((await questions()).filter((entry) => entry.type === "migration-question" && entry.run === run).map((entry) => [entry.files.map((file) => file.path).join(","), entry]));
   assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "unknown" })).status, 200);
-  let item = (await questions()).find((entry) => entry.type === "migration-question" && entry.run === run);
-  assert.ok(item, "the run is still a question");
-  assert.equal(item.points, total - 1, "the answered point is no longer counted");
-  const byPath = (entry) => Object.fromEntries(entry.asking.map((file) => [file.path, file.points]));
-  assert.deepEqual(byPath(item), { [AUDIT]: audit.length - 1, [BILLING]: billing.length });
+  let items = await groups();
+  assert.deepEqual(Object.keys(items).sort(), [AUDIT, BILLING].sort(), "each group of the run is its own question");
+  assert.equal(items[AUDIT].points, audit.length - 1, "the answered point is no longer counted");
+  assert.equal(items[AUDIT].files[0].points, audit.length - 1);
+  assert.equal(items[BILLING].points, billing.length);
   const auditId = record.migrations.find((migration) => migration.source.path === AUDIT).id;
   assert.equal((await act(run, "migration-run.accept", { migration: auditId })).status, 200);
   assert.equal((await readRun(call, run)).status, "continuing");
-  item = (await questions()).find((entry) => entry.type === "migration-question" && entry.run === run);
-  assert.ok(item, "a continuing run with an open point is still a question");
-  assert.equal(item.points, billing.length);
-  assert.deepEqual(item.asking.map((file) => file.path), [BILLING], "only the file with open points is listed");
+  items = await groups();
+  assert.deepEqual(Object.keys(items), [BILLING], "only the group with open points is listed while the run continues");
+  assert.equal(items[BILLING].points, billing.length);
   for (const point of billing) assert.equal((await act(run, "migration-run.answer", { [point.id]: "unknown" })).status, 200);
-  assert.equal((await questions()).some((entry) => entry.type === "migration-question" && entry.run === run), false, "a run with no open point is no question");
-});
-
-test("clause 26: the run's page data marks each open point, each replaced answer, each continuing file, and counts the open points", { skip: posixOnly }, async (context) => {
-  const { view, act, run, audit, billing } = await served(context);
-  assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "unknown" })).status, 200);
-  assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "Retained for a year." })).status, 200);
-  let data = await view(run);
-  assert.equal(data.open, audit.length + billing.length - 1);
-  const auditView = data.migrations.find((migration) => migration.source.path === AUDIT);
-  const answered = auditView.points.find((point) => point.id === audit[0].id);
-  assert.equal(answered.open, false);
-  assert.equal(answered.answer.value, "Retained for a year.");
-  assert.equal(answered.history.length, 1, "the replaced answer is listed with the point");
-  assert.equal(answered.history[0].value, "unknown");
-  assert.equal(typeof answered.history[0].replacedAt, "string");
-  assert.ok(auditView.points.filter((point) => point.asked && point.id !== audit[0].id).every((point) => point.open === true && point.history.length === 0));
-  assert.equal(auditView.continuingAt, null);
-  assert.equal((await act(run, "migration-run.accept", { migration: auditView.id })).status, 200);
-  data = await view(run);
-  const continuing = data.migrations.find((migration) => migration.source.path === AUDIT);
-  assert.equal(typeof continuing.continuingAt, "string");
-  assert.ok(continuing.points.filter((point) => point.asked).every((point) => point.open === false), "a continuing file has no open point");
-  assert.equal(data.open, billing.length);
+  assert.deepEqual(await groups(), {}, "a run with no open point is no question");
 });

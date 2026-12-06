@@ -303,7 +303,7 @@ A teammate's answer starts nothing by itself on any computer.
 When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
 Which computer continued an answer, how, and how far it got is a shared record beside the question that names the answer's history entry and holds no session id, launch, choice, or note, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
 An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays under Answered, or under **Needs you** while its continuation failed, with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
-Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
+Under **Needs you**, after the permission requests, the questions, each group of a format migration run that asks you, and each group of a failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
 Attention also lists blocked slices, open findings, failed verifications, and active work.
 In a window as narrow as a phone, Attention opens on its list, and picking an item shows its card in place of the list, with **All items** to go back.
 A slice that is not done is a failed verification while its latest verification run failed, with the reason in words, such as `The tests failed, 2 tests failed`, until a later run passes or the slice is done.
@@ -312,7 +312,7 @@ Each filtered item opens where it is handled: a question opens Attention with th
 Questions are the recorded questions that wait for an answer and the notes left for you; problems are unreadable or invalid records, a missing or invalid roadmap, initiatives with a record that the roadmap does not list, the roadmap's open questions, and workflow settings warnings.
 Format findings are the requirement files, ADRs, glossaries, and feature files that break their Prism format, one item per kind of file, as `check_artifacts` reports them, in the checkout and in every record store scope the checkout sees.
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
-A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, one whose migration asks you offers **Answer**, and one whose migration runs or waits for a host offers **Open the run**.
+A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
@@ -328,28 +328,16 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 ### Format migration runs
 
-A [format migration run](workflow.md#format-migrations) that holds a point waiting for your answer is a question on Attention, also while Prism already applies another of its files, and Attention counts only those open points and lists only the files that hold one.
-A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
-A run that applied some of its files and not the others is partly applied, and lists as a failed run does, with only the files that did not apply and a card that says how many applied, such as `Prism applied 1 of the run's 2 files. Its 1 other file still breaks the format.`
-Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
-The page is titled `Format migration` with the kind of file, and for a record store scope its scope label, and shows the run's status, why Prism started it, when, and each file of the run with its path and scope.
-For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
-Text that an agent wrote, such as a summary, a recommendation, or a path inside it, is shown as plain text and never becomes a link.
-
-While the run holds a point that waits for your answer, the page shows its question under **Answer each point on its own**.
-It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press the point's own **Send answer**, which records that one point and shows `Answer recorded.`
-**Accept Prism's recommendations** on a file records Prism's recommendation as the answer to each of that file's points that has none yet.
-An answered point shows `Answered by` with who answered and when, and each answer it replaced, and its button reads **Change answer**, so you can change it until its file's last point is answered.
-Once a file's last point is answered, Prism applies that file with the files linked to it, while the run's other files keep asking: the file shows `Prism applies your answers` with each answer and who gave it, and takes no further answer.
-A file that fails holds back only itself, and when Prism refuses a send or an accept, the page shows why at that point or file and shows the run as it is now.
-The files that Prism already applied, because none of their points asked you, are listed under **1 file already applied**, or the number of files.
-A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
-When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.
-After the run applied, the page shows each statement map, each point Prism settled with its reason, and each point you answered with your answer and who answered when.
-After the run failed, the page shows the reason and offers **Run again**, which starts a new run of the files that still break their format.
-After the run partly applied, the page says `Partly applied` with how many of its files now keep the format and why the others did not, shows each applied file as an applied run shows it, lists each file that did not apply with its own reason, and offers **Run again**, which starts a new run of only the files that did not apply and still break their format.
-A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date and a link to the run's page.
+A [format migration run](workflow.md#format-migrations) lists on Attention one item for each group of linked migrations, the files that one migration reads and writes together, and never one for the run as a whole.
+A group that holds a point waiting for your answer is a question, also while Prism already applies another group of the run, and counts only its open points.
+A group whose migrations failed, in a failed or partly applied run, is a failed item with its reason until a later run of its files follows it, and a group that applied or holds no open point lists no item.
+A run that waits for a host is a problem with the reason.
+Each item is titled `Format migration · <first file>`, with `and <n> more` when its group reads or writes more than one file.
+Its card lists every file of the group, each source and each target, with how the group uses it, such as `rewritten in place` or `source, its text moves into ledger.md`, and its open points, as a row that opens that file's page.
+An asking group's card offers **Open the file**, where you answer each point as [Review a file in the record store](#review-a-file-in-the-record-store) describes.
+A failed group's card shows the reason, says that nothing of the group was applied and whether the run's other files applied, and offers **Run again**, which starts a new run of the run's files that still break their format after you confirm it.
+The review app has no page for a run, and nothing links to one.
+A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date, and its **Made from** row names the files it was made from.
 
 ## Changes you make in the page
 
@@ -707,7 +695,7 @@ It works on the initiative as an agent you started in a terminal would, and you 
 At the start of each launch and each resume, Prism tells the run that no person reads its messages.
 The run then asks you only through a gate that the review page shows, or it decides by itself where its autonomy lets it.
 Claude Code gets this note as an appended system prompt, Codex as the instructions of its thread, and an ACP agent as the last text block of its prompt.
-Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the run's own page.
+Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the pages of the files it proposes.
 
 ### Launch an initiative
 
@@ -858,7 +846,7 @@ Its groups come in this order, each with the count of what the Show choice shows
 Under a claim's own name the row shows the claim's label, and under a launched session's name it says when the session started, how its last run ended, and how many runs it had when more than one.
 **Host · model** names the harness and the model as `<harness> · <model>`, such as `Codex · gpt-5.5`, the harness alone without a model, and `Agent` when nothing names them.
 The harness reads by the label of Prism's list of hosts, so a launched session and a claim of one harness read the same, and a name a client gave itself is never shown as the harness.
-**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, which opens the run's page.
+**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, as text without a link, since a run has no page.
 Under it the row says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and a link to the slice that opens it, such as `design · Retention policy`, or the session's reason.
 **Time** is how long a launched session has run, which counts every second while it runs, `<n> min left` for a live claim, and `expired <time> ago` for an expired one.
 A session that waits offers **Answer**, which opens Attention with the question it waits on selected and its answer form shown; a running session offers **Stop**; any other session offers **Open**, which unfolds its details under its row.
