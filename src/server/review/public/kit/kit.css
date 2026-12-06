@@ -2872,6 +2872,34 @@ prism-inline-note > [slot="start"] {
   align-self: center;
 }
 
+/* ---------- prism-facts: each term beside its value in two columns, a long value wrapping inside the list ---------- */
+
+prism-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--prism-space-2) var(--prism-space-5);
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+prism-facts > dt {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+}
+
+prism-facts > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- prism-claim: an agent avatar, the holder, the activity with its phase facet, and the time left ---------- */
 
 prism-claim {
