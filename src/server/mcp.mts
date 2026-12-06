@@ -249,7 +249,7 @@ async function requestedGroup(argumentsValue: any) {
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
 // A presentation whose browser open failed leaves the person only the URL, and a tab opened from it can only read.
-const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in a tab that prism review opens on this or any machine that shares the records, and in the conversation only where Prism reads the review app as unreachable.";
 
 function reviewContent(url: string, review: any) {
   const fallback = review.privateServer?.();

@@ -25,7 +25,7 @@ When those inputs are missing, orchestration runs `ideate` first.
 
 `prism:ideate` starts with a roadmap entry, which stays an emerging work item until it cites Approved requirements and you confirm it ready.
 Before it writes any requirement, ideation asks you a round of at most five questions, each with a recommended answer, what the answer settles, and whether the item can become ready without it.
-You answer each question in the conversation or on the review app's Attention page.
+You answer each question on the review app's Attention page, on this or any machine that shares the records.
 Inside an orchestration, ideation returns an unanswered round to the orchestrator, which waits for your answers before it runs ideation again.
 Ideation records the links you give it, each research finding with its source, and research it could not do, and it records each architecture choice as a Draft ADR with at least two options, your preferred solution being one of them with your reason.
 When the requirements are Approved, ideation asks you to confirm the item ready, and when two items are one, an item holds independent parts, or an item is no longer wanted, it asks you to merge, split, or kill it.

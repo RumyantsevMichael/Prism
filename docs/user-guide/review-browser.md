@@ -21,7 +21,8 @@ The browser opens on Attention, or on the artifact you name, and later visits re
 Your [personal setting](workflow.md#personal-settings) `reviewBrowser` chooses the browser, and its default `auto` uses the internal browser in desktop sessions and the system browser in CLI sessions.
 Set it to `internal` or `external` to override this choice.
 The agent opens the internal browser on a review URL that carries no grant, so that tab can only read, as [Which tabs can make changes](#which-tabs-can-make-changes) explains.
-Answer the agent in the conversation instead, or ask it to present the review, which opens the system browser, or run `prism review` in the project.
+Answer in a tab that can make changes instead: ask the agent to present the review, which opens the system browser, or run `prism review` in the project, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains.
 When the selected browser is unavailable, Prism presents the URL and source artifacts.
 
 ### How the page stays current
@@ -178,7 +179,8 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention.
+Answer a question on Attention, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains, and never for the approval of a requirement or ADR, the correctness review that confirms a ship, or a work item's question, which count only when you answer them on Attention.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -312,7 +314,7 @@ The reason is one of these:
 To get a tab that can make changes, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
 Prism opens the browser with `open` on macOS, through the Windows URL handler on Windows, and with `xdg-open` on Linux.
 Under WSL it tries the Windows URL handler first, through the `rundll32.exe` that Windows puts on the WSL path, so the review opens in your Windows browser, and then `wslview` and `xdg-open`.
-When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in the conversation, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
+When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in a tab that `prism review` opens on this or any machine that shares the records, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
 The review app keeps the write sessions it issued when a newer session replaces it on the same port, and accepts none after it exits and starts again, so after such a restart open the review again the same way.
 Only a tab that can make changes counts as an open review tab, so a read-only tab never stops Prism from opening a tab that can.
 A session of an earlier Prism release that presents through a newer review app opens only tabs that can read, so for that session any open review tab still counts and it opens no further tab.
