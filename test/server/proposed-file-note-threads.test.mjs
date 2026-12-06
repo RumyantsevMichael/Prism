@@ -114,3 +114,34 @@ test("a note on a proposed file that does not exist yet takes a reply, an edit, 
   assert.equal(kept.state, "addressed");
   assert.equal(kept.replies.length, 2, "the note keeps its thread");
 });
+
+test("a note on a proposed file whose run fails shows again on a rerun's proposal of that file and stays with the file the rerun creates", { skip, timeout: 180000 }, async (context) => {
+  const { root, call, run, base, note } = await noted(context);
+  assert.equal((await call("fail_migration_run", { run, reason: "The audit file mixes two decisions." })).refused, false);
+  assert.equal((await readRun(call, run)).status, "failed");
+
+  // A rerun proposes the same file again, so its page shows the person's note again, and the file it creates keeps it.
+  const { rerunMigration } = await import("../../dist/server/workflow/migration-runs.mjs");
+  const rerun = (await rerunMigration(root, run, { name: AUTHOR.name, email: AUTHOR.email })).run.id;
+  const bare = await call("propose_migration", auditProposal(rerun, { target: NEW }));
+  const asked = bare.value.points.filter((point) => point.kind !== "remove-source").map((point) => ({ point, recommendation: "Leave it unknown until the team decides." }));
+  const removal = bare.value.points.filter((point) => point.kind === "remove-source").map((point) => ({ point, recommendation: "Keep it." }));
+  const proposed = await call("propose_migration", auditProposal(rerun, { target: NEW, asked: [...asked, ...removal] }));
+  assert.equal(proposed.refused, false, proposed.text);
+  assert.equal((await call("finish_migration_run", { run: rerun })).refused, false);
+  assert.ok((await notesOf(base)).some((item) => item.id === note.id), "the rerun's proposed file shows the note");
+  await applyRun(root, call, rerun, proposed);
+  assert.ok(((await call("get_artifact", { path: NEW })).value.notes ?? []).some((item) => item.id === note.id), "the file the rerun creates keeps the note");
+});
+
+test("a note on a proposed file whose run fails is not a note of an unrelated artifact that a write later creates at that path", { skip, timeout: 180000 }, async (context) => {
+  const { call, run } = await noted(context);
+  assert.equal((await call("fail_migration_run", { run, reason: "The audit file mixes two decisions." })).refused, false);
+  assert.equal((await readRun(call, run)).status, "failed");
+  const created = await call("update_artifact", { operations: [{ op: "write", path: NEW, content: auditContent({ problem: "Nobody can tell who changed a setting." }), expectedVersion: null }] });
+  assert.equal(created.refused, false, created.text);
+  const read = await call("get_artifact", { path: NEW });
+  assert.equal(read.refused, false, read.text);
+  assert.deepEqual(read.value.notes ?? [], [], "the new artifact shows none of the failed proposal's notes");
+  assert.equal(read.value.totalNotes ?? 0, 0);
+});
