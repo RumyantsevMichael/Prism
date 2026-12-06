@@ -47,5 +47,14 @@
     "endSession": {"method": "DELETE", "path": "/control/sessions/<session>", "since": 2, "response": {}},
     "launchRun": {"method": "POST", "path": "/control/runs", "since": 2, "body": {"projectRoot": "absolute path", "run": "a format migration run id, run-<16 hex>", "settings": "object or absent: the asking session's own CLAUDE_CONFIG_DIR, CODEX_HOME, CLAUDE_CODE_USE_BEDROCK, and CLAUDE_CODE_USE_VERTEX, the only names it may hold, which the run's host reads in place of the app's; a name absent uses the agent's default"}, "response": {}, "effect": "the app launches the run's agent session in its own process, apart from the answer, so a session context never launches one; a run that does not exist answers 404 { message }, and a projectRoot that is not absolute or does not exist, or settings of another name or type, answers 400"},
     "hook": {"method": "POST", "path": "/control/hooks", "since": 2, "body": {"hello": "a hello as for openSession", "hook": "a hook command's file name without its extension", "input": "the hook's standard input"}, "response": {"stdout": "string", "stderr": "string", "exitCode": "integer"}, "refusal": "404 { message: \"This Prism server has no hook <hook>.\" }, and 503 { message: \"This Prism server is stopping.\" } once the app is stopping"}
+  },
+  "viewerRoutes": {
+    "artifact": { "method": "GET", "path": "/api/artifact?path=<path>&commentOffset=<n>&noteOffset=<n>", "response": { "artifact": { "notes": "at most 20 notes from the 1-based noteOffset, oldest first, each as get_artifact returns it except that its block holds its text and shown whatever its size", "totalNotes": "integer", "nextNoteOffset": "integer or null", "blocks": "every block of the version as { index, kind, startLine, endLine, text, shown }, whole whatever its size" } } },
+    "actions": { "method": "GET", "path": "/api/actions?target=<target>" },
+    "applyAction": { "method": "POST", "path": "/api/actions/apply", "body": { "action": "string", "target": "string", "input": "object of field values, each a string", "revision": "string" } },
+    "noteTargets": {
+      "artifact:<scope label>:<path>": "note.write with inputs block (decimal index), words (JSON { text, start } on the block's shown text, or empty for the whole block), text, and mentions (JSON array of { kind, id }), applied against the artifact's version as its revision",
+      "note:<scope label>:<location below the scope's folder>#<note id>": "note.reply with text and mentions; note.edit with reply, text, and mentions, available only to the author; note.address on an open note; note.reopen on an addressed one; each applied against the note's newest change file name as its revision"
+    }
   }
 }

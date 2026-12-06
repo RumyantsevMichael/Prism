@@ -169,6 +169,25 @@ const codeRowsOf = (rows: any[], difference: boolean) => `<prism-code rows>${row
 // A scroll map beside a scrolling list of rows: the rows' count, and each mark as its kind, first row, and number of rows.
 const scrollMapOf = (total: number, marks: any[], text = "A line of the file") => `<div class="catalog-scroller"><div class="catalog-scroller-rows">${repeat(total, (index: number) => `<div class="prism-code-row">${index + 1} ${html(text)}</div>`)}</div><prism-scroll-map total="${total}">${marks.map(([kind, row, rows]) => `<span data-kind="${kind}" data-row="${row}" data-rows="${rows}"></span>`).join("")}</prism-scroll-map></div>`;
 
+
+// A kit button that opens its popover beside itself, as a note opens beside its words; below names the stage as the text column, so the popover falls back to below the button.
+function anchoredFor(caption: any, body: any, { heading, foot = "", below = false }: { heading: string; foot?: string; below?: boolean }) {
+  const popover = id("catalog-anchored");
+  return `<prism-button data-anchors="${popover}"${below ? " data-below" : ""}>${caption}</prism-button><prism-popover id="${popover}" heading="${heading}">${body}${foot ? `<div slot="foot">${foot}</div>` : ""}</prism-popover>`;
+}
+
+// Notes on a document: an author line, a note, a thread, the actions, and the reply box with its mention picker.
+const noteAuthor = (name: string, { agent = false, item = "", time = "2 min" }: any = {}) => `<span slot="author"><prism-avatar${agent ? "" : ` kind="person" hue="2"`} name="${html(name)}"></prism-avatar><strong>${html(name)}</strong>${item ? `<span>${html(item)}</span>` : ""}<prism-time>${time}</prism-time></span>`;
+const noteActions = (author = false) => `<div slot="actions"><prism-button size="sm" variant="ghost">Reply</prism-button><prism-button size="sm" variant="ghost">Mark addressed</prism-button>${author ? `<prism-button size="sm" variant="ghost">Edit</prism-button>` : ""}</div>`;
+const noteThread = (count: number) => `<ol slot="thread">${repeat(count, (index: number) => `<li><strong>${index % 2 ? "Claude" : "Dana Okafor"}</strong> Reply ${index + 1} on the export's signature.</li>`)}</ol>`;
+const mentionKinds = `<prism-mention-kind value="item" label="Work item" hint="Reaches the sessions working on it now"><prism-list-item value="billing">Billing</prism-list-item><prism-list-item value="reports">Export activity reports</prism-list-item></prism-mention-kind><prism-mention-kind value="session" label="Agent session" hint="Continues that session's work"><prism-list-item value="session-0123456789abcdef">Claude · Authorize report access</prism-list-item><prism-list-item value="session-fedcba9876543210">Codex · Retry timed-out requests</prism-list-item></prism-mention-kind>`;
+// A composer whose text the catalog types into, so the picker shows the step the text reaches; choose picks that many kinds down with the keys.
+function composerOf(text: string, { choose = -1, kinds = mentionKinds }: { choose?: number; kinds?: string } = {}) {
+  const field = id("catalog-note-text");
+  return `<div class="catalog-composer"><prism-field id="${field}" type="textarea" label="Your note" value="${html(text)}" data-catalog-types="${choose}"></prism-field><prism-mention-picker for="${field}">${kinds}</prism-mention-picker></div>`;
+}
+const noteDoc = (blocks: string) => `<div class="catalog-notes"><prism-doc notes>${blocks}</prism-doc></div>`;
+
 const SPECIMENS: Record<string, any> = {
   "prism-button": {
     default: `<prism-button>Apply</prism-button>`,
@@ -512,7 +531,10 @@ const SPECIMENS: Record<string, any> = {
     open: popoverFor("Show the record", `<p>Opens anchored to its button and stays inside the window.</p><prism-button size="sm">Copy link</prism-button>`, { heading: "Record" }),
     "long-content": popoverFor("Show many lines", repeat(30, (index: number) => `<p>Line ${index + 1} of a popover that scrolls inside itself.</p>`), { heading: "Many lines" }),
     "long-text": popoverFor(LONG, `<p>${LONG} ${LONG}</p>`, { heading: LONG }),
-    "unbroken-name": popoverFor(UNBROKEN, `<p>${UNBROKEN}</p>`, { heading: UNBROKEN })
+    "unbroken-name": popoverFor(UNBROKEN, `<p>${UNBROKEN}</p>`, { heading: UNBROKEN }),
+    anchored: anchoredFor("Open a note beside this", `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too?</p>${noteActions(true)}</prism-note>`, { heading: "Note on Signed export" }),
+    "anchored-below": anchoredFor("Open a note below this", `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>The margin is too narrow, so the note opens below its words.</p></prism-note>`, { heading: "Note on Signed export", below: true }),
+    "pinned-foot": anchoredFor("Open a long thread", `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(16)}</prism-note>`, { heading: "Note on Signed export", foot: `<prism-field type="textarea" label="Reply"></prism-field>` })
   },
   "prism-hover-card": {
     short: hoverCardFor("Show a short card", `<p class="eyebrow">Initiative</p><h3>Shared record store</h3><p>Let every checkout and machine of a workspace share one record store.</p>`),
@@ -633,6 +655,7 @@ const SPECIMENS: Record<string, any> = {
   "prism-doc": {
     default: `<prism-doc><h3>Contract</h3><p>The review server serves every file under the kit folder.</p></prism-doc>`,
     rich: `<prism-doc><h2>Retries</h2><p>A request retries with <code>backoff</code> until <a href="#entry-prism-doc">a total deadline</a>.</p><ul><li>Each retry waits longer.</li><li>No retry outlives the deadline.</li></ul><blockquote><p>Retries never hide a failure.</p></blockquote><table><tr><th>Term</th><th>Meaning</th></tr><tr><td>Deadline</td><td>The time the last retry must end by.</td></tr></table><pre><code><span class="tok-keyword">const</span> deadline = <span class="tok-number">30</span>;</code></pre></prism-doc>`,
+    notes: noteDoc(`<h3 data-block="0">Signed export</h3><p data-block="1">The system shall produce a report <mark data-notes="n-1">signed with the <mark data-notes="n-1 n-2">service key</mark></mark> within one minute.<prism-note-marker count="2" state="open" label="2 open notes"></prism-note-marker></p><p data-block="2" data-notes="n-3" data-current>A signature lets a reader check the report.<prism-note-marker count="1" state="open" current label="1 open note"></prism-note-marker></p><p data-block="3" data-notes="n-4" data-tone="changed">Downloads need a fresh sign-in.<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker></p><p data-block="4">An addressed note highlights nothing.<prism-note-marker count="12" state="addressed" label="12 addressed notes"></prism-note-marker></p>`),
     diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p></prism-doc>`,
     "long-text": `<prism-doc><h3>${LONG}</h3><p>${LONG} ${LONG}</p></prism-doc>`,
     "unbroken-name": `<prism-doc><h3>${UNBROKEN}</h3><p><code>${UNBROKEN}</code></p><table><tr><th>${UNBROKEN}</th><td>${UNBROKEN}</td></tr></table></prism-doc>`
@@ -785,6 +808,59 @@ const third = 3;</code></pre></prism-code>`,
     info: noteOf("info", "Shown for the chosen branch only."),
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
+  },
+  "prism-note-marker": {
+    open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,
+    addressed: `<prism-note-marker count="2" state="addressed" label="2 addressed notes"></prism-note-marker>`,
+    changed: `<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker>`,
+    current: `<prism-note-marker count="3" state="open" current label="3 open notes"></prism-note-marker><prism-note-marker count="2" state="addressed" current label="2 addressed notes"></prism-note-marker>`,
+    "two-digits": `<prism-note-marker count="12" state="open" label="12 open notes"></prism-note-marker><prism-note-marker count="99" state="addressed" label="99 addressed notes"></prism-note-marker>`,
+    "long-text": `<prism-note-marker count="123456" state="open" label="${LONG}"></prism-note-marker>`,
+    "unbroken-name": `<prism-note-marker count="7" state="open" label="${UNBROKEN}"></prism-note-marker>`
+  },
+  "prism-note-nav": {
+    "none-chosen": `<prism-note-nav total="4"></prism-note-nav>`,
+    chosen: `<prism-note-nav index="2" total="4"></prism-note-nav>`,
+    "no-open-notes": `<prism-note-nav total="0"></prism-note-nav>`,
+    "long-text": `<prism-note-nav index="12345" total="123456"></prism-note-nav>`,
+    "unbroken-name": `<div class="catalog-narrow"><prism-note-nav index="99999" total="123456"></prism-note-nav></div>`
+  },
+  "prism-note": {
+    open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
+    question: `<prism-note type="question" state="open">${noteAuthor("Claude", { agent: true, item: "Authorize report access" })}<p>Should links expire after one hour?</p>${noteActions()}</prism-note>`,
+    changed: `<prism-note type="comment" state="open" changed>${noteAuthor("Dana Okafor")}<p slot="on">Written on “links expire”</p><blockquote slot="earlier">Requirement: links expire.</blockquote><p>Is an hour enough?</p>${noteActions()}</prism-note>`,
+    gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on “<s>Scheduled exports</s>”</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
+    addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,
+    collapsed: `<prism-note type="comment" state="addressed" collapsed>${noteAuthor("Dana Okafor-Lindqvist")}<p>${LONG}</p>${noteThread(2)}</prism-note>`,
+    thread: `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(3)}${noteActions()}<div slot="composer">${composerOf("")}</div></prism-note>`,
+    "long-text": `<prism-note type="question" state="open" changed>${noteAuthor(LONG, { agent: true, item: LONG })}<p slot="on">Written on “${LONG}”</p><blockquote slot="earlier">${LONG}</blockquote><p>${LONG} ${LONG}</p>${noteThread(1)}${noteActions(true)}</prism-note>`,
+    "unbroken-name": `<prism-note type="comment" state="addressed" collapsed>${noteAuthor(UNBROKEN, { agent: true, item: UNBROKEN })}<p>${UNBROKEN}</p>${noteThread(1)}</prism-note>`
+  },
+  "prism-mention": {
+    item: `<p class="catalog-note">Ask <prism-mention kind="item">Export activity reports</prism-mention> first.</p>`,
+    session: `<p class="catalog-note">Ask <prism-mention kind="session">Claude · Authorize report access</prism-mention> first.</p>`,
+    delivered: `<prism-mention kind="session" state="delivered">Claude · Authorize report access</prism-mention>`,
+    pending: `<prism-mention kind="session" state="pending">Claude · Review</prism-mention>`,
+    "not-reached": `<prism-mention kind="session" state="not-reached">Claude · Retries</prism-mention>`,
+    reached: `<prism-mention kind="item" state="reached">Export activity reports</prism-mention>`,
+    kept: `<prism-mention kind="item" state="kept">Audit follow-up</prism-mention>`,
+    reason: `<prism-mention kind="session" state="not-reached" reason="The session ended, and no wake or resume could continue it.">Claude · Retries</prism-mention>`,
+    "long-text": `<p class="catalog-note">${LONG} <prism-mention kind="item" state="kept" reason="${LONG}">${LONG}</prism-mention></p>`,
+    "unbroken-name": `<p class="catalog-note"><prism-mention kind="session" state="pending" reason="${UNBROKEN}">${UNBROKEN}</prism-mention></p>`
+  },
+  "prism-mention-picker": {
+    closed: composerOf("Look at the export"),
+    kinds: composerOf("Look @"),
+    names: composerOf("Look @codex", { choose: 1 }),
+    "no-match": composerOf("Look @nobody", { choose: 1 }),
+    "long-text": composerOf("@", { choose: 0, kinds: `<prism-mention-kind value="item" label="${LONG}" hint="${LONG}"><prism-list-item value="long">${LONG}</prism-list-item></prism-mention-kind>` }),
+    "unbroken-name": composerOf("@", { choose: 0, kinds: `<prism-mention-kind value="item" label="${UNBROKEN}" hint="${UNBROKEN}"><prism-list-item value="unbroken">${UNBROKEN}</prism-list-item></prism-mention-kind>` })
+  },
+  "prism-mention-kind": {
+    kind: composerOf("@"),
+    names: composerOf("@", { choose: 0 }),
+    "long-text": composerOf("@", { kinds: `<prism-mention-kind value="item" label="${LONG}" hint="${LONG}"><prism-list-item value="long">${LONG}</prism-list-item></prism-mention-kind>` }),
+    "unbroken-name": composerOf("@", { kinds: `<prism-mention-kind value="item" label="${UNBROKEN}" hint="${UNBROKEN}"><prism-list-item value="unbroken">${UNBROKEN}</prism-list-item></prism-mention-kind>` })
   }
 };
 
@@ -932,14 +1008,32 @@ await loadPreferences();
 apply();
 // Specimen buttons open their dialog, show a toast message, or show or hide a hover card beside themselves; a click elsewhere hides an open hover card.
 scope!.addEventListener("click", (event) => {
-  const button = (event!.target as any).closest?.("prism-button[data-opens], prism-button[data-toast], prism-button[data-shows-card]");
+  const button = (event!.target as any).closest?.("prism-button[data-opens], prism-button[data-toast], prism-button[data-shows-card], prism-button[data-anchors]");
   for (const card of document.querySelectorAll("prism-hover-card:not([hidden])")) if (!card.contains(event!.target as any) && card.id !== button?.dataset.showsCard) (card as any).hidden = true;
   if (!button) return;
   if (button.dataset.showsCard) {
     const card = document.getElementById(button.dataset.showsCard) as any;
     if (card.hidden) card.showAt(button);
     else card.hidden = true;
+  } else if (button.dataset.anchors) {
+    const popover = document.getElementById(button.dataset.anchors) as any;
+    if (popover?.isOpen) popover.close();
+    else popover?.anchorTo(button, button.hasAttribute("data-below") ? button.closest(".catalog-stage") : button);
   } else if (button.dataset.opens) (document.getElementById(button.dataset.opens) as any)?.show();
   else (document.querySelector("prism-toast") as any)?.show(button.dataset.toast, { tone: button.dataset.tone, action: button.dataset.toastAction ? { text: button.dataset.toastAction, run: () => {} } : undefined });
 });
+// A composer's specimen types its text, so its mention picker shows the step that text reaches, and presses Down that many times and Enter to choose a kind.
+customElements.whenDefined("prism-mention-picker").then(() => requestAnimationFrame(() => {
+  for (const field of scope!.querySelectorAll("prism-field[data-catalog-types]")) {
+    const control = (field as any).control;
+    if (!control) continue;
+    control.setSelectionRange(control.value.length, control.value.length);
+    control.dispatchEvent(new Event("input", { bubbles: true }));
+    const choose = Number((field as HTMLElement).dataset.catalogTypes);
+    if (choose < 0) continue;
+    const press = (key: string) => control.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    for (let step = 0; step < choose; step += 1) press("ArrowDown");
+    press("Enter");
+  }
+}));
 scope!.setAttribute("aria-busy", "false");

@@ -28,6 +28,7 @@ export const isCloudSessionId = (value: unknown): value is string => typeof valu
 
 /** The only text a wake sends: the gate, what it belongs to, and that its answer is in Prism's records. */
 export function wakePointer(subject: AskerResume) {
+  if (subject.gate === null) return `Prism: the person wrote to you in note ${subject.note} on ${subject.artifact} in the review app. Read it with get_artifact before you continue.`;
   return `Prism: question ${subject.gate} of ${askerSubject(subject)} has an answer in the review app. Read it from Prism's records before you continue.`;
 }
 

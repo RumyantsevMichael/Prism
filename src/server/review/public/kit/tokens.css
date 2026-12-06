@@ -227,6 +227,11 @@
   --prism-color-group-4-tint: var(--prism-color-info-soft);
   --prism-color-group-5-tint: var(--prism-color-person-3);
   --prism-color-group-6-tint: var(--prism-color-agent);
+  /* Note highlights: words or a block with an open note, words two notes share, the note that is open now, and a note whose words are gone, drawn from the accent and warning hues. */
+  --prism-color-note: var(--prism-color-accent-soft);
+  --prism-color-note-shared: color-mix(in srgb, var(--prism-color-accent) 14%, var(--prism-color-accent-soft));
+  --prism-color-note-current: color-mix(in srgb, var(--prism-color-accent) 26%, var(--prism-color-accent-soft));
+  --prism-color-note-changed: var(--prism-color-warning-soft);
   --prism-color-avatar-edge: rgb(19 18 25 / 0.1);
   --prism-gradient-canvas: radial-gradient(1100px 280px at 50% 0%, rgb(122 92 255 / 0.07), transparent 72%);
   --prism-shadow-island: 0 1px 2px rgb(19 18 25 / 0.05), 0 4px 14px rgb(19 18 25 / 0.05);
@@ -333,6 +338,11 @@
   --prism-color-group-4-tint: var(--prism-color-info-soft);
   --prism-color-group-5-tint: var(--prism-color-person-3);
   --prism-color-group-6-tint: var(--prism-color-agent);
+  /* Note highlights: words or a block with an open note, words two notes share, the note that is open now, and a note whose words are gone, drawn from the accent and warning hues. */
+  --prism-color-note: var(--prism-color-accent-soft);
+  --prism-color-note-shared: color-mix(in srgb, var(--prism-color-accent) 14%, var(--prism-color-accent-soft));
+  --prism-color-note-current: color-mix(in srgb, var(--prism-color-accent) 26%, var(--prism-color-accent-soft));
+  --prism-color-note-changed: var(--prism-color-warning-soft);
   --prism-color-avatar-edge: rgb(255 255 255 / 0.1);
   --prism-gradient-canvas: radial-gradient(1100px 280px at 50% 0%, rgb(140 121 255 / 0.1), transparent 72%);
   --prism-shadow-island: 0 0 0 1px rgb(0 0 0 / 0.35), 0 6px 20px rgb(0 0 0 / 0.3);

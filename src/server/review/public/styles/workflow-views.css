@@ -942,6 +942,20 @@
   background: var(--prism-color-sunken);
 }
 
+/* The block a question at a document is about, as a reader sees it, with the words the question names marked. */
+.gate-question-block {
+  margin: 0;
+  min-width: 0;
+  padding: var(--prism-space-2) var(--prism-space-5);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-line-strong);
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.gate-question-block > p {
+  margin: 0;
+}
+
 .gate-evidence {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(calc(var(--prism-sidebar-width) / 2), 1fr));

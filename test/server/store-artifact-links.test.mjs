@@ -7,7 +7,7 @@ import { artifactKinds, parseWorkflowConfig } from "../../dist/server/workflow/w
 import { git, isolateGit, networkStore, place, requirementFile, server, startApp, storeCheckout, workspaceId, writeArtifact } from "./fixtures/workspace-view.mjs";
 import { launch, settle, skip } from "./fixtures/kit-browser.mjs";
 
-// A workspace page's store artifacts: one comment target per artifact, the server's links agreeing with the page's renderer, and a palette that lists each store artifact once by scope.
+// A workspace page's store artifacts: one note target per artifact, the server's links agreeing with the page's renderer, and a palette that lists each store artifact once by scope.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -38,14 +38,14 @@ test("an artifact target names a store artifact only under the label of the scop
     const listed = await actions(alias);
     assert.equal(listed.status, 404, `${alias}: ${listed.body}`);
     assert.equal(listed.json.code, "unknown_target", alias);
-    const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "artifact.comment", target: alias, input: { line: "1", text: "Under another label" }, revision: "0" });
-    assert.notEqual(applied.status, 200, `${alias} takes no comment: ${applied.body}`);
+    const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "note.write", target: alias, input: { block: "0", text: "Under another label", mentions: "[]" }, revision: "0" });
+    assert.notEqual(applied.status, 200, `${alias} takes no note: ${applied.body}`);
   }
   const target = "artifact:api:requirements/billing.md";
   const listed = await actions(target);
   assert.equal(listed.status, 200, listed.body);
-  const action = listed.json.actions.find((item) => item.id === "artifact.comment");
-  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "artifact.comment", target, input: { line: "1", text: "Looks right" }, revision: action.revision });
+  const action = listed.json.actions.find((item) => item.id === "note.write");
+  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "note.write", target, input: { block: "0", text: "Looks right", mentions: "[]" }, revision: action.revision });
   assert.equal(applied.status, 200, applied.body);
   const component = await actions("artifact:api/billing:requirements/totals.md");
   assert.equal(component.status, 200, component.body);

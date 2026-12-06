@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
@@ -156,7 +156,7 @@ const isQuietConflict = (relative: string) => isClaimFile(relative) || isContinu
 const isArtifactFile = (relative: string) => relative.startsWith(`${ARTIFACTS}/`);
 // An artifact's status record, its identity, and its accepted bytes change with the artifact under the artifact lock, so a sync stages them with the artifacts, and a status record that changed on both sides keeps the upstream one as a record does.
 // The ledger of a move of a checkout's artifacts, and each comment on an artifact, are written under the same lock, so no commit holds the ledger without the artifacts it lists.
-const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
+const STATUS_FOLDERS = [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS];
 const isStatusFile = (relative: string) => STATUS_FOLDERS.some((folder) => relative.startsWith(`${folder}/`));
 const isGuardedFile = (relative: string) => isArtifactFile(relative) || isStatusFile(relative);
 const guardedFolder = (relative: string) => [ARTIFACTS, ...STATUS_FOLDERS].find((folder) => relative.startsWith(`${folder}/`)) ?? null;
@@ -2633,23 +2633,31 @@ const identityPath = (location: any) => `${ARTIFACT_IDENTITY}/${location}`;
 const statusPath = (location: any) => `${ARTIFACT_STATUS}/${location}/${STATUS_RECORD_NAME}`;
 const isIdentityFile = (relative: string) => relative.startsWith(`${ARTIFACT_IDENTITY}/`);
 
-/** The artifact location that a status record or a comment file belongs to, or null for any other path. */
+/** The artifact location that a status record, a comment file, or a note's change file belongs to, or null for any other path. */
 function derivedLocation(file: string) {
   if (file.startsWith(`${ARTIFACT_STATUS}/`) && file.endsWith(`/${STATUS_RECORD_NAME}`)) return file.slice(ARTIFACT_STATUS.length + 1, -(STATUS_RECORD_NAME.length + 1)) || null;
+  // A note's change file sits in its note's folder, so its location is the path between artifact-notes/ and that folder.
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) {
+    const folder = file.lastIndexOf("/", file.lastIndexOf("/") - 1);
+    return folder > ARTIFACT_NOTES.length ? file.slice(ARTIFACT_NOTES.length + 1, folder) : null;
+  }
   if (!file.startsWith(`${ARTIFACT_COMMENTS}/`)) return null;
   const location = file.slice(ARTIFACT_COMMENTS.length + 1, file.lastIndexOf("/"));
   return file.lastIndexOf("/") > ARTIFACT_COMMENTS.length ? location : null;
 }
 
-// What a file of a location is to its artifact, the same at every location: its bytes, its status record, or one comment by its file name.
+// What a file of a location is to its artifact, the same at every location: its bytes, its status record, one comment by its file name, or one change to a note by its note's id and file name.
+// A note's change file keeps its bytes wherever its artifact goes, since a note records the location it was written at.
 function roleOf(file: string, location: any) {
   if (file === `${ARTIFACTS}/${location}`) return "artifact";
   if (file === statusPath(location)) return "status";
+  if (file.startsWith(`${ARTIFACT_NOTES}/`)) return `note/${file.slice(ARTIFACT_NOTES.length + location.length + 2)}`;
   return `comment/${file.slice(ARTIFACT_COMMENTS.length + location.length + 2)}`;
 }
 function rolePath(role: any, location: any) {
   if (role === "artifact") return `${ARTIFACTS}/${location}`;
   if (role === "status") return statusPath(location);
+  if (role.startsWith("note/")) return `${ARTIFACT_NOTES}/${location}/${role.slice("note/".length)}`;
   return `${ARTIFACT_COMMENTS}/${location}/${role.slice("comment/".length)}`;
 }
 
