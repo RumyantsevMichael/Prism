@@ -170,8 +170,9 @@ type Options = {
 
 /**
  * A note that the page supplies beside the artifact's stored notes, such as Prism's question about one point of a format migration:
- * it shows under its block on every width, authored as author says, with its text and the nodes body draws, and takes no reply, since no session waits on it.
- * An addressed one starts collapsed; block null, or a block the page does not show, puts it after the document.
+ * it is placed as a stored note is, highlighted, counted in its block's marker and the note navigator, and opened in a popover on a wide window, and under its block on a phone,
+ * authored as author says, with its text and the nodes body draws, and takes no reply, since no session waits on it.
+ * An addressed one starts collapsed; block null, or a block the page does not hold, puts it after the document.
  */
 export type SuppliedNote = { id: string; block: number | null; type: "question" | "comment"; state: "open" | "addressed"; author: any; at: string | null; text: string; body?: () => Node[] };
 
@@ -207,8 +208,13 @@ class Controller {
 
   constructor(options: Options) {
     this.options = options;
-    this.notes = options.data.artifact?.notes ?? [];
     this.blocks = options.data.artifact?.blocks ?? [];
+    // A supplied note joins the stored ones at its block, so it is highlighted, counted, opened, and stepped through as they are.
+    const supplied = (options.supplied ?? []).map((note) => ({
+      id: note.id, type: note.type, state: note.state, author: note.author, at: note.at ?? "", text: note.text, supplied: note,
+      placement: Number.isInteger(note.block) && this.blocks[note.block!] ? { index: note.block, status: "kept" } : null
+    }));
+    this.notes = [...(options.data.artifact?.notes ?? []), ...supplied];
     this.doc = options.root.querySelector("prism-doc[notes]");
     this.view = (options.state.notes ??= { open: null, current: null, expanded: [], earlier: [], folded: {}, drafts: {}, tapped: null, phoneComposer: null });
     this.narrow = narrow();
@@ -671,7 +677,8 @@ class Controller {
     for (const note of notes) {
       const popover = this.popover(`note:${note.id}`, `${note.type === "question" ? "Question" : "Note"} on ${this.noteSection(note)}`);
       popover.append(this.noteElement(note, { popover: true }));
-      popover.append(this.replyComposer(note, { slot: "foot" }));
+      // A supplied note takes no reply, since no session waits on it.
+      if (!note.supplied) popover.append(this.replyComposer(note, { slot: "foot" }));
       const anchor = this.anchorOf(note);
       if (!anchor) { this.popovers.delete(`note:${note.id}`); popover.remove(); continue; }
       popover.anchorTo(anchor, this.column());
@@ -865,6 +872,7 @@ class Controller {
   }
 
   noteElement(note: any, { popover = false, collapsible = false, inline = false }: { popover?: boolean; collapsible?: boolean; inline?: boolean } = {}) {
+    if (note.supplied) return this.suppliedElement(note.supplied);
     const status = note.placement?.status;
     const wordsGone = Boolean(note.words) && status !== "gone" && note.placement?.words?.status === "gone";
     const element: any = make("prism-note", { type: note.type === "question" ? "question" : "comment", state: note.state, "data-note": note.id });
@@ -1290,7 +1298,7 @@ class Controller {
       slot.append(section);
       return;
     }
-    const gone = this.notes.filter((note) => !this.placed(note));
+    const gone = this.notes.filter((note) => !this.placed(note) && !note.supplied);
     if (!gone.length) return;
     const section = make("section", { class: "notes-after notes-gone", "aria-labelledby": "notes-gone-heading" });
     section.append(
@@ -1303,23 +1311,14 @@ class Controller {
 
   // ---------- Supplied notes ----------
 
+  // A supplied note at no block the page holds follows the document; the others are placed with the stored notes, and a diagram's view lists every note already.
   drawSupplied() {
-    const supplied = this.options.supplied ?? [];
-    if (!supplied.length) return;
-    let after: HTMLElement | null = null;
-    for (const note of supplied) {
-      const element = this.suppliedElement(note);
-      const block = note.block === null ? null : this.blockElement(note.block);
-      if (block && !this.isFile()) {
-        this.insertAfterBlock(block, element);
-        continue;
-      }
-      if (!after) {
-        after = make("section", { class: "notes-after", "data-supplied-notes": "" });
-        this.options.root.querySelector("[data-notes-after]")?.append(after);
-      }
-      after.append(element);
-    }
+    if (this.isFile()) return;
+    const unplaced = this.notes.filter((note) => note.supplied && !this.placed(note));
+    if (!unplaced.length) return;
+    const after = make("section", { class: "notes-after", "data-supplied-notes": "" });
+    for (const note of unplaced) after.append(this.suppliedElement(note.supplied));
+    this.options.root.querySelector("[data-notes-after]")?.append(after);
   }
 
   suppliedElement(note: SuppliedNote) {
