@@ -235,11 +235,13 @@ function gateAsker(item: any) {
   const line = asker.known
     ? `<div class="gate-asker-text"><p class="gate-asker-who"><prism-button id="${id}" variant="ghost" size="sm" shrink>${avatar(' aria-hidden="true"')}<strong class="gate-asker-name">${name}</strong><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>${state}</p>${where ? `<p class="gate-asker-where">${escapeHtml(where)}</p>` : ""}</div>`
     : `${avatar()}<div class="gate-asker-text"><p class="gate-asker-who"><strong>${name}</strong>${state}</p></div>`;
+  // The details popover follows the section rather than sitting in it, since a kit popover carries its own hidden Close button,
+  // and the Asked by line holds only the asker's button; the popover opens in the top layer, so where it sits does not move it.
   return `<section class="gate-asker" aria-label="Asked by">
     <p class="label-caps">Asked by</p>
-    <div class="gate-asker-line">${line}</div>${asker.known ? askerDetails(asker, id) : ""}
+    <div class="gate-asker-line">${line}</div>
     ${asker.reach ? `<p class="gate-asker-note">${escapeHtml(asker.reach)}</p>` : ""}${wake}${gateHolder(item)}
-  </section>`;
+  </section>${asker.known ? askerDetails(asker, id) : ""}`;
 }
 
 // The agent whose live claim holds the slice, for what, and how long the claim has left; it is not always the session that asked, so it is named apart.
