@@ -1090,7 +1090,8 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 
 /**
  * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake, askedAt, session, accountKnown },
- * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id;
+ * read from the gate's shared asker record and, for a session of this machine, from its kept session; only session, the link that opens a cloud asker, carries
+ * that cloud session's id in its url, and no other field names a session id;
  * and its continuation: { kind, state, reason, at, machine, thisMachine, target, teammate, by } from its shared continuation record, where
  * target is { kind, machine, thisMachine } or null, teammate whether the answer is not this computer's, and by the answer's author, or null without one,
  * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
