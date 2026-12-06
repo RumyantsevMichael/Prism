@@ -70,7 +70,6 @@ dist/                # generated runtime and browser assets, same layout as src/
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
 vendor/plantuml/     # pinned MIT PlantUML browser runtime
-bin/                 # MCP and standalone review launchers
 .claude-mcp.json     # Claude MCP server definition
 .codex-mcp.json      # native Codex MCP server definition
 ```
@@ -82,6 +81,8 @@ Putting a shared component inside either manifest directory breaks one or both p
 Do not name the Claude MCP definition `.mcp.json`.
 Claude Code also reads a root `.mcp.json` as project config when a session runs in this repository.
 That project server has no `${CLAUDE_PLUGIN_ROOT}` value, so it fails to start.
+Do not add a root `bin/` folder.
+Claude Code puts every file in it on the Bash tool's `PATH`, and claude.ai and Cowork refuse a plugin that has one, so every command the plugin runs is a file under `dist/` that its caller runs by path.
 
 ### Requirements, ADRs, and plans
 
@@ -236,6 +237,15 @@ A test that starts a server, a browser, or a child process stops it before the f
 
 Give every temporary folder to `removeLast` rather than to `defer` or an after hook, so its removal never depends on the order in which the test made the folder and started the processes.
 
+### Starting Git
+
+Server code starts Git only through `execGit`, `execGitAsync`, or `spawnGit` in `src/server/git.mts`, and a test fails on any other start of Git.
+The module answers a command that only reads objects, such as `cat-file blob`, `cat-file -s`, `rev-parse --verify`, or a `cat-file --batch` listing, from one `cat-file` process that stays open for the repository.
+So a read for each record or file costs one message to that process instead of one new process.
+A new process takes several milliseconds, and on Windows far longer.
+Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
+Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
+
 ### Review app design values
 
 Every design value of the review app, such as a color, size, radius, shadow, blur, layer, font, or motion duration, lives in `src/server/review/public/kit/tokens.css`.
@@ -272,7 +282,7 @@ Every screen is on the kit, so the guard finds nothing, and `test/server/review-
 Run a local human review from the repository root:
 
 ```bash
-./bin/prism review
+node dist/server/cli.mjs review
 ```
 
 To try the entity-first review browser, run `node scripts/review-demo/seed.mjs` and start the review command it prints.
@@ -342,7 +352,7 @@ The Code place mockups in `scripts/review-demo/mockups/code-place/` have their o
 node scripts/review-demo/code-compare.mjs --out /tmp/code-compare
 ```
 
-It builds its own Code demo workspace with `codePlaceWorkspace` from `test/server/fixtures/code-place.mjs`, the workspace that the Code place's frozen tests share: a record store that registers `api`, `infra`, `mobile`, and `web`, with code content on for all but `mobile`, and slices verified on pushed branches of `api`.
+It builds its own Code demo workspace with `codePlaceWorkspace` from `test/server/fixtures/code-place.mjs`, the workspace that the Code place's frozen tests share: a record store that registers `api`, `infra`, `mobile`, and `web`, which Prism clones, and slices verified on pushed branches of `api`.
 Building it takes about ten seconds, and it is removed when the comparison ends.
 The claims of its verified slices last 30 minutes, which the comparison stays well within.
 For each scene in `scenes.json`, `all` and `work-picked` at 1440 pixels in light and dark and `tree`, `file`, and `drawer` at 390 pixels in light, it injects the kit markup of `content.mjs` into that workspace's review app, with the short host name of this machine as the claim label, and puts the app's own Code page into the same state at the same window width and theme.
@@ -529,7 +539,7 @@ Release-please computes the version from commit prefixes, so the proposed versio
 Check that the proposed bump matches the actual behavior change before merging.
 
 Users install a package, not this repository.
-A package holds only what runs: both manifests, the marketplace files, the MCP definitions, `skills/`, `hooks/`, `dist/`, `bin/`, `vendor/`, `assets/`, the README, the license and notices, and the changelog.
+A package holds only what runs: both manifests, the marketplace files, the MCP definitions, `skills/`, `hooks/`, `dist/`, `vendor/`, `assets/`, the README, the license and notices, and the changelog.
 Each package is one commit on the `package` line, whose history holds only packages, and its tag is `prism--v<version>`.
 Both catalog entries on `main` pin the package tag and its commit, so a push to `main` changes nothing that users install.
 

@@ -11,7 +11,7 @@ Design authors it for a fitted slice, including when corrections return from imp
 
 ## 1. Prepare
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read Approved requirements, governing ADRs, the glossary, and related features, through `get_artifact` for [store artifacts](../workflow/SKILL.md#common-terms).
 3. Inspect the selected code and tests for compatibility and acceptance paths.
 4. If intended behavior conflicts with the design or durable sources, stop and report the conflict.

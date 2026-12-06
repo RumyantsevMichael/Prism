@@ -128,13 +128,14 @@ function recordedValue(setting: PersonalSetting, text: unknown) {
   return setting.values.includes(resolved) ? resolved : null;
 }
 
-// The values a project records under ## Interaction in its .prism/workflow.md, by setting name; an unreadable configuration records none.
+// The values a project records under ## Interaction in its .prism/workflow.md, or under interaction in its .prism/workflow.yaml, by setting name; an unreadable configuration records none.
 async function recordedValues(projectRoot: string) {
   const config = await readWorkflowConfig(projectRoot).catch(() => null);
+  const interaction = config?.format === "yaml" ? config.yaml?.data?.interaction : null;
   const lines = Object.entries(config?.sections?.Interaction ?? {}).map(([label, value]): [string, unknown] => [label.trim().toLowerCase(), value]);
   const recorded: Record<string, string> = {};
   for (const setting of PERSONAL_SETTINGS) {
-    const line = lines.find(([label]) => label === setting.label.toLowerCase());
+    const line = interaction && typeof interaction === "object" ? (Object.hasOwn(interaction, setting.name) ? [setting.name, interaction[setting.name]] : undefined) : lines.find(([label]) => label === setting.label.toLowerCase());
     const value = line ? recordedValue(setting, line[1]) : null;
     if (value !== null) recorded[setting.name] = value;
   }
@@ -175,21 +176,40 @@ const missing = (document: Record<string, any> | null, recorded: Record<string, 
  * A read that names a project adopts each value the project records for a setting without a personal value, once, under the file's lock.
  */
 export async function readPersonalSettings({ projectRoot = null, env = process.env, now = () => new Date() }: { projectRoot?: string | null; env?: NodeJS.ProcessEnv; now?: () => Date } = {}): Promise<PersonalSettingsAnswer> {
-  const file = personalSettingsFile(env);
   const root = projectRoot === null || projectRoot === undefined ? null : await realpath(projectRoot);
-  const recorded = root === null ? {} : await recordedValues(root);
+  return adopting(root, root === null ? {} : await recordedValues(root), { env, now });
+}
+
+/** A personal setting's value as a project's recorded line gives it, resolving aliases, or null when the line records none of its values. */
+export function recordedPersonalValue(name: string, text: unknown) {
+  const setting = BY_NAME.get(name);
+  return setting ? recordedValue(setting, text) : null;
+}
+
+/**
+ * Adopt the values a conversion of a project's configuration asks for, by setting name, as a read that names the project adopts them:
+ * each one for a setting without a personal value, once, under the file's lock. It runs before the Markdown configuration that records them is removed.
+ */
+export async function adoptPersonalSettings(projectRoot: string, recorded: Record<string, string>, { env = process.env, now = () => new Date() }: { env?: NodeJS.ProcessEnv; now?: () => Date } = {}): Promise<PersonalSettingsAnswer> {
+  const values = Object.fromEntries(PERSONAL_SETTINGS.filter((setting) => recordedValue(setting, recorded[setting.name]) !== null).map((setting) => [setting.name, recordedValue(setting, recorded[setting.name])!]));
+  return adopting(await realpath(projectRoot), values, { env, now });
+}
+
+// The answer for recorded values of the project at root, adopting each one that has no personal value.
+async function adopting(root: string | null, recorded: Record<string, string>, { env, now }: { env: NodeJS.ProcessEnv; now: () => Date }): Promise<PersonalSettingsAnswer> {
+  const file = personalSettingsFile(env);
   const first = await readDocument(file);
   if (first.problem || missing(first.document, recorded).length === 0) return answer(first.document, recorded, [], first.problem);
   return withSettingsLock(file, async () => {
     const { document, problem } = await readDocument(file);
     if (problem) return answer(document, recorded, [], problem);
-    const adopting = missing(document, recorded);
-    if (adopting.length === 0) return answer(document, recorded, [], null);
+    const pending = missing(document, recorded);
+    if (pending.length === 0) return answer(document, recorded, [], null);
     const at = now().toISOString();
     const next: Record<string, any> = { schemaVersion: SCHEMA_VERSION, ...(document ?? {}), settings: { ...(document?.settings ?? {}) } };
-    for (const setting of adopting) next.settings[setting.name] = { value: recorded[setting.name], source: "adopted", at, from: root };
+    for (const setting of pending) next.settings[setting.name] = { value: recorded[setting.name], source: "adopted", at, from: root };
     await write(file, next);
-    return answer(next, recorded, adopting.map((setting) => setting.name), null);
+    return answer(next, recorded, pending.map((setting) => setting.name), null);
   });
 }
 

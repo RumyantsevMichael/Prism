@@ -118,7 +118,7 @@ test("clause 11: a present without a checkout grants a write session for the app
   const prism = await startApp(context, where);
   const headers = await prism.grant();
   assert.match(headers["X-Prism-Write"], /^[A-Za-z0-9_-]+$/);
-  const output = await new Promise((resolve) => execFile(process.execPath, [path.join(REPOSITORY, "bin", "prism"), "review", "--workspaces"], { cwd: where.parent, env: isolatedEnv({ PRISM_REVIEW_APP_DIR: where.app, HOME: environment, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL }) }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr })));
+  const output = await new Promise((resolve) => execFile(process.execPath, [path.join(REPOSITORY, "dist", "server", "cli.mjs"), "review", "--workspaces"], { cwd: where.parent, env: isolatedEnv({ PRISM_REVIEW_APP_DIR: where.app, HOME: environment, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL }) }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr })));
   assert.equal(output.code, 0, output.stderr);
   assert.ok(output.stdout.includes(`${prism.viewer}/`), output.stdout);
   assert.doesNotMatch(output.stdout, /\/[pw]\/[0-9a-f]{16}/);

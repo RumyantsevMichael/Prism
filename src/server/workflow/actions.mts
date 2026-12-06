@@ -13,18 +13,21 @@ import { storeFormatMessage } from "./store-format.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readRoadmap } from "./roadmap.mjs";
+import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
-import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
+import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
 import { continueDeliveries } from "./note-deliveries.mjs";
-import { parseStoreJson } from "./store-json.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
+import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
+import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
@@ -126,6 +129,9 @@ export function parseTarget(reference: any): any {
   if (match && ACP_ID_PATTERN.test(match[1])) return { kind: "agent", reference, agent: match[1] };
   // A machine target is a choice that belongs to this computer, kept in the review app folder rather than in any record.
   if (MACHINE_TARGETS.includes(reference)) return { kind: "machine", reference, machine: reference.slice("machine:".length) };
+  // A settings target names the workspace's project-wide settings, or the whole workspace that its settings window saves, never a checkout.
+  if (reference === "settings:project") return { kind: "settings-project", reference };
+  if (reference === "settings:workspace") return { kind: "settings-workspace", reference };
   return null;
 }
 
@@ -201,6 +207,7 @@ async function seenArtifact(projectRoot: string, parsed: any) {
 // Reads what a target's actions need: the initiative's coordination state and record, the index component, the approval gate, the store artifact, or the launched session, and refuses a target that does not exist.
 // readOptions, when given, is the run options reader of the apply that reads the target again, so its reads are not repeated.
 async function readTarget(projectRoot: string, parsed: any, indexer: any, state = undefined, env = process.env, checkouts = null, readOptions: any = null) {
+  if (SETTINGS_KINDS.includes(parsed.kind)) return readSettingsTarget(projectRoot, parsed, env);
   if (parsed.kind === "migration-run") {
     // A format migration run lives in its own record, in the record store when one is configured.
     const root = await realpath(projectRoot);
@@ -1438,12 +1445,10 @@ const LAUNCH_RESUME = {
 
 // ---- Format migration runs ----
 
-// A run's answer takes one field per asked point, named by the point's id; a separate source's removal takes none, since the run removes the source once every statement has a home.
+// A run's answer takes one field per point of its question that is open or answered in a group that has not started to continue, named by the point's id,
+// and none is required, since the person sends each point on its own; a separate source's removal takes remove alone.
 const POINT_TEXT_MAX = 500;
-const askedPoints = (context: any) => (context.runRecord.question?.points ?? []).filter((point: any) => isRecord(point) && typeof point.id === "string");
-const answeredPoints = (context: any) => askedPoints(context).filter((point: any) => point.kind !== "remove-source");
-// A point's place in the run's question, counted from 1 across every migration of the run, as the page numbers it.
-const pointNumber = (context: any, point: any) => askedPoints(context).indexOf(point) + 1;
+const answerablePoints = (context: any) => questionPoints(context.runRecord).filter((entry: any) => !entry.closed);
 
 const ENTRY_OPTIONS = [
   option("same", "They mean the same", "The target keeps its words, and the source's text counts as kept."),
@@ -1451,60 +1456,120 @@ const ENTRY_OPTIONS = [
   option("source", "They differ: take the source's", "The source's text replaces the target's entry.")
 ];
 const CONFLICT_OPTIONS = [option("target", "Keep the target's definition", "The target's entry stays as it is."), option("source", "Take the source's definition", "The source's version replaces the target's entry.")];
+const REMOVE_OPTIONS = [option("remove", "Remove the source", "The source file is removed once its file applies, since its statements now live in the target.")];
 
-function pointField(context: any, point: any) {
-  const label = `Point ${pointNumber(context, point)}`;
-  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { required: true, point: point.kind });
-  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { required: true, point: point.kind });
-  return text(point.id, label, POINT_TEXT_MAX, { required: true, multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
+function pointField({ point, number }: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { point: point.kind });
+  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { point: point.kind });
+  if (point.kind === "remove-source") return choice(point.id, label, REMOVE_OPTIONS, { point: point.kind });
+  return text(point.id, label, POINT_TEXT_MAX, { multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
 }
 
-// Each field's default: a leftover's recommended home, an unknown value's recommendation, which is the value itself, and a choice's recommended option.
-function pointDefault(point: any) {
+// Each field's value: the point's answer when it has one, and otherwise its recommendation: a leftover's recommended home, an unknown value's recommendation,
+// which is the value itself, a choice's recommended option, and remove for a separate source's removal.
+function pointValue({ point, answer }: any) {
+  if (answer) return point.kind === "entry" || point.kind === "conflict" || point.kind === "remove-source" ? answer.choice ?? null : answer.value ?? null;
   if (point.kind === "entry" || point.kind === "conflict") return recommendedChoice(point.kind, point.recommendation);
+  if (point.kind === "remove-source") return "remove";
   return typeof point.recommendation === "string" ? point.recommendation : null;
 }
 
+// One point's answer as the run records it, { choice, value }, from the field's value, or a refusal of a value that cannot stand as the point's answer.
+function pointAnswer({ point, number }: any, given: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "remove-source") return { choice: given, value: null };
+  if (point.kind === "entry" || point.kind === "conflict") return { choice: given, value: null };
+  if (typeof given !== "string" || !given.trim()) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} needs an answer of 1 to ${POINT_TEXT_MAX} characters.`);
+  if (given.length > POINT_TEXT_MAX) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} takes at most ${POINT_TEXT_MAX} characters.`);
+  if (point.kind === "unknown") {
+    if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
+    if (given.trim().toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
+    return { choice: "value", value: given };
+  }
+  return { choice: null, value: given };
+}
+
 const RUN_NOT_ASKING = (record: any) => `The format migration run is ${record.status === "waiting-for-host" ? "waiting for a host" : record.status}, so it asks nothing to answer.`;
-const answerRefusal = (record: any) => record.answers !== null && record.answers !== undefined ? "The format migration run already has its answers." : record.status !== "asking" ? RUN_NOT_ASKING(record) : null;
+const answerRefusal = (record: any) => takesAnswers(record) ? null : RUN_NOT_ASKING(record);
+
+// The refusal of an input that answers a closed point, or accepts the recommendations of a migration without an open point, which comes before the revision is compared.
+function closedRefusal(definition: any, context: any, input: any) {
+  if (!isRecord(input)) return null;
+  const entries = questionPoints(context.runRecord);
+  if (definition.id === "migration-run.answer") {
+    const closed = entries.find((entry: any) => entry.closed && Object.hasOwn(input, entry.point.id));
+    return closed ? { reason: closedReason(closed), point: closed.point.id } : null;
+  }
+  const migration = (context.runRecord.migrations ?? []).find((item: any) => item.id === input.migration);
+  if (!migration) return null;
+  const own = entries.filter((entry: any) => entry.point.migration === migration.id);
+  if (own.some((entry: any) => entry.open)) return null;
+  const closed = own.find((entry: any) => entry.closed);
+  return { reason: closed ? closedReason(closed) : `${migration.source.path} holds no open point: each of its points already has an answer.`, point: closed?.point.id ?? null };
+}
 
 const MIGRATION_RUN_ANSWER = {
   id: "migration-run.answer",
   kinds: ["migration-run"],
-  label: "Send answers",
+  label: "Send answer",
   group: "Format migration",
-  effect: "Records your answers, and Prism continues the run with them; it then applies each file whose answers are in, and a file that fails holds back only itself.",
+  effect: "Records your answer to this one point. Prism applies its file, with the files linked to it, once their last point is answered, and you can change the answer until then.",
   target: (context: any) => context.reference,
-  fields: (context: any) => answeredPoints(context).map((point: any) => pointField(context, point)),
-  value: (context: any) => Object.fromEntries(answeredPoints(context).map((point: any) => [point.id, pointDefault(point)])),
-  // Every answer is recorded, also one that takes each recommendation as it stands.
+  fields: (context: any) => answerablePoints(context).map(pointField),
+  value: (context: any) => Object.fromEntries(answerablePoints(context).map((entry: any) => [entry.point.id, pointValue(entry)])),
+  // Every answer is recorded, also one that takes the recommendation or repeats the recorded answer.
   stored: () => null,
   context: () => null,
   recommended: () => null,
-  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies each file whose answers are in; a file that fails holds back only itself. You cannot change the answers afterwards." }),
-  revision: (context: any) => context.runRecord.question?.askedAt ?? context.runRecord.status,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
   unavailable: (context: any) => answerRefusal(context.runRecord),
-  unavailableCode: (context: any) => context.runRecord.answers !== null && context.runRecord.answers !== undefined ? "already_answered" : "run_not_asking",
+  unavailableCode: () => "run_not_asking",
   after(values: any, context: any) {
     const answers: Record<string, any> = {};
-    for (const point of askedPoints(context)) {
-      if (point.kind === "remove-source") {
-        answers[point.id] = { choice: "remove", value: null };
-        continue;
+    for (const entry of answerablePoints(context)) {
+      const given = values[entry.point.id];
+      if (given === null || given === undefined) continue;
+      answers[entry.point.id] = pointAnswer(entry, given);
+    }
+    if (!Object.keys(answers).length) throw invalid(null, "One or more fields named by a point's id.", "Answer at least one point.");
+    return answers;
+  }
+};
+
+// The migrations of a run that hold an open point, whose recommendations the person can accept in one step.
+const acceptableMigrations = (context: any) => {
+  const open = new Set(questionPoints(context.runRecord).filter((entry: any) => entry.open).map((entry: any) => entry.point.migration));
+  return (context.runRecord.migrations ?? []).filter((migration: any) => open.has(migration.id));
+};
+
+const MIGRATION_RUN_ACCEPT = {
+  id: "migration-run.accept",
+  kinds: ["migration-run"],
+  label: "Accept Prism's recommendations",
+  group: "Format migration",
+  effect: "Records Prism's recommendation as your answer to each point of this file that has none yet. Prism applies the file, with the files linked to it, once their last point is answered.",
+  target: (context: any) => context.reference,
+  fields: (context: any) => [choice("migration", "File", acceptableMigrations(context).map((migration: any) => option(migration.id, migration.source.path)), { required: true })],
+  value: () => null,
+  stored: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
+  unavailable: (context: any) => answerRefusal(context.runRecord),
+  unavailableCode: () => "run_not_asking",
+  // Each open point of the migration takes Prism's recommendation, and a recommendation that cannot stand as its answer refuses the whole step.
+  after(values: any, context: any) {
+    const answers: Record<string, any> = {};
+    for (const entry of questionPoints(context.runRecord).filter((item: any) => item.open && item.point.migration === values.migration)) {
+      const recommended = pointValue({ point: entry.point, answer: null });
+      try {
+        answers[entry.point.id] = pointAnswer(entry, recommended);
+      } catch (error: any) {
+        throw invalid(entry.point.id, error.accepted, `Prism's recommendation for point ${entry.number} cannot stand as its answer: ${error.message} Answer it on its own.`);
       }
-      const given = values[point.id];
-      const label = `Point ${pointNumber(context, point)}`;
-      if (point.kind === "entry" || point.kind === "conflict") {
-        answers[point.id] = { choice: given, value: null };
-        continue;
-      }
-      if (point.kind === "unknown") {
-        if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
-        if (given.toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
-        answers[point.id] = { choice: "value", value: given };
-        continue;
-      }
-      answers[point.id] = { choice: null, value: given };
     }
     return answers;
   }
@@ -1666,8 +1731,409 @@ const MACHINE_PRISM_RUNS = {
   }
 };
 
+// ---- Project and workspace settings ----
+
+// The settings screen changes project-wide settings in the record store, and the workspace settings window checks and saves a workspace's whole change at once:
+// the name and the project-wide settings in the store, and each repository's code-bound settings, committed and pushed through the clone that Prism keeps of it, never through a checkout.
+// Git runs only through settings-clone with arguments Prism builds, and no setting's value ever becomes part of a command line.
+const SETTINGS_KINDS = ["settings-project", "settings-workspace"];
+const SETTING_VALUE_LIMIT = 20000;
+const CHANGES_LIMIT = 200000;
+const NO_STORE_REASON = "This workspace has no record store, so each repository keeps its project-wide settings in its own configuration.";
+const NO_WORKSPACE = "Only a workspace of the review app has its settings window, which reads and saves its settings through the store and the clones Prism keeps.";
+
+const settingsView = () => import("../review/project-settings-view.mjs");
+const workspaceSettings = () => import("../review/workspace-settings.mjs");
+
+// The workspace of the review app whose settings a listing or an apply reads and saves, as the review app hands it over: its store's address, registrations, and clones.
+const workspaceAccess = new AsyncLocalStorage<any>();
+
+// The settings a target's key field offers, by key and label in the settings' order.
+const keyField = (keys: string[]) => choice("key", "Setting", keys.map((key) => option(key, SETTINGS.find((item) => item.key === key)!.label)), { required: true });
+const valueField = () => text("value", "Value", SETTING_VALUE_LIMIT, { multiline: true, hint: "An empty value clears the setting, so its default applies." });
+const PROJECT_KEYS = SETTINGS.filter((item) => item.kept === "project").map((item) => item.key);
+
+// What a settings target's actions read: the store revision and whether the workspace has a store, or the workspace's settings access.
+async function readSettingsTarget(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  if (parsed.kind === "settings-workspace") {
+    const access = workspaceAccess.getStore() ?? null;
+    if (!access) throw fail("unknown_target", NO_WORKSPACE);
+    return { ...parsed, root: projectRoot, access };
+  }
+  const screen = await settingsView();
+  const checkouts = await screen.settingsCheckouts(projectRoot, env);
+  const own = checkouts.find((item) => item.current) ?? checkouts[0] ?? null;
+  const root = own?.root ?? projectRoot;
+  const config = await readWorkflowConfig(root).catch(() => null);
+  const settings = await readProjectSettings(root).catch(() => null);
+  return { ...parsed, root, hasStore: (config?.workspace?.store ?? null) !== null, storeRevision: settings?.revision.store ?? null };
+}
+
+const settingsBase = {
+  target: (context: any) => context.reference,
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  after: () => null,
+  settings: true
+};
+
+const SETTINGS_SET = {
+  ...settingsBase,
+  id: "settings.set",
+  kinds: ["settings-project"],
+  label: "Change a project-wide setting",
+  group: "Project settings",
+  effect: "The change is kept in the record store and reaches everyone who shares it.",
+  fields: () => [keyField(PROJECT_KEYS), valueField()],
+  revision: (context: any) => context.storeRevision ?? "none",
+  unavailable: (context: any) => (context.hasStore ? null : NO_STORE_REASON)
+};
+
+const workspaceBase = {
+  ...settingsBase,
+  kinds: ["settings-workspace"],
+  group: "Workspace settings",
+  fields: () => [text("changes", "Changes", CHANGES_LIMIT, { multiline: true, required: true, hint: "The window's changes as JSON: { workspaceName, project, repositories }." })],
+  revision: () => "workspace",
+  unavailable: () => null,
+  workspace: true
+};
+
+const SETTINGS_CHECK = {
+  ...workspaceBase,
+  id: "settings.check",
+  label: "Check settings",
+  effect: "Checks every changed value against its rules and writes nothing."
+};
+
+const SETTINGS_SAVE = {
+  ...workspaceBase,
+  id: "settings.save",
+  label: "Save settings",
+  effect: "Writes the workspace name and the project-wide settings to the record store, and commits and pushes each repository's settings with this computer's Git credentials."
+};
+
+// Adding and removing a repository of the workspace, each asking first, since an add clones with this computer's Git credentials and a removal deletes Prism's clone.
+const repositoryBase = { ...workspaceBase, workspace: false, repositories: true };
+const REPOSITORY_ADD = {
+  ...repositoryBase,
+  id: "repository.add",
+  label: "Add repository",
+  effect: "Clones the repository into Prism's own folder with this computer's Git credentials, then registers it in the record store.",
+  fields: () => [
+    text("address", "Repository address", 2000, { required: true, hint: "The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it." }),
+    text("name", "Name in this workspace", 64, { required: true, hint: "How agents and pages refer to it. Taken from the address; change it if another repository already has this name." })
+  ]
+};
+const REPOSITORY_REMOVE = {
+  ...repositoryBase,
+  id: "repository.remove",
+  label: "Remove repository",
+  effect: "Ends the repository's registration in the record store, keeping its records, and deletes Prism's own clone of its code.",
+  fields: () => [text("name", "Repository", 64, { required: true })]
+};
+
+// A settings action's input: exactly the fields it takes, a key among those the target offers, and a value kept as written, the empty value meaning null.
+function settingsInput(definition: any, context: any, input: any) {
+  const fields = definition.fields(context);
+  if (!isRecord(input)) throw invalid(null, `The input maps field names to values: ${fields.map((item: any) => item.name).join(", ") || "none"}.`, "The input must be an object of field values.");
+  for (const name of Object.keys(input)) {
+    if (!fields.some((item: any) => item.name === name)) throw invalid(name, `The action takes ${fields.map((item: any) => item.name).join(", ") || "no fields"}.`, `The action has no field ${name}.`);
+  }
+  const key = input.key;
+  if (typeof key !== "string" || !SETTINGS.some((item) => item.key === key)) throw fail("setting_unknown", `${typeof key === "string" ? key : "The key"} is not a Prism setting.`, { key: typeof key === "string" ? key : null });
+  if (!fields[0].options.some((item: any) => item.value === key)) throw fail("setting_unknown", `${key} cannot be changed here, because it is kept in each repository's configuration.`, { key });
+  const value = input.value;
+  if (value !== undefined && value !== null && typeof value !== "string") throw invalid("value", "Text.", "Value must be text.");
+  if (typeof value === "string" && value.length > SETTING_VALUE_LIMIT) throw invalid("value", `Text of at most ${SETTING_VALUE_LIMIT} characters.`, `Value takes at most ${SETTING_VALUE_LIMIT} characters.`);
+  return { key, value: typeof value === "string" && value !== "" ? value : null };
+}
+
+// A refusal of the settings modules as an action refusal with its own code, the key, rule, and line it names, and no path of this machine.
+function settingsRefusal(error: any) {
+  if (error?.name === "ActionError") return error;
+  if (error?.name === "ArtifactError" && typeof error.code === "string") return storeRefusal(error);
+  if (typeof error?.code !== "string" || !["ProjectSettingsError", "SettingError", "ConfigError", "ComponentError", "ProjectRecordError", "SettingsGitError", "ConversionError"].includes(error.name)) return error;
+  const data = error.data ?? {};
+  const details: any = {};
+  for (const name of ["key", "rule", "line"]) {
+    const found = data[name] ?? error[name];
+    if (found !== undefined) details[name] = found;
+  }
+  return fail(error.code, withoutCredentials(error.message), details);
+}
+
+/**
+ * Apply settings.set: check the revision, availability, and the input, in that order, then change the store's record.
+ * Answers { applied, actions, settings }, settings being { diff, commit, branch, pushed, takesEffect }.
+ */
+async function applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env }: { projectRoot: string; parsed: any; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  if (definition.workspace) return applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env });
+  if (definition.repositories) return applyRepositoryChange({ definition, read, request, entryOf });
+  const screen = await settingsView();
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
+  if (!current.available) throw fail("action_unavailable", current.reason, { reason: current.reason, current });
+  const values: any = settingsInput(definition, read, request.input);
+  const settings: any = { diff: null, commit: null, branch: null, pushed: null, takesEffect: null };
+  let before: any = null;
+  let after: any = null;
+  try {
+    const found = SETTINGS.find((item) => item.key === values.key)!;
+    const value = checkSetting(found, values.value) as string | string[] | null;
+    // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
+    const { record } = await readProjectRecord(read.root);
+    if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
+      const held = storeProjectSettings(record);
+      const now = (key: string) => key === values.key ? value : held.find((item) => item.key === key)!.value;
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address"));
+    }
+    before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
+    await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
+    after = { key: values.key, value };
+    before = { key: values.key, value: before };
+  } catch (error) {
+    throw settingsRefusal(error);
+  }
+  const applied = await entryOf({ current: { ...current, value: before }, after }, read);
+  settings.takesEffect = (await screen.runningSessions(projectRoot, env)).notice;
+  const actions = (await listActions({ projectRoot, target: parsed.reference, env })).actions;
+  return { applied, actions, settings };
+}
+
+// ---- The workspace settings window's check and save ----
+
+const badRequest = (message: string) => fail("invalid_request", message);
+const exactKeys = (value: any, allowed: string[], required: string[] = []) => isRecord(value) && Object.keys(value).every((key) => allowed.includes(key)) && required.every((key) => Object.hasOwn(value, key));
+const settingRefused = (repository: string | null, key: string, rule: string, message: string) => fail("setting_invalid", message, { repository, key, rule });
+const REPOSITORY_SETTING_KEYS = ["verification", "components"];
+
+/**
+ * The changes field read into its form, { workspaceName, project, repositories }, each part only when given: a field, key, repository, or value of another form
+ * throws invalid_request, before any value is checked against its rules.
+ */
+function readChanges(input: any, registered: Set<string>) {
+  if (!exactKeys(input, ["changes"], ["changes"])) throw badRequest("The input takes one field, changes, a JSON text of the window's changes.");
+  if (typeof input.changes !== "string" || input.changes.length > CHANGES_LIMIT) throw badRequest(`changes is a JSON text of at most ${CHANGES_LIMIT} characters.`);
+  let changes: any;
+  try { changes = parseStoreJson(input.changes); } catch { throw badRequest("changes is not valid JSON, or nests deeper than Prism reads."); }
+  if (!exactKeys(changes, ["workspaceName", "project", "repositories"])) throw badRequest("changes is { workspaceName?, project?, repositories? }.");
+  if (changes.workspaceName !== undefined && !(exactKeys(changes.workspaceName, ["revision", "value"], ["revision", "value"]) && typeof changes.workspaceName.revision === "string" && (typeof changes.workspaceName.value === "string" || changes.workspaceName.value === null))) {
+    throw badRequest("workspaceName is { revision, value }, value the name as text or null.");
+  }
+  if (changes.project !== undefined) {
+    const project = changes.project;
+    if (!exactKeys(project, ["revision", "settings"], ["revision", "settings"]) || typeof project.revision !== "string" || !isRecord(project.settings)) throw badRequest("project is { revision, settings }, settings mapping project-wide keys to values.");
+    for (const key of Object.keys(project.settings)) if (!PROJECT_KEYS.includes(key)) throw badRequest(`${key} is not a project-wide setting.`);
+  }
+  if (changes.repositories !== undefined) {
+    if (!Array.isArray(changes.repositories)) throw badRequest("repositories lists { name, revision, settings, convert, push }.");
+    const seen = new Set<string>();
+    for (const item of changes.repositories) {
+      if (!exactKeys(item, ["name", "revision", "settings", "convert", "push"], ["name", "revision", "settings"]) || typeof item.name !== "string" || typeof item.revision !== "string" || !isRecord(item.settings)) {
+        throw badRequest("Each repository is { name, revision, settings, convert, push }.");
+      }
+      if (!registered.has(item.name)) throw badRequest(`The workspace registers no repository ${JSON.stringify(item.name)}.`);
+      if (seen.has(item.name)) throw badRequest(`The repository ${item.name} is listed twice.`);
+      seen.add(item.name);
+      for (const key of Object.keys(item.settings)) if (!REPOSITORY_SETTING_KEYS.includes(key)) throw badRequest(`${key} is not a setting the window changes in a repository.`);
+      if (item.convert !== undefined && typeof item.convert !== "boolean") throw badRequest("convert is true or false.");
+      if (item.push !== undefined && item.push !== "default" && item.push !== "new-branch") throw badRequest("push is default or new-branch.");
+    }
+  }
+  return {
+    workspaceName: changes.workspaceName ?? null,
+    project: changes.project ?? null,
+    repositories: (changes.repositories ?? []).map((item: any) => ({ name: item.name, revision: item.revision, settings: item.settings, convert: item.convert === true, push: item.push ?? "default" }))
+  };
+}
+
+// A workspace name as the roadmap keeps it, its spaces folded, the empty name clearing it; a name the roadmap's rule refuses throws setting_invalid.
+async function checkedWorkspaceName(value: string | null) {
+  const name = (value ?? "").trim().replace(/\s+/g, " ");
+  if (!name) return null;
+  const problem = workspaceNameProblem(name);
+  if (problem) throw settingRefused(null, "workspaceName", "workspace_name", problem.replace("workspaceName", "The workspace name"));
+  return name;
+}
+
+// The project-wide values checked by their rules, the tracker's address against the kind the settings hold after the change.
+function checkedProjectValues(settings: Record<string, unknown>, record: any) {
+  const values = new Map<string, any>();
+  for (const [key, value] of Object.entries(settings)) {
+    try { values.set(key, checkSetting(SETTINGS.find((item) => item.key === key)!, value)); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  if (values.has("project.tracker.kind") || values.has("project.tracker.address")) {
+    const held = storeProjectSettings(record);
+    const now = (key: string) => values.has(key) ? values.get(key) : held.find((item) => item.key === key)!.value;
+    try { checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address")); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  return values;
+}
+
+// A repository's values checked by their rules and against the configuration they would produce at its clone's default branch tip, which a check reads without fetching.
+async function checkRepositoryValues(access: any, change: any, record: any) {
+  const [{ plannedSave, checkedRepositoryValues }, { configurationAt, defaultTip }] = await Promise.all([import("./settings-writes.mjs"), import("./settings-clone.mjs")]);
+  const refused = (error: any) => {
+    if (error?.name === "SettingError") return settingRefused(change.name, error.key, error.rule, error.message);
+    if (error?.name === "ProjectSettingsError" || error?.name === "ComponentError") return settingRefused(change.name, error.data?.key ?? REPOSITORY_SETTING_KEYS.find((key) => Object.hasOwn(change.settings, key)) ?? null, error.code, withoutCredentials(error.message));
+    return error;
+  };
+  try { checkedRepositoryValues(change.settings); } catch (error) { throw refused(error); }
+  const clone = await access.clone(change.name);
+  const tip = clone ? await defaultTip(clone) : null;
+  if (!tip) return;
+  const files = await configurationAt(clone, tip.tip).catch(() => null);
+  if (!files || files.unsafe) return;
+  try {
+    await plannedSave({ name: change.name, address: access.address(), yaml: files.yaml, markdown: files.markdown, record, settings: change.settings, convert: change.convert });
+  } catch (error) {
+    throw refused(error);
+  }
+}
+
+// The confirmation that a save holding a repository asks for, naming the repositories and their distinct default branches in the request's order.
+async function saveConfirmation(access: any, repositories: any[]) {
+  const { defaultTip } = await import("./settings-clone.mjs");
+  const branches: string[] = [];
+  for (const change of repositories) {
+    const clone = await access.clone(change.name);
+    const tip = clone ? await defaultTip(clone) : null;
+    const branch = tip?.branch ?? "its default branch";
+    if (!branches.includes(branch)) branches.push(branch);
+  }
+  return `Prism commits and pushes the settings of ${repositories.map((change) => change.name).join(", ")} to ${branches.join(", ")} with this computer's Git credentials.`;
+}
+
+// The workspace name written to the store's roadmap record as update_roadmap's set_workspace_name writes it, while its revision is still the one the window read:
+// saved, or stale_revision when the name changed; a roadmap that moved for another reason meanwhile is read again, a few times at most.
+async function saveWorkspaceName(root: string, revision: string, name: string | null, settingsRead: any) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await settingsRead.workspaceNameOf(root)).revision !== revision) return "stale_revision";
+    const roadmap = await readRoadmapRecord(root);
+    try {
+      await updateRoadmap({ projectRoot: root, expectedRevision: roadmap.revision, actor: "review-app", operations: [{ op: "set_workspace_name", name: name ?? "" }] });
+      return "saved";
+    } catch (error) {
+      if (error?.code !== "revision_conflict") throw storeRefused(error) ? storeRefusal(error) : error;
+    }
+  }
+  return "stale_revision";
+}
+
+/**
+ * Apply settings.check or settings.save of the workspace settings window. Both read the changes' form and check every value first, refusing the whole request
+ * with setting_invalid and { repository, key, rule, message } at the first value that breaks a rule. check then answers problems: [] and writes nothing.
+ * save asks for confirmation when the request holds a repository, then writes the name and the project-wide settings to the store, each against its own revision,
+ * and handles each repository on its own, so one repository's outcome never stops another's. Answers the action result plus problems, or save
+ * { workspaceName, project, repositories, takesEffect }.
+ */
+async function applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env }: { projectRoot: string; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const access = read.access;
+  const registered = new Set<string>((await access.registrations()).keys());
+  const changes = readChanges(request.input, registered);
+  const settingsRead = await workspaceSettings();
+  const project = await settingsRead.projectRecordOf(read.root);
+  const name = changes.workspaceName ? await checkedWorkspaceName(changes.workspaceName.value) : null;
+  const projectValues = changes.project ? checkedProjectValues(changes.project.settings, project.record) : new Map();
+  for (const change of changes.repositories) await checkRepositoryValues(access, change, project.record);
+  if (definition.id === "settings.check") return { applied: null, actions: [view(definition, read)], problems: [] };
+  if (changes.repositories.length && request.confirmed !== true) {
+    const message = await saveConfirmation(access, changes.repositories);
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  const save: any = { workspaceName: "unchanged", project: "unchanged", repositories: [], takesEffect: null };
+  if (changes.workspaceName) save.workspaceName = await saveWorkspaceName(read.root, changes.workspaceName.revision, name, settingsRead);
+  if (changes.project) {
+    const expected = changes.project.revision === "none" ? null : changes.project.revision;
+    const stored: { key: string; value: any }[] = [...projectValues].map(([key, value]) => ({ key, value }));
+    // A kind that is set replaces the legacy system text the record holds, so a cleared kind is not read from that text again.
+    if (projectValues.has("project.tracker.kind") && project.record && Object.hasOwn(project.record.settings, "project.tracker.system")) stored.push({ key: "project.tracker.system", value: null });
+    if ((project.record ? project.revision : "none") !== changes.project.revision) save.project = "stale_revision";
+    else if (stored.length) {
+      try {
+        await writeProjectRecord(read.root, { expectedRevision: expected, changes: stored, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the window read them.") });
+        save.project = "saved";
+      } catch (error) {
+        if (error?.code !== "stale_revision") throw settingsRefusal(error);
+        save.project = "stale_revision";
+      }
+    } else save.project = "saved";
+  }
+  const { saveRepositorySettings } = await import("./settings-clone.mjs");
+  for (const change of changes.repositories) {
+    const record = (await settingsRead.projectRecordOf(read.root)).record;
+    const entry = async () => settingsRead.repositoryEntry(access, change.name, (await access.registrations()).get(change.name) ?? [], (await settingsRead.projectRecordOf(read.root)).record);
+    const clone = await access.clone(change.name);
+    if (!clone) {
+      const state = await access.state(change.name);
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(state.message ?? `Prism keeps no clone of ${change.name} yet, so it cannot save its settings.`), current: null });
+      continue;
+    }
+    // A conversion's project-wide values join the store only where it still holds none, as a convert writes them.
+    const writeStore = async (stored: { key: string; value: any }[]) => {
+      const now = await readProjectRecord(read.root);
+      const missing = stored.filter((item) => !now.record || !Object.hasOwn(now.record.settings, item.key));
+      if (missing.length) await writeProjectRecord(read.root, { expectedRevision: now.revision, changes: missing, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed meanwhile.") });
+    };
+    try {
+      save.repositories.push(await saveRepositorySettings({ clone, change, address: access.address(), record, current: entry, writeStore, directory: access.directory }));
+    } catch (error) {
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(String(error?.message ?? error)), current: null });
+    }
+  }
+  // The notice tells when a saved change takes effect, so it comes with every save that changed something, and a save that changed nothing gives none.
+  const changed = save.workspaceName === "saved" || save.project === "saved" || save.repositories.some((item: any) => item.outcome === "saved" || item.outcome === "pushed_branch");
+  save.takesEffect = changed ? (await settingsView()).SETTINGS_NOTICE : null;
+  const applied = await entryOf({ current: { ...current, value: null }, after: { workspaceName: save.workspaceName, project: save.project, repositories: save.repositories.map((item: any) => ({ name: item.name, outcome: item.outcome, commit: item.commit, branch: item.branch })) } }, read);
+  return { applied, actions: [view(definition, read)], save };
+}
+
+/**
+ * Apply repository.add or repository.remove of the workspace settings window: check the input before any Git command, ask for confirmation,
+ * then clone and register, or end the registration. An add answers the action result plus repository, the repository's entry of the window's read.
+ */
+async function applyRepositoryChange({ definition, read, request, entryOf }: { definition: any; read: any; request: any; entryOf: any }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const values: any = readInput(current.fields, request.input);
+  const repositories = await import("../review/workspace-repositories.mjs");
+  const name = String(values.name ?? "").trim();
+  if (definition.id === "repository.add") {
+    const address = String(values.address ?? "").trim();
+    await repositories.checkAdd({ projectRoot: read.root, address, name, fail });
+    if (request.confirmed !== true) {
+      const message = `Prism clones ${address} with this computer's Git credentials and adds it to this workspace as ${name}.`;
+      throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+    }
+    const repository = await repositories.addRepository({ projectRoot: read.root, access: read.access, address, name, fail });
+    const applied = await entryOf({ current: { ...current, value: null }, after: { repository: name, address } }, read);
+    return { applied, actions: [view(definition, read)], repository };
+  }
+  await repositories.checkRemove({ projectRoot: read.root, name, fail });
+  if (request.confirmed !== true) {
+    const message = `Prism removes ${name} from this workspace. Its records stay, and Prism deletes its own copy of ${name}'s code.`;
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  await repositories.removeRepository({ projectRoot: read.root, access: read.access, name, fail });
+  const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
+  return { applied, actions: [view(definition, read)] };
+}
+
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1729,7 +2195,9 @@ async function storeFormatRefusal(projectRoot: string, parsed: any) {
 }
 
 /** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names, and while the store refuses writes, each store action is unavailable with the refusal as its reason. */
-export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any }) {
+export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null, workspace = undefined }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any; workspace?: any }): Promise<{ target: string; actions: any[] }> {
+  // workspace, given by the review app, is the access to a workspace's store and clones that its settings window's actions read and save through.
+  if (workspace !== undefined) return workspaceAccess.run(workspace, () => listActions({ projectRoot, target, indexer, env, checkouts, reads }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
@@ -1870,7 +2338,11 @@ async function check(definition: any, context: any, { revision, input, confirmed
  * Applies one action to a target: { applied, actions }, where applied is the history entry or null for an unchanged value, and actions the target's listing after it;
  * an approval's or a note's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a note action's result names the note it touched as note.
  */
-export async function applyAction(request: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
+export async function applyAction(request: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; workspace?: any }): Promise<any> {
+  if (request.workspace !== undefined) {
+    const { workspace, ...rest } = request;
+    return workspaceAccess.run(workspace, () => applyAction(rest));
+  }
   const parsed = parseTarget(request.target);
   // An answer and a continuation of one gate run one after another on this computer, each reading the gate after the one before it,
   // so a second press, also from another checkout that shares the gate's records, never continues the same answer twice or writes
@@ -1902,6 +2374,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" || parsed.kind === "note-gate" }),
     via: typeof via === "string" && via ? via : "review-app"
   });
+  if (definition.settings) return applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
   // This computer's claim on continuing an answer, written before the answer is recorded: { record, previous }, and where the answer goes.
@@ -2000,29 +2473,38 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
     applied = entry;
   } else if (parsed.kind === "migration-run") {
-    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw.
+    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw,
+    // and so does an answer to a point whose file already continues or ended.
     const reason = definition.unavailable(read);
     if (reason) throw fail(definition.unavailableCode(read), reason, { reason });
+    const answering = definition.id === "migration-run.answer" || definition.id === "migration-run.accept";
+    const closed = answering ? closedRefusal(definition, read, input) : null;
+    if (closed) throw fail("answer_closed", closed.reason, closed);
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
     // An answer records who gave it, so a checkout whose Git names no user is refused rather than recording an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who gave it; set one with git config user.name and answer again.");
     const runRefusal = (error: any) => {
-      if (["already_answered", "run_not_asking", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (["run_not_asking", "answer_closed", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (error?.code === "stale_revision") throw fail("stale_revision", "The run's answers changed since the page read them.");
+      if (error?.code === "invalid_input") throw fail("invalid_input", error.message, { field: error.point ?? null });
       if (error?.code === "migration_run_unknown") throw unknownTarget(target);
       throw typeof error?.code === "string" && error.name === "FormatMigrationError" ? storeRefusal(error) : error;
     };
-    if (definition.id === "migration-run.answer") {
+    if (answering) {
       const by = { name: applied.by.name, email: applied.by.email, checkout: applied.by.checkout };
-      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at }]));
-      // The record's lock repeats the answered and asking checks, so an answer that lands after the read above is refused, never overwritten.
-      await answerMigrationRun(projectRoot, parsed.run, answers, { askedAt: read.runRecord.question?.askedAt }).catch(runRefusal);
-      // The answer is recorded and the run already continues, so a continuation that cannot start fails the run with why, where the person can run it again,
-      // and the answer still succeeds rather than telling the page that it was lost.
-      await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
-        if (error?.code === "migration_run_closed") return;
-        await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
-      });
+      const accepted = definition.id === "migration-run.accept";
+      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at, accepted }]));
+      // The record's lock repeats the asking, closed, and revision checks, so an answer that lands after the read above is refused, never overwritten.
+      const { continued } = await answerMigrationRun(projectRoot, parsed.run, answers, { revision: checked!.current.revision }).catch(runRefusal);
+      // Only an answer that started a group's continuation continues the run. The answer is recorded and its group already continues,
+      // so a continuation that cannot start fails the continuing groups with why, and the answer still succeeds rather than telling the page that it was lost.
+      if (continued) {
+        await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
+          if (error?.code === "migration_run_closed") return;
+          await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
+        });
+      }
     } else {
       await rerunMigration(projectRoot, parsed.run, { name: applied.by.name, email: applied.by.email }, { env }).catch(runRefusal);
       // The new run's session launches apart from the call; the action waits for it to start, as continuing a run does, so nothing of the launch lands after the response.

@@ -44,7 +44,7 @@ export function sidebar(pick = "", { host = "host" } = {}) {
   <p class="prism-foot-note"><span class="prism-foot-note-glyph"><prism-icon name="clock" size="xs"></prism-icon></span><span>1 quiet branch is hidden: no push in 30 days. <a href="#">Show them</a></span></p>`;
 }
 
-// The files tree: repositories at the top in name order, a component badge on each folder or repository that is a component, Off on a repository with code content off.
+// The files tree: repositories at the top in name order, each one read from Prism's clone of it, and a component badge on each folder or repository that is a component.
 const comp = (name, { tip = "", count = "" } = {}) => `<prism-chip slot="end" class="cv-comp" tone="neutral"${tip ? ` tip="${esc(tip)}"` : ""}><prism-icon slot="start" name="layers" size="xs" aria-hidden="true"></prism-icon>${esc(name)}${count ? `<span slot="meta">${esc(count)}</span>` : ""}</prism-chip>`;
 // The people marks: the agent that the Code answers name for an owning slice's verification, and a person of a branch nobody owns.
 const who = (...names) => `<span slot="end" class="cv-who">${names.map((n) => n === CLIENT ? `<prism-avatar kind="agent" name="${esc(n)}" size="sm"></prism-avatar>` : `<prism-avatar kind="person" name="${esc(n)}" size="sm"></prism-avatar>`).join("")}</span>`;
@@ -76,7 +76,7 @@ export function filesTree({ only = false } = {}) {
     f("package.json", false, { end: `${flag("2 versions")}${who("Sam Ortiz")}` })
   ].join(""), { repo: true, end: comp("api") });
   const infra = only ? "" : folder("infra", "", { repo: true, open: false, end: comp("infra") });
-  const mobile = only ? "" : `<prism-tree-item label="mobile" value="mobile" class="cv-dim">${icon("code")}${flag("Off", "is-muted")}</prism-tree-item>`;
+  const mobile = only ? "" : folder("mobile", "", { repo: true, open: false });
   const web = only ? "" : folder("web", [
     folder(".prism", "", { open: false, end: who("Dana Kim") }),
     folder("packages", [

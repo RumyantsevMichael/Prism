@@ -40,8 +40,8 @@ async function readEntries(file: string): Promise<CheckoutEntry[] | null> {
   return Array.isArray(parsed.checkouts) ? parsed.checkouts.filter(validEntry) : [];
 }
 
-// The real path of the store a checkout's workflow configuration names, without cloning a remote store, or null when it names none.
-async function configuredStore(root: string, env: NodeJS.ProcessEnv) {
+/** The real path of the store a checkout's workflow configuration names, without cloning a remote store, and its repository name, or null for both when it names no store. */
+export async function configuredStore(root: string, env: NodeJS.ProcessEnv) {
   const { workspace } = await readWorkflowConfig(root);
   const configured = workspace?.store ?? null;
   if (configured === null) return { store: null, repository: null };

@@ -128,7 +128,8 @@ async function clonedUrl(directory: string, configured: string) {
 // One process at a time clones a remote, into a temporary sibling that is renamed into place, so the clone path never holds a partial clone.
 // unavailable(reason, code) builds each refusal, code clone_folder_taken, clone_failed, or store_empty where the reason is one of those.
 // With refuseEmpty, a remote that holds no commit refuses and leaves no folder; report.cloned says whether this call made the clone.
-async function cloneOnce(directory: string, id: string, target: string, configured: string, unavailable: Unavailable, renameFolder: RenameFolder, { refuseEmpty = false, report = {}, advice }: { refuseEmpty?: boolean; report?: { cloned?: boolean }; advice?: string } = {}): Promise<string> {
+// initialBranch names the branch of a clone of a remote that holds no commit and names no default branch, in place of the person's init.defaultBranch.
+async function cloneOnce(directory: string, id: string, target: string, configured: string, unavailable: Unavailable, renameFolder: RenameFolder, { refuseEmpty = false, report = {}, advice, initialBranch }: { refuseEmpty?: boolean; report?: { cloned?: boolean }; advice?: string; initialBranch?: string } = {}): Promise<string> {
   const found = await adopt(target, configured, unavailable, advice);
   if (found) return found;
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -158,7 +159,7 @@ async function cloneOnce(directory: string, id: string, target: string, configur
       if (local?.stops) throw unavailable(`Git could not clone it: no Git repository is found at the local remote ${withoutCredentials(reached)}.`);
       const helper = local ? await helperForRepository("--upload-pack", local.path, directory).catch((error: any) => { throw unavailable(error.message); }) : [];
       const source = local ? ["--no-local", "--", local.path] : ["--", configured];
-      const cloned = await runGit(directory, ["-c", "transfer.fsckObjects=true", "clone", "--quiet", "--no-checkout", "--origin", "origin", "--config", "core.longpaths=true", "--config", "core.symlinks=false", ...helper, ...source, temporary]);
+      const cloned = await runGit(directory, ["-c", "transfer.fsckObjects=true", ...(initialBranch ? ["-c", `init.defaultBranch=${initialBranch}`] : []), "clone", "--quiet", "--no-checkout", "--origin", "origin", "--config", "core.longpaths=true", "--config", "core.symlinks=false", ...helper, ...source, temporary]);
       if (cloned.missing) throw unavailable("Git is not available, so the remote store cannot be cloned.");
       if (!cloned.ok) throw unavailable(`Git could not clone it: ${withoutCredentials(cloned.stderr) || `git clone exited with code ${cloned.code}.`}`, "clone_failed");
       if (local?.path) {
@@ -221,6 +222,7 @@ export async function managedRecordStore(projectRoot: string, configured: string
  * cloned false when a clone of that store identity already sat in its folder and was used as it is.
  * The clone runs with the machine's Git configuration and credential helpers and never asks on a terminal, and a failed or refused clone leaves no folder.
  * Each refusal is an error with code clone_failed, clone_folder_taken, or store_empty and a message without credentials; refuseEmpty refuses a remote with no commit.
+ * A clone of a remote that holds no commit is on the remote's default branch, or on main when the remote names none, so its first commit goes there.
  */
 export async function cloneAddedStore(url: string, { directory = managedStoresDirectory(), refuseEmpty = true, renameFolder = rename as RenameFolder } = {}) {
   const label = remoteLabel(url) ?? "the store";
@@ -231,7 +233,7 @@ export async function cloneAddedStore(url: string, { directory = managedStoresDi
   if (tooOld) throw unavailable(tooOld);
   const target = path.join(directory, id);
   const report = { cloned: false };
-  const base = await cloneOnce(directory, id, target, url, unavailable, renameFolder, { refuseEmpty, report, advice: "move it away, then add the store again." });
+  const base = await cloneOnce(directory, id, target, url, unavailable, renameFolder, { refuseEmpty, report, advice: "move it away, then add the store again.", initialBranch: "main" });
   markManagedStore(base);
   return { base, cloned: report.cloned };
 }

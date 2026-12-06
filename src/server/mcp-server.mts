@@ -12,8 +12,10 @@ import { conservationStore } from "./conservation/conservation-store.mjs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { COMMENTS_PER_ARTIFACT_MAX, finishUnfinishedMoves, heldInOf, nameToolCallRoot, outsideToolCall, recordStoreOf, recordStoreSummary, refuseStoreWrites, restoreMigrationReports, storeFormatOf, takeMigrationReports, toolCallContext, withToolCall } from "./workflow/record-store.mjs";
+import { codexTurnMetadata } from "./workflow/codex-turn-metadata.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
+import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
@@ -40,6 +42,9 @@ import { listArtifacts } from "./review/review-server.mjs";
 import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
+import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { SettingError } from "./workflow/setting-rules.mjs";
+import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { agentHostSettings } from "./review/review-app-client.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
@@ -141,7 +146,7 @@ function contextDecision(plan: any, requestedProvider: any, exclusions = []) {
 }
 
 function taskId(metadata: any = {}) {
-  return metadata["x-codex-turn-metadata"]?.thread_id ?? metadata.threadId ?? "mcp-process";
+  return codexTurnMetadata(metadata)?.thread_id ?? metadata.threadId ?? "mcp-process";
 }
 
 // The project roots that tool calls named in a host that names no project at start; only the first call for a root asks whether to open the browser.
@@ -443,6 +448,17 @@ function stateErrorData(error: any) {
   }
   if (error instanceof RepositoryIntelligenceSelectionError) {
     return { code: error.code, provider: error.provider, recoverable: error.recoverable };
+  }
+  // A configuration file that breaks its format names the file and the line and column of the first problem, each null when unknown.
+  if (error instanceof ConfigError) {
+    return { code: error.code, file: error.file, line: error.line, column: error.column };
+  }
+  // A refused project setting names the key, the rule, the line, or the current revision it is about.
+  if (error instanceof ProjectSettingsError) {
+    return { code: error.code, ...error.data };
+  }
+  if (error instanceof SettingError) {
+    return { code: error.code, key: error.key, rule: error.rule };
   }
   // A refused personal setting names the first setting it refuses, or null when the change names none.
   if (error instanceof PersonalSettingsError) {
@@ -961,12 +977,12 @@ async function callMigrationTool(name: any, argumentsValue: any) {
       : name === "finish_migration_run" ? await finishMigrationRun(input)
       : await failMigrationRun(input);
     const text = name === "propose_migration" ? `Proposed format migration ${value.migration.id} in run ${value.migration.run}: once every artifact of the run's set has a proposal, call finish_migration_run.\n${JSON.stringify(value)}`
-      : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its question in the review app." : "."}\n${JSON.stringify(value)}`
+      : name === "finish_migration_run" ? `The format migration run ${value.run.id} is ${value.run.status}${value.run.failure ? `: ${value.run.failure.reason}` : value.run.status === "asking" ? ": the person answers its open points in the review app, and Prism continues each file once its last point is answered." : value.run.status === "continuing" ? ": propose again each migration with continuingAt that holds an answered leftover, then finish the run again." : "."}\n${JSON.stringify(value)}`
       : JSON.stringify(value);
     return { content: [{ type: "text", text }], structuredContent: value };
   } catch (error) {
     if (error?.name !== "FormatMigrationError") throw error;
-    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== undefined).map((key) => [key, error[key]]));
+    const details = Object.fromEntries(["statements", "changed", "entries", "artifacts", "points", "paths", "path", "id", "run", "migration", "status", "scopes", "store", "components", "component"].filter((key) => error[key] !== undefined).map((key) => [key, error[key]]));
     const value = { code: error.code, message: error.message, ...details };
     return { content: [{ type: "text", text: error.message }], structuredContent: value, isError: true };
   }
@@ -1339,21 +1355,25 @@ async function callPersonalSettingsTool(name: string, argumentsValue: any) {
   return readPersonalSettings({ projectRoot });
 }
 
-// A call refused because another check is still confirming a new registration that decides this checkout's repository name was not applied,
-// so it runs again once that check settles: a session's start hooks keep running in the personal server after the host stops waiting for them,
-// and the session's first call would otherwise meet the registration that a hook of its own session is confirming.
-// The call holds no record lock while it waits, and the wait ends at the Git timeout of a store command, after which the refusal stands.
-const REGISTRATION_POLL_MS = 250;
+// A session's start hooks keep running in the personal server after the host stops waiting for them, so a session's first call can meet the new registration of its own repository name that a hook is still confirming.
+// The call's repository name check therefore runs, and waits for such a registration to settle, before the tool does anything, so the tool runs once and only on a settled name.
+// The check holds no record lock while it waits, and the wait ends at the Git timeout of a store command, after which the refusal stands and the tool never runs.
 async function callToolSettled(name: string, argumentsValue: any, metadata: any, requestId: any) {
-  const deadline = Date.now() + gitTimeoutMs();
-  for (;;) {
-    try {
-      return await callTool(name, argumentsValue, metadata, requestId);
-    } catch (error) {
-      if (error?.code !== "repository_unconfirmed" || error?.pending !== true || closing || cancelledCalls.has(requestId) || Date.now() + REGISTRATION_POLL_MS > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, REGISTRATION_POLL_MS));
-    }
-  }
+  return runOnceRegistrationSettles({
+    check: () => checkCallRepository(argumentsValue),
+    run: () => callTool(name, argumentsValue, metadata, requestId),
+    deadline: Date.now() + gitTimeoutMs(),
+    stopped: () => closing || cancelledCalls.has(requestId)
+  });
+}
+
+// The repository name check of the project a call names, which resolves its record store; a call that names no usable project, or that a run's scope refuses, has none to check.
+async function checkCallRepository(argumentsValue: any) {
+  const given = argumentsValue ?? {};
+  if (typeof given !== "object" || given[SCOPE_REFUSAL]) return;
+  let projectRoot;
+  try { projectRoot = await requestedProjectRoot(given); } catch { return; }
+  await recordStoreOf(projectRoot);
 }
 
 // Whether the roadmap holds an entry, read once per call.
@@ -1482,6 +1502,18 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   }
   if (["propose_migration", "get_migration_run", "finish_migration_run", "fail_migration_run"].includes(name)) {
     return callMigrationTool(name, argumentsValue);
+  }
+  if (name === "get_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "update_project_settings") {
+    try { assertExactToolArguments(argumentsValue, ["projectRoot", "expectedRevision", "operations"], ["expectedRevision", "operations"], `${name} arguments`); }
+    catch (error) { error.code = "validation_failed"; throw error; }
+    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {
     const value = await callPersonalSettingsTool(name, argumentsValue);

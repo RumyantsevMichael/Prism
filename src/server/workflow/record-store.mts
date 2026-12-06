@@ -21,6 +21,8 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 export const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
+// The project-wide settings of a workspace are one record at the store's root, beside the roadmap, which every repository and branch of the workspace reads.
+const PROJECT_SETTINGS_RECORD = `${RECORD_DIRECTORY}/project-settings.json`;
 const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
 const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
@@ -108,12 +110,13 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
+ * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
  * where an asker or continuation key names an initiative's gate with initiative, or an approval gate without one,
  * and a work-item key names the roadmap entry whose shaping record it is with initiative, so the record sits beside that entry's initiative records.
  */
 export function recordPath(key: any) {
   if (key?.kind === "roadmap") return ROADMAP_RECORD;
+  if (key?.kind === "project-settings") return PROJECT_SETTINGS_RECORD;
   if (key?.kind === "format-migration") {
     if (typeof key.id !== "string" || !FORMAT_MIGRATION_ID.test(key.id)) throw fail("invalid_path", "A format migration record id is run- and 16 hexadecimal digits, or migration- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/${key.id}.json`;
@@ -142,6 +145,7 @@ export function recordPath(key: any) {
 /** The key of a project-relative path under .prism, or null. */
 export function parseRecordPath(relative: string) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
+  if (relative === PROJECT_SETTINGS_RECORD) return { kind: "project-settings" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
@@ -165,7 +169,7 @@ export function parseRecordPath(relative: string) {
 
 /** Whether Prism alone writes this project-relative file, so source snapshots never count it. */
 export function isManagedRecordFile(relative: string) {
-  if (relative === ROADMAP_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 
@@ -186,7 +190,7 @@ export const ARTIFACT_NOTE_FILE = ARTIFACT_LEDGER_FILE;
  */
 export function isStoreFile(relative: string) {
   if (typeof relative !== "string") return false;
-  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === STORE_FORMAT_FILE) return true;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === "project-settings.json" || relative === STORE_FORMAT_FILE) return true;
   const names = relative.split("/");
   if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
   // A status record sits at its artifact's location below artifact-status/, and accepted bytes under their hash below artifact-accepted/.
@@ -221,7 +225,7 @@ const KiB = 1024, MiB = 1024 * KiB;
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, note: 4 * MiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, computer: 64 * KiB, runs: 4 * MiB,
+  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, computer: 64 * KiB, runs: 4 * MiB,
   "root-text": MiB, "root-git": 64 * KiB, "store-format": STORE_FORMAT_BYTES_MAX
 });
 /** The most comment files that one artifact's comment folder holds. */
@@ -1465,8 +1469,15 @@ export async function seenScopes(projectRootPath: string) {
   // A folder that stands for a store without a checkout names no store in a configuration of its own, and reads the store's artifacts with Prism's default paths.
   if ((config.workspace?.store ?? null) === null && !checkoutlessRoots.has(root)) throw fail("store_not_configured", "This project's .prism/workflow.md names no record store under ## Workspace, so its descriptive artifacts stay in the checkout: read and edit them there with your own file tools.");
   const store = await recordStoreOf(root);
-  await ensureRecords(store.root);
-  await synced(store);
+  // Within one burst of reads the store is brought in and synced once, not once for each artifact that the burst reads.
+  const scope = currentScope();
+  const ready = async () => { await ensureRecords(store.root); await synced(store); };
+  if (!scope) await ready();
+  else {
+    const key = `scopes\0${store.base}`;
+    if (!scope.synced.has(key)) scope.synced.set(key, ready());
+    await scope.synced.get(key);
+  }
   return scopesOf(root, config, store);
 }
 

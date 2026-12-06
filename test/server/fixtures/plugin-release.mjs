@@ -13,7 +13,7 @@ import { defer, removeLast } from "./teardown.mjs";
 // personal server, an MCP relay, a hook relay, or the prism command of that release beside the checkout's own.
 
 export const CHECKOUT = fileURLToPath(new URL("../../../", import.meta.url));
-const COPIED = ["dist", "bin", "vendor", "skills", ".claude-plugin", ".codex-plugin"];
+const COPIED = ["dist", "vendor", "skills", ".claude-plugin", ".codex-plugin"];
 
 /** Copies the built plugin into a private folder, names `release` in both manifests, and adds each hook command of `hooks` by name. */
 export async function pluginCopy(context, release, { hooks = {} } = {}) {
@@ -77,9 +77,9 @@ export async function relayFrom(context, root, { cwd, env, client = { name: "per
   return { child, send, call: (name, args = {}) => send("tools/call", { name, arguments: args }), stderr: () => stderr };
 }
 
-/** Runs a command of the plugin at `root`: a hook command by name, or bin/prism with arguments. */
+/** Runs a command of the plugin at `root`: a hook command by name, or the dist/server/cli.mjs command line with arguments. */
 export function runFrom(root, { hook, args = [], input = "", env, cwd = os.tmpdir() }) {
-  const file = hook ? path.join(root, "dist", "hooks", `${hook}.mjs`) : path.join(root, "bin", "prism");
+  const file = hook ? path.join(root, "dist", "hooks", `${hook}.mjs`) : path.join(root, "dist", "server", "cli.mjs");
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [file, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";

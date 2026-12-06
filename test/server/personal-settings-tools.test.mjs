@@ -14,7 +14,7 @@ import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const CLAUDE_SERVER = path.join(ROOT, "dist/server/mcp.mjs");
-const CODEX_LAUNCHER = path.join(ROOT, "bin/prism-mcp");
+const CODEX_LAUNCHER = path.join(ROOT, "dist/server/mcp.mjs");
 const NATIVE_MANIFEST = fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url));
 const FILE = "personal-settings.json";
 const NAMES = ["interactionStyle", "reviewBrowser", "reviewBrowserOnStart", "sessionOffer"];

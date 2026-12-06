@@ -246,35 +246,35 @@ test("§13 §14 two pieces of advice count on the gear, list both in its tip, an
   assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
   await page.evaluate(async () => {
     const advice = await import("./views/settings-advice.js");
-    advice.setAdvice("store", { caption: "Sync records", short: "Sync", lines: ["The record store has changes to sync."], text: "Prism advises syncing this workspace's records.", dismiss: { tip: "Hides this advice.", run: async () => { window.storeDismissed = true; } } });
+    advice.setAdvice("prism-runs", { caption: "Check runs", short: "Runs", lines: ["Prism's own runs need a look."], text: "Prism advises checking its own runs.", dismiss: { tip: "Hides this advice.", run: async () => { window.runsDismissed = true; } } });
   });
   assert.equal(await gearNamed(page, "Settings: 2 suggested changes"), 1);
   assert.ok(await shows(page, "2 suggested changes"));
   assert.equal((await gear(page).locator("prism-badge").innerText()).trim(), "2", "the count shows in a badge on the gear");
   await gear(page).hover();
-  const tip = `Sync records: The record store has changes to sync. Update Prism plugins: Claude Code has release ${OLD}.`;
+  const tip = `Check runs: Prism's own runs need a look. Update Prism plugins: Claude Code has release ${OLD}.`;
   assert.equal(await tooltipReads(page, tip), tip, "the tip lists each piece in the order of the menu");
   await gear(page).click();
-  await settingsDialog(page).getByRole("region", { name: "Record store" }).waitFor();
-  assert.equal(await menuItem(page, "Record store").getByRole("img", { name: "Suggested change" }).count(), 1);
+  await settingsDialog(page).getByRole("region", { name: "Prism's own runs" }).waitFor();
+  assert.equal(await menuItem(page, "Prism's own runs").getByRole("img", { name: "Suggested change" }).count(), 1);
   assert.equal(await menuItem(page, "Harnesses").getByRole("img", { name: "Suggested change" }).count(), 1);
-  const store = settingsDialog(page).getByRole("region", { name: "Record store" });
-  await store.getByText("Prism advises syncing this workspace's records.").waitFor();
-  await store.getByRole("button", { name: "Not now" }).click();
-  assert.equal(await page.evaluate(() => window.storeDismissed), true, "Not now runs the piece's dismissal");
+  const runs = settingsDialog(page).getByRole("region", { name: "Prism's own runs" });
+  await runs.getByText("Prism advises checking its own runs.").waitFor();
+  await runs.getByRole("button", { name: "Not now" }).click();
+  assert.equal(await page.evaluate(() => window.runsDismissed), true, "Not now runs the piece's dismissal");
   assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1, "a dismissed piece leaves the other");
   await page.evaluate(async () => {
     const advice = await import("./views/settings-advice.js");
-    advice.setAdvice("store", { caption: "Sync records", short: "Sync", lines: ["One line."], text: "Advice that cannot be dismissed.", dismiss: { tip: "Hides this advice.", run: async () => { throw new Error("The store could not record it."); } } });
+    advice.setAdvice("prism-runs", { caption: "Check runs", short: "Runs", lines: ["One line."], text: "Advice that cannot be dismissed.", dismiss: { tip: "Hides this advice.", run: async () => { throw new Error("The store could not record it."); } } });
   });
   assert.equal(await gearNamed(page, "Settings: 2 suggested changes"), 1);
-  await store.getByRole("button", { name: "Not now" }).click();
+  await runs.getByRole("button", { name: "Not now" }).click();
   await page.locator("prism-toast[shown]").filter({ hasText: "The store could not record it." }).waitFor();
   assert.equal(await page.locator("prism-toast[shown]").getAttribute("tone"), "danger");
-  assert.equal(await store.getByText("Advice that cannot be dismissed.").count(), 1, "a failed dismissal keeps the advice");
-  await page.evaluate(async () => (await import("./views/settings-advice.js")).clearAdvice("store"));
+  assert.equal(await runs.getByText("Advice that cannot be dismissed.").count(), 1, "a failed dismissal keeps the advice");
+  await page.evaluate(async () => (await import("./views/settings-advice.js")).clearAdvice("prism-runs"));
   assert.equal(await gearNamed(page, "Settings: Update Prism plugins"), 1);
-  assert.equal(await menuItem(page, "Record store").getByRole("img", { name: "Suggested change" }).count(), 0);
+  assert.equal(await menuItem(page, "Prism's own runs").getByRole("img", { name: "Suggested change" }).count(), 0);
 });
 
 test("§16 after an update the page shows one toast whose action opens Settings at Harnesses", { skip, timeout: 120000 }, async (context) => {
