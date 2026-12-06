@@ -62,6 +62,7 @@ jobs:
 
   # A pull request leaves out the test files it cannot affect or that main catches soon enough: browser files on Windows,
   # and on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
+  # A test file that the pull request adds or edits runs on both systems whatever is left out, so a new browser file meets Windows before it merges.
   # A push to main, the nightly run, and a release run (with source_ref) leave out nothing.
   test-selection:
     runs-on: ubuntu-latest
@@ -69,6 +70,7 @@ jobs:
     outputs:
       linux: ${{ steps.choose.outputs.linux }}
       windows: ${{ steps.choose.outputs.windows }}
+      keep: ${{ steps.choose.outputs.keep }}
     steps:
       # A pull request's run checks out the merge of the pull request into its base, whose first parent is the base, so the two commits differ by exactly the pull request's changes.
       - uses: actions/checkout@v4
@@ -93,9 +95,11 @@ jobs:
           fi
           linux=$(node scripts/test-selection.mjs --os linux "${flags[@]}")
           windows=$(node scripts/test-selection.mjs --os windows "${flags[@]}")
-          echo "Linux leaves out: ${linux:-nothing}; Windows leaves out: ${windows:-nothing}"
+          keep=$(node scripts/test-selection.mjs --kept "${flags[@]}")
+          echo "Linux leaves out: ${linux:-nothing}; Windows leaves out: ${windows:-nothing}; both still run: ${keep:-nothing more}"
           echo "linux=$linux" >> "$GITHUB_OUTPUT"
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "keep=$keep" >> "$GITHUB_OUTPUT"
 
   # The server tests, browser tests included, run in four shards on Linux and eight on Windows, since one runner takes about half an hour for them on Linux and about two hours on Windows.
   # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines,
@@ -164,7 +168,7 @@ jobs:
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
-          node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
+          node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -217,7 +221,7 @@ jobs:
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
-          node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" -- --test-timeout=1200000
+          node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
   checks:
     runs-on: ubuntu-latest
