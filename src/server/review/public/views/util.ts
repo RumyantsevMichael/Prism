@@ -136,17 +136,26 @@ export function setPageSub(container: any, html: any, ctx: any) {
   return true;
 }
 
+/** Whether the page above `container` has a head, where setPageHead and setPageSub put their parts. */
+export function hasPageHead(container: any) {
+  return Boolean(container.parentElement?.querySelector?.(".artifact-header > div:first-child"));
+}
+
 /**
- * Puts an eyebrow above the title and `end`, the page's own controls, at the end of the page head above `container`, in place of what an earlier draw put there,
- * and answers the element that holds `end`, or null when the page has no head or nothing to put there.
+ * Puts an eyebrow above the title, with `status`, the page's status markup, at its end, and `end`, the page's own controls, at the end of the page head above `container`,
+ * in place of what an earlier draw put there, and answers the element that holds `end`, or null when the page has no head or nothing to put there.
  */
-export function setPageHead(container: any, { eyebrow = "", end = "" }: any = {}, ctx = null) {
+export function setPageHead(container: any, { eyebrow = "", status = "", end = "" }: any = {}, ctx = null) {
   const header = container.parentElement?.querySelector?.(".artifact-header");
   const head = header?.querySelector(":scope > div:first-child");
   if (!head) return null;
+  head.querySelector(":scope > [data-page-eyebrow-row]")?.remove();
   head.querySelector(":scope > [data-page-eyebrow]")?.remove();
   header.querySelector(":scope > [data-page-end]")?.remove();
-  if (eyebrow) head.insertAdjacentHTML("afterbegin", `<p class="eyebrow" data-page-eyebrow>${escapeHtml(eyebrow)}</p>`);
+  const line = eyebrow ? `<p class="eyebrow" data-page-eyebrow>${escapeHtml(eyebrow)}</p>` : "";
+  // The status shares the eyebrow's row, so a long line under the title never has to make room for it.
+  if (status) head.insertAdjacentHTML("afterbegin", `<div class="page-eyebrow-row" data-page-eyebrow-row>${line}${status}</div>`);
+  else if (line) head.insertAdjacentHTML("afterbegin", line);
   if (!end) return null;
   header.insertAdjacentHTML("beforeend", `<div class="artifact-meta page-end" data-page-end>${end}</div>`);
   const holder = header.querySelector(":scope > [data-page-end]");
@@ -241,21 +250,21 @@ export function requirementLinks(references: any, ctx: any, { icon = null }: any
   }).join(" ");
 }
 
-/** Requirement references as one chip per requirements file, named by the file's title and the numbers it cites, which opens the file at the first one. */
+/** Requirement references grouped by requirements file: a chip named by the file's title that opens the whole file, then one chip per cited number that opens and previews that requirement alone. */
 export function requirementGroups(references: any, ctx: any) {
   const files = new Map();
   for (const reference of references) {
     const [file, anchor] = reference.split("#");
     if (!files.has(file)) files.set(file, []);
-    if (anchor) files.get(file).push(anchor);
+    if (anchor && !files.get(file).includes(anchor)) files.get(file).push(anchor);
   }
   return [...files].map(([file, anchors]) => {
     const title = documentTitle(file, ctx);
-    const numbers = anchors.length ? `<span slot="meta">${escapeHtml(anchors.join(", "))}</span>` : "";
-    const tip = anchors.length ? `${anchors.length === 1 ? "Requirement" : "Requirements"} ${anchors.join(", ")} of ${title}` : title;
-    return ctx.hasArtifact(file)
-      ? `<prism-chip interactive tone="accent" data-artifact="${escapeHtml(file)}"${anchors[0] ? ` data-doc-anchor="${escapeHtml(anchors[0])}"` : ""} tip="${escapeHtml(tip)}">${escapeHtml(title)}${numbers}</prism-chip>`
-      : `<prism-chip tip="${escapeHtml(tip)}">${escapeHtml(title)}${numbers}</prism-chip>`;
+    const linked = ctx.hasArtifact(file);
+    const attributes = (anchor: string | null) => linked ? ` interactive tone="accent" data-artifact="${escapeHtml(file)}"${anchor ? ` data-doc-anchor="${escapeHtml(anchor)}"` : ""}` : "";
+    const head = `<prism-chip${attributes(null)} tip="${escapeHtml(title)}">${escapeHtml(title)}</prism-chip>`;
+    const numbers = anchors.map((anchor: string) => `<prism-chip${attributes(anchor)} class="requirement-number" label="${escapeHtml(`Requirement ${anchor} of ${title}`)}">§${escapeHtml(anchor)}</prism-chip>`).join("");
+    return `<span class="requirement-group">${head}${numbers}</span>`;
   }).join(" ");
 }
 

@@ -1103,8 +1103,10 @@ prism-tree-item[aria-expanded] > .prism-tree-row {
 
 /* sticky: each open item's row stays at the top of the scrolling tree, one row below its parent's, while its children scroll under it,
    until its last child leaves; a page whose scroller has padding gives the offset as --prism-tree-sticky-top. */
+/* A stuck row always renders: Safari skips a content-visibility: auto row whose place in the flow has scrolled away, so a stuck row would vanish or leave a stale copy behind. */
 prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row {
   position: sticky;
+  content-visibility: visible;
   top: calc(var(--prism-tree-sticky-top, 0px) + var(--prism-tree-level, 0) * var(--prism-row-height));
   z-index: var(--prism-layer-sticky);
   background: var(--prism-tree-sticky-background, var(--prism-color-surface));

@@ -485,7 +485,7 @@ function slicePhase(slice: any): any {
 function sliceFacts(slices: any) {
   const entries = Object.entries<any>(slices ?? {});
   const parents = new Set(entries.map(([, slice]) => slice?.parent).filter((parent) => typeof parent === "string"));
-  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, ...slicePhase(slice) })) };
+  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, title: typeof slice?.title === "string" && slice.title ? slice.title : slug, ...slicePhase(slice) })) };
 }
 
 // The slices of an initiative with their live and lapsed claims, or null when the record cannot be read.
