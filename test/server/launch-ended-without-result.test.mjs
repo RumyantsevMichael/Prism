@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { INITIATIVE, launchFixture, processesNaming, waitFor } from "./fixtures/launched-sessions.mjs";
+import { alive, INITIATIVE, launchFixture, processesNaming, waitFor } from "./fixtures/launched-sessions.mjs";
 import { chunk, geminiWithReplies, toolCall } from "./fixtures/acp-replies.mjs";
 
 // headless-run-questions §3 to §7: when a launched run ends normally without a result, on any host, Claude Code, Codex, or an ACP
@@ -288,10 +288,14 @@ test("§5 a listing that reads the result marks before the run ends and the reco
   await settled(fixture, id, ["running"]);
   const supervisor = path.join(fixture.app, "launches", id);
   let ended = false;
+  const supervisors = processesNaming(supervisor);
+  assert.ok(supervisors.length > 0, "the run's supervisor runs");
   onResultMarks = async () => {
     // The run ends, and its supervisor checks its result and exits, after the listing read the marks and before it confirms the record.
+    // An exited supervisor that this process has not reaped yet no longer names its folder in ps but still answers a signal, as Prism checks
+    // whether it lives, so the wait is for each supervisor to answer no signal.
     await fixture.release();
-    await waitFor(async () => processesNaming(supervisor).length === 0, { what: "the run's supervisor to exit" });
+    await waitFor(async () => !supervisors.some(alive), { what: "the run's supervisor to exit" });
     ended = true;
   };
   t.after(() => { onResultMarks = null; });
