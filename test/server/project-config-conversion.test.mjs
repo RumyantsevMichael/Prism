@@ -184,7 +184,8 @@ test("clauses 24, 26: without a store the project-wide settings are written unde
 });
 
 test("clause 26: a copy of Prism's own .prism/workflow.md converts without losing a line or changing a setting", async (context) => {
-  const own = await readFile(path.join(ROOT, ".prism", "workflow.md"), "utf8");
+  // Prism's own checkout now holds the converted workflow.yaml, so the test keeps the Markdown configuration it had before as a fixture.
+  const own = await readFile(path.join(ROOT, "test", "server", "fixtures", "prism-workflow-markdown.md"), "utf8");
   // The copy names a store folder beside it rather than Prism's own remote store, so the test reaches no network.
   const copy = own.replace(/^- Store: .*$/m, "- Store: ../store");
   assert.notEqual(copy, own, "Prism's own configuration names a store");
