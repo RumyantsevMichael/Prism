@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.42.1](https://github.com/RumyantsevMichael/Prism/compare/v0.42.0...v0.42.1) (2026-12-07)
+
+
+### Fixed
+
+* **review:** keep a listing read during a send from showing the change early ([#636](https://github.com/RumyantsevMichael/Prism/issues/636)) ([d38998c](https://github.com/RumyantsevMichael/Prism/commit/d38998cf04d51343f1e31e9c66b3e5835e5e64a5)), closes [#580](https://github.com/RumyantsevMichael/Prism/issues/580)
+* **review:** show the asking session and wake older cloud questions ([#634](https://github.com/RumyantsevMichael/Prism/issues/634)) ([c5699f8](https://github.com/RumyantsevMichael/Prism/commit/c5699f83dec710d60e8ee51f3122137b5e9a6e64))
+* **server:** move the personal server when a hook finds a newer release ([#641](https://github.com/RumyantsevMichael/Prism/issues/641)) ([9178392](https://github.com/RumyantsevMichael/Prism/commit/9178392b615fc66f71de7423be913f646398568c)), closes [#621](https://github.com/RumyantsevMichael/Prism/issues/621)
+* **server:** run a verification's tests with the session's environment ([#638](https://github.com/RumyantsevMichael/Prism/issues/638)) ([339e98f](https://github.com/RumyantsevMichael/Prism/commit/339e98fb4420fae8e7424ea7004cbed3d3bffd71)), closes [#637](https://github.com/RumyantsevMichael/Prism/issues/637)
+* **server:** wait for the Windows starter to write a server's exit code ([#630](https://github.com/RumyantsevMichael/Prism/issues/630)) ([f74068c](https://github.com/RumyantsevMichael/Prism/commit/f74068c2fa84c8d5da172fcbd821c918f1018b02)), closes [#580](https://github.com/RumyantsevMichael/Prism/issues/580)
+
 ## [0.42.0](https://github.com/RumyantsevMichael/Prism/compare/v0.41.1...v0.42.0) (2026-12-06)
 
 
