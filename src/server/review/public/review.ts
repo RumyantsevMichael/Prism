@@ -298,6 +298,55 @@ function welcome() {
   setBusy(false);
 }
 
+// The page of a workspace whose folder is gone says so in place of its records, offers to remove it from the list,
+// and loads again by itself once the folder is back, as when its drive is mounted again.
+let folderMissingShown = false;
+function showFolderMissing(entry: any) {
+  if (folderMissingShown && !entry?.missing) {
+    location.reload();
+    return;
+  }
+  if (!entry?.missing || folderMissingShown) return;
+  folderMissingShown = true;
+  renderedPath = null;
+  document.body.classList.remove("has-maximized");
+  pageBar?.setActions([]);
+  const empty = document.createElement("prism-empty-state");
+  empty.className = "welcome";
+  empty.dataset.folderMissing = "";
+  empty.setAttribute("heading", "Folder missing");
+  const where = element("p", "", entry.missingCheckouts.join(", "));
+  where.dataset.codeSubject = "";
+  const actions = element("div", "welcome-actions");
+  actions.append(emptyStateButton("Remove from the list", () => void removeListedWorkspace(entry), "default"));
+  empty.append(
+    where,
+    element("p", "", "Prism cannot find this project's folder. It opens here again by itself once the folder is back, as when its drive is connected again."),
+    element("p", "", "Remove takes it off this list only. Its records and its store stay as they are, and a Prism session started in the folder lists it again."),
+    actions
+  );
+  writeArtifact("");
+  artifact!.replaceChildren(empty);
+  setBusy(false);
+}
+
+// The page of a workspace whose folder is gone, which the app lists by this page's address: it names the workspace, keeps the workspace menu,
+// and reads the list again every few seconds, so the page loads by itself once the folder is back.
+async function openFolderMissing() {
+  const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
+  const entry = listed?.workspaces?.find((item: any) => new URL(item.url, location.href).pathname === location.pathname);
+  if (!entry?.missing) return false;
+  thisWorkspace = { id: entry.id };
+  project!.replaceChildren(element("span", "project-label-text project-workspace", entry.name));
+  projectTile!.setAttribute("name", entry.name);
+  document.title = `${entry.name} · Prism`;
+  watchWorkspaceMenu();
+  showFolderMissing(entry);
+  void refreshProjects();
+  setInterval(() => void refreshProjects(), 5000);
+  return true;
+}
+
 // A button of an empty state that runs one action.
 function emptyStateButton(text: string, onClick: any, variant = "primary") {
   const button = document.createElement("prism-button");
@@ -376,8 +425,20 @@ const currentEntry = () => listedWorkspaces.find((entry) => entry.id === thisWor
 // Removing the open workspace reloads it while a checkout keeps it listed, and otherwise opens the app's root.
 async function removeCurrentWorkspace() {
   const entry = currentEntry();
-  if (!entry?.added) return;
+  if (!entry?.added && !entry?.missing) return;
+  await removeListedWorkspace(entry);
+}
+
+// Removing another workspace whose folder is gone leaves this page open and refreshes the list; removing the open one leaves its page as above.
+async function removeListedWorkspace(entry: any) {
+  if (!entry) return;
   const removed = await workspaceForms().remove(entry);
+  if (!removed) return;
+  if (entry.id !== thisWorkspace?.id) {
+    showToast(removed.message, { tone: "success" });
+    void (projectPoller ? projectPoller.now() : refreshProjects());
+    return;
+  }
   if (!removed) return;
   const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
   const notice = { message: removed.message, tone: removed.clone === "kept" ? "warning" : "success" };
@@ -399,6 +460,7 @@ function watchWorkspaceMenu() {
   projectMenu!.addEventListener("prism-action", (event) => {
     const detail = (event as any).detail;
     if (detail?.action === "settings") openSettingsOf(detail.value);
+    if (detail?.action === "remove") void removeListedWorkspace(listedWorkspaces.find((item) => item.url === detail.value));
   });
 }
 
@@ -1063,8 +1125,10 @@ function stateHint(entry: any, { gates = true }: any = {}) {
   // Only a running or failed build is marked, because the status bar covers the open project's other states.
   if (entry.indexing === "preparing") states.push("indexing");
   if (entry.indexing === "failed") states.push("index failed");
+  // A workspace whose folder is gone says so rather than that its records cannot be read.
+  if (entry.missing) states.push("folder missing");
   // An added workspace without a checkout here reads no records yet, which its page says, so it is not marked unreadable.
-  if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
+  else if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
   else if (gates && entry.gates) states.push(countText(entry.gates, "gate", "gates"));
   if (!states.length) return null;
   const hint = element("span", "project-states", states.join(" · "));
@@ -1114,9 +1178,31 @@ function workspaceItem(entry: any, current: any) {
   item.append(entry.name);
   const hint = stateHint(entry);
   if (hint) item.append(hint);
-  item.append(detailLine(workspaceDetail(entry)));
-  item.append(settingsGear(entry));
+  // A workspace whose folder is gone names that folder and offers to remove it from the list, since its settings cannot be read.
+  item.append(detailLine(entry.missing ? missingDetail(entry) : workspaceDetail(entry)));
+  item.append(entry.missing ? removeAction(entry) : settingsGear(entry));
   return item;
+}
+
+function missingDetail(entry: any) {
+  return entry.missingCheckouts.join(", ");
+}
+
+// The Remove action of a workspace whose folder is gone, at the end of its item.
+function removeAction(entry: any) {
+  const remove = document.createElement("prism-button");
+  remove.slot = "action";
+  remove.setAttribute("value", "remove");
+  remove.setAttribute("variant", "ghost");
+  remove.setAttribute("size", "sm");
+  remove.setAttribute("shape", "square");
+  remove.setAttribute("label", `Remove ${entry.name} from the list`);
+  remove.setAttribute("tip", "Remove from the list");
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "close");
+  icon.setAttribute("size", "sm");
+  remove.append(icon);
+  return remove;
 }
 
 // Each workspace's settings gear, at the end of its item, opens that workspace's settings window over the page without leaving it.
@@ -1185,6 +1271,7 @@ async function refreshProjects() {
   if (text === projectListing) return;
   projectListing = text;
   listedWorkspaces = entries;
+  showFolderMissing(entries.find((entry) => entry.id === current) ?? null);
   const group = document.createElement("prism-menu-group");
   group.setAttribute("label", "Workspaces");
   if (entries.length) group.append(...entries.map((entry) => workspaceItem(entry, current)));
@@ -1206,10 +1293,11 @@ function manageGroup(entry: any) {
   add.setAttribute("value", "workspace:add");
   add.append("Add workspace…", detailLine("Clone a store from its address"));
   group.append(add);
-  if (entry?.added) {
+  if (entry?.added || entry?.missing) {
     const remove = document.createElement("prism-menu-item");
     remove.setAttribute("value", "workspace:remove");
-    remove.append(`Remove ${entry.name}…`, detailLine(entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it"));
+    const detail = entry.missing ? "Its folder is missing; nothing is deleted" : entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it";
+    remove.append(`Remove ${entry.name}…`, detailLine(detail));
     group.append(remove);
   }
   return group;
@@ -3932,7 +4020,12 @@ async function initialize() {
   // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
   void harnesses.refresh();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
-  const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
+    // The records of a workspace whose folder is gone cannot be read, so its page says that the folder is missing when the app lists it so.
+    if (await openFolderMissing()) return null;
+    throw error;
+  }), preferencesReady()]);
+  if (index === null) return;
   offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
