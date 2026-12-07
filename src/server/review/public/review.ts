@@ -435,11 +435,10 @@ async function removeListedWorkspace(entry: any) {
   const removed = await workspaceForms().remove(entry);
   if (!removed) return;
   if (entry.id !== thisWorkspace?.id) {
-    showToast(removed.message, { tone: "success" });
+    showToast(removed.message, { tone: removed.clone === "kept" ? "warning" : "success" });
     void (projectPoller ? projectPoller.now() : refreshProjects());
     return;
   }
-  if (!removed) return;
   const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
   const notice = { message: removed.message, tone: removed.clone === "kept" ? "warning" : "success" };
   openWithNotice(listed?.workspaces?.some((item: any) => item.id === entry.id) ? location.href : appRoot, notice);
@@ -1178,9 +1177,16 @@ function workspaceItem(entry: any, current: any) {
   item.append(entry.name);
   const hint = stateHint(entry);
   if (hint) item.append(hint);
-  // A workspace whose folder is gone names that folder and offers to remove it from the list, since its settings cannot be read.
+  // A workspace whose folder is gone names that folder, and its settings cannot be read until the folder is back.
   item.append(detailLine(entry.missing ? missingDetail(entry) : workspaceDetail(entry)));
-  item.append(entry.missing ? removeAction(entry) : settingsGear(entry));
+  const gear = settingsGear(entry);
+  if (entry.missing) {
+    gear.setAttribute("disabled", "");
+    gear.setAttribute("tip", "Its folder is missing");
+  }
+  item.append(gear);
+  // Remove sits beside the gear on every workspace that the app can take off its list: one whose folder is gone, or one a person added.
+  if (entry.missing || entry.added) item.append(removeAction(entry));
   return item;
 }
 

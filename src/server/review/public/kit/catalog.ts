@@ -31,7 +31,8 @@ function menuFor(items: any, { caption = "Open the menu", heading = "", keys = "
 }
 
 // A menu item's trailing settings gear, as the context selector gives each workspace.
-const gearOf = (name: string) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
+const gearOf = (name: string, disabled = false) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"${disabled ? " disabled" : ""}><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
+const removeOf = (name: string) => `<prism-button slot="action" value="remove" variant="ghost" size="sm" shape="square" label="Remove ${html(name)} from the list" tip="Remove from the list"><prism-icon name="close" size="sm"></prism-icon></prism-button>`;
 const themeItems = `<prism-menu-group label="Theme"><prism-menu-item type="radio" value="system" checked>System</prism-menu-item><prism-menu-item type="radio" value="light">Light</prism-menu-item><prism-menu-item type="radio" value="dark">Dark</prism-menu-item></prism-menu-group>`;
 const densityItems = `<prism-menu-group label="Density"><prism-menu-item type="radio" value="compact" checked>Compact</prism-menu-item><prism-menu-item type="radio" value="comfortable">Comfortable</prism-menu-item></prism-menu-group>`;
 const themeTiles = `<prism-menu-group label="Theme" layout="tiles"><prism-menu-item type="radio" variant="tile" preview="system" value="system" checked><prism-icon name="monitor" size="xs"></prism-icon>System</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="light" value="light"><prism-icon name="sun" size="xs"></prism-icon>Light</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="dark" value="dark"><prism-icon name="moon" size="xs"></prism-icon>Dark</prism-menu-item></prism-menu-group>`;
@@ -320,6 +321,7 @@ const SPECIMENS: Record<string, any> = {
   },
   "prism-menu-item": {
     action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item><prism-menu-item type="radio" value="exports" checked>Exports${gearOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}${gearOf("the long workspace")}</prism-menu-item>`),
+    actions: menuFor(`<prism-menu-item type="radio" value="exports" checked>Exports<span slot="detail">Records kept in the project · 1 checkout</span>${gearOf("Exports")}${removeOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}<span slot="hint">folder missing</span><span slot="detail">/Users/dana/work/${UNBROKEN}</span>${gearOf("the long workspace", true)}${removeOf("the long workspace")}</prism-menu-item>`),
     radio: menuFor(`<prism-menu-item type="radio" value="light">Light</prism-menu-item>`),
     checked: menuFor(`<prism-menu-item type="radio" value="dark" checked>Dark</prism-menu-item>`),
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
