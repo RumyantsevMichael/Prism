@@ -211,7 +211,7 @@ test("a listing read while the page's own answer is on its way never shows the r
   let listedAfter = 0;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  // The page's periodic reads keep going through these routes until the test ends, so each one passes on quietly once the page is gone.
+  // The press's answer is held in this route, and passes on quietly if the page is gone before it is let through.
   const pass = (handle) => async (route) => {
     try { await handle(route); } catch (error) { if (!page.isClosed() && !/disposed|closed/i.test(String(error?.message))) throw error; }
   };
@@ -220,11 +220,10 @@ test("a listing read while the page's own answer is on its way never shows the r
     await held;
     await route.fulfill({ response });
   }));
-  await page.route("**/api/actions?*", pass(async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response });
-    if (listedAfter++ === 0) setTimeout(release, 300);
-  }));
+  // The listing reads are only counted, not routed: a routed read that the page gives up on, or that Playwright settles itself, would fail the test for nothing it checks.
+  page.on("requestfinished", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/api/actions") && listedAfter++ === 0) setTimeout(release, 300);
+  });
   await page.evaluate(() => {
     window.seen = [];
     const record = () => {
