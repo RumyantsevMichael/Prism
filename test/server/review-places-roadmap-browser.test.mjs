@@ -126,7 +126,7 @@ test("§43: hovering or focusing a dependency icon marks the initiatives it name
   assert.deepEqual(page.errors, []);
 });
 
-test("a roadmap card's state badge says what the state means, each slice segment names its slice and status, and its signals are one kind of chip apart from its holders", { skip, timeout: 60000 }, async (context) => {
+test("a roadmap card's state badge says what the state means, each slice segment names its slice and status with round ends and no competing bar tooltip, and its signals are one kind of chip apart from its holders", { skip, timeout: 60000 }, async (context) => {
   const { base, browser } = await placesDemo(context);
   const page = await open(browser, base, "roadmap");
   const retries = card(page, "Harden request retries");
@@ -134,6 +134,24 @@ test("a roadmap card's state badge says what the state means, each slice segment
   const tips = await retries.locator("prism-slice-bar").evaluate((bar) => [...bar.shadowRoot.querySelectorAll("prism-status")].map((segment) => segment.getAttribute("tip")));
   assert.equal(tips.length, 4);
   assert.ok(tips.includes("Retry dropped connections · Blocked"), `a segment names its slice and status: ${tips.join(" | ")}`);
+  const bar = await retries.locator("prism-slice-bar").evaluate((host) => {
+    const segments = [...host.shadowRoot.querySelectorAll("prism-status")];
+    const boxes = segments.map((segment) => segment.getBoundingClientRect());
+    return {
+      tip: host.getAttribute("tip"),
+      // Each drawn bar keeps round ends: its corner radius reaches half its height on both axes, which a clipped background does not.
+      ends: segments.map((segment) => {
+        const drawn = segment.shadowRoot.querySelector(".status");
+        const { height } = drawn.getBoundingClientRect();
+        const [horizontal, vertical = horizontal] = getComputedStyle(drawn).borderTopLeftRadius.split(" ").map((value) => Math.min(parseFloat(value), height / 2));
+        return height > 0 && horizontal === height / 2 && vertical === height / 2;
+      }),
+      gaps: boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right))
+    };
+  });
+  assert.equal(bar.tip, null, "the bar has no tooltip of its own beside its segments'");
+  assert.deepEqual(bar.ends, [true, true, true, true], "every segment's bar has round ends");
+  assert.deepEqual(bar.gaps, [0, 0, 0], "the segments' pointer targets meet, so no point of the bar between two segments falls through to another tooltip");
   const signals = await page.locator("#artifact article.roadmap-item .roadmap-item-signals > *").evaluateAll((chips) => chips.map((chip) => ({ tag: chip.localName, icon: Boolean(chip.querySelector(':scope > prism-icon[slot="start"]')), tip: Boolean(chip.getAttribute("tip")), inFoot: Boolean(chip.closest(".roadmap-item-foot")) })));
   assert.ok(signals.length > 0, "the demo board shows signals");
   assert.deepEqual(signals.filter((signal) => signal.tag !== "prism-chip" || !signal.icon || !signal.tip || signal.inFoot), [], "every signal is a chip with an icon and a tooltip, outside the footer that holds the claims");

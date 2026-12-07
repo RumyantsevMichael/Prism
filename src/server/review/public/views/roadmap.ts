@@ -105,17 +105,15 @@ const STATUS_GROUPS = [["in-progress", "In progress"], ["planned", "Planned"], [
 const GROUPED_STATES: Readonly<Record<string, string[]>> = Object.freeze({ envisioned: ["envisioned", "emerging"] });
 
 // One segment per leaf slice in its status's color, the same palette as every status, with the count of done slices beside it.
+// Each segment's tooltip names its slice, so the bar carries no tooltip of its own that would compete with them.
 export function sliceBar(item: any) {
   const slices = item.slices ?? [];
   if (!slices.length || item.state === "envisioned" || item.state === "emerging") return "";
   const done = slices.filter((slice: any) => slice.status === "done").length;
   const started = slices.filter((slice: any) => slice.status !== "not-started").length;
   const label = done || started ? `${done} of ${slices.length} done` : `0 of ${slices.length} started`;
-  const counts = new Map();
-  for (const slice of slices) counts.set(slice.status, (counts.get(slice.status) ?? 0) + 1);
-  const tip = [...counts].map(([value, count]) => `${count} ${value.replace(/-/g, " ")}`).join(" · ");
   const titles = slices.map((slice: any) => String(slice.title ?? slice.slug ?? "").replace(/\s+/g, " ")).join("&#10;");
-  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
+  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}"></prism-slice-bar>`;
 }
 
 // The card's footer: who holds its slices, or that nobody does yet once it has slices to hold, with the dependency icons at its end.

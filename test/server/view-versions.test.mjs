@@ -121,6 +121,37 @@ test("a fully watched root is still checked against its listing at the long inte
   assert.notEqual(await versions.current(root), first);
 });
 
+test("a computer record that its review app renews changes no version, by watcher or by any listing, and a view that reads computers holds only until the next renewal", async (t) => {
+  const root = await folder(t);
+  await mkdir(path.join(root, "store", "computers"), { recursive: true });
+  const record = path.join(root, "store", "computers", "machine-0000000000000001.json");
+  await writeFile(record, '{"seenAt":"1"}\n');
+  let clock = 1000;
+  for (const watchTree of [undefined, noWatcher]) {
+    const versions = createViewVersions({ targetsOf: async () => ({ folders: [path.join(root, "store")], files: [], gitRoots: [] }), ...(watchTree ? { watchTree } : {}), isEventless: async () => false, verifyMs: 5000, watchedVerifyMs: 30000, now: () => clock });
+    t.after(() => versions.close());
+    await versions.current(root);
+    // macOS delivers the events of the writes made just before its watcher started, such as this test's own setup, a moment later.
+    await pause(500, "the setup's own late events have nothing to await");
+    const first = await versions.current(root);
+    for (let renewal = 0; renewal < 3; renewal += 1) {
+      await writeFile(`${record}.tmp`, `{"seenAt":"${clock}-${renewal}"}\n`);
+      await rename(`${record}.tmp`, record);
+      await writeFile(path.join(root, "store", "computers", `machine-000000000000000${renewal + 2}.json`), "{}\n");
+      await pause(100, "a watcher event that should change nothing has no event to await");
+      clock += 30000;
+      assert.equal(await versions.current(root), first, "a computer record is no view's input");
+    }
+    await writeFile(path.join(root, "store", "roadmap.json"), `{"changed":${clock}}\n`);
+    clock += 30000;
+    await settled(() => versions.current(root), (version) => version !== first);
+  }
+  const { readComputers, COMPUTER_RENEW_MS } = await import("../../dist/server/workflow/computers.mjs");
+  const before = Date.now();
+  const { until } = await collectValidity(() => readComputers(root));
+  assert.ok(until >= before + COMPUTER_RENEW_MS && until <= Date.now() + COMPUTER_RENEW_MS, "a view that reads computer records holds until the next renewal");
+});
+
 test("a missing target leaves the watched ones unlisted between full listings, and its creation shows at once", async (t) => {
   const root = await folder(t);
   let clock = 1000;

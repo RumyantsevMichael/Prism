@@ -11,19 +11,17 @@
 .bar {
   display: flex;
   flex: 1 1 calc(var(--prism-space-8) * 2);
-  gap: var(--prism-space-1);
   min-width: calc(var(--prism-space-8) * 2);
 }
 
-/* A segment's pointer target reaches above and below its thin bar, so its tooltip is easy to reach; the bar keeps its drawn height. */
+/* A segment's pointer target reaches above and below its thin bar and halfway across each gap, so its tooltip is easy to reach
+   and no point of the bar falls between two segments; each segment draws its own rounded bar inside its padding. */
 .bar {
-  margin-block: calc(-1 * var(--prism-space-2));
+  margin: calc(-1 * var(--prism-space-2)) calc(-1 * var(--prism-space-1) / 2);
 }
 
 .bar > prism-status {
-  box-sizing: content-box;
-  padding-block: var(--prism-space-2);
-  background-clip: content-box;
+  padding: var(--prism-space-2) calc(var(--prism-space-1) / 2);
 }
 
 .label {
