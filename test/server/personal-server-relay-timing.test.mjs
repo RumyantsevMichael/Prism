@@ -10,7 +10,8 @@ import { APART, fakeServer, hostEnv, project, readDiscovery, relay, runHook, sta
 const HOOKS = JSON.parse(readFileSync(fileURLToPath(new URL("../../hooks/hooks.json", import.meta.url)), "utf8"));
 // The time limit in milliseconds that hooks.json gives the named session-start hook.
 const sessionStartLimitMs = (name) => {
-  const hook = HOOKS.hooks.SessionStart.flatMap((group) => group.hooks).find((entry) => entry.command.includes(`/${name}.mjs`));
+  // A hook runs on its own command, or as one of the hooks that a run-hooks command names.
+  const hook = HOOKS.hooks.SessionStart.flatMap((group) => group.hooks).find((entry) => entry.command.includes(`/${name}.mjs`) || (entry.command.includes("/run-hooks.mjs\"") && entry.command.split(" ").includes(name)));
   assert.ok(Number.isFinite(hook?.timeout), `hooks.json gives ${name} a time limit`);
   return hook.timeout * 1000;
 };

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -16,13 +16,23 @@ export const claudeConfigFile = (env: NodeJS.ProcessEnv = process.env) => path.j
 
 /** The account this computer's Claude Code is signed in to, in lower case, or null when the config is missing, unreadable, or names none. */
 export async function signedInClaudeAccount(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const file = claudeConfigFile(env);
   try {
-    const config: any = parseStoreJson(await readFile(claudeConfigFile(env), "utf8"));
-    return claudeAccountId(config?.oauthAccount?.accountUuid);
+    // The config holds much more than the account and can be hundreds of kilobytes, so its account is read again only when the file changed.
+    const info = await stat(file);
+    const version = `${info.size}\0${info.mtimeMs}\0${info.ino}`;
+    const kept = accounts.get(file);
+    if (kept?.version === version) return kept.account;
+    const config: any = parseStoreJson(await readFile(file, "utf8"));
+    const account = claudeAccountId(config?.oauthAccount?.accountUuid);
+    accounts.set(file, { version, account });
+    return account;
   } catch {
+    accounts.delete(file);
     return null;
   }
 }
+const accounts = new Map<string, { version: string; account: string | null }>();
 
 /** Whether this process runs in a Claude Code cloud session. */
 export const inCloudSession = (env: NodeJS.ProcessEnv = process.env) => env.CLAUDE_CODE_REMOTE === "true" || Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID);
