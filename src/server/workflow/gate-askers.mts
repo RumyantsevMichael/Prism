@@ -31,6 +31,8 @@ const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "
 const askerCall = new AsyncLocalStorage<AskerContext>();
 /** Run one tool call as the session that context describes, so each gate it asks records that session as its asker. */
 export const withGateAsker = <T,>(context: AskerContext, run: () => T) => askerCall.run(context, run);
+/** The session that the current tool call runs as, or null outside a tool call. */
+export const currentGateAsker = () => askerCall.getStore() ?? null;
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: any) => (typeof value === "string" && value ? value : null);
@@ -81,8 +83,48 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     account: !known ? null : Object.hasOwn(record!, "account") ? claudeAccountId(record!.account) : isRecord(record!.cloud) ? claudeAccountId(record!.cloud.account) : null,
     launched: known && record!.launched === true,
     askedAt: known ? record!.askedAt as string : null,
-    held: Object.values(liveHolds(record, now)).length > 0
+    held: Object.values(liveHolds(record, now)).length > 0,
+    // Which session took the gate's answer first, as the record keeps it, or null before any take.
+    taken: readTake(record?.taken)
   };
+}
+
+/** Who took a gate's answer: the session that the place handing the answer over named, how the answer reached it, and when. */
+export type GateTake = { harness: string | null; machine: string | null; machineId: string | null; checkout: string | null; cloud: SessionLink | null; launched: boolean; via: "wait" | "hook" | "continuation"; continuation: "wake" | "resume" | "new-session" | null; at: string };
+const TAKE_VIA = new Set(["wait", "hook", "continuation"]);
+const TAKE_CONTINUATIONS = new Set(["wake", "resume", "new-session"]);
+
+// A take as a record keeps it, or null for none or one this release cannot read.
+function readTake(value: any): GateTake | null {
+  if (!isRecord(value) || !TAKE_VIA.has(value.via) || typeof value.at !== "string" || Number.isNaN(Date.parse(value.at))) return null;
+  return {
+    harness: text(value.harness)?.slice(0, HARNESS_LIMIT) ?? null,
+    machine: text(value.machine),
+    machineId: typeof value.machineId === "string" && MACHINE_ID.test(value.machineId) ? value.machineId : null,
+    checkout: text(value.checkout),
+    cloud: isSessionLink(value.cloud) ? { kind: value.cloud.kind, id: value.cloud.id } : null,
+    launched: value.launched === true,
+    via: value.via,
+    continuation: value.via === "continuation" && TAKE_CONTINUATIONS.has(value.continuation) ? value.continuation : null,
+    at: value.at
+  };
+}
+
+/**
+ * Writes the first take of a gate into its shared asker record under the record's lock, keeping every other field of the record, and
+ * answers the take that the record holds afterwards: this one, or an earlier one that stays. A gate without a record gets one whose asker fields are null.
+ */
+export async function takeGate(projectRoot: string, key: GateTarget, take: Omit<GateTake, "at"> & { at?: string }) {
+  return withRecordLock(projectRoot, recordKey(key), async () => {
+    const previous = await readShared(projectRoot, key);
+    const earlier = readTake(previous?.taken);
+    if (earlier) return { take: earlier, written: false };
+    const recorded: GateTake = { harness: take.harness, machine: take.machine, machineId: take.machineId, checkout: take.checkout, cloud: take.cloud ? { kind: take.cloud.kind, id: take.cloud.id } : null, launched: take.launched === true, via: take.via, continuation: take.via === "continuation" ? take.continuation : null, at: take.at ?? new Date().toISOString() };
+    const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
+    const { schemaVersion: _, taken: __, ...fields } = asker;
+    await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, taken: recorded }, null, 2)}\n`);
+    return { take: recorded, written: true };
+  });
 }
 
 /**
@@ -102,7 +144,7 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous) }, null, 2)}\n`);
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous), ...(previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {}) }, null, 2)}\n`);
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");

@@ -1172,6 +1172,11 @@ export async function updateCoordinationState({ projectRoot, initiative, expecte
     await refuseShipped(projectRoot, initiative);
     return applyStateChange(resolved, expectedRevision, changes, standing);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
+  // A resolve of a gate that a take closed lists the gate with its answer and who took it.
+  if (Array.isArray(result.alreadyClosed)) {
+    const { takenOf } = await import("./gate-takes.mjs");
+    result.alreadyClosed = await Promise.all(result.alreadyClosed.map(async ({ id, answer, closedAt }: any) => ({ id, answer, taken: await takenOf(projectRoot, { initiative, gate: id }, { closedAt, reason: TAKEN_REASON }) })));
+  }
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   // Each gate opened records its asker beside the gate, never as a field of it, since earlier releases refuse a gate field they do not know.
   const opened = (Array.isArray(result.openedGates) ? result.openedGates : []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
@@ -1200,8 +1205,39 @@ function resolvesGatesOnly(changes: any) {
   return keys.length === 1 && keys[0] === "gateOperations" && changes.gateOperations.length > 0 && changes.gateOperations.every((operation: any) => operation?.op === "resolve");
 }
 
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null) {
+/** The reason of a gate that Prism closed when a session took its answer, which keeps the gate's answer. */
+export const TAKEN_REASON = "Prism closed this question when a session took its answer.";
+
+// The resolve operations of a change that name a gate that a take closed, which succeed without a change: no other pending gate holds the id, and its latest closed entry has the take's reason.
+function takenResolves(before: any, changes: any) {
+  const operations = Array.isArray(changes?.gateOperations) ? changes.gateOperations : [];
+  const pending = Array.isArray(changes?.pending) ? changes.pending : before.pending ?? [];
+  const closed = Array.isArray(before.closed) ? before.closed : [];
+  return operations.filter((operation: any) => isRecord(operation) && operation.op === "resolve" && typeof operation.id === "string"
+    && !pending.some((gate: any) => isRecord(gate) && gate.id === operation.id)
+    && closed.findLast((gate: any) => isRecord(gate) && gate.id === operation.id)?.reason === TAKEN_REASON);
+}
+
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null): Promise<any> {
     const current = await loadState(resolved.path);
+    // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
+    const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
+    if (taken.length) {
+      const closed = current.state.closed ?? [];
+      const alreadyClosed = [...new Set(taken.map((operation: any) => operation.id as string))].map((id) => {
+        const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+        return { id, answer: isRecord(gate.answer) ? { choice: gate.answer.choice ?? null, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt ?? null } : null, closedAt: gate.closedAt };
+      });
+      const rest = changes.gateOperations.filter((operation: any) => !taken.includes(operation));
+      const others = { ...changes, gateOperations: rest };
+      if (!rest.length) delete others.gateOperations;
+      if (!Object.keys(others).length) {
+        return { ...publicStateResult(resolved, current), created: false, changedFields: [], previousRevision: current.revision, completions: [], openedGates: [], alreadyClosed };
+      }
+      // A resolve that the take already settled is left out, so the rest of the change applies under its own revision rule.
+      const result: any = await applyStateChange(resolved, expectedRevision, others, standing);
+      return { ...result, alreadyClosed };
+    }
     if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
@@ -1248,6 +1284,31 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
       ...(requested?.kept.length ? { keptSettings: requested.kept } : {})
     };
     });
+}
+
+/**
+ * Close an initiative's pending gate whose answer a session took, under the state record's lock: the gate moves to closed with every field it had,
+ * its answer included, plus closedAt, the take's time, and the take's reason. A gate that is no longer pending, an unreadable state, or a shipped
+ * initiative leaves the state as it is. Answers whether the gate closed.
+ */
+export async function closeTakenGate(projectRoot: string, initiative: string, id: string, at: string) {
+  if (!(await refuseShipped(projectRoot, initiative).then(() => true, () => false))) return false;
+  const resolved = await resolveState(projectRoot, initiative);
+  const peek = await loadState(resolved.path);
+  if (!peek.exists || !peek.valid || !peek.state.pending.some((item: any) => isRecord(item) && item.id === id)) return false;
+  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+    const current = await loadState(resolved.path);
+    if (!current.exists || !current.valid) return false;
+    const position = current.state.pending.findIndex((item: any) => isRecord(item) && item.id === id);
+    if (position === -1) return false;
+    const pending = [...current.state.pending];
+    const [gate] = pending.splice(position, 1);
+    const closed = [...(current.state.closed ?? []), { ...gate, closedAt: at, reason: TAKEN_REASON }].slice(-CLOSED_LIMIT);
+    const candidate = normalizeState({ ...current.state, pending, closed });
+    if (validateStateValue(candidate).errors.length > 0) return false;
+    await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+    return true;
+  }, error));
 }
 
 /**
@@ -1360,7 +1421,8 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
     if (withdraw) {
       const position = before.pending.findIndex((item: any) => isRecord(item) && item.id === withdraw.id);
       if (position === -1) throw error("unknown_gate", "The question is no longer open; the agent resolved or withdrew it.");
-      if (before.pending[position].answer) throw error("gate_answered", "The question already has an answer.");
+      // An answered gate is withdrawn only when the caller allows it, as Attention does for an answer no session took, and it keeps its answer.
+      if (before.pending[position].answer && !withdraw.answered) throw error("gate_answered", "The question already has an answer.");
       candidate.pending = before.pending.filter((_: any, index: number) => index !== position);
       candidate.closed = [...(before.closed ?? []), { ...closedGate(before.pending[position], withdraw.reason), closedAt: entry.at }].slice(-CLOSED_LIMIT);
     }

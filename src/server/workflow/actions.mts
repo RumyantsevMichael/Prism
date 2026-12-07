@@ -327,6 +327,8 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
+    // An answer more than 7 days old that no session took lists under Not taken, where the person may withdraw it.
+    context.notTaken = Boolean(gate.answer) && Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || Date.now()) > ANSWERED_APPROVAL_KEPT_MS && context.asker.taken === null;
     // A gate that a launched session of this machine marked as its own resumes from that session, also without an asker record.
     context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
     await withContinuationRecord(projectRoot, context, env);
@@ -347,7 +349,7 @@ async function askerOf(projectRoot: string, key: { initiative?: string; gate: st
   const target = targetOf(key as any);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
 }
 
 // The gate's shared continuation record and this computer as records name it, which Continue's label and reasons read.
@@ -673,8 +675,9 @@ const APPROVAL_ANSWER = {
 
 // The person withdraws a question that no session can read: it closes without an answer, leaves Attention, and starts nothing.
 // It is unavailable while a session could still read an answer, since a wait or an open asker would act on it.
+// An initiative's answered gate can be withdrawn only while Attention lists it under Not taken: its answer is more than 7 days old and no session took it.
 function withdrawUnavailable(context: any) {
-  if (context.gateRecord.answer) return "The question already has an answer.";
+  if (context.gateRecord.answer && !(context.kind === "gate" && context.notTaken)) return "The question already has an answer.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so withdraw the question only after that session ends.";
   return null;
@@ -695,7 +698,7 @@ const GATE_WITHDRAW = {
   revision: (context: any) => context.coordination.revision,
   unavailable: withdrawUnavailable,
   after: () => "withdrawn",
-  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
+  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON, answered: Boolean(context.gateRecord.answer) } })
 };
 
 // A question at a block is answered as a decision gate is, against its note's newest change, and the answer marks its note addressed by the person who answered.
@@ -1341,11 +1344,30 @@ async function continueClaimed({ projectRoot, context, env, claimed, goal, recor
   // The history entry is written beside the record's final state, which names nothing it holds.
   if (record) await Promise.all([finished, record(outcome)]);
   else await finished;
+  // A continuation that reached a session hands it the answer, so this computer takes the answer for that session, which closes an initiative's gate.
+  if (outcome.state === "delivered" || outcome.state === "started") await takeContinued({ projectRoot, context, env, outcome }).catch(() => {});
   return {
     continuation: { kind: outcome.kind, state: outcome.state, reason: outcome.reason, at, machine: claimed.machine.host, launch: outcome.launch?.id ?? null },
     launch: outcome.launch ?? null,
     wake: outcome.wake ?? null
   };
+}
+
+// The session a continuation handed the answer to: the asker as its record names it for a wake or a resume, and for a new session the
+// launch's harness on this machine and checkout, which Prism launched and which has no cloud link.
+async function takeContinued({ projectRoot, context, env, outcome }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; outcome: any }) {
+  const { askerTaker, localTaker, takeGateAnswers } = await import("./gate-takes.mjs");
+  const key = gateKey(context) as any;
+  let taker;
+  if (outcome.kind === "new-session") {
+    const target = context.continuation?.launch?.context;
+    const host = outcome.launch?.host ?? (target ? launchHostOf(target) : null);
+    const harness = HOSTS.find((entry) => entry.host === host)?.label ?? outcome.launch?.hostLabel ?? (target && host ? hostLabel(target, host) : host);
+    taker = await localTaker(projectRoot, { harness: typeof harness === "string" ? harness : null, cloud: null, launched: true, env });
+  } else {
+    taker = await askerTaker(projectRoot, key);
+  }
+  await takeGateAnswers(projectRoot, [key], taker, { via: "continuation", continuation: outcome.kind });
 }
 
 const failedWay = (kind: string, error: any) => ({ kind, state: "failed", reason: String(error?.message ?? error).slice(0, 300) || "The continuation failed.", launch: null });
@@ -2582,7 +2604,11 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   }
   // A withdrawn gate leaves the pending gates, so its target has no actions left.
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
-  const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
+  // A continuation that took the answer closed an initiative's gate, so its target has no actions left either.
+  const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, (error) => {
+    if (parsed.kind === "gate" && continued && error?.code === "unknown_target") return [];
+    throw error;
+  });
   // An answer to a gate that a launched session of this machine asked is recorded for that session, which it may resume.
   if (parsed.kind === "gate") {
     const asked = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;

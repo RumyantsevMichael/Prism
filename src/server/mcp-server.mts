@@ -79,7 +79,8 @@ import { getSkill, SkillFileError } from "./workflow/skill-files.mjs";
 import { HOSTS } from "./session/launch-hosts.mjs";
 import { environmentSessionLink } from "./session/session-links.mjs";
 import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
-import { withGateAsker } from "./workflow/gate-askers.mjs";
+import { currentGateAsker, withGateAsker } from "./workflow/gate-askers.mjs";
+import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers } from "./workflow/gate-takes.mjs";
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
@@ -611,7 +612,10 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
     value = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 0.0001, settleMs: 0, knownEntries, notices: held, watchChanges: coordinates, holdAskers: false });
     if (value.status === "timeout") {
       const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
-      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}) });
+      // The hook takes the answers it returns for the session that asked for the wait, so the request keeps how that session is named.
+      const asker = currentGateAsker();
+      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null } : null;
+      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}), taker });
       // The request this one replaced never reaches the hook, so its wait lets go of its gates.
       if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {});
       if (held) keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId: hookSession, agent: currentCallAgent() });
@@ -650,11 +654,15 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
       pendingWaits.delete(requestId);
     }
   }
+  // The answers a wait returns reach the calling session here, so it takes them, which closes an initiative's gates.
+  if (value.status === "answered" && Array.isArray(value.answered) && value.answered.length) {
+    await takeGateAnswers(projectRoot, value.answered.map((gate: any) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {});
+  }
   const list = value.gateIds.join(", ");
   const text = ({
     changed: () => changedText(value),
     noted: () => notedText(value, deliveredText),
-    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
+    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : "", source.initiative ? TAKEN_NOTE : ""].filter(Boolean).join("\n"),
     resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
     withdrawn: () => withdrawnText(value),
     timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
@@ -726,7 +734,7 @@ async function callStateTool(name: string, argumentsValue: any) {
   } else if (name === "update_coordination_state") {
     resultValue = await updateCoordinationState(input);
     // The prompt hooks deliver a gate's answer only to the session that asked it; a gate the session cannot remember is still answered through its wait or a read of the state.
-    const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
+    const opened = (resultValue?.openedGates ?? []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
   } else if (name === "checkpoint_pause") {
     resultValue = await checkpointPause(input);
