@@ -988,10 +988,18 @@ export async function recordSessionTrace({
   }
 }
 
-async function main(input: NodeJS.ReadableStream) {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
   await recordSessionTrace({ input });
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);

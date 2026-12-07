@@ -498,9 +498,10 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (closing) throw stopping();
     return new Promise((resolve, reject) => {
       const env = contextEnvironment(hello.context, directory);
-      // Only the session-start facts hook tells a session of another release, as its own line of the context it adds.
+      // Only the session-start facts hook tells a session of another release, as its own line of the context it adds, run alone or among its event's hooks.
       const releases = releasesOf(hello);
-      if (releases && body.hook === "record-session-facts") env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases);
+      const facts = body.hook === "record-session-facts" || (body.hook === "run-hooks" && hello.context.arguments.includes("record-session-facts"));
+      if (releases && facts) env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases);
       const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { ...CHILD_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });

@@ -69,12 +69,20 @@ export async function waitForGateAnswers({ input = process.stdin, directory, pol
   return { decision: "block", reason: lines.join("\n") };
 }
 
-async function main(input: NodeJS.ReadableStream) {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   try {
     const output = await waitForGateAnswers({ input });
-    if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+    if (output) written.push(`${JSON.stringify(output)}\n`);
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
