@@ -102,7 +102,9 @@ function withStartLines(hookOutput: any, event: unknown) {
   return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...(added ? [added] : []), ...lines].join("\n") } };
 }
 
-async function main(input: NodeJS.ReadableStream) {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   let event: unknown = null;
   let hookOutput = null;
   try {
@@ -112,7 +114,13 @@ async function main(input: NodeJS.ReadableStream) {
   } catch {
   }
   const output = withStartLines(hookOutput, event);
-  if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+  if (output) written.push(`${JSON.stringify(output)}\n`);
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);

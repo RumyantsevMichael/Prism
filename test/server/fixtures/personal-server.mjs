@@ -156,11 +156,11 @@ export async function relay(context, { cwd, env }) {
   return { child, lines, initialized, send, notify: (method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`), call: (name, args = {}) => send("tools/call", { name, arguments: args }), close, stderr: () => stderr };
 }
 
-/** Runs one hook command as a host runs it, with its input on standard input. */
-export function runHook(name, { input, env, cwd = os.tmpdir() }) {
+/** Runs one hook command as a host runs it, with its arguments and its input on standard input. */
+export function runHook(name, { input, env, cwd = os.tmpdir(), args = [] }) {
   return new Promise((resolve) => {
     const started = performance.now();
-    const child = spawn(process.execPath, [path.join(DIST, "hooks", `${name}.mjs`)], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [path.join(DIST, "hooks", `${name}.mjs`), ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
