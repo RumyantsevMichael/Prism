@@ -2,7 +2,7 @@
 // The stubs stand in for the claude and codex command-line tools: each run appends what it was started with to a log
 // and then follows the next plan for its host, so a test drives a session without any model.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -340,8 +340,8 @@ export async function launchFixture(context, { hosts = ["claude", "codex"], plan
   ending = () => {
     const ended = [];
     if (process.platform !== "win32") {
-      // Every supervisor names its launch folder, which lies in this test's review app folder, and every stub its file in bin, on its command line.
-      ended.push(...processesNaming(app), ...processesNaming(bin));
+      // Every supervisor names its launch in its process title, and every stub its file in bin, on its command line.
+      ended.push(...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin));
     }
     for (const run of runs()) ended.push(run.pid, ...run.children.map((child) => child.pid));
     for (const pid of ended) if (pid !== process.pid && alive(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
@@ -352,7 +352,16 @@ export async function launchFixture(context, { hosts = ["claude", "codex"], plan
   return { root, gateIds, app, bin, log, env, setPlans, release, runs, inputs, closed, alive, dialogs, setDialog, useAsProcessEnv };
 }
 
-/** The process ids whose command line names a path, such as a launch folder. */
+/** The process ids of the supervisors of one launch, which name the launch's id in their process title in place of their command line. */
+export const supervisorsOf = (id) => processesNaming(`prism run ${id}`);
+
+/** The process ids of the supervisors of every launch in a review app folder. */
+export function launchSupervisors(app) {
+  const launches = path.join(app, "launches");
+  return existsSync(launches) ? readdirSync(launches).flatMap((id) => supervisorsOf(id)) : [];
+}
+
+/** The process ids whose command line, or process title, names a text, such as a path. */
 export function processesNaming(text) {
   return execFileSync("ps", ["-A", "-o", "pid=,args="], { encoding: "utf8" }).split("\n")
     .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter((match) => match && match[2].includes(text) && !match[2].startsWith("ps ")).map((match) => Number(match[1]));

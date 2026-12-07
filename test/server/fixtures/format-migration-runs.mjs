@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CONFORMING, formatProject } from "./artifact-formats.mjs";
 import { COMPONENTS, STORE_PATHS } from "./artifact-formats-store.mjs";
 import { isolatedEnv } from "./isolated-env.mjs";
-import { controlledPath, processesNaming, stubBin, waitFor } from "./launched-sessions.mjs";
+import { controlledPath, launchSupervisors, processesNaming, stubBin, waitFor } from "./launched-sessions.mjs";
 import { prismServer } from "./repository-checkouts.mjs";
 import { removeLast } from "./teardown.mjs";
 import { checkout, isolateGit, workspace } from "./workspace-artifacts.mjs";
@@ -127,7 +127,7 @@ export async function stubHosts(context, { hosts = ["claude"], plans = { claude:
   const runs = (host = null) => entries().filter((entry) => entry.kind === "run" && (!host || entry.host === host));
   const inputs = (pid) => entries().filter((entry) => entry.kind === "input" && entry.pid === pid).map((entry) => entry.message);
   ending = () => {
-    const ended = process.platform === "win32" ? [] : [...processesNaming(app), ...processesNaming(bin)];
+    const ended = process.platform === "win32" ? [] : [...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin)];
     for (const run of runs()) ended.push(run.pid, ...(run.children ?? []).map((child) => child.pid));
     for (const pid of ended) if (pid !== process.pid) try { process.kill(pid, "SIGKILL"); } catch {}
   };
