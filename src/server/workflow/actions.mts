@@ -15,7 +15,7 @@ import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
-import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, TAKEN_REASON, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
@@ -323,7 +323,8 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
   if (parsed.kind === "gate") {
-    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate);
+    // A gate that Prism closed as a session took its answer stays a target while Attention lists it under Answered, so its card still says what continued it.
+    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate) ?? takenTarget(coordination!.state, parsed.gate);
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
@@ -339,6 +340,14 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     }
   }
   return context;
+}
+
+// An initiative's gate that a take closed with an answer at most 7 days old, as Attention lists it under Answered, or null.
+function takenTarget(state: any, id: string) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+  if (gate?.reason !== TAKEN_REASON || !isRecord(gate.answer)) return null;
+  return Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS ? gate : null;
 }
 
 // The state of a gate's asker as its card reads it, { state, reason }: waiting while a wait holds it, then open, not-running, or unknown from this machine's kept session.
