@@ -163,7 +163,7 @@ async function branchFormats(base: string): Promise<Found[]> {
   const unknown = [{ format: null, release: null }];
   const upstream = await upstreamOf(base, runGit);
   if (upstream === undefined) return unknown;
-  // A folder that is not a repository, or a missing or stopped Git, fails the listing.
+  // A listing that Git refuses, such as outside a repository, leaves the format unknown; a HEAD without a commit lists the file missing.
   const listed = await runGit(base, ["cat-file", "--batch-check"], { input: ["HEAD", ...(upstream ? [upstream] : [])].map((revision) => `${revision}:${STORE_FORMAT_FILE}\n`).join("") });
   if (!listed.ok) return unknown;
   const found: Found[] = [];

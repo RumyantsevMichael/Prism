@@ -161,6 +161,12 @@ const ASKER_STATES: Record<string, { label: string; icon: string; tone: string; 
 
 const askerName = (asker: any) => asker.known ? `${asker.harness ?? "An unnamed harness"} on ${asker.machine ?? "an unnamed machine"}` : "An unknown session";
 
+// A cloud asker whose record names no Claude account, as an older Prism asked: Prism knows the session but not whose it is, so its unknown state says so.
+const UNVERIFIED_OWNER = {
+  label: "Owner not verified",
+  tip: "Prism knows this cloud session but not which Claude account started it, because an older Prism asked this question. Your answer tries to wake it from this computer. If another account owns it, Claude Code refuses and the card says so. You can always open it from the link."
+};
+
 // An unanswered question whose asker no wait holds and no open session can read can be withdrawn; the shared action renderer draws its
 // gate.withdraw listing into this place once the page is drawn, and the server's listing stays the backstop.
 function gateWithdraw(item: any) {
@@ -202,18 +208,40 @@ function continuationLine(continuation: any) {
 
 // Who asked the question, where, and whether that session waits, is open, is not running, or is in a state Prism cannot tell, with how to reach an open one,
 // at the top of the answer, since the asker is who receives it.
+// A known asker's name is a quiet button that opens its details: the harness, the computer, the checkout, and when it asked,
+// and for a cloud session a link that opens it.
+let askerSequence = 0;
+
+function askerDetails(asker: any, id: string) {
+  const checkout = `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " · cloud session" : ""}`;
+  const facts = [["Harness", escapeHtml(asker.harness ?? "An unnamed harness")], ["Computer", escapeHtml(asker.machine ?? "an unnamed machine")], ["Checkout", escapeHtml(checkout)], ["Asked", liveTime(asker.askedAt)]];
+  const link = asker.session?.url ? `<p class="gate-asker-session"><prism-chip tone="accent" href="${escapeHtml(asker.session.url)}" target="_blank"><prism-icon slot="start" name="external"></prism-icon>Open session</prism-chip></p>` : "";
+  return `<prism-popover class="gate-asker-popover" for="${id}" heading="${escapeHtml(askerName(asker))}"><prism-facts>${facts.map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`).join("")}</prism-facts>${link}</prism-popover>`;
+}
+
 function gateAsker(item: any) {
   const asker = item.asker;
   if (!asker) return "";
   const where = asker.known ? `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " · cloud session" : ""}` : "";
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
-  const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(look.label)}" tip="${escapeHtml(look.tip(asker))}" tabindex="0"></prism-icon>`;
+  const unverified = look === ASKER_STATES.unknown && asker.cloud && asker.accountKnown === false;
+  const label = unverified ? UNVERIFIED_OWNER.label : look.label;
+  const tip = unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
+  const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(label)}" tip="${escapeHtml(tip)}" tabindex="0"></prism-icon>`;
   const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
+  const name = escapeHtml(askerName(asker));
+  const avatar = (extra = "") => `<prism-avatar kind="agent" size="sm" name="${name}"${asker.state === "waiting" ? " live" : ""}${extra}></prism-avatar>`;
+  const id = `gate-asker-${++askerSequence}`;
+  const line = asker.known
+    ? `<div class="gate-asker-text"><p class="gate-asker-who"><prism-button id="${id}" variant="ghost" size="sm" shrink>${avatar(' aria-hidden="true"')}<strong class="gate-asker-name">${name}</strong><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>${state}</p>${where ? `<p class="gate-asker-where">${escapeHtml(where)}</p>` : ""}</div>`
+    : `${avatar()}<div class="gate-asker-text"><p class="gate-asker-who"><strong>${name}</strong>${state}</p></div>`;
+  // The details popover follows the section rather than sitting in it, since a kit popover carries its own hidden Close button,
+  // and the Asked by line holds only the asker's button; the popover opens in the top layer, so where it sits does not move it.
   return `<section class="gate-asker" aria-label="Asked by">
     <p class="label-caps">Asked by</p>
-    <div class="gate-asker-line"><prism-avatar kind="agent" size="sm" name="${escapeHtml(askerName(asker))}"${asker.state === "waiting" ? " live" : ""}></prism-avatar><div class="gate-asker-text"><p class="gate-asker-who"><strong>${escapeHtml(askerName(asker))}</strong>${state}</p>${where ? `<p class="gate-asker-where">${escapeHtml(where)}</p>` : ""}</div></div>
+    <div class="gate-asker-line">${line}</div>
     ${asker.reach ? `<p class="gate-asker-note">${escapeHtml(asker.reach)}</p>` : ""}${wake}${gateHolder(item)}
-  </section>`;
+  </section>${asker.known ? askerDetails(asker, id) : ""}`;
 }
 
 // The agent whose live claim holds the slice, for what, and how long the claim has left; it is not always the session that asked, so it is named apart.

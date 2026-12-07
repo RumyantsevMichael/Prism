@@ -165,6 +165,16 @@
   list-style: none;
 }
 
+/* A requirements file's chip and the chips of the requirements it cites stay together, closer to each other than to the next file. */
+.requirement-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
 .row-list {
   display: grid;
   min-width: 0;
@@ -439,11 +449,20 @@
 
 /* The list and the detail run to the island's edges below the page head, as an inbox does, so Attention's page drops its padding and only its head keeps it. */
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
-.artifact-view:has(.attention-inbox) {
+/* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
+   since a percentage height alone leaves some browsers room to scroll the workspace as well. */
+.workspace:has(> .artifact-view .attention-inbox) {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.artifact-view:has(.attention-inbox) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   max-width: none;
-  height: 100%;
+  min-height: 0;
   padding: 0;
 }
 
@@ -755,6 +774,8 @@
 
 .gate-asker-text {
   display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-1);
   min-width: 0;
 }
@@ -765,10 +786,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The Asked by button shortens its name so that it and the state icon after it share one line. */
 .gate-asker-who {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--prism-space-2);
   font-size: var(--prism-font-size-sm);
 }
@@ -776,6 +798,11 @@
 .gate-asker-where {
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
+}
+
+/* The link that opens the asker's cloud session stands clear of its details. */
+.gate-asker-session {
+  margin: var(--prism-space-5) 0 0;
 }
 
 .gate-asker-state:focus-visible {
@@ -1395,7 +1422,7 @@
   flex: 1 1 auto;
 }
 
-/* The view, the grouping, and the archive toggle sit in one toolbar above what they change; the archive toggle keeps to the end of the row. */
+/* The view, the grouping, and the Show filter sit in one toolbar above what they change. */
 .roadmap-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1417,11 +1444,16 @@
   white-space: nowrap;
 }
 
-.roadmap-toolbar-archive {
-  margin-left: auto;
+/* A card's signals share one row of chips under its slice bar, apart from its holders, so neither crowds the other. */
+.roadmap-item-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
 }
 
-/* The card's footer keeps its signals and holders at the start and the dependency icons at its end. */
+/* The card's footer keeps its holders at the start and the dependency icons at its end. */
 .roadmap-item-foot-start {
   display: flex;
   flex: 1 1 auto;

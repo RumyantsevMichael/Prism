@@ -44,11 +44,16 @@ function dependencyLinks(item: any, titles: any) {
   return lines ? `<span class="roadmap-rels">${lines}</span>` : "";
 }
 
+// A card signal: one kit chip with an icon and a tooltip that says what it means, the same shape for every signal.
+function signalChip(tone: string, icon: string, text: string, tip: string) {
+  return `<prism-chip tone="${tone}" tip="${escapeHtml(tip)}"><prism-icon slot="start" name="${icon}" size="xs"></prism-icon>${escapeHtml(text)}</prism-chip>`;
+}
+
 // The readiness conditions an emerging item has yet to meet, as one chip whose tooltip names each of them.
 function unmetChip(item: any) {
   const unmet = item.state === "emerging" ? item.workItem?.unmet ?? [] : [];
   if (!unmet.length) return "";
-  return `<prism-chip tone="warning" tip="${escapeHtml(unmet.map(unmetText).join(" "))}">${escapeHtml(`${plural(unmet.length, "readiness condition")} unmet`)}</prism-chip>`;
+  return signalChip("warning", "gate", unmet.length === 1 ? "Readiness check open" : `${unmet.length} readiness checks open`, `Not ready for design yet: ${unmet.map(unmetText).join(" ")}`);
 }
 
 /** One unmet readiness condition of a work item in words. */
@@ -63,12 +68,13 @@ export function unmetText(condition: any) {
 
 function signals(item: any) {
   const parts = [unmetChip(item)];
-  if (item.readyToShip && item.state !== "shipped") parts.push(badge("ready to ship", "success"));
-  if (item.findings?.blocking) parts.push(badge(plural(item.findings.blocking, "blocking finding"), "danger"));
-  else if (item.findings?.unresolved) parts.push(badge(plural(item.findings.unresolved, "open finding"), "warning"));
-  if (item.active?.length) parts.push(badge(plural(item.active.length, "active slice"), "info"));
-  if (item.diagnostics?.length) parts.push(`<prism-chip tone="danger" tip="${escapeHtml(item.diagnostics.map((entry: any) => entry.message).join(" "))}">record problem</prism-chip>`);
-  return parts.join("");
+  if (item.readyToShip && item.state !== "shipped") parts.push(signalChip("success", "check-circle", "Ready to ship", "Every slice is done; only the ship decision remains"));
+  if (item.findings?.blocking) parts.push(signalChip("danger", "eye", plural(item.findings.blocking, "blocking finding"), "Review findings that stop this initiative from shipping"));
+  else if (item.findings?.unresolved) parts.push(signalChip("warning", "eye", plural(item.findings.unresolved, "open finding"), "Review findings still open"));
+  if (item.active?.length) parts.push(signalChip("info", "agent", plural(item.active.length, "active slice"), "Slices being designed or built now"));
+  if (item.diagnostics?.length) parts.push(signalChip("danger", "warning", "Record problem", item.diagnostics.map((entry: any) => entry.message).join(" ")));
+  const chips = parts.join("");
+  return chips ? `<span class="roadmap-item-signals">${chips}</span>` : "";
 }
 
 // Who works on an initiative's slices: a stack of the holders' avatars, the live count, and the expired count; read-only.
@@ -99,26 +105,24 @@ const STATUS_GROUPS = [["in-progress", "In progress"], ["planned", "Planned"], [
 const GROUPED_STATES: Readonly<Record<string, string[]>> = Object.freeze({ envisioned: ["envisioned", "emerging"] });
 
 // One segment per leaf slice in its status's color, the same palette as every status, with the count of done slices beside it.
+// Each segment's tooltip names its slice, so the bar carries no tooltip of its own that would compete with them.
 export function sliceBar(item: any) {
   const slices = item.slices ?? [];
   if (!slices.length || item.state === "envisioned" || item.state === "emerging") return "";
   const done = slices.filter((slice: any) => slice.status === "done").length;
   const started = slices.filter((slice: any) => slice.status !== "not-started").length;
   const label = done || started ? `${done} of ${slices.length} done` : `0 of ${slices.length} started`;
-  const counts = new Map();
-  for (const slice of slices) counts.set(slice.status, (counts.get(slice.status) ?? 0) + 1);
-  const tip = [...counts].map(([value, count]) => `${count} ${value.replace(/-/g, " ")}`).join(" · ");
-  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
+  const titles = slices.map((slice: any) => String(slice.title ?? slice.slug ?? "").replace(/\s+/g, " ")).join("&#10;");
+  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice: any) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}"></prism-slice-bar>`;
 }
 
-// The card's footer: its signals and who holds its slices, or that nobody does yet once it has slices to hold, with the dependency icons at its end.
+// The card's footer: who holds its slices, or that nobody does yet once it has slices to hold, with the dependency icons at its end.
 function cardFoot(item: any, titles: any) {
   const holders = item.claims?.length
     ? claimStack(item.claims)
     : item.slices?.length && (item.state === "planned" || item.state === "in-progress") ? "<span>Nobody holds a slice yet</span>" : "";
-  const start = signals(item) + holders;
   const end = dependencyIcons(item, titles);
-  return start || end ? `<footer class="roadmap-item-foot"><span class="roadmap-item-foot-start">${start}</span>${end}</footer>` : "";
+  return holders || end ? `<footer class="roadmap-item-foot"><span class="roadmap-item-foot-start">${holders}</span>${end}</footer>` : "";
 }
 
 // A card leads with its rank in its band, or with its band when the board groups by status.
@@ -131,6 +135,7 @@ function boardCard(item: any, titles: any, rank: any, grouping: any) {
     <h3 class="item-title" id="roadmap-item-${escapeHtml(item.id)}">${initiativeLink(item.id, item.title)}</h3>
     <p class="item-intent">${escapeHtml(item.intent)}</p>
     ${sliceBar(item)}
+    ${signals(item)}
     ${cardFoot(item, titles)}
   </article>`;
 }
@@ -295,14 +300,14 @@ function bindDependencies(root: any, items: any, ctx: any) {
   }
 }
 
-// The toolbar above the views: the view, how the board and the list group, and whether shipped and superseded work shows; each is the person's preference.
+// The toolbar above the views: the view, how the board and the list group, and which initiatives show, open work alone or with shipped and superseded work; each is the person's preference.
 function toolbar(view: any, archived: any) {
   const segmented = (label: string, value: any, options: any) => `<prism-segmented label="${label}" value="${value}" data-roadmap-${label === "View" ? "view" : "group"}>${options.map(([name, text]: any) => `<span value="${name}">${text}</span>`).join("")}</prism-segmented>`;
   const grouping = view.mode === "graph" ? "" : `<span class="roadmap-toolbar-group"><span class="roadmap-toolbar-label" aria-hidden="true">Group by</span>${segmented("Group by", view.grouping, ROADMAP_GROUPINGS)}</span>`;
   return `<div class="roadmap-toolbar" role="toolbar" aria-label="Roadmap view">
     ${segmented("View", view.mode, ROADMAP_VIEWS)}
     ${grouping}
-    <prism-button size="sm" variant="ghost" class="roadmap-toolbar-archive" data-roadmap-archive pressed="${view.archive}"${archived ? "" : " disabled"}>${view.archive ? "Hide" : "Show"} shipped and superseded <prism-badge tone="neutral">${archived}</prism-badge></prism-button>
+    <span class="roadmap-toolbar-group"><span class="roadmap-toolbar-label" aria-hidden="true">Show</span><prism-segmented label="Show" value="${view.archive ? "all" : "open"}" data-roadmap-show><span value="open">Open</span><span value="all">All, with ${archived} shipped or superseded</span></prism-segmented></span>
   </div>`;
 }
 
@@ -383,7 +388,10 @@ export async function render(container: any, entity: any, ctx: any) {
   container.querySelector("[data-roadmap-group]")?.addEventListener("change", (event: any) => {
     if (ROADMAP_GROUPINGS.some(([name]) => name === event.detail?.value)) choose("roadmap.groupBy", event.detail.value);
   });
-  container.querySelector("[data-roadmap-archive]").addEventListener("click", () => choose("roadmap.showArchived", !view.archive));
+  container.querySelector("[data-roadmap-show]").addEventListener("change", (event: any) => {
+    const value = event.detail?.value;
+    if ((value === "all" || value === "open") && (value === "all") !== view.archive) choose("roadmap.showArchived", value === "all");
+  });
   bindDependencies(container, data.items, ctx);
   applyWidths(container);
   bindLinks(container, ctx);

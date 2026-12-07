@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { blobOf, eventually, git, isolateGit } from "./fixtures/workspace-view.mjs";
+import { blobOf, eventually, git, isolateGit, moveFolder } from "./fixtures/workspace-view.mjs";
 import { DEADLINE_STRATEGY, METRICS_STRATEGY, STRATEGY, TIDY_STRATEGY, applySteps, codePlaceWorkspace, commitWork, edited, startedWork } from "./fixtures/code-place.mjs";
 
 // Requirements: docs/requirements/code-place.md §2, §9, §15 to §20, §22, §23, §25, §26, §31.
@@ -284,19 +284,6 @@ test("clause 35: a pair of versions that change many of the same lines names at 
 });
 
 // It runs last, since it pushes branches to web and api and moves their remotes away for a while.
-// Windows refuses to rename a folder that a running Git process works in, as the server's fetch of a code remote does for a moment, so the rename is tried again for a while.
-async function moveFolder(from, to) {
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    try {
-      return await rename(from, to);
-    } catch (error) {
-      if (!["EBUSY", "EPERM", "EACCES"].includes(error.code) || Date.now() > deadline) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-
 test("clauses 27 and 37: a read that fails while a remote is away answers 503 read_failed for that repository only, is kept nowhere, and is read again on a later request", TIMEOUT, async () => {
   const { api, owner, remotes } = await workspace();
   const NAV_WORKFLOW = "## Components\n- report-ui: packages/reports\n- shell: packages/shell\n- nav: packages/nav\n";

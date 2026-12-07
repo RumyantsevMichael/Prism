@@ -198,6 +198,52 @@ test("a cursor the person moves while Attention is drawn again stays where they 
   assert.deepEqual(page.errors, []);
 });
 
+// The server announces an applied answer to every tab at once, so this tab can read the question's listing again, with its answer as unavailable,
+// before the answer to its own press arrives, as on a loaded machine; the press's answer is held here until that listing was read.
+test("a listing read while the page's own answer is on its way never shows the refusal of the answered question", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Should a report download");
+  const answer = answerOf(page);
+  const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  await row.locator("prism-choice-option").first().click();
+  await repainted(page);
+  let listedAfter = 0;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  // The press's answer is held in this route, and passes on quietly if the page is gone before it is let through.
+  const pass = (handle) => async (route) => {
+    try { await handle(route); } catch (error) { if (!page.isClosed() && !/disposed|closed/i.test(String(error?.message))) throw error; }
+  };
+  await page.route("**/api/actions/apply", pass(async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }));
+  // The listing reads are only counted, not routed: a routed read that the page gives up on, or that Playwright settles itself, would fail the test for nothing it checks.
+  page.on("requestfinished", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/api/actions") && listedAfter++ === 0) setTimeout(release, 300);
+  });
+  await page.evaluate(() => {
+    window.seen = [];
+    const record = () => {
+      const sheet = document.querySelector(".attention-sheet:not([hidden])");
+      window.seen.push(sheet?.innerText ?? "");
+      if (window.seen.length < 180) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await submitOf(answer).click();
+  // The listing is read again on the server's announcement of the applied answer; a press whose answer never came back would fail here.
+  await settled(() => listedAfter, (count) => count > 0, { timeout: 30000 });
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
+  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 180).then(() => page.evaluate(() => window.seen));
+  assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
+  assert.deepEqual(page.errors, []);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
   await pick(page, "Should a report download");

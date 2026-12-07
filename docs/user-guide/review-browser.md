@@ -222,14 +222,27 @@ Agents in other checkouts or on other machines are not told, but any agent that 
 
 Under its question each card names the session that asked it, as `Asked by <harness> on <machine> · <repository>/<branch>`, such as `Asked by Claude Code on studio · shop/main`, with ` · cloud session` added for a Claude Code on the web session.
 A question asked before Prism recorded who asks, or whose record is missing or damaged, reads `Asked by an unknown session`.
-Beside that line a chip names the state of the asking session, and its description says why when Prism cannot tell:
+The name of a known asker is a button that opens a popover headed with that name, which lists the asking session's details:
 
-| Chip | Meaning |
+| Term | Value |
+|---|---|
+| Harness | The harness, such as `Claude Code`. |
+| Computer | The machine it ran on. |
+| Checkout | Its repository and branch, with ` · cloud session` added for a Claude Code on the web session. |
+| Asked | When it asked, in words that keep themselves current, such as `14 min ago`. |
+
+For a Claude Code on the web session the popover ends with an **Open session** link, which opens that session at `claude.ai/code` in a new tab.
+The link opens only for the Claude account that started the session, and the shared records hold only the session's id, never its address.
+Escape or a click outside closes the popover, and Escape returns focus to the name.
+Beside the name an icon names the state of the asking session, and its tooltip says why when Prism cannot tell:
+
+| Icon | Meaning |
 |---|---|
 | Waits for your answer | A wait of an agent, on any machine that shares the records, holds the question, so your answer reaches it on its own. |
 | Open, not waiting | The session is open on this computer but no wait holds the question. |
 | Not running | The session is not open on this computer. |
-| Prism cannot tell | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Prism can't see this session | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Owner not verified | The session is a cloud session whose question an older Prism asked, so Prism does not know which Claude account started it; the tooltip says that your answer tries to wake it from this computer, that Claude Code refuses if another account owns it and the card then says so, and that you can always open it from the link. |
 
 Prism tells whether a Claude Code session is open from `claude agents --json`, run in the checkout that asked, a Codex session from its thread lock under `CODEX_HOME`, or `~/.codex` without it, and a session that Prism launched from its launch.
 Only the machine that asked can tell, because the session's id stays in that machine's review app folder and never reaches the shared records.
@@ -247,7 +260,8 @@ A continuation is one of three ways, each on one named computer:
    The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
    It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
    It also applies only when this computer's Claude Code is signed in to the Claude account that started the cloud session: the cloud session's Prism records that account with the question, and Prism compares it with `oauthAccount.accountUuid` in `.claude.json` of the folder that `CLAUDE_CONFIG_DIR` names, or of your home folder.
-   A question whose record names no account, such as one that an earlier release asked, is woken from no computer, and a computer signed in to another account, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
+   A question whose record names no account, such as one that an earlier release asked, is woken from any of your computers whose Claude Code is signed in to an account, and Claude Code itself refuses the wake when another account started that session, so the card then stays in **Needs you** with Claude Code's reason and **Try again**.
+   A computer signed in to an account other than the one that the record names, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
    Prism waits for the wake for at most 120 seconds.
 2. **Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
    It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there.
@@ -259,7 +273,7 @@ None of the three asks you outside the browser: the write session of the review 
 
 **Goes to** lists where the answer can go, in this order, and is preset to the first one that is available, so an answer sent without picking goes there:
 
-1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it.
+1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it, also for a question whose record names no account, as `Cloud session · <computer> wakes it`.
    A review app that runs in a cloud session cannot send a wake, and with none of your computers online that can, the wake is unavailable with `A wake must be sent from your own computer, and none of yours that can send it is online.`.
 2. For a Claude Code or Codex session that asked, its resume on the computer where it ran, which is unavailable while that computer is offline, and with `Prism does not know which computer this session ran on.` for a question that an earlier release asked on another computer.
    A session of another harness cannot be resumed by its id.
@@ -1392,7 +1406,9 @@ A session that the review app launches gets the review app's variables without G
 So a session that the review app launches signs in through the agent's own stored sign-in, such as `claude login` or `codex login`, or an `env` or `apiKeyHelper` entry in Claude Code's `settings.json`, never through a variable of your shell.
 A format migration run that a connected session's check starts is launched by the review app, never by that session's own process, with that session's own `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`, and without one of them the agent's default, such as `~/.claude` or `~/.codex`.
 A connected session sends its own `CLAUDE_CONFIG_DIR`, so the review app reads that session's Claude Code settings, such as its `autoCompactWindow`, from the session's own folder.
-Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential, so a test command that a verification runs gets no API key either.
+Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential.
+A test command that a verification runs gets the whole environment of the session that asked for the run, credentials included, as it would in that session's own shell, so a variable such as `JAVA_HOME`, `VIRTUAL_ENV`, or `PLAYWRIGHT_BROWSERS_PATH` reaches the tests.
+The session sends that environment to its own process alone, which keeps it in memory for that session's commands; no other session, no record, and no log ever holds it.
 Its own environment holds none of the review app's Git settings, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, or `GIT_ASKPASS`, because they can carry a credential or an SSH key.
 The record store clones are the review app's, so Git commands on a store clone in a session's process use the review app's Git settings, and its push and fetch work as the review app's own do.
 No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
@@ -1436,9 +1452,11 @@ A hook of a session apart runs the release that the host started it from, which 
 A session that the personal server answers never moves this way.
 
 Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
-It looks for one when a tool call of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
 It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
-When it finds one whose folder passes the check, it refuses that call before anything of it runs, so the plugin's MCP server sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
+This matters in Codex, which removes the folder of the release it replaces: a server of that release can then run no hook of its own, so the first hook of the upgraded session moves it.
 By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
 With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
 `end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
@@ -1497,7 +1515,7 @@ It sets up only each harness's default folder in your home, `~/.claude` and `~/.
 The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
 
 `GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
-It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
+It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, and `codex plugin marketplace list --json`, and changes nothing.
 A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
 A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
 

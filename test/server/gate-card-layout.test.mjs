@@ -75,7 +75,7 @@ test("the answer panel says who asked with a warning icon whose tooltip explains
   const card = gateDetail(gate("visual-review"), ctx);
   const panel = card.slice(card.indexOf('class="gate-answer"'));
   assert.match(panel, /aria-label="Asked by"/);
-  assert.match(panel, /<strong>Claude Code on vm<\/strong><prism-icon class="gate-asker-state" name="warning"[^>]*label="Prism can&#39;t see this session|<strong>Claude Code on vm<\/strong><prism-icon class="gate-asker-state" name="warning"[^>]*label="Prism can't see this session/);
+  assert.match(panel, /<strong class="gate-asker-name">Claude Code on vm<\/strong><prism-icon name="chevron-down"[^>]*><\/prism-icon><\/prism-button><prism-icon class="gate-asker-state" name="warning"[^>]*label="Prism can(&#39;|')t see this session/);
   assert.match(panel, /tip="Prism can(&#39;|')t see this session\. It runs in the cloud/);
   assert.doesNotMatch(card, /Prism cannot tell/);
 });

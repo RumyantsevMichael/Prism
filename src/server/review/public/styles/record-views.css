@@ -36,6 +36,15 @@
   text-transform: uppercase;
 }
 
+/* A page's status ends its eyebrow's row, so the line under the title holds only its words. */
+.page-eyebrow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1) var(--prism-space-3);
+  min-width: 0;
+}
+
 /* A long lead shows two lines until More shows it whole. */
 .artifact-lead {
   display: flex;

@@ -5,7 +5,9 @@
 //   Windows runs them on main and each night, so a failure there shows on main a day late at worst.
 // - On Linux it runs the files that check the whole review app at once (UI_SWEEP_FILES) only when the pull request changes a path that can move what they check.
 //   Without the list of changed files it runs them, since a missing list proves nothing.
+// - On either system it still runs each test file that the pull request adds or edits, so a new or changed browser file runs on Windows before it merges.
 // Usage: node scripts/test-selection.mjs --os linux|windows [--pull-request] [--changed <file listing one changed path per line>]
+//        node scripts/test-selection.mjs --kept [--pull-request] [--changed <file>] prints the files that run whatever is left out, as the --keep value of scripts/test-shard.mjs.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -36,8 +38,15 @@ export function skippedCategories({ os, pullRequest, changed }) {
   return ["ui-sweep"];
 }
 
+/** The server test files that a pull request adds or edits, named as scripts/test-shard.mjs names them, which run whatever category is left out. */
+export function keptFiles({ pullRequest, changed }) {
+  if (!pullRequest || changed === null) return [];
+  return [...new Set(changed.map((file) => file.match(/^test\/server\/([^/]+\.test\.mjs)$/)?.[1]).filter(Boolean))].sort();
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { os: { type: "string" }, "pull-request": { type: "boolean", default: false }, changed: { type: "string" } } });
+  const { values } = parseArgs({ options: { os: { type: "string" }, kept: { type: "boolean", default: false }, "pull-request": { type: "boolean", default: false }, changed: { type: "string" } } });
   const changed = values.changed ? readFileSync(values.changed, "utf8").split(/\r?\n/).filter(Boolean) : null;
-  process.stdout.write(`${skippedCategories({ os: values.os, pullRequest: values["pull-request"], changed }).join(",")}\n`);
+  const chosen = values.kept ? keptFiles({ pullRequest: values["pull-request"], changed }) : skippedCategories({ os: values.os, pullRequest: values["pull-request"], changed });
+  process.stdout.write(`${chosen.join(",")}\n`);
 }

@@ -821,7 +821,6 @@ const ACTION_STATUS: Record<string, any> = {
   note_limit: 409,
   note_open_on_block: 409,
   agent_mention_session: 409,
-  already_answered: 409,
   answer_closed: 409,
   // A store of a newer format than this process understands refuses every store action.
   store_format_newer: 409,

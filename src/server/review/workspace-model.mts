@@ -484,7 +484,7 @@ function slicePhase(slice: any): any {
 function sliceFacts(slices: any) {
   const entries = Object.entries<any>(slices ?? {});
   const parents = new Set(entries.map(([, slice]) => slice?.parent).filter((parent) => typeof parent === "string"));
-  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, ...slicePhase(slice) })) };
+  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, title: typeof slice?.title === "string" && slice.title ? slice.title : slug, ...slicePhase(slice) })) };
 }
 
 // The slices of an initiative with their live and lapsed claims, or null when the record cannot be read.
@@ -1088,8 +1088,9 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 }
 
 /**
- * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake },
- * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id;
+ * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake, askedAt, session, accountKnown },
+ * read from the gate's shared asker record and, for a session of this machine, from its kept session; only session, the link that opens a cloud asker, carries
+ * that cloud session's id in its url, and no other field names a session id;
  * and its continuation: { kind, state, reason, at, machine, thisMachine, target, teammate, by } from its shared continuation record, where
  * target is { kind, machine, thisMachine } or null, teammate whether the answer is not this computer's, and by the answer's author, or null without one,
  * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
@@ -1103,6 +1104,7 @@ async function withAskers(projectRoot: string, items: any[]) {
   const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
   const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
   const { thisClaudeAccount } = await import("../session/claude-account.mjs");
+  const { sessionLinkView } = await import("../session/session-links.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
   const machine = await thisMachine().then((own) => own.id, () => null);
   const account = await thisClaudeAccount().catch(() => null);
@@ -1119,7 +1121,9 @@ async function withAskers(projectRoot: string, items: any[]) {
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine = read.known && own !== null;
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
+    // When it asked, the link that opens its cloud session, and whether its record names the Claude account that started that session.
+    const details = { askedAt: read.askedAt, session: sessionLinkView(read.cloudLink), accountKnown: read.cloud ? read.cloudAccount !== null : null };
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
     const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
     // The answer's author is named by its history entry, which the answer on the gate repeats.
     const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;

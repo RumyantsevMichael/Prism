@@ -16,6 +16,9 @@ const html = escapeHtml;
 // An inline note in a tone with its tone's glyph.
 const noteOf = (tone: string, text: string) => `<prism-inline-note tone="${tone}"><prism-icon slot="start" name="${tone}" size="xs"></prism-icon>${text}</prism-inline-note>`;
 
+// A list of facts, each a term and its value.
+const factsOf = (facts: [string, string][]) => `<prism-facts>${facts.map(([term, value]) => `<dt>${html(term)}</dt><dd>${html(value)}</dd>`).join("")}</prism-facts>`;
+
 let ids = 0;
 const id = (prefix: string) => `${prefix}-${(ids += 1)}`;
 const repeat = (count: number, make: any) => Array.from({ length: count }, (_, index) => make(index)).join("");
@@ -210,6 +213,7 @@ const SPECIMENS: Record<string, any> = {
     square: `<prism-button variant="status" shape="square" label="Settings" tip="Settings (Ctrl ,)"><prism-icon name="settings" size="sm"></prism-icon></prism-button><prism-button variant="ghost" shape="square" label="Hide the sidebar"><prism-icon name="panel-left" size="sm"></prism-icon></prism-button>`,
     menu: `<prism-button size="sm"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button><prism-button size="sm" variant="ghost"><prism-icon name="clock" size="xs"></prism-icon><span>3 h 55 min active</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>`,
     shrink: `<span class="catalog-narrow"><prism-button variant="chrome" shrink><prism-avatar kind="workspace" name="P" aria-hidden="true"></prism-avatar><span>payments-platform / feature/retry-total-deadline</span><prism-badge variant="count" tone="danger">12</prism-badge><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button></span>`,
+    "shrink-name": `<span class="catalog-narrow"><prism-button variant="ghost" size="sm" shrink><prism-avatar kind="agent" size="sm" name="Claude Code on ${UNBROKEN}" aria-hidden="true"></prism-avatar><strong>Claude Code on ${UNBROKEN}</strong><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button></span>`,
     badge: `<prism-button variant="ghost" label="Attention, 5 items"><prism-icon name="bell"></prism-icon><prism-badge slot="badge" solid size="sm">5</prism-badge></prism-button>`,
     text: `<prism-button size="sm" variant="primary" text="Answer"></prism-button><prism-button size="sm" variant="ghost" text="Stop"></prism-button>`,
     "text-icon": `<prism-button variant="primary" icon="lock" text="Allow"></prism-button><prism-button size="sm" icon="play" text="Launch"></prism-button>`,
@@ -765,6 +769,7 @@ const third = 3;</code></pre></prism-code>`,
     default: `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started" label="1 of 5 done"></prism-slice-bar>`,
     "not-started": `<prism-slice-bar statuses="not-started,not-started,not-started" label="0 of 3 started"></prism-slice-bar>`,
     done: `<prism-slice-bar statuses="done,done" label="2 of 2 done"></prism-slice-bar>`,
+    titled: `<prism-slice-bar statuses="done,in-progress,blocked" titles="Retry timed-out requests&#10;Emit retry metrics&#10;Retry dropped connections" label="1 of 3 done"></prism-slice-bar>`,
     "long-text": `<prism-slice-bar statuses="done,in-progress,design-review,blocked,not-started,deferred" label="${LONG}"></prism-slice-bar>`,
     "unbroken-name": `<prism-slice-bar statuses="done,in-progress" label="${UNBROKEN}"></prism-slice-bar>`
   },
@@ -810,6 +815,12 @@ const third = 3;</code></pre></prism-code>`,
     info: noteOf("info", "Shown for the chosen branch only."),
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
+  },
+  "prism-facts": {
+    default: factsOf([["Harness", "Claude Code"], ["Computer", "studio"], ["Checkout", "payments-platform/main"], ["Asked", "14 min ago"]]),
+    "long-value": `<div class="catalog-narrow">${factsOf([["Harness", "Claude Code"], ["Checkout", "payments-platform/feature/retry-total-deadline · cloud session"]])}</div>`,
+    "long-text": `<div class="catalog-narrow">${factsOf([["Harness", LONG], ["Computer", LONG]])}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`
   },
   "prism-note-marker": {
     open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,

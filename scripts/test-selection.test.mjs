@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { skippedCategories } from "./test-selection.mjs";
+import { keptFiles, skippedCategories } from "./test-selection.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -28,7 +28,14 @@ test("on Linux a pull request runs the whole-app checks only when it changes a p
   assert.deepEqual(skips(null), [], "an unknown list of changes runs them");
 });
 
-test("the command prints the categories as one --skip value", async () => {
+test("a pull request keeps each server test file it adds or edits, and nothing else or outside a pull request", () => {
+  const changed = ["test/server/new-page-browser.test.mjs", "test/server/fixtures/kit-browser.mjs", "scripts/test-shard.test.mjs", "src/server/review/app.mts", "test/server/a-browser.test.mjs", "test/server/new-page-browser.test.mjs"];
+  assert.deepEqual(keptFiles({ pullRequest: true, changed }), ["a-browser.test.mjs", "new-page-browser.test.mjs"]);
+  assert.deepEqual(keptFiles({ pullRequest: false, changed }), []);
+  assert.deepEqual(keptFiles({ pullRequest: true, changed: null }), [], "an unknown list keeps nothing, and the Linux shards run every file then");
+});
+
+test("the command prints the categories as one --skip value, and with --kept the kept files as one --keep value", async () => {
   const folder = await mkdtemp(path.join(os.tmpdir(), "prism-test-selection-"));
   try {
     const changed = path.join(folder, "changed");
@@ -37,6 +44,9 @@ test("the command prints the categories as one --skip value", async () => {
     assert.equal((await run(process.execPath, [script, "--os", "linux", "--pull-request", "--changed", changed])).stdout, "ui-sweep\n");
     assert.equal((await run(process.execPath, [script, "--os", "windows", "--pull-request"])).stdout, "browser,ui-sweep\n");
     assert.equal((await run(process.execPath, [script, "--os", "linux"])).stdout, "\n");
+    await writeFile(changed, "test/server/one-browser.test.mjs\nskills/design/SKILL.md\ntest/server/two.test.mjs\n");
+    assert.equal((await run(process.execPath, [script, "--kept", "--pull-request", "--changed", changed])).stdout, "one-browser.test.mjs,two.test.mjs\n");
+    assert.equal((await run(process.execPath, [script, "--kept", "--changed", changed])).stdout, "\n");
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

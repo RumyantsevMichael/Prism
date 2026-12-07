@@ -34,6 +34,17 @@ test("clauses 36, 38: the Attention sidebar lists Everything, each kind with its
   assert.deepEqual(page.errors, []);
 });
 
+test("Attention scrolls only inside its list and its detail, never as a whole page", { skip, timeout: 60000 }, async (context) => {
+  const { base, browser } = await placesDemo(context);
+  const page = await open(browser, base, "attention");
+  for (const [width, height] of [[1440, 900], [1280, 600], [390, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.locator("#artifact .attention-inbox").waitFor();
+    const workspace = await page.locator("#workspace").evaluate((element) => ({ fits: element.scrollHeight <= element.clientHeight, overflow: getComputedStyle(element).overflowY }));
+    assert.deepEqual(workspace, { fits: true, overflow: "hidden" }, `the workspace does not scroll at ${width} by ${height}`);
+  }
+});
+
 test("clauses 39, 41: a kind or an initiative opens its own address, shows only its items, names the filter with its count, and offers the way back", { skip, timeout: 90000 }, async (context) => {
   const { base, browser } = await placesDemo(context, { prepare: prepareAttention });
   const page = await open(browser, base, "attention");

@@ -343,7 +343,9 @@ button:disabled[aria-pressed="true"],
   margin-inline: 0;
 }
 
-:host([shrink]) ::slotted(span) {
+/* A name in a strong, such as the asker on a gate card, shortens as a span of text does. */
+:host([shrink]) ::slotted(span),
+:host([shrink]) ::slotted(strong) {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;

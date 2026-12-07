@@ -51,7 +51,7 @@ if (program === "claude") {
   else fail("the stub claude does not know: " + argv.join(" "), 2);
 } else {
   const root = () => state.marketplace?.root ?? state.marketplace?.source;
-  if (key === "plugin list") out({ installed: state.plugin && state.marketplace ? [{ pluginId: "prism@prism", name: "prism", marketplaceName: "prism", version: state.plugin.release, installed: true, enabled: state.plugin.enabled }] : [], available: [] });
+  if (key === "plugin list --marketplace prism") out({ installed: state.plugin && state.marketplace ? [{ pluginId: "prism@prism", name: "prism", marketplaceName: "prism", version: state.plugin.release, installed: true, enabled: state.plugin.enabled }] : [], available: [] });
   else if (key === "plugin marketplace list") out({ marketplaces: state.marketplace ? [{ name: "prism", root: root() }] : [] });
   else if (key.startsWith("plugin marketplace add ")) {
     if (state.marketplace && state.marketplace.source !== argv[3]) fail("Error: marketplace 'prism' is already added from a different source; remove it before adding this source");

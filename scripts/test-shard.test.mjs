@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { browserFiles, collectDurations, DURATIONS, durationsFile, durationTable, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
+import { browserFiles, collectDurations, DURATIONS, durationsFile, durationTable, parseKeep, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -135,6 +135,22 @@ test("a skipped category leaves its files out of the shards and the timing run, 
   assert.deepEqual(shardFiles(kept, durations, 8).flatMap((shard) => shard.files).sort(), kept);
   const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--skip", "browser", "--list"]);
   assert.deepEqual(stdout.trim().split("\n"), TIMING_FILES.filter((file) => !browser.has(file)));
+});
+
+test("a kept file runs although its category is left out, and a name that is no test file adds nothing", async () => {
+  const files = shardedFiles();
+  const browser = browserFiles();
+  const [changed] = browser;
+  assert.deepEqual(parseKeep(" a.test.mjs,,a.test.mjs ,b.test.mjs"), ["a.test.mjs", "b.test.mjs"]);
+  assert.deepEqual(parseKeep(""), []);
+  const kept = withoutSkipped(files, ["browser", "ui-sweep"], undefined, [changed, "gone.test.mjs"]);
+  assert.deepEqual(kept, files.filter((file) => file === changed || (!browser.includes(file) && !UI_SWEEP_FILES.includes(file))));
+  const listed = [];
+  for (let part = 1; part <= 8; part += 1) {
+    const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", `${part}/8`, "--skip", "browser,ui-sweep", "--keep", changed, "--list"]);
+    listed.push(...stdout.split("\n").filter(Boolean));
+  }
+  assert.deepEqual(listed.filter((file) => browser.includes(file)), [changed], "the one kept browser file runs in exactly one shard");
 });
 
 test("a run left with no file starts no test process, since node --test given no file runs every test it finds", async () => {

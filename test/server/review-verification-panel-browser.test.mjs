@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { demoProject, escapes, launch, openPage, reviewUrl, serveProject, skip, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
+import { repainted } from "./fixtures/wait.mjs";
 
 const INITIATIVE = "retry-hardening";
 const SLICE = "timeout-retries";
@@ -117,6 +118,8 @@ test("issue 382: another machine's run shows the kept output with where the full
   assert.match(note, /build-mac/);
   assert.match(note, /~\/plugin-data\/verification-logs\//);
   assert.match(await sheet.locator(".verification-log").innerText(), /^…/, "a partial log starts with an ellipsis");
+  // The sheet brings the log's end into view on the frame after it draws the log, so the note's place is read once the page has drawn again.
+  await repainted(page);
   assert.ok(await sheet.locator(".verification-log-note").evaluate((element) => { const box = element.getBoundingClientRect(); return box.bottom <= innerHeight + 1 && box.top >= 0; }), "the sheet opens at the end, where the note is");
   assert.deepEqual(await escapes(page, "#side-panel"), []);
   assert.deepEqual(page.errors, []);

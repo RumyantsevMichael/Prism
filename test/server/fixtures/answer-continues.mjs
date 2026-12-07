@@ -20,7 +20,6 @@ export const target = (id, initiative = INITIATIVE) => `gate:${initiative}/${id}
 export const pointer = (id, initiative = INITIATIVE) => `Prism: question ${id} of the initiative ${initiative} has an answer in the review app. Read it from Prism's records before you continue.`;
 export const DEFER_WAKE = "Waiting for one of your computers to wake the cloud session that asked.";
 export const DEFER_OTHER_ACCOUNT = "Waiting for a computer signed in to the Claude account that started the cloud session that asked.";
-export const NO_ASKER_ACCOUNT = "Prism does not know which Claude account started the cloud session that asked, so no computer wakes it.";
 export const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
 export const OTHER_ACCOUNT_WAKE = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
 export const deferResume = (machine) => `Waiting for ${machine} to resume the session that asked.`;
