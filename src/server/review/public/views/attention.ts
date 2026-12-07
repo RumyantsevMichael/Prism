@@ -590,9 +590,35 @@ function answeredState(item: any) {
   return "waiting for the agent";
 }
 
+// Who took an answer, as its row and card name the session: its harness on its computer, or an unknown session.
+export const takenName = (taken: any) => taken.known ? `${taken.harness ?? "An unnamed harness"} on ${taken.machine ?? "an unnamed machine"}` : "an unknown session";
+
+// How the answer reached the session that took it.
+const TAKEN_HOW: Record<string, string> = {
+  wait: "Its wait returned the answer.",
+  hook: "Prism gave it the answer with its next message.",
+  wake: "Woke the cloud session that asked.",
+  resume: "Resumed the session that asked.",
+  "new-session": "Started a new orchestration session."
+};
+
+// The card's Taken by group, after Asked by: the session that took the answer, when, and from which checkout and how.
+function gateTaken(item: any) {
+  const taken = item.taken;
+  if (!taken) return "";
+  const name = escapeHtml(takenName(taken));
+  const how = TAKEN_HOW[taken.via === "continuation" ? taken.continuation : taken.via] ?? "";
+  const where = [taken.checkout ? `${taken.checkout}${taken.cloud ? " · cloud session" : ""}` : taken.cloud ? "cloud session" : "", how].filter(Boolean).join(" · ");
+  return `<section class="gate-taken" aria-label="Taken by">
+    <p class="label-caps">Taken by</p>
+    <div class="gate-taken-line"><prism-avatar kind="agent" size="sm" name="${name}"></prism-avatar><div class="gate-taken-text"><p class="gate-taken-who"><strong>${name}</strong>${liveTime(taken.at)}</p>${where ? `<p class="gate-taken-where muted">${escapeHtml(where)}</p>` : ""}</div></div>
+  </section>`;
+}
+
 // An answered row shows a spinner in place of its time while the answer still waits for an agent or another computer to take it, and the time
-// it was answered once the work continued with it or its continuation failed.
+// it was answered once the work continued with it or its continuation failed; a taken answer shows when it was taken.
 function answeredEnd(item: any) {
+  if (item.taken) return shortTime(item.taken.at);
   const state = item.continuation?.state;
   if (state === "delivered" || state === "started" || state === "failed") return shortTime(item.answer.answeredAt);
   if (state === "claimed" || state === "pending") return `<prism-spinner label="Waiting for another computer to continue the work"></prism-spinner>`;
@@ -605,8 +631,20 @@ function answeredDetail(item: any, ctx: any) {
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`
+    // A taken answer already reached its session, so the card names that session instead of saying an agent will pick the answer up.
+    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`}`
   });
+}
+
+// An answer no session took within 7 days says so, and an initiative's such question offers Withdraw, which the shared action renderer draws while its listing offers it.
+function notTakenBanner(item: any) {
+  if (!item.notTaken) return "";
+  return `<prism-banner class="gate-not-taken" tone="warning" heading="No session took this answer"><p>Prism has no record that a session took this answer in the 7 days since it was given. Withdraw the question if no session will act on it.</p></prism-banner>`;
+}
+
+function notTakenWithdraw(item: any) {
+  if (item.kind === "approval" || isQuestion(item) || !item.initiative?.id) return "";
+  return `<div class="gate-withdraw" data-gate="${escapeHtml(item.id)}" data-withdraw-target="${escapeHtml(answerTarget(item))}"></div>`;
 }
 
 // The confirmation of an answer the person just sent from this page: what they answered, and what continued the work with it when the page
@@ -1261,7 +1299,7 @@ function renderAnswered(container: any, answered: any, ctx: any) {
   }
   container.innerHTML = `<div class="prism-rows" role="list" aria-label="Answered in the last 7 days">${answered.map((item: any) => {
     const place = [item.initiative ? artifactLink(`initiative:${item.initiative.id}`, ctx, item.initiative.title) : "", item.slice && item.initiative ? artifactLink(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title) : ""].filter(Boolean).join(" · ");
-    const outcome = item.answer ? given(item) : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
+    const outcome = item.answer ? `${given(item)}${item.taken ? ` <span>${escapeHtml(`Taken by ${takenName(item.taken)}`)}</span>` : ""}` : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
     const tone = item.answer ? (item.answer.choice === "request-changes" ? "danger" : "success") : "neutral";
     return `<prism-row wrap icon="${item.answer ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${item.answer ? "success" : "neutral"}">${item.answer ? "Answered" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
   }).join("")}</div>`;
@@ -1372,15 +1410,21 @@ export function render(container: any, entity: any, ctx: any) {
     row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, "Cannot be answered", item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
     detail: gateDetail(item, ctx)
   }));
-  // An answered question waits for its agent to take the answer, so its row shows a spinner in place of its time until the agent resolves it;
+  // An answered question waits for a session to take the answer, so its row shows a spinner in place of its time until one takes it, and then names that session;
   // one the person answered from this page a moment ago glows once as it lands here.
   const sent = (ctx.state.sentAnswers ??= {});
   const waiting = answered.map((item: any) => ({
     key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · ${answeredState(item)}`), end: answeredEnd(item) },
+    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · ${item.taken ? `taken by ${takenName(item.taken)}` : answeredState(item)}`), end: answeredEnd(item) },
     detail: answeredDetail(item, ctx)
   }));
   for (const item of answered) if (sent[item.id]) sent[item.id].shown = true;
+  // An answer more than 7 days old that no session took lists apart, with no spinner, since nothing is known to take it any more.
+  const notTaken = (data.notTaken ?? []).map((item: any) => ({
+    key: `not-taken:${item.id}`,
+    row: { icon: "clock", tone: "warning", tileTip: "Not taken", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} · no session took the answer`), end: shortTime(item.answer.answeredAt) },
+    detail: answeredDetail({ ...item, notTaken: true }, ctx)
+  }));
   const watch = [
     ...data.watch.map((item: any, index: number) => ({ key: `watch:${index}`, ...watchEntry(item, ctx) })),
     ...claims.map((claim: any, index: number) => ({ key: `claim:${index}`, ...claimEntry(claim, ctx) }))
@@ -1395,7 +1439,7 @@ export function render(container: any, entity: any, ctx: any) {
     row: { icon: "clock", tone: "neutral", title: "Recent changes", meta: escapeHtml(recent.length ? `${plural(recent.length, "change")} from the review app` : "No changes from the review app yet"), end: shortTime(recent[0]?.at) },
     detail: detailSheet({ className: "recent-changes-sheet", head: badge("From the review app, newest first"), title: "Recent changes", body: `<div data-recent-changes>${recent.length ? `<ul class="recent-changes">${recent.map((entry: any) => changeHtml(entry, ctx)).join("")}</ul>` : emptyState("No changes yet", "No one changed settings, answered a question, or rebuilt an index from the review app yet.")}</div>` })
   }];
-  const all = [...needs, ...shippedRows, ...waiting, ...watch, ...closed, ...history];
+  const all = [...needs, ...shippedRows, ...waiting, ...notTaken, ...watch, ...closed, ...history];
   if (!all.some((entry) => entry.key === ctx.state.selected)) ctx.state.selected = all[0].key;
   // On a phone the list and the picked item take turns, so the page opens on the list until the person picks an item.
   ctx.state.pane ??= typeof matchMedia === "function" && matchMedia(PHONE_QUERY).matches ? "list" : "detail";
@@ -1407,6 +1451,7 @@ export function render(container: any, entity: any, ctx: any) {
         ${needs.length ? group("needs", "Needs you", needs, { tone: "accent" }) : `<div class="attention-nothing">${emptyState("Nothing is waiting on you", "Questions an agent asks during an orchestrated run appear here.")}</div>`}
         ${group("shipped", "Shipped history", shippedRows, { note: "These questions were left open when their initiative shipped, so they can no longer be answered." })}
         ${group("answered", "Answered", waiting)}
+        ${group("not-taken", "Not taken", notTaken, { tone: "warning", note: "Answered more than 7 days ago, and no session is known to have taken the answer." })}
         ${group("watch", "Watch", watch)}
         ${closed.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier questions · ${closed.length}`)}"${closed.some((entry: any) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier questions" data-inbox>${closed.map(({ key, row }: { key: any; row: any }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
         ${group("history", "History", history)}
@@ -1467,7 +1512,7 @@ export function render(container: any, entity: any, ctx: any) {
   // An approval card shows its open-note count as it arrives, so the page waits for it as it waits for the answer forms.
   const noteCounts = showOpenNotes(container);
   // A change applied while the page is open names its question from the questions the page shows.
-  const questions = new Map([...gates, ...(data.shippedGates ?? []), ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
+  const questions = new Map([...gates, ...(data.shippedGates ?? []), ...answered, ...(data.notTaken ?? []), ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
   // A redraw of Attention over itself does not wait, since the page built out of sight would lie beside the page showing, with the same forms,
   // for as long as a listing takes to read; a Withdraw or Continue that a redraw adds shows in place once read.
