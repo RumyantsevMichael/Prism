@@ -15,21 +15,24 @@ import { pause, settled } from "./fixtures/wait.mjs";
 const STUDIO = { id: "machine-0123456789abcdef", host: "studio" };
 const NONCE = "fedcba9876543210fedcba9876543210";
 
-// The first read of this computer's Claude Code config after arming falls between the read of the continuation record and the claim,
+// The first look at this computer's Claude Code config after arming falls between the read of the continuation record and the claim,
 // since the ways to continue and whose the answer is read it there; the hook rewrites the record at that moment, as a sync would.
+// The account is read again only when the config changed, so the look is the config's stat, or its read when no stat came first.
 let rewrite = null;
-const original = fs.promises.readFile;
-fs.promises.readFile = async function (file, ...rest) {
-  if (rewrite && typeof file === "string" && path.basename(file) === ".claude.json") {
-    const run = rewrite;
-    rewrite = null;
-    run();
-  }
-  return original.call(this, file, ...rest);
-};
+const originals = { readFile: fs.promises.readFile, stat: fs.promises.stat };
+for (const name of Object.keys(originals)) {
+  fs.promises[name] = async function (file, ...rest) {
+    if (rewrite && typeof file === "string" && path.basename(file) === ".claude.json") {
+      const run = rewrite;
+      rewrite = null;
+      run();
+    }
+    return originals[name].call(this, file, ...rest);
+  };
+}
 syncBuiltinESMExports();
 test.after(() => {
-  fs.promises.readFile = original;
+  Object.assign(fs.promises, originals);
   syncBuiltinESMExports();
 });
 
