@@ -300,6 +300,14 @@ A teammate's question offers no **Goes to**: your answer is only recorded, the c
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
 
+Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a continuation that woke, resumed, or started a session.
+Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
+An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
+An answer stays under **Answered** for 7 days.
+An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
+Withdrawing it closes the question and keeps your answer, starts no session, and a session that later waits on it learns that you withdrew it.
+A taken answer older than 7 days moves to **Earlier questions**.
+
 The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
 When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
 Otherwise it continues the answer with the target's way alone, but only when one of your computers sent it, by its machine id or by the Claude account it is signed in to, and an answer that another account's computer sent there starts nothing.
@@ -328,7 +336,7 @@ Format findings are the requirement files, ADRs, glossaries, and feature files t
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
 A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, one whose migration asks you offers **Answer**, and one whose migration runs or waits for a host offers **Open the run**.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
-**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
+**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each once with its initiative and slice and your answer, with `Taken by <harness> on <computer>` for an answer a session took, or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
 Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
