@@ -118,7 +118,7 @@ test("clause 28: every page the app served before is reachable from the rail, a 
   reached.push("diagram");
   await choosePlace(page, "Roadmap");
   await settledOn(page, "roadmap");
-  await page.locator("#artifact").getByRole("button", { name: /Show shipped and superseded/ }).click().catch(() => {});
+  await page.locator("#artifact").getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: /^All, with/ }).click().catch(() => {});
   await page.locator("#artifact").getByRole("link", { name: "Audit administrative actions" }).first().click();
   await settledOn(page, "initiative:audit-log");
   reached.push(await shownRef(page));

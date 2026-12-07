@@ -1,7 +1,7 @@
 import { applyWidths } from "./entities.js";
 import { stateBadge, unmetText } from "./roadmap.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
-import { artifactChip, badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
+import { artifactChip, badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, hasPageHead, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
 import { runTotalsHtml, runTotalsCardHtml, runTotalsSummary } from "./run-totals.js";
 import { codeChip } from "./code-location.js";
 import { claimChip, claimOf } from "./claims.js";
@@ -168,11 +168,13 @@ function itemLink(id: string, title: string) {
   return `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(title)}</a>`;
 }
 
-// The page's lines under its title: the initiative's state with its intent, and for a superseded, killed, merged, or split one what became of it.
-function headLines(data: any) {
+// The page's lines under its title: the initiative's intent, led by its state when the eyebrow cannot hold it, and for a superseded, killed, merged, or split one what became of it.
+function headLines(data: any, withState: boolean) {
   const item = data.roadmapItem;
   const intent = item ? escapeHtml(item.intent) : data.exists ? "This initiative has a record but no roadmap entry." : "";
-  return `<div class="prism-page-subs">${pageSub(`${stateBadge(item?.state ?? "unlisted")}${intent ? ` <span>${intent}</span>` : ""}`)}${supersededLines(data)}${closedLines(data)}</div>`;
+  const state = withState ? stateBadge(item?.state ?? "unlisted") : "";
+  const first = state || intent ? pageSub(`${state}${state && intent ? " " : ""}${intent ? `<span>${intent}</span>` : ""}`) : "";
+  return `<div class="prism-page-subs">${first}${supersededLines(data)}${closedLines(data)}</div>`;
 }
 
 // A link an input or a finding names: a web address opens in a new tab, a project path opens its page when the review app has it,
@@ -610,9 +612,10 @@ export async function render(container: any, entity: any, ctx: any) {
   const mode = preference("initiative.view");
   const ids = { totals: `initiative-totals-${++headSequence}`, launch: `initiative-launch-${headSequence}` };
   const eyebrow = ["Initiative", item?.band ?? null, data.bandRank ? `#${data.bandRank}` : null].filter(Boolean).join(" · ");
-  const endRoot = setPageHead(container, { eyebrow, end: headControls(data, ctx, ids) }, ctx);
-  // The state, the intent, and the superseded note stand in the page head below the title, or at the top of the page when the page has no head.
-  const lines = headLines(data);
+  // The state stands in the eyebrow's row, and the intent and the superseded note below the title; without a page head all of them lead the page.
+  const head = hasPageHead(container);
+  const endRoot = setPageHead(container, { eyebrow, status: head ? stateBadge(item?.state ?? "unlisted") : "", end: headControls(data, ctx, ids) }, ctx);
+  const lines = headLines(data, !head);
   const lead = setPageSub(container, lines, ctx) ? "" : lines;
   // Without a page head the run totals show in the page itself; a readable initiative shows them on its Runs tab instead.
   const totalsInPage = !endRoot && data.runTotals ? runTotalsHtml(data.runTotals.initiative, "initiative") : "";

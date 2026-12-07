@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { blobOf, eventually, git, isolateGit } from "./fixtures/workspace-view.mjs";
+import { blobOf, eventually, git, isolateGit, moveFolder } from "./fixtures/workspace-view.mjs";
 import { DEADLINE_STRATEGY, METRICS_STRATEGY, STRATEGY, TIDY_STRATEGY, applySteps, codePlaceWorkspace, commitWork, edited, startedWork } from "./fixtures/code-place.mjs";
 
 // Requirements: docs/requirements/code-place.md §2, §9, §15 to §20, §22, §23, §25, §26, §31.
@@ -243,7 +243,9 @@ test("clause 35: each of many versions that change the same lines names at most 
   const crowd = Array.from({ length: 34 }, (_, index) => `crowd/${String(index).padStart(2, "0")}`);
   await applySteps(owner.root, crowd.map((branch, index) => ({ branch, author: "Lee Park", days: 1, files: { "src/retry/backoff.ts": `export const backoff = (attempt: number) => attempt * ${101 + index};\n` } })));
   const got = await eventually(async () => {
-    const answer = await (await workspace()).ready("versions?scope=all&repository=api&path=src%2Fretry%2Fbackoff.ts");
+    // A 202 counts as not yet, so this loop's own wait bounds the reading of the new branches rather than a shorter one inside it.
+    const answer = await (await workspace()).api("versions?scope=all&repository=api&path=src%2Fretry%2Fbackoff.ts");
+    if (answer.status === 202) return null;
     return answer.json?.versions?.length === crowd.length ? answer.json : null;
   }, 60000, "the 34 pushed versions of backoff.ts");
   const ids = got.versions.map((version) => version.id);
@@ -267,7 +269,9 @@ test("clause 35: a pair of versions that change many of the same lines names at 
     { branch: "wide/b", author: "Ana Ruiz", files: { "src/retry/wide.ts": wide("b") } }
   ]);
   const got = await eventually(async () => {
-    const answer = await (await workspace()).ready("versions?scope=all&repository=api&path=src%2Fretry%2Fwide.ts");
+    // A 202 counts as not yet, so this loop's own wait bounds the reading of the new branches rather than a shorter one inside it.
+    const answer = await (await workspace()).api("versions?scope=all&repository=api&path=src%2Fretry%2Fwide.ts");
+    if (answer.status === 202) return null;
     return answer.json?.versions?.length === 2 ? answer.json : null;
   }, 60000, "the two pushed versions of wide.ts");
   const [first, second] = got.versions.map((version) => version.id);
@@ -280,19 +284,6 @@ test("clause 35: a pair of versions that change many of the same lines names at 
 });
 
 // It runs last, since it pushes branches to web and api and moves their remotes away for a while.
-// Windows refuses to rename a folder that a running Git process works in, as the server's fetch of a code remote does for a moment, so the rename is tried again for a while.
-async function moveFolder(from, to) {
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    try {
-      return await rename(from, to);
-    } catch (error) {
-      if (!["EBUSY", "EPERM", "EACCES"].includes(error.code) || Date.now() > deadline) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-
 test("clauses 27 and 37: a read that fails while a remote is away answers 503 read_failed for that repository only, is kept nowhere, and is read again on a later request", TIMEOUT, async () => {
   const { api, owner, remotes } = await workspace();
   const NAV_WORKFLOW = "## Components\n- report-ui: packages/reports\n- shell: packages/shell\n- nav: packages/nav\n";

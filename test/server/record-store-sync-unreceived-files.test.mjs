@@ -10,7 +10,7 @@ import { checkout, isolateGit, ok, remoteFile, server, syncedWorkspace, writeArt
 // A shared file that the disk never received, as when an older Prism moved the branch past files its version does not write, is never pushed as a removal:
 // the sync writes it back from the branch, and its status names it.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, listSavedCopies, prepareStoreFiles, readSyncStatus, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -218,4 +218,29 @@ test("a clone that only another Prism version synced writes back a record it lac
   assert.equal(status.state, "ok", status.message);
   assert.ok(remoteFiles(remote).includes(ASKER), "no commit removed it");
   assert.deepEqual(status.restored, [ASKER]);
+});
+
+test("a clone that no sync of this Prism version recorded never pushes a record that its disk holds at an older version, and saves the disk's bytes", async (context) => {
+  const { remote, other, mine } = await stores(context);
+  await push(other, { [INITIATIVE]: rec({ title: "Billing" }), [WORK_ITEM]: rec({ ready: null }) });
+  git(mine, ["pull", "-q", "origin", "main"]);
+  await push(other, { [WORK_ITEM]: rec({ ready: { gate: "gate-0123456789ab" } }) });
+  // Another Prism version moves the branch past the work item, which its version does not write, so the disk keeps the older work item and nothing tells it from a change of this machine's.
+  await mkdir(path.join(mine, ".prism-sync"), { recursive: true });
+  await otherVersionMoves(mine);
+
+  // This version's server prepares the clone before its first record access, as every access does.
+  await prepareStoreFiles(mine);
+  const status = await syncRecordStoreNow(mine);
+  assert.equal(status.state, "ok", status.message);
+  assert.equal(git(remote, ["show", `main:${WORK_ITEM}`]), JSON.stringify({ ready: { gate: "gate-0123456789ab" } }), "the remote keeps the newer record");
+  assert.equal(await readFile(path.join(mine, ...WORK_ITEM.split("/")), "utf8"), rec({ ready: { gate: "gate-0123456789ab" } }), "and the disk takes it");
+  const saved = (await listSavedCopies(mine)).find((copy) => copy.path === WORK_ITEM);
+  assert.ok(saved, "the disk's older record is saved as a copy");
+  assert.equal(await readFile(path.join(mine, ...saved.savedAs.split("/")), "utf8"), rec({ ready: null }), "with the bytes the disk held");
+
+  // From then on this version has its own disk record, and a change it writes is pushed as before.
+  await writeFile(path.join(mine, ...INITIATIVE.split("/")), rec({ title: "Billing, renamed" }));
+  assert.equal((await syncRecordStoreNow(mine)).state, "ok");
+  assert.equal(git(remote, ["show", `main:${INITIATIVE}`]), JSON.stringify({ title: "Billing, renamed" }), "a later change of this machine's is pushed");
 });

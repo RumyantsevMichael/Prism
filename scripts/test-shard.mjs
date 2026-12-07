@@ -13,7 +13,8 @@
 // since a bound such as a file opening within 500 milliseconds on the person's machine says nothing on a runner that other test files keep busy.
 //        node scripts/test-shard.mjs --timing [--list] [-- any node --test option ...]
 // --skip leaves categories of files out of a shard or the timing run, for a pull request that cannot affect them; scripts/test-selection.mjs chooses them, and main and the nightly run test everything.
-//        node scripts/test-shard.mjs --shard k/n --skip browser,ui-sweep [-- any node --test option ...]
+//        node scripts/test-shard.mjs --shard k/n --skip browser,ui-sweep [--keep a.test.mjs,b.test.mjs] [-- any node --test option ...]
+// --keep names test files that stay in whatever --skip leaves out, the files that the pull request adds or edits.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -89,12 +90,17 @@ export function parseSkip(text) {
   return [...new Set(names)];
 }
 
-/** The files left once the skipped categories are taken out. */
-export function withoutSkipped(files, skip, root = ROOT) {
+/** The files left once the skipped categories are taken out, except the kept files, which stay. */
+export function withoutSkipped(files, skip, root = ROOT, keep = []) {
   const left = new Set(files);
   if (skip.includes("ui-sweep")) for (const file of UI_SWEEP_FILES) left.delete(file);
   if (skip.includes("browser")) for (const file of browserFiles(root, files)) left.delete(file);
-  return files.filter((file) => left.has(file));
+  return files.filter((file) => left.has(file) || keep.includes(file));
+}
+
+/** The file names of a --keep value. */
+export function parseKeep(text) {
+  return [...new Set((text ?? "").split(",").map((name) => name.trim()).filter(Boolean))];
 }
 
 export function parseShard(text) {
@@ -224,11 +230,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const skipping = own.findIndex((arg) => arg === "--skip" || arg.startsWith("--skip="));
   const skip = skipping < 0 ? [] : parseSkip(own[skipping].includes("=") ? own[skipping].slice("--skip=".length) : own[skipping + 1]);
-  const skipped = skip.length ? ` (${skip.join(" and ")} files left out)` : "";
+  const keeping = own.findIndex((arg) => arg === "--keep" || arg.startsWith("--keep="));
+  const keep = keeping < 0 ? [] : parseKeep(own[keeping].includes("=") ? own[keeping].slice("--keep=".length) : own[keeping + 1]);
+  const skipped = skip.length ? ` (${skip.join(" and ")} files left out${keep.length ? `, except ${keep.length} that this change adds or edits` : ""})` : "";
   if (own.includes("--timing")) {
     const missing = TIMING_FILES.filter((file) => !testFiles().includes(file));
     if (missing.length) throw new Error(`The timing files ${missing.join(", ")} are gone; update TIMING_FILES in scripts/test-shard.mjs.`);
-    const timing = withoutSkipped([...TIMING_FILES], skip);
+    const timing = withoutSkipped([...TIMING_FILES], skip, ROOT, keep);
     if (own.includes("--list")) {
       process.stdout.write(timing.length ? `${timing.join("\n")}\n` : "");
       process.exit(0);
@@ -240,7 +248,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const at = own.findIndex((arg) => arg === "--shard" || arg.startsWith("--shard="));
   const { part, parts } = parseShard(at < 0 ? undefined : own[at].includes("=") ? own[at].slice("--shard=".length) : own[at + 1]);
-  const shard = shardFiles(withoutSkipped(shardedFiles(), skip), readDurations(), parts)[part - 1];
+  const shard = shardFiles(withoutSkipped(shardedFiles(), skip, ROOT, keep), readDurations(), parts)[part - 1];
   if (own.includes("--list")) {
     process.stdout.write(shard.files.length ? `${shard.files.join("\n")}\n` : "");
     process.exit(0);

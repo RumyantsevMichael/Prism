@@ -135,7 +135,8 @@ test("clauses 1 and 7: a repository whose first clone is under way shows Prepari
     // The clone that waits holds no other repository: api's files open while mobile's clone is still under way.
     await treeRow(page, "api").locator(":scope > a").first().click();
     await treeRow(page, "src").waitFor({ timeout: 20000 });
-    assert.match(await text(mobile), /Preparing/, "mobile is still being cloned");
+    // Opening api renders the tree again, so mobile's row is read once it is drawn again rather than while it is empty.
+    assert.match(await eventually(async () => (await text(mobile)) || null, 20000, "mobile's row drawn again"), /Preparing/, "mobile is still being cloned");
     // A mark on the page's window survives only while the page is not loaded again.
     await page.evaluate(() => { window.keptSincePreparing = true; });
     remote.release();

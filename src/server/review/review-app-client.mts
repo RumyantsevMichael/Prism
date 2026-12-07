@@ -137,13 +137,15 @@ function removeStaleLaunchFiles() {
   try {
     const now = Date.now();
     for (const name of readdirSync(tmpdir())) {
-      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit)?$/.test(name)) continue;
+      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit|\.starter)?$/.test(name)) continue;
       const file = path.join(tmpdir(), name);
       try { if (now - statSync(file).mtimeMs > STALE_LAUNCH_MS) rmSync(file, { force: true }); } catch {}
     }
   } catch {}
 }
 const EXIT_POLL_MS = 500;
+// How long a gone app's exit waits for its starter, still running, to write it.
+const STARTER_WAIT_MS = 10 * 1000;
 
 /**
  * The variables that have the script host start the starter. Run expands %NAME% in the command it is given, so a path holding %X%, with
@@ -220,7 +222,7 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
       // A starter that could not start the app writes its exit without a pid, and one that names no pid in time started nothing.
       if (!(Number.isSafeInteger(pid) && pid > 0) && (existsSync(`${pidFile}.exit`) || Date.now() > waitUntil)) {
         clearInterval(read);
-        for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+        for (const file of [pidFile, `${pidFile}.exit`, `${pidFile}.starter`]) rmSync(file, { force: true });
         fallBack();
         return;
       }
@@ -228,19 +230,31 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
         clearInterval(read);
         app.pid = pid;
         let missing = 0;
+        let goneAt: number | null = null;
         const ended = setInterval(() => {
           let result: any = null;
           try { result = parseStoreJson(readFileSync(`${pidFile}.exit`, "utf8")); } catch {}
           if (result) {
-            for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+            for (const file of [pidFile, `${pidFile}.exit`, `${pidFile}.starter`]) rmSync(file, { force: true });
             exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
             return;
           }
-          // A starter that was ended with the app writes nothing, so an app gone twice in a row without a written exit ended without a code.
-          let running = true;
-          try { process.kill(pid, 0); } catch { running = false; }
-          missing = running ? 0 : missing + 1;
-          if (missing >= 2) { rmSync(pidFile, { force: true }); exit(null, null); }
+          // The starter writes the app's exit once it sees it, which a loaded machine can delay, so a gone app counts as ended without a code
+          // only once its starter is gone too, or after STARTER_WAIT_MS, in case Windows gave the starter's pid to another process:
+          // a starter that was ended with the app writes nothing, and then both are gone twice in a row.
+          const alive = (id: number) => {
+            if (!(Number.isSafeInteger(id) && id > 0)) return false;
+            try { process.kill(id, 0); return true; } catch { return false; }
+          };
+          if (alive(pid)) { goneAt = null; missing = 0; return; }
+          goneAt ??= Date.now();
+          let starterPid = NaN;
+          try { starterPid = Number(readFileSync(`${pidFile}.starter`, "utf8")); } catch {}
+          missing = alive(starterPid) && Date.now() - goneAt < STARTER_WAIT_MS ? 0 : missing + 1;
+          if (missing >= 2) {
+            for (const file of [pidFile, `${pidFile}.starter`]) rmSync(file, { force: true });
+            exit(null, null);
+          }
         }, EXIT_POLL_MS);
         ended.unref();
         timers.push(ended);

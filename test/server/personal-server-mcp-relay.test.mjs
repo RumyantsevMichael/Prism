@@ -31,12 +31,15 @@ test("§4 §11 the hello names the plugin's release, the host, and the session's
   const folder = await stateFolder(context);
   const { root } = await project(context);
   const fake = await fakeServer(context, folder, { answer: answering((message) => ({ status: 200, body: { message: { jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "ok" }] } } } })) });
-  const env = hostEnv(folder, { CLAUDE_PROJECT_DIR: root, CLAUDE_CODE_SESSION_ID: "host-session-1", PRISM_SESSION_OFFER: "off", MCP_TOOL_TIMEOUT: "60000", UNRELATED_SECRET: "never sent" });
+  const env = hostEnv(folder, { CLAUDE_PROJECT_DIR: root, CLAUDE_CODE_SESSION_ID: "host-session-1", PRISM_SESSION_OFFER: "off", MCP_TOOL_TIMEOUT: "60000", UNRELATED_SECRET: "never in the context's environment" });
   const host = await relay(context, { cwd: root, env });
   await host.call("get_roadmap", { projectRoot: root });
   const [opened] = fake.posted("/control/sessions");
   assert.ok(opened, "the relay opened a session");
-  const { environment, ...rest } = opened.body.context;
+  const { environment, commandEnvironment, ...rest } = opened.body.context;
+  // The session's whole environment travels apart, for the commands its own context runs on its behalf (#637).
+  assert.equal(commandEnvironment.UNRELATED_SECRET, "never in the context's environment");
+  assert.equal(commandEnvironment.PATH, env.PATH);
   // The hello also names the folder of the relay's own plugin, which the release notice's restart command runs.
   const { pluginRoot, ...hello } = opened.body;
   assert.equal(pluginRoot, fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]$/, ""));

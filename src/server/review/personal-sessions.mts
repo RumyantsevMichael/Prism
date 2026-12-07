@@ -9,7 +9,7 @@ import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { killGroup } from "../workflow/verification.mjs";
-import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
+import { COMMAND_ENVIRONMENT_METHOD, MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
 import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 import { MOVE_NOTICE_MS } from "./release-move.mjs";
 
@@ -63,6 +63,8 @@ export function parseHello(value: unknown) {
   for (const field of ["projectDir", "pluginData", "hostSession"]) if (!stringOrNull(context[field])) refuse(`context.${field}`);
   if (!isObject(context.environment) || !Object.values(context.environment).every((entry) => typeof entry === "string")) refuse("context.environment");
   if (!Array.isArray(context.arguments) || !context.arguments.every((entry: unknown) => typeof entry === "string")) refuse("context.arguments");
+  // A relay of an earlier release carries no command environment, and its test commands then run with the context's own environment.
+  if (context.commandEnvironment !== undefined && !(context.commandEnvironment === null || (isObject(context.commandEnvironment) && Object.values(context.commandEnvironment).every((entry) => typeof entry === "string")))) refuse("context.commandEnvironment");
   // A relay of an earlier release names no plugin folder; the folder is only ever quoted back to its own session, never run or read.
   if (hello.pluginRoot !== undefined && !stringOrNull(hello.pluginRoot)) throw statusError(400, "The hello's pluginRoot is of another type.");
   return {
@@ -76,7 +78,8 @@ export function parseHello(value: unknown) {
       pluginData: context.pluginData as string | null,
       hostSession: context.hostSession as string | null,
       environment: context.environment as Record<string, string>,
-      arguments: context.arguments as string[]
+      arguments: context.arguments as string[],
+      commandEnvironment: (context.commandEnvironment ?? null) as Record<string, string> | null
     }
   };
 }
@@ -193,6 +196,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       context.pending.set(id, { id, resolve: () => { write({ jsonrpc: "2.0", method: "notifications/initialized" }); resolve(); } });
       write({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, ...(hello.client ? { clientInfo: hello.client } : {}) } });
     });
+    // The session's whole environment reaches its own context alone, over the context's input and never in its process environment, ahead of any call.
+    if (hello.context.commandEnvironment) write({ jsonrpc: "2.0", method: COMMAND_ENVIRONMENT_METHOD, params: { environment: hello.context.commandEnvironment } });
     contexts.set(key, context);
     return context;
   }
@@ -471,8 +476,12 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }
 
   // A hook runs as its own command of this release, in the hello's context, with the host's input on its standard input.
-  function hook(body: any) {
-    if (closing) return Promise.reject(stopping());
+  // A hook that finds a newer release this server moves to is refused before it runs, as a call is, so the relay sends it to the next
+  // server: a harness that installs a release may remove the folder of this one, and this server then has no hook left to run.
+  async function hook(body: any) {
+    if (closing) throw stopping();
+    await lookForNewer();
+    if (closing) throw stopping();
     const entry: HookEntry = { child: null, broken: false };
     const tracked: Promise<unknown> = runHook(body, entry).finally(() => hooks.delete(tracked));
     hooks.set(tracked, entry);

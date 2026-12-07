@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
+import os from "node:os";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { pluginURL } from "./plugin-root.mjs";
 import { tools } from "./mcp-tools.mjs";
 import { mcpIo } from "./mcp-io.mjs";
-import { personalContext } from "./machine-environment.mjs";
+import { COMMAND_ENVIRONMENT_METHOD, personalContext, setSessionCommandEnvironment } from "./machine-environment.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { assertInput } from "./workflow/artifact-schema.mjs";
 import { CONSERVATION_TOOLS, callConservationTool } from "./conservation/conservation-tools.mjs";
@@ -15,8 +16,8 @@ import { codexTurnMetadata } from "./workflow/codex-turn-metadata.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
-import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callHarness, callIsMainAgent, callSessionId, claimHolder, clientOwnName, configureClaims, harnessName, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
 import { launchHost } from "./session/launched-sessions.mjs";
 import { readAgentModel } from "./session/agent-models.mjs";
@@ -49,8 +50,8 @@ import { agentHostSettings } from "./review/review-app-client.mjs";
 import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
 import { InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
-import { RoadmapError, getRoadmap, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
-import { artifactAtLocation, getArtifact, updateArtifact } from "./workflow/store-artifacts.mjs";
+import { RoadmapError, getRoadmap, readRoadmapRecord, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
+import { artifactAtLocation, getArtifact, updateArtifact, updateNotes } from "./workflow/store-artifacts.mjs";
 import { WorkItemError, getWorkItem, updateWorkItem } from "./workflow/work-items.mjs";
 import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
@@ -67,7 +68,8 @@ import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
 import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
-import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
@@ -438,7 +440,7 @@ function stateErrorData(error: any) {
   }
   // A refused artifact read or update names the current version, the scopes that hold a path, the scope that already holds it, the edit that did not apply, the name that breaks the artifact name form, the declared components, a Draft ADR's options and findings, or the work items whose shaping an approval waits on.
   if (error?.name === "ArtifactError") {
-    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
+    return { code: error.code, ...Object.fromEntries(["version", "scopes", "scope", "edit", "invalidName", "path", "location", "limit", "nameLimit", "component", "components", "proposed", "artifacts", "options", "findings", "items", "note"].filter(key => error[key] !== undefined).map(key => [key, error[key]])) };
   }
   // A refused work item update names the item, the decision that closed it, the current revision of its shaping record, the stage or pending proposal that refused a merge or split, its open questions, or what a split left out.
   if (error instanceof WorkItemError) {
@@ -635,6 +637,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
         watchChanges: coordinates,
         heartbeatMs: Number(process.env.PRISM_GATE_WAIT_HEARTBEAT_MS) || 60000,
         settleMs: process.env.PRISM_GATE_WAIT_SETTLE_MS === undefined ? undefined : Number(process.env.PRISM_GATE_WAIT_SETTLE_MS),
+        deliveries: { session: claimHolder(), items: await claimedItems(projectRoot, claimHolder()).catch(() => []) },
         onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, "Waiting for the user's answer in the review browser")
       });
       endingWaits.add(running);
@@ -650,6 +653,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
   const list = value.gateIds.join(", ");
   const text = ({
     changed: () => changedText(value),
+    noted: () => notedText(value, deliveredText),
     answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
     resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
     withdrawn: () => withdrawnText(value),
@@ -1242,6 +1246,23 @@ async function withPersonChanges(name: string, argumentsValue: any, value: any) 
   return { ...value, content: [...value.content, { type: "text", text: personChangesText(changes) }], structuredContent: { ...value.structuredContent, personChanges: changes } };
 }
 
+// A successful call of a session carries the notes that people's replies and mentions delivered to it since its last result, once each, unless a running wait of the session returned them.
+// The notes stay held under DELIVERY_HOLD in the result's structured content, and become delivered only once the result is written; a dropped result releases them for the next one.
+async function withDeliveredNotes(argumentsValue: any, value: any) {
+  if (MIGRATION_SCOPE !== null || !Array.isArray(value?.content) || value.isError || value.structuredContent?.status === "cancelled" || value.structuredContent?.[DELIVERY_HOLD]) return value;
+  let hold;
+  try {
+    const projectRoot = await requestedProjectRoot(argumentsValue ?? {});
+    const session = claimHolder();
+    hold = await holdDeliveries({ projectRoot, session, items: await claimedItems(projectRoot, session), how: HOW.result });
+  } catch {
+    return value;
+  }
+  const delivered = hold.delivered;
+  if (!delivered.length) return value;
+  return { ...value, content: [...value.content, { type: "text", text: deliveredText(delivered) }], structuredContent: { ...value.structuredContent, deliveredNotes: delivered, [DELIVERY_HOLD]: hold } };
+}
+
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
 // A dependents' run checks a finished scope whose leaves are all done, so it works on no slice in progress and needs no claim.
 const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_design_view"]);
@@ -1263,7 +1284,7 @@ async function requireCallClaims(name: string, argumentsValue: any) {
 }
 
 // The tools that change a store file, each refused whole, before it reads or changes anything, while the store's format is newer than this process understands.
-const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
+const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_notes", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
   "record_workflow_decision", "verify_slice", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
 
 async function refuseStoreWriteTool(name: string, argumentsValue: any) {
@@ -1355,6 +1376,33 @@ async function checkCallRepository(argumentsValue: any) {
   await recordStoreOf(projectRoot);
 }
 
+// Whether the roadmap holds an entry, read once per call.
+function roadmapHolds(projectRoot: string) {
+  let ids: Promise<Set<string>> | null = null;
+  return async (id: string) => {
+    ids ??= readRoadmapRecord(projectRoot).then(({ record }) => new Set<string>((record?.initiatives ?? []).map((item: any) => item.id)), () => new Set<string>());
+    return (await ids).has(id);
+  };
+}
+
+/**
+ * The author an agent's note records: the client's own name, else the harness label; the harness and model only as Prism checked them for the calling session;
+ * the work item the call names when the roadmap holds it, else the initiative of the session's live claim in this checkout; the session's holder id; and the checkout's Git user name and the host name.
+ */
+async function noteAuthor(projectRoot: string, initiative: string | null) {
+  const session = claimHolder();
+  const harness = await callHarness(projectRoot, initiative);
+  const model = callIsMainAgent() ? await readAgentModel(session).catch(() => null) : null;
+  const named = initiative !== null && await roadmapHolds(projectRoot)(initiative) ? initiative : null;
+  const claimed = heldClaims().find((claim) => claim.holder === session && claim.root === projectRoot)?.initiative ?? null;
+  const startedBy = (await runGit(projectRoot, ["config", "user.name"]).catch(() => null))?.text.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+  const label = harnessLabel(harness);
+  return {
+    type: "agent", name: (claimClient() ?? label ?? "agent").slice(0, 200), harness: harness ?? null, model: typeof model === "string" && model ? model.slice(0, 200) : null,
+    workItem: named ?? claimed, session, startedBy, machine: os.hostname().split(".")[0].slice(0, 255)
+  };
+}
+
 async function callTool(name: string, argumentsValue: any = {}, metadata: any, requestId: any) {
   if (MIGRATION_SCOPE !== null) {
     if (argumentsValue?.[SCOPE_REFUSAL]) return scopeAnswer(argumentsValue[SCOPE_REFUSAL]);
@@ -1436,6 +1484,11 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
     await noteApprovalDelivery(name, input.projectRoot, value);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
+  if (name === "update_notes") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = await updateNotes(input, { author: await noteAuthor(input.projectRoot, input.initiative ?? null), itemExists: roadmapHolds(input.projectRoot) });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (repositoryTools.has(name)) {
@@ -1547,17 +1600,29 @@ input.on("line", async (line) => {
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
         const facts = await callFacts(meta);
-        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))));
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id))))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
-      // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
-      if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
-      if (closing) { await result(request.id, value); return; }
-      const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
-      // A cancel that arrived while the notes were taken still stops the result, and nothing runs between this check and the write.
-      if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
-      if (await result(request.id, noted.value) && !closing) await noted.written();
-      else noted.unwritten();
+      // Notes delivered to the session are recorded delivered right before the result that carries them is written, once nothing but the write is left,
+      // so whoever reads that result already finds them delivered; every way out before that leaves them for the session's next result.
+      const deliveries = value?.structuredContent?.[DELIVERY_HOLD] ?? null;
+      let committed = false;
+      try {
+        // A cancelled request gets no response, so it carries no notes either; nor does a result made once the host closed input, which ends the session.
+        if (value.structuredContent?.status === "cancelled" || cancelledCalls.has(request.id)) return;
+        if (closing) { await result(request.id, value); return; }
+        const noted = await withRecordNotes(value, argumentsValue, call, () => !closing && !cancelledCalls.has(request.id));
+        if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
+        if (deliveries) { committed = true; await deliveries.commit(); }
+        // A cancel that arrived while the notes were taken or recorded still stops the result, and nothing runs between this check and the write.
+        if (cancelledCalls.has(request.id)) { noted.unwritten(); return; }
+        if (await result(request.id, noted.value) && !closing) await noted.written();
+        else noted.unwritten();
+      } finally {
+        if (deliveries && !committed) deliveries.release();
+      }
+    } else if (request.method === COMMAND_ENVIRONMENT_METHOD) {
+      setSessionCommandEnvironment(request.params?.environment);
     } else if (request.method === "notifications/cancelled") {
       const id = request.params?.requestId;
       if (callsInProgress.has(id)) cancelledCalls.add(id);

@@ -12,7 +12,7 @@ import { settled } from "./fixtures/wait.mjs";
 
 const skip = POSIX ? false : "the stub harnesses and dialogs are POSIX scripts";
 const OLD = "0.0.1";
-const LIST = { claude: ["claude plugin list --json"], codex: ["codex plugin list --json", "codex plugin marketplace list --json"] };
+const LIST = { claude: ["claude plugin list --json"], codex: ["codex plugin list --json --marketplace prism", "codex plugin marketplace list --json"] };
 const catalogOf = (folder, id) => path.join(folder.directory, "harness-catalog", id);
 const claudeSteps = (catalog, installed, release = RELEASE) => [
   ["claude", "plugin", "marketplace", "add", catalog, "--json"],

@@ -195,6 +195,7 @@ A design or correctness review needs Approve or Request changes, and Request cha
 Approving the correctness review of a finished initiative lets the agent ship it, which in a project with a record store also accepts the Proposed ADRs that its slice designs link, as [Ship an initiative](workflow.md#ship-an-initiative) describes.
 The approval of a requirement or ADR takes the same answers, and its card names the file, its scope, its recorded status, and the whole status that approving records, wrapped onto further lines when it is long.
 When the agent names the initiative the approval serves, and the slice when there is one, the card's **Asked for** row links to them, and shows an id that the roadmap does not list yet, as requirements that start a new initiative do before their roadmap entry exists, as text marked not on the roadmap yet.
+When the file has open notes, the card says how many are still open beside its answer controls, with a link to read them in the file; open notes do not block approving.
 Approving writes that status into the file's `Status:` line, and for `Approved` the day you answer into its `Approved:` line, as [Statuses change only at gates](shared-records.md#statuses-change-only-at-gates) describes.
 A decision takes one of its options, a note in your own words, or both.
 To answer in your own words after choosing an option, choose that option again, or press **Clear choice** beside **Your answer**.
@@ -221,14 +222,27 @@ Agents in other checkouts or on other machines are not told, but any agent that 
 
 Under its question each card names the session that asked it, as `Asked by <harness> on <machine> · <repository>/<branch>`, such as `Asked by Claude Code on studio · shop/main`, with ` · cloud session` added for a Claude Code on the web session.
 A question asked before Prism recorded who asks, or whose record is missing or damaged, reads `Asked by an unknown session`.
-Beside that line a chip names the state of the asking session, and its description says why when Prism cannot tell:
+The name of a known asker is a button that opens a popover headed with that name, which lists the asking session's details:
 
-| Chip | Meaning |
+| Term | Value |
+|---|---|
+| Harness | The harness, such as `Claude Code`. |
+| Computer | The machine it ran on. |
+| Checkout | Its repository and branch, with ` · cloud session` added for a Claude Code on the web session. |
+| Asked | When it asked, in words that keep themselves current, such as `14 min ago`. |
+
+For a Claude Code on the web session the popover ends with an **Open session** link, which opens that session at `claude.ai/code` in a new tab.
+The link opens only for the Claude account that started the session, and the shared records hold only the session's id, never its address.
+Escape or a click outside closes the popover, and Escape returns focus to the name.
+Beside the name an icon names the state of the asking session, and its tooltip says why when Prism cannot tell:
+
+| Icon | Meaning |
 |---|---|
 | Waits for your answer | A wait of an agent, on any machine that shares the records, holds the question, so your answer reaches it on its own. |
 | Open, not waiting | The session is open on this computer but no wait holds the question. |
 | Not running | The session is not open on this computer. |
-| Prism cannot tell | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Prism can't see this session | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Owner not verified | The session is a cloud session whose question an older Prism asked, so Prism does not know which Claude account started it; the tooltip says that your answer tries to wake it from this computer, that Claude Code refuses if another account owns it and the card then says so, and that you can always open it from the link. |
 
 Prism tells whether a Claude Code session is open from `claude agents --json`, run in the checkout that asked, a Codex session from its thread lock under `CODEX_HOME`, or `~/.codex` without it, and a session that Prism launched from its launch.
 Only the machine that asked can tell, because the session's id stays in that machine's review app folder and never reaches the shared records.
@@ -246,7 +260,8 @@ A continuation is one of three ways, each on one named computer:
    The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
    It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
    It also applies only when this computer's Claude Code is signed in to the Claude account that started the cloud session: the cloud session's Prism records that account with the question, and Prism compares it with `oauthAccount.accountUuid` in `.claude.json` of the folder that `CLAUDE_CONFIG_DIR` names, or of your home folder.
-   A question whose record names no account, such as one that an earlier release asked, is woken from no computer, and a computer signed in to another account, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
+   A question whose record names no account, such as one that an earlier release asked, is woken from any of your computers whose Claude Code is signed in to an account, and Claude Code itself refuses the wake when another account started that session, so the card then stays in **Needs you** with Claude Code's reason and **Try again**.
+   A computer signed in to an account other than the one that the record names, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
    Prism waits for the wake for at most 120 seconds.
 2. **Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
    It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there.
@@ -258,7 +273,7 @@ None of the three asks you outside the browser: the write session of the review 
 
 **Goes to** lists where the answer can go, in this order, and is preset to the first one that is available, so an answer sent without picking goes there:
 
-1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it.
+1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it, also for a question whose record names no account, as `Cloud session · <computer> wakes it`.
    A review app that runs in a cloud session cannot send a wake, and with none of your computers online that can, the wake is unavailable with `A wake must be sent from your own computer, and none of yours that can send it is online.`.
 2. For a Claude Code or Codex session that asked, its resume on the computer where it ran, which is unavailable while that computer is offline, and with `Prism does not know which computer this session ran on.` for a question that an earlier release asked on another computer.
    A session of another harness cannot be resumed by its id.
@@ -315,9 +330,10 @@ A file whose format migration failed offers **Run again**, which runs that migra
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
-Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments on the files this checkout sees, each with the file, its scope, the line, and the start of the comment, and index rebuilds of this checkout.
+Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
-A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a comment made in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
+A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a note action in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
+A note action is read from the note's own files, so it stays under Recent changes after the page reloads, and every checkout that sees the file lists it, on another machine once the record store has synced; it names the host the person wrote from where another change names its checkout.
 An answered approval stays under Recent changes after it leaves Needs you.
 A change that a record store sync brings from another machine appears the next time Attention loads.
 
@@ -351,13 +367,14 @@ A file in a record store that a run migrated says on its page `Prism migrated th
 
 ## Changes you make in the page
 
-Every change that the review page makes is an action: answering a question, changing an initiative setting, commenting on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
+Every change that the review page makes is an action: answering a question, changing an initiative setting, writing or changing a note on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
 The page sends each action with the version of the record it showed you, so when an agent or another tab changed that record in the meantime, Prism refuses your action and changes nothing.
 Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, and the settings actions of [Project and repository settings](#project-and-repository-settings), which write, commit, and push only a checkout's Prism configuration file, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
 Answering the approval of a requirement or ADR also needs a tab that can make changes, and Prism records nothing when the file changed since the approval was asked.
 When more than one pending approval holds the same id, as a copied status record or a scope move that stopped halfway can leave, Prism lists each one, names every file and scope that holds the id, and refuses an answer to any of them, so the agent asks again for the file it means.
-A comment needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your comment unsent.
-While the record store cannot be used, such as when it is unavailable or the checkout's repository name is refused, Prism refuses an approval answer or a comment with the same reason that reading the file gives, and records nothing.
+A note needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your note unsent.
+A reply, an edit, or marking a note addressed or open again is likewise refused when the note changed since the page showed it.
+While the record store cannot be used, such as when it is unavailable or the checkout's repository name is refused, Prism refuses an approval answer or a note with the same reason that reading the file gives, and records nothing.
 
 ### Which tabs can make changes
 
@@ -1086,28 +1103,66 @@ When the file changed since the accepted version, or no version was accepted yet
 It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
 A file that no version was accepted for shows every block as added.
 While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text; **Hide changes** shows the file as it is.
-The changes stay shown, in the way you chose, while comments arrive and the file changes.
-It then lists the comments on the file, oldest first, each with its author's Git name, the host it came from, the line it names, and its time, and marks a comment made on an earlier version of the file.
-Comments that a record store sync brings from other machines appear the next time the page checks the file, and comments from this machine's tabs appear at once.
-The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs, and the review app reads only the comment files that the page lists and those that changed since its last read, so a file with many comments keeps the page responsive.
-The heading counts every comment on the file, while the list shows the first 20; while more follow, select **More comments** under the list to show the next 20, until every comment shows.
-After **More comments** shows the next comments, keyboard focus moves to the **More comments** button that follows them, or to the first comment it added when none follows, also when the page redrew the list meanwhile.
-Agents read the comments in the same pages of at most 20, with the total and where the next page starts.
+The changes stay shown, in the way you chose, while notes arrive and the file changes.
 
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
-The list is closed when the page opens, and it stays open or closed as you left it while comments arrive and the file changes, with the line you scrolled to still in view.
-To comment, enter that line number, with or without spaces around it, and your comment of at most 4000 characters, then select Comment.
-A file takes at most 1000 comments: once it holds 1000, Prism refuses a further comment with `comment_limit` and stores nothing, and a file whose comment folder holds more than 1000 files, as a sync from elsewhere could bring, shows no comments at all.
-The comment goes to the record store as a file of its own, so it reaches every checkout that sees the file and every machine that syncs the store, and the file itself does not change.
-On a workspace's page you can comment on the files of every scope, also another repository's, and the comment names its author by the Git name of the store's clone on this machine.
-Agents read the comments with the file through `get_artifact`.
-A file's comments belong to it: when an agent moves the file to another scope its comments move with it, and when an agent removes the file its comments are removed with it, so a new file at the same path starts without them.
-A comment you are still typing stays in the form when the file moves to another scope, and Comment then sends it to the file in its new scope.
+The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.
+
+#### Notes on the document
+
+People and agents leave notes on the file's blocks, or on words within one block, and the page shows them on the document itself without moving any of its text.
+A block is one of the file's top-level parts as the page renders them: each heading, paragraph, list item, table, fenced code block, and block quote, and a file that is not Markdown, such as a diagram, is one block.
+The words of each open note are highlighted, a note on a whole block highlights that block, and a block with notes shows a marker past the end of its text that counts them.
+A note whose words are no longer in its block highlights the whole block in the warning color, and an addressed note highlights nothing.
+Comments that people left on the file before notes existed show as open notes on the block that held their line.
+
+Select a highlight to open its notes, or a marker to open every open note of its block, in popovers beside the text, or below the words when the window leaves too little room beside the document.
+A popover is titled with the section the block sits in, shows each note's author, time, text, and replies, and closes with **Close**, Escape, or a press outside it.
+A long thread scrolls inside its popover, with the reply box kept at its foot.
+Hover over an agent's name to see its harness, model, work item, who started it, its host, and a link to its session on the Agents page.
+The header counts the file's open notes, and its Previous open note and Next open note buttons step through them in document order, opening each note in turn; beside them it counts the addressed notes.
+
+To write a note on words, select them within one block, and a **New note** popover opens; type the note, then select **Add note**.
+Nothing is stored until you select **Add note**, and Escape, a press outside the popover, or clearing the selection closes it.
+A selection that spans more than one block takes no note, and the popover says so.
+To write a note on a whole block, hover over it, or move focus into it, and select **Note on this block** in the margin beside it, or after a heading's text.
+A note holds at most 4000 characters.
+Type `@` in a note or reply to mention a work item or an agent session: choose the kind, keep typing to narrow the list, move with Up and Down, and press Enter to choose; the mention shows in the note as a chip, and the note lists under **Sent to** whether each mention reached its target.
+The agent sessions you can mention are the sessions the Agents page lists, also those that wrote no note, each with its work, who runs it where, and whether it runs; a tab that can only read lists none.
+Your reply to a note that an agent wrote is sent to that agent's session, and a note or reply that mentions a session is sent to that session; a note that replies to no agent and mentions nothing is sent nowhere.
+A session that waits on a question in Prism, or that runs, reads what you sent with its next Prism call, or with your next prompt there in Claude Code.
+When the session is not running, the page continues it once you confirm outside the browser, unlike an answer to a question, which continues its work in the same press: it wakes an idle cloud session, or resumes the session on this computer under its own id, and it never starts a new session for a note.
+A mention of a work item reaches each running session that works on that item, once each, and wakes or starts nothing; with no such session it is kept for the agents that start on it.
+**Sent to** shows each mention with how far it got: delivered, with how and when, waiting for the session, with why, or not reached, with the reason, and the note stays open either way.
+A reply or mention that a teammate wrote on another machine, which a record store sync brings, starts nothing on this computer.
+
+In a note's popover, write in **Reply** and select **Reply** to answer it, select **Mark addressed** when it is dealt with, or **Reopen** an addressed note.
+The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
+An addressed note shows as one collapsed line until you select **Open the whole thread**.
+An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
+A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
+Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
+A diagram or a structured view, such as an API view, takes notes on the whole view only, and they show after it; selecting text inside it opens no note.
+
+On a window 720 pixels wide or narrower, such as a phone, each block's notes follow it in the document instead of opening in popovers, with their words still highlighted and quoted.
+A thread with more than three replies shows its three newest, and a button shows the earlier ones.
+Tap a block to show its **Note on this block** button.
+
+Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
+The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
+A note you are still typing stays in its box while the page redraws, also when the file moves to another scope, and **Add note** then sends it to the file in its new scope.
+Prism refuses a note with `words_not_found` when the block no longer shows the selected words, and stores nothing on any refusal.
+A file takes at most 1000 notes and a note at most 1000 changes, past which Prism refuses with `note_limit`.
+The note goes to the record store as files of its own, with your Git name and this machine's host name, so it reaches every checkout that sees the file and every machine that syncs the store, and the file itself does not change.
+On a workspace's page you can write notes on the files of every scope, also another repository's, and the note names its author by the Git name of the store's clone on this machine.
+Agents read the notes and every block with the file through `get_artifact`, in pages of at most 20 notes with the total and where the next page starts.
+A file's comments and notes belong to it: when an agent moves the file to another scope they move with it, and when an agent removes the file they are removed with it, so a new file at the same path starts without them.
 A comment made on one machine while another machine moves the file follows the file once the two machines' stores have synced.
 A comment made on one machine while another machine removes the file leaves the store when they sync, whichever machine synced first, also when that machine then writes or moves another file to the same path, which keeps the path.
 The comment is saved in the sync folder of the machine whose sync met the two changes and is named with its line and text to the agent in that machine's next Prism result, so nothing you wrote is lost and it never shows on the later file.
 The notes that name saved files hold at most 32 KiB in one result; when a sync saves more, the note counts the files it leaves out and names the store's `.prism-sync` folder, which holds every saved copy.
-The card and Recent changes on Attention take only comments and approvals in the form Prism writes them, so a damaged file that a sync brings shows nowhere, and Recent changes lists an entry dated more than five minutes ahead of this machine's clock only once that time comes.
+The card and Recent changes on Attention take only comments, notes, and approvals in the form Prism writes them, so a damaged file that a sync brings shows nowhere, and Recent changes lists an entry dated more than five minutes ahead of this machine's clock only once that time comes.
 
 ## Find artifacts
 
@@ -1285,7 +1340,7 @@ When the store turns out to be one this machine already keeps under another addr
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
 An added workspace stays in the switcher across restarts of the app until you remove it.
 Until a checkout of one of its repositories is registered with the app, its page reads the records from the store's clone on this machine, and the switcher's button shows the workspace's name alone.
-An answer, comment, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
+An answer, note, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
 Those commits carry the clone's Git identity from the machine's Git configuration, or `Prism <prism@localhost>` when Git names none, and each change's history entry names you and this machine's review app.
 
 To create one, first make a new, empty repository on GitHub, GitLab, or your own Git server, with no README, licence, or `.gitignore`, then give a **Workspace name** and that **Empty repository address**, and choose **Create**.
@@ -1333,7 +1388,9 @@ A session that the review app launches gets the review app's variables without G
 So a session that the review app launches signs in through the agent's own stored sign-in, such as `claude login` or `codex login`, or an `env` or `apiKeyHelper` entry in Claude Code's `settings.json`, never through a variable of your shell.
 A format migration run that a connected session's check starts is launched by the review app, never by that session's own process, with that session's own `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`, and without one of them the agent's default, such as `~/.claude` or `~/.codex`.
 A connected session sends its own `CLAUDE_CONFIG_DIR`, so the review app reads that session's Claude Code settings, such as its `autoCompactWindow`, from the session's own folder.
-Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential, so a test command that a verification runs gets no API key either.
+Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential.
+A test command that a verification runs gets the whole environment of the session that asked for the run, credentials included, as it would in that session's own shell, so a variable such as `JAVA_HOME`, `VIRTUAL_ENV`, or `PLAYWRIGHT_BROWSERS_PATH` reaches the tests.
+The session sends that environment to its own process alone, which keeps it in memory for that session's commands; no other session, no record, and no log ever holds it.
 Its own environment holds none of the review app's Git settings, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, or `GIT_ASKPASS`, because they can carry a credential or an SSH key.
 The record store clones are the review app's, so Git commands on a store clone in a session's process use the review app's Git settings, and its push and fetch work as the review app's own do.
 No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
@@ -1377,9 +1434,11 @@ A hook of a session apart runs the release that the host started it from, which 
 A session that the personal server answers never moves this way.
 
 Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
-It looks for one when a tool call of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
 It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
-When it finds one whose folder passes the check, it refuses that call before anything of it runs, so the plugin's MCP server sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
+This matters in Codex, which removes the folder of the release it replaces: a server of that release can then run no hook of its own, so the first hook of the upgraded session moves it.
 By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
 With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
 `end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
@@ -1438,7 +1497,7 @@ It sets up only each harness's default folder in your home, `~/.claude` and `~/.
 The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
 
 `GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
-It runs only `claude plugin list --json`, `codex plugin list --json`, and `codex plugin marketplace list --json`, and changes nothing.
+It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, and `codex plugin marketplace list --json`, and changes nothing.
 A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
 A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
 

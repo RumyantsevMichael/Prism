@@ -727,12 +727,19 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     onRender?.();
   }
 
+  // The sends on their way per target, and a count of the sends started per target. A listing read while a send of its target was on its way
+  // may already show the change that send makes, such as an answered question's answer as unavailable, before the send's own answer
+  // arrives, so it does not replace the listing: the send's answer brings the listing after the change.
+  const sendsOf = new Map<string, number>();
+  const sendsStarted = new Map<string, number>();
   // A listing asked for again while one is on its way is read once more after it, never twice at once.
   const refresh = coalesce(async () => {
+    const before = new Map(wanted.map((target) => [target, sendsStarted.get(target) ?? 0]));
     const results = await Promise.all(wanted.map((target) => Promise.resolve(api.list(target)).then((listing) => ({ target, listing }), (error) => ({ target, error }))));
     failure = null;
     for (const { target, listing, error } of results as any[]) {
       if (error) failure = error.message;
+      else if ((sendsOf.get(target) ?? 0) > 0 || (sendsStarted.get(target) ?? 0) !== before.get(target)) continue;
       else {
         listings.set(target, listing);
         known.set(target, listing);
@@ -786,10 +793,14 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     entry.error = null;
     render();
     let answer;
+    sendsOf.set(target, (sendsOf.get(target) ?? 0) + 1);
+    sendsStarted.set(target, (sendsStarted.get(target) ?? 0) + 1);
     try {
       answer = await api.apply({ action: action.id, target: action.target ?? target, input: requestInput(action, state.input), revision: action.revision, ...(confirmed ? { confirmed: true } : {}) });
     } catch (error) {
       answer = { status: 0, json: { message: error.message } };
+    } finally {
+      sendsOf.set(target, (sendsOf.get(target) ?? 1) - 1);
     }
     entry.sending = false;
     const result = answer.json ?? {};

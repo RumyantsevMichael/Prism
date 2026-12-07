@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/workspace-identity.mjs";
 import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
-import type { SessionLink } from "../session/session-links.mjs";
+import { isSessionLink, type SessionLink } from "../session/session-links.mjs";
 import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
@@ -17,12 +17,15 @@ const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
 const DEFAULT_HOLD_MS = 15 * 60 * 1000;
 
-/** An initiative's gate, or an approval gate, which names the initiative it serves in named when it names one. */
-export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null };
+/**
+ * An initiative's gate, or an artifact's gate, which names the initiative it serves in named when it names one: an approval gate of a requirement or ADR,
+ * or a question gate kept with an artifact's notes, which gives its note-gate target in target. Both keep their shared record beside the approval gates'.
+ */
+export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string };
 /** What the asking tool call knows of its session: the harness label, the launch host, its session id, the cloud link, and the launch. */
 export type AskerContext = { harness: string | null; host: string | null; sessionId: string | null; cloud: SessionLink | null; launch: string | null };
 
-export const targetOf = (key: GateTarget) => (key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
+export const targetOf = (key: GateTarget) => (key.initiative === undefined ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
 const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate });
 
 const askerCall = new AsyncLocalStorage<AskerContext>();
@@ -68,6 +71,8 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     cloud: known && isRecord(record!.cloud) && typeof record!.cloud.id === "string",
     // The cloud session's cse id, which a wake names; the shared record keeps it as the only session id it holds.
     cloudSession: known && isRecord(record!.cloud) && typeof record!.cloud.id === "string" ? record!.cloud.id as string : null,
+    // The cloud session's link as the record keeps it, { kind, id }, which the card makes the link that opens it; never an address.
+    cloudLink: known && isSessionLink(record!.cloud) ? { kind: record!.cloud.kind as string, id: record!.cloud.id as string } : null,
     // The Claude account that started the cloud session, which only a computer signed in to it wakes; a record without one names none.
     cloudAccount: known && isRecord(record!.cloud) ? claudeAccountId(record!.cloud.account) : null,
     // The machine id of the computer that asked, and the asking session's Claude account, which tell whose question it is; a record
@@ -102,7 +107,7 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
     const sessionId = context.host === "claude-code" || context.host === "codex" ? context.sessionId : null;
-    // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an approval gate the one it serves or none.
+    // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an artifact's gate the one it serves or none.
     const byInitiative = new Map<string | null, string[]>();
     for (const key of keys) {
       const initiative = key.initiative ?? (typeof key.named === "string" ? key.named : null);

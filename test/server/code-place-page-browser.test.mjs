@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { rename, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import test from "node:test";
-import { eventually as waitFor, git, isolateGit, requirementFile, writeArtifact } from "./fixtures/workspace-view.mjs";
+import { eventually as waitFor, git, isolateGit, moveFolder, requirementFile, writeArtifact } from "./fixtures/workspace-view.mjs";
 import { launch, openPage, reviewUrl, shownTooltip, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { choosePlace, drawer, eventually, open, placeButton, shownRef, sidebar, tabs } from "./fixtures/places-browser.mjs";
 import { applySteps, codePlaceWorkspace, commitWork, startedWork } from "./fixtures/code-place.mjs";
@@ -36,19 +36,6 @@ test.afterEach(async () => {
   const built = await shared?.catch(() => null);
   for (const context of built?.browser.contexts() ?? []) await context.close();
 });
-
-// Windows refuses to rename a folder that a running Git process works in, as the server's fetch of a code remote does for a moment, so the rename is tried again for a while.
-async function moveFolder(from, to) {
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    try {
-      return await rename(from, to);
-    } catch (error) {
-      if (!["EBUSY", "EPERM", "EACCES"].includes(error.code) || Date.now() > deadline) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
 
 const tree = (page) => page.getByRole("tree", { name: "Files of every repository" });
 const treeRow = (page, name) => tree(page).getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) }).first();

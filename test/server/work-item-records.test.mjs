@@ -130,17 +130,14 @@ test("§12: an item returns every comment on its cited artifacts made since its 
   await itemDone(call, "export", [{ op: "cite", adrs: [DRAFT_ADR] }]);
   const comment = async (text) => {
     const artifact = await storeRead(call, DRAFT_ADR);
-    const target = `artifact:api:${DRAFT_ADR}`;
-    const listed = await browserRequest(review, `/api/actions?target=${encodeURIComponent(target)}`);
-    const action = listed.body.actions.find((item) => item.id === "artifact.comment");
-    const applied = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "artifact.comment", target, input: { line: "1", text }, revision: action.revision ?? artifact.version } });
-    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    const written = await browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "note.write", target: `artifact:api:${DRAFT_ADR}`, input: { block: "0", text, mentions: "[]" }, revision: artifact.version } });
+    assert.equal(written.status, 200, JSON.stringify(written.body));
   };
   await comment("Prefer polling.");
   for (const item of ["sync", "export"]) {
     const comments = (await workItem(call, item)).comments;
     assert.deepEqual(comments.map((entry) => [entry.artifact.path, entry.text]), [[DRAFT_ADR, "Prefer polling."]], item);
-    assert.deepEqual(Object.keys(comments[0]).sort(), ["artifact", "at", "author", "id", "line", "text"]);
+    assert.deepEqual(Object.keys(comments[0]).sort(), ["artifact", "at", "author", "id", "line", "note", "reply", "text"]);
   }
   await itemDone(call, "sync", [{ op: "add_input", ...INPUT }]);
   assert.deepEqual((await workItem(call, "sync")).comments, [], "a change to the record sets the point after which comments count");

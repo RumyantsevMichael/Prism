@@ -143,9 +143,23 @@ export async function renderEntity(container: any, entity: any, ctx: any) {
   }
 }
 
-/** A roadmap state as a kit prism-status. */
+// What each roadmap state means, which its badge's tooltip says.
+const STATE_TIPS: Readonly<Record<string, string>> = Object.freeze({
+  emerging: "Emerging: still being shaped, with no approved requirements confirmed ready for design",
+  envisioned: "Envisioned: on the roadmap, and its design has not begun",
+  planned: "Planned: design has begun, and no slice has started yet",
+  "in-progress": "In progress: at least one slice has started",
+  shipped: "Shipped: all of its work is done and recorded as shipped",
+  superseded: "Superseded: replaced by another initiative",
+  killed: "Killed: dropped from the roadmap",
+  merged: "Merged: folded into another initiative",
+  split: "Split: divided into other initiatives"
+});
+
+/** A roadmap state as a kit prism-status, whose tooltip says what the state means. */
 export function stateBadge(state: any) {
-  return status(state);
+  const tip = STATE_TIPS[state];
+  return status(state, tip ? { attributes: ` tip="${escapeHtml(tip)}"` } : {});
 }
 
 export function progressBar(progress: any) {
