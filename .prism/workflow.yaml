@@ -1,0 +1,27 @@
+schemaVersion: 1
+repository: prism
+store: https://github.com/RumyantsevMichael/prism-state.git
+paths:
+  requirements: docs/requirements
+  adrs: docs/ADRs
+  plans: docs/plans
+  features: docs/Features
+  roadmap: docs/roadmap.md
+  glossary: docs/Glossary.md
+  userGuide: docs/user-guide
+stack:
+  languages: Markdown prompts and TypeScript
+  testCommand: npm test
+  bddHarness: none
+verification: "- Run the server tests, the Claude validator, and the Codex package smoke test."
+interaction:
+  interactionStyle: structured
+  reviewBrowser: auto
+notes:
+  - section: null
+    text: |-
+      # Workflow config
+      <!-- Read by the workflow skills. -->
+  - section: "Product (this repository's value before conversion)"
+    text: |-
+      - Name: prism
