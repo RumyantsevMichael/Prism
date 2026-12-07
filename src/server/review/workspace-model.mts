@@ -10,7 +10,7 @@ import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workfl
 import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
-import { getWorkItem } from "../workflow/work-items.mjs";
+import { getWorkItemFacts } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
@@ -556,12 +556,12 @@ async function computeInitiativeView(projectRoot: string, id: string) {
   };
 }
 
-// The roadmap entry's work item as get_work_item reads it, for the page's shaping record, cited artifacts, and unmet readiness conditions,
+// The roadmap entry's work item as get_work_item reads it, without the comments and notes the page does not show, for the page's shaping record, cited artifacts, and unmet readiness conditions,
 // or null when the initiative has no roadmap entry; an unreadable record is reported on the page with its problem.
 async function initiativeWorkItem(projectRoot: string, roadmap: any, id: string) {
   if (!roadmap.items.some((item: any) => item.id === id)) return null;
   try {
-    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItem({ projectRoot, item: id });
+    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItemFacts(projectRoot, id);
     // The titles of the other items that cite its artifacts, so the page names them rather than their ids.
     const citing = new Set(cited.flatMap((entry: any) => entry.citedBy));
     const titles = Object.fromEntries(roadmap.items.filter((other: any) => citing.has(other.id)).map((other: any) => [other.id, other.title]));
