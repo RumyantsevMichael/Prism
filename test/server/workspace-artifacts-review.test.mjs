@@ -690,6 +690,13 @@ test("clause 42: a comment file is read only after its size is checked from the 
   await placeComment(path.join(elsewhere, "billing.md"), commentName(3), syncedComment({ text: "Through a folder link.", entry: entryId(12) }));
   await rm(path.join(place.store, "artifact-comments", "requirements"), { recursive: true, force: true });
   await symlink(elsewhere, path.join(place.store, "artifact-comments", "requirements"));
+  // A hand edit reaches a warm server only through its next write or sync below that folder, or a restart.
+  // A comment through the review app is such a write, which the link refuses, and it writes nothing outside the store.
+  const linkedBefore = (await readdir(path.join(elsewhere, "billing.md"))).sort();
+  const through = await comment(review, { path: FILE, scope: "workspace", version: written.version, line: 2, text: "Through the link." });
+  assert.equal(through.status, null, JSON.stringify(through.body));
+  assert.equal(through.body.code, "invalid_path", JSON.stringify(through.body));
+  assert.deepEqual((await readdir(path.join(elsewhere, "billing.md"))).sort(), linkedBefore, "the refused comment writes nothing through the link");
   assert.deepEqual((await artifactView(review)).artifact.comments, []);
   assert.deepEqual(ok(await prism.call("get_artifact", { path: FILE })).comments, []);
   assert.deepEqual(await recentComments(review), []);
