@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { runLog } from "./fixtures/components.mjs";
 
 // Requirements: docs/requirements/test-discovery.md §9, §16.
 // Contract: docs/plans/slice-test-selection/slice.md clauses 26-31.
+// A person answers an approval gate only in the review page that Prism opened for them; an answer written anywhere the agent can write allows nothing.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandboxed-verification-")));
 process.env.PLUGIN_DATA = privateData;
@@ -39,6 +40,56 @@ async function ready(context, { clientInfo = CODEX, env = {}, project, plan = BI
 }
 
 const verify = (server, slice = "billing-totals", extra = {}) => server.tool(IMPLEMENTER, "verify_slice", { initiative: INITIATIVE, slice, ...extra });
+
+const POSIX_ONLY = process.platform === "win32" ? "acts as the person through a browser opener stub, which needs a POSIX shell" : false;
+
+/**
+ * Browser openers that record each URL Prism opens, and the server environment that puts them first, so a test can act as the person
+ * in the review page that Prism opened for them, through the page's write session, the one way a person answers a gate.
+ */
+async function personBrowser(context) {
+  const stubs = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandbox-person-")));
+  context.after(() => rm(stubs, { recursive: true, force: true }));
+  const opened = path.join(stubs, "opened.txt");
+  for (const name of ["xdg-open", "open"]) {
+    await writeFile(path.join(stubs, name), `#!/bin/sh\nprintf '%s\\n' "$1" >> '${opened}'\n`);
+    await chmod(path.join(stubs, name), 0o755);
+  }
+  return { opened, env: { PATH: `${stubs}${path.delimiter}${process.env.PATH}`, DISPLAY: ":0" } };
+}
+
+async function eventually(check, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check().catch(() => null);
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error("The condition did not hold in time.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+async function page(url, route, body, headers = {}) {
+  const response = await fetch(`${url.replace(/\/$/, "")}/${route}`, body === undefined ? { headers } : { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+  return { status: response.status, json: await response.json().catch(() => null) };
+}
+
+/** Answer a gate as the person does: open the review page that Prism presents, take its write session, and apply the gate's answer action there. */
+async function answerInReviewApp(server, browser, id, choice) {
+  await server.tool(IMPLEMENTER, "present_review", {});
+  const url = (await eventually(async () => (await readFile(browser.opened, "utf8")).trim())).split("\n").at(-1);
+  const base = /^(.*\/session\/[^/#?]+)/.exec(url)?.[1] ?? new URL(".", url).href;
+  const grant = new URLSearchParams(new URL(url).hash.slice(1)).get("write");
+  assert.ok(grant, "the page Prism opened for the person carries a write grant");
+  const session = await page(base, "api/write-session", { grant });
+  assert.equal(session.status, 200, JSON.stringify(session.json));
+  const headers = { "X-Prism-Write": session.json.token };
+  const target = `gate:${INITIATIVE}/${id}`;
+  const listed = await page(base, `api/actions?target=${encodeURIComponent(target)}`, undefined, headers);
+  const action = listed.json?.actions?.find((item) => item.id === "gate.answer");
+  assert.ok(action?.available, `the review page offers to answer ${id}: ${JSON.stringify(listed.json)}`);
+  const applied = await page(base, "api/actions/apply", { action: "gate.answer", target, input: { choice }, revision: action.revision }, headers);
+  assert.equal(applied.status, 200, JSON.stringify(applied.json));
+}
 
 test("clauses 26, 27: a Claude Code session without its sandbox runs the recorded command without asking", async (context) => {
   const runs = await runLog(context);
@@ -82,17 +133,18 @@ test("clause 26: PRISM_HARNESS_SANDBOX in the server's environment states the sa
   assert.deepEqual(asked.sandbox, { state: "sandboxed", harness: "another-harness", source: "environment", kept: null, reason: "sandboxed" });
 });
 
-test("clauses 26, 30, 31: a harness whose sandbox Prism cannot tell asks once for each command and folder on this machine", async (context) => {
+test("clauses 26, 30, 31: a harness whose sandbox Prism cannot tell asks once for each command and folder on this machine", { skip: POSIX_ONLY }, async (context) => {
   const data = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandbox-ask-data-")));
   context.after(() => rm(data, { recursive: true, force: true }));
-  const { root, server } = await ready(context, { env: { PLUGIN_DATA: data }, plan: TWO_BILLING });
+  const browser = await personBrowser(context);
+  const { root, server } = await ready(context, { env: { PLUGIN_DATA: data, ...browser.env }, plan: TWO_BILLING });
   const asked = await verify(server);
   assert.equal(asked.status, "approval_needed");
   assert.deepEqual(asked.sandbox, { state: "unknown", harness: "codex-mcp-client", source: "none", kept: null, reason: "unknown" });
   const gate = (await coordination(root)).pending.find((pending) => pending.id === asked.gateId);
   assert.ok(gate.question.includes(command("billing")) && gate.question.includes("packages/billing"));
   assert.match(gate.context, /sandbox/i);
-  await answer(root, asked.gateId, "allow");
+  await answerInReviewApp(server, browser, asked.gateId, "allow");
   const passed = await verify(server, "billing-totals", { approvalGate: asked.gateId });
   assert.equal(passed.status, "passed", passed.message);
   assert.equal(passed.sandbox.kept, "approved");
@@ -112,7 +164,7 @@ test("clause 30: a declined command does not run", async (context) => {
   assert.deepEqual(await runs(), []);
 });
 
-test("clauses 29, 30, 31: a Claude Code session with its sandbox on asks once for each command and folder, whatever its limits, and the allowed command runs outside any sandbox", async (context) => {
+test("clauses 29, 30, 31: a Claude Code session with its sandbox on asks once for each command and folder, whatever its limits, and the allowed command runs outside any sandbox", { skip: POSIX_ONLY }, async (context) => {
   const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandbox-outside-")));
   context.after(() => rm(outside, { recursive: true, force: true }));
   // The probe passes only when it can write outside the project, which no sandbox of Prism's own would allow.
@@ -122,14 +174,15 @@ test("clauses 29, 30, 31: a Claude Code session with its sandbox on asks once fo
     ""
   ].join("\n");
   for (const sandbox of [{ enabled: true }, { enabled: true, network: { allowedDomains: ["registry.npmjs.org"] } }]) {
-    const { root, server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox }, beforeServer: async (root) => { await writeFile(path.join(root, "probe.mjs"), probe); commitAll(root, "add the probe"); } });
+    const browser = await personBrowser(context);
+    const { root, server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox }, env: browser.env, beforeServer: async (root) => { await writeFile(path.join(root, "probe.mjs"), probe); commitAll(root, "add the probe"); } });
     const asked = await verify(server);
     assert.equal(asked.status, "approval_needed", asked.message);
     assert.deepEqual(asked.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: null, reason: "sandboxed" });
     const gate = (await coordination(root)).pending.find((pending) => pending.id === asked.gateId);
     assert.match(gate.context, /sandbox/i);
     assert.match(gate.context, /outside/i);
-    await answer(root, asked.gateId, "allow");
+    await answerInReviewApp(server, browser, asked.gateId, "allow");
     const passed = await verify(server, "billing-totals", { approvalGate: asked.gateId });
     assert.equal(passed.status, "passed", passed.outputTail ?? passed.message);
     assert.deepEqual(passed.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: "approved" });
@@ -163,4 +216,32 @@ test("clause 26: a harness that reports its sandbox policy over MCP decides the 
     assert.equal(result.sandbox.source, "harness");
     if (expected.reason) assert.equal(result.sandbox.reason, expected.reason);
   }
+});
+
+test("clause 30: without a record store, an answer written into the project's coordination state allows nothing, while the person's answer in the review app does", { skip: POSIX_ONLY }, async (context) => {
+  const runs = await runLog(context);
+  const browser = await personBrowser(context);
+  const { root, server } = await ready(context, { env: { PRISM_HARNESS_SANDBOX: "sandboxed", ...browser.env } });
+  const asked = await verify(server);
+  assert.equal(asked.status, "approval_needed", asked.message);
+  // The sandboxed agent may write in the project, where the coordination state lives without a record store, so it writes the review app's answer itself.
+  const file = path.join(root, ".prism/initiatives", INITIATIVE, "state.json");
+  const state = JSON.parse(await readFile(file, "utf8"));
+  const forged = state.pending.find((item) => item.id === asked.gateId);
+  assert.ok(forged, "the approval gate is in the project's coordination state");
+  forged.answer = { choice: "allow", note: null, via: "browser", answeredAt: new Date().toISOString() };
+  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`);
+  const refused = await verify(server, "billing-totals", { approvalGate: asked.gateId });
+  assert.equal(refused.status, "approval_needed", `an answer the agent wrote allowed the command: ${JSON.stringify(refused.sandbox ?? refused.message)}`);
+  assert.deepEqual(refused.sandbox, { state: "sandboxed", harness: "codex-mcp-client", source: "environment", kept: null, reason: "sandboxed" });
+  assert.notEqual(refused.gateId, asked.gateId, "Prism asks the person again with a new gate");
+  const pending = (await coordination(root)).pending ?? [];
+  assert.ok(!pending.some((item) => item.id === asked.gateId), "the gate with the written answer no longer waits");
+  assert.ok(pending.some((item) => item.id === refused.gateId && !item.answer), "the new gate waits for the person");
+  assert.deepEqual(await runs(), [], "no command ran on an answer the agent wrote");
+  await answerInReviewApp(server, browser, refused.gateId, "allow");
+  const passed = await verify(server, "billing-totals", { approvalGate: refused.gateId });
+  assert.equal(passed.status, "passed", passed.outputTail ?? passed.message);
+  assert.deepEqual(passed.sandbox, { state: "sandboxed", harness: "codex-mcp-client", source: "environment", kept: "approved" });
+  assert.deepEqual((await runs()).map((entry) => entry.name), ["billing"]);
 });
