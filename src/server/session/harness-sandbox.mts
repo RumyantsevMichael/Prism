@@ -3,12 +3,13 @@ import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-// Whether the harness that called verification runs its agent's commands in a sandbox, and whether Prism can keep that sandbox.
-// A test command is code the agent may have written, so verification must never let a sandboxed agent run code outside its sandbox.
+// Whether the harness that called verification runs its agent's commands in a sandbox.
+// A test command is code the agent may have written, and Prism runs no sandbox of its own, so verification asks the person before
+// a sandboxed agent's command runs outside its sandbox.
 
 export type SandboxState = "none" | "sandboxed" | "unknown";
 export type SandboxSource = "environment" | "inherited" | "harness" | "settings" | "none";
-export type SandboxReason = "unknown" | "unavailable" | "limits";
+export type SandboxReason = "sandboxed" | "unknown";
 
 export interface HarnessSandbox {
   state: SandboxState;
@@ -16,8 +17,6 @@ export interface HarnessSandbox {
   source: SandboxSource;
   /** True when the server itself runs inside the harness's sandbox, so a command it runs stays inside it. */
   inherited: boolean;
-  /** Set when the harness's limits are narrower than Prism's sandbox, so Prism cannot keep them. */
-  limits: boolean;
 }
 
 /** What the MCP server knows about its client: the harness's name, the host it maps to, and the sandbox policy it reported over MCP. */
@@ -27,10 +26,7 @@ export interface HarnessFacts {
   policy?: { sandboxPolicy?: any; sandboxCwd?: any } | null;
 }
 
-/** The Claude Code settings under sandbox that Prism's own sandbox keeps: any other key narrows the harness's sandbox beyond Prism's. */
-const KEPT_CLAUDE_SETTINGS = new Set(["enabled", "autoAllowBashIfSandboxed", "allowUnsandboxedCommands", "failIfUnavailable"]);
-
-const result = (state: SandboxState, harness: string | null, source: SandboxSource, extra: Partial<HarnessSandbox> = {}): HarnessSandbox => ({ state, harness, source, inherited: false, limits: false, ...extra });
+const result = (state: SandboxState, harness: string | null, source: SandboxSource, inherited = false): HarnessSandbox => ({ state, harness, source, inherited });
 
 /**
  * The calling harness's sandbox from the first source that answers: PRISM_HARNESS_SANDBOX in the server's environment, markers that
@@ -41,33 +37,19 @@ export async function harnessSandbox({ root, facts = {}, env = process.env }: { 
   const stated = env.PRISM_HARNESS_SANDBOX?.trim().toLowerCase();
   if (stated === "none") return result("none", harness, "environment");
   if (stated === "sandboxed") return result("sandboxed", harness, "environment");
-  if (stated === "inherited") return result("sandboxed", harness, "environment", { inherited: true });
+  if (stated === "inherited") return result("sandboxed", harness, "environment", true);
   // Claude Code sets SANDBOX_RUNTIME in the commands it sandboxes and Codex sets CODEX_SANDBOX, so either in the server's own
   // environment shows that the harness started the server inside its sandbox.
-  if (env.SANDBOX_RUNTIME === "1" || env.CODEX_SANDBOX) return result("sandboxed", harness, "inherited", { inherited: true });
-  if (facts.policy?.sandboxPolicy && typeof facts.policy.sandboxPolicy === "object") return policySandbox(root, harness, facts.policy);
+  if (env.SANDBOX_RUNTIME === "1" || env.CODEX_SANDBOX) return result("sandboxed", harness, "inherited", true);
+  if (facts.policy?.sandboxPolicy && typeof facts.policy.sandboxPolicy === "object") return policySandbox(harness, facts.policy.sandboxPolicy);
   if (facts.host === "claude-code") return claudeCodeSandbox(root, harness, env);
   return result("unknown", harness, "none");
 }
 
-/** Whether a folder holds a path, both real paths. */
-function holds(folder: string, target: string) {
-  const relative = path.relative(folder, target);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
-// A Codex sandbox policy: full access runs without a sandbox, read-only is narrower than Prism's sandbox, and a workspace that does not
-// hold the project lets the harness's agent write less than Prism's sandbox would let its command write.
-function policySandbox(root: string, harness: string | null, { sandboxPolicy, sandboxCwd }: { sandboxPolicy?: any; sandboxCwd?: any }) {
+// A Codex sandbox policy: full access runs without a sandbox, and every other policy sandboxes the agent's commands, whatever its limits.
+function policySandbox(harness: string | null, sandboxPolicy: any) {
   const type = String(sandboxPolicy.type ?? "").toLowerCase().replace(/_/g, "-");
-  if (type === "danger-full-access") return result("none", harness, "harness");
-  if (type === "read-only") return result("sandboxed", harness, "harness", { limits: true });
-  if (type === "workspace-write") {
-    const roots = [sandboxCwd, ...(Array.isArray(sandboxPolicy.writable_roots) ? sandboxPolicy.writable_roots : []), ...(Array.isArray(sandboxPolicy.writableRoots) ? sandboxPolicy.writableRoots : [])]
-      .filter((item) => typeof item === "string" && path.isAbsolute(item));
-    return result("sandboxed", harness, "harness", { limits: roots.length > 0 && !roots.some((item) => holds(path.resolve(item), root)) });
-  }
-  return result("sandboxed", harness, "harness");
+  return type === "danger-full-access" ? result("none", harness, "harness") : result("sandboxed", harness, "harness");
 }
 
 /** The managed settings files of Claude Code on this platform, which take precedence over every other settings file. */
@@ -92,20 +74,16 @@ async function readSettings(file: string): Promise<{ settings: any } | { unreada
   catch { return { unreadable: true }; }
 }
 
-// One folder's reading of Claude Code's settings: sandboxed with or without narrower limits, none, or unknown for a file it cannot read.
-async function claudeSettingsState(folder: string, env: NodeJS.ProcessEnv): Promise<{ state: SandboxState; limits: boolean }> {
-  let enabled: boolean | null = null;
-  let limits = false;
+// One folder's reading of Claude Code's settings: the first file that sets sandbox.enabled decides it, and a file it cannot read leaves it unknown.
+async function claudeSettingsState(folder: string, env: NodeJS.ProcessEnv): Promise<SandboxState> {
   for (const file of claudeSettingsFiles(folder, env)) {
     const read = await readSettings(file);
     if (read === null) continue;
-    if ("unreadable" in read) return { state: "unknown", limits: false };
+    if ("unreadable" in read) return "unknown";
     const sandbox = read.settings?.sandbox;
-    if (!sandbox || typeof sandbox !== "object" || Array.isArray(sandbox)) continue;
-    if (enabled === null && typeof sandbox.enabled === "boolean") enabled = sandbox.enabled;
-    if (Object.keys(sandbox).some((key) => !KEPT_CLAUDE_SETTINGS.has(key))) limits = true;
+    if (sandbox && typeof sandbox === "object" && !Array.isArray(sandbox) && typeof sandbox.enabled === "boolean") return sandbox.enabled ? "sandboxed" : "none";
   }
-  return enabled === true ? { state: "sandboxed", limits } : { state: "none", limits: false };
+  return "none";
 }
 
 const realFolder = (folder: string) => realpath(folder).catch(() => path.resolve(folder));
@@ -120,8 +98,8 @@ async function claudeCodeSandbox(root: string, harness: string | null, env: Node
   const folders = [...new Set(await Promise.all([env.CLAUDE_PROJECT_DIR?.trim() || null, process.cwd(), root].filter((item): item is string => Boolean(item)).map(realFolder)))];
   const readings = await Promise.all(folders.map((folder) => claudeSettingsState(folder, env)));
   const [first] = readings;
-  if (readings.some((reading) => reading.state !== first.state || reading.limits !== first.limits) || first.state === "unknown") return result("unknown", harness, "settings");
-  return first.state === "sandboxed" ? result("sandboxed", harness, "settings", { limits: first.limits }) : result("none", harness, "settings");
+  if (readings.some((reading) => reading !== first) || first === "unknown") return result("unknown", harness, "settings");
+  return result(first, harness, "settings");
 }
 
 /** The command-line arguments of the process that started this server, or null where they cannot be read. */
@@ -145,19 +123,18 @@ async function parentHasSettingsFlag() {
   return Boolean(args?.some((arg) => arg === "--settings" || arg.startsWith("--settings=")));
 }
 
-/** How verification keeps a harness's sandbox: { kept } for a command that runs without asking, or { kept: null, reason } where Prism asks first. */
-export async function keptSandbox(sandbox: HarnessSandbox, platformSandboxStarts: () => Promise<boolean>): Promise<{ kept: "none" | "inherited" | "prism"; reason?: undefined } | { kept: null; reason: SandboxReason }> {
+/**
+ * How verification treats a harness's sandbox: { kept } for a command that runs without asking, where the harness has no sandbox or the
+ * server already runs inside it, or { kept: null, reason } where Prism asks before the command runs outside the harness's sandbox.
+ */
+export function keptSandbox(sandbox: HarnessSandbox): { kept: "none" | "inherited"; reason?: undefined } | { kept: null; reason: SandboxReason } {
   if (sandbox.state === "none") return { kept: "none" };
-  if (sandbox.state === "unknown") return { kept: null, reason: "unknown" };
   if (sandbox.inherited) return { kept: "inherited" };
-  if (sandbox.limits) return { kept: null, reason: "limits" };
-  return await platformSandboxStarts() ? { kept: "prism" } : { kept: null, reason: "unavailable" };
+  return { kept: null, reason: sandbox.state === "sandboxed" ? "sandboxed" : "unknown" };
 }
 
-/** Why Prism cannot keep the harness's sandbox, for the approval gate's context. */
+/** Why Prism asks before the command runs, for the approval gate's context and the agent's message. */
 export function sandboxReasonText(reason: SandboxReason, harness: string | null) {
-  const who = harness ?? "The agent's harness";
-  if (reason === "limits") return `${who} runs its agent's commands in a sandbox whose limits are narrower than the sandbox Prism can run a test command in, so Prism cannot keep them and would run this command outside any sandbox.`;
-  if (reason === "unavailable") return `${who} runs its agent's commands in a sandbox, but this machine cannot start the sandbox Prism runs a test command in (bubblewrap on Linux, sandbox-exec on macOS), so Prism would run this command outside any sandbox.`;
-  return `Prism cannot tell whether ${harness ?? "the agent's harness"} runs its agent's commands in a sandbox, so it cannot keep one and would run this command outside any sandbox.`;
+  if (reason === "sandboxed") return `${harness ?? "The agent's harness"} runs its agent's commands in a sandbox, and Prism runs no sandbox of its own, so this command would run outside that sandbox with your rights.`;
+  return `Prism cannot tell whether ${harness ?? "the agent's harness"} runs its agent's commands in a sandbox, and Prism runs no sandbox of its own, so this command would run outside any sandbox with your rights.`;
 }

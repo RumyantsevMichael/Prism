@@ -11,7 +11,7 @@ import { configuredCommand, findComponent, readComponents } from "./components.m
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
-import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, workTreeContent, treeReadable } from "./slice-gate.mjs";
+import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
@@ -20,7 +20,6 @@ import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { type HarnessFacts, type SandboxReason, harnessSandbox, keptSandbox, sandboxReasonText } from "../session/harness-sandbox.mjs";
-import { SandboxUnavailable, markPlatformSandboxUnavailable, platformSandboxStarts, sandboxedSpawn } from "./sandboxed-command.mjs";
 
 export { publicRemote };
 
@@ -220,7 +219,7 @@ async function pendingGate(projectRoot: string, initiative: string, id: string) 
 }
 
 // The approval gates follow the rule for every decision gate: the situation, each option's consequence, and a recommendation.
-const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. Prism has not run this command in this folder on this machine before, and it cannot keep the agent's sandbox for it, so it asks you once. Whatever the command runs, runs with your shell outside any sandbox, so check that it is the test command you expect.";
+const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. Prism has not run this command in this folder on this machine before, and the agent's harness runs its commands in a sandbox, or Prism cannot tell whether it does, so it asks you once. Prism runs no sandbox of its own: whatever the command runs, runs with your shell and your rights outside any sandbox, so check that it is the test command you expect.";
 const APPROVAL_RECOMMENDATION = { option: ALLOW, reason: "Allow it when it is the test command you configured for this project; decline when you do not recognize it." };
 
 // The folder is the one the command runs in, project-relative, and a component folder that leads there through a link is named beside it, so the question holds no path of the user's machine.
@@ -312,28 +311,15 @@ function commandEnvironment() {
   return Object.fromEntries(Object.entries<any>(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
 
-// A command that runs in Prism's sandbox is spawned inside it, and its fresh temporary folder and project copy are removed once it ended.
-async function spawnCommand(command: string, cwd: string, sandboxRoot: string | null) {
-  const options = { cwd, env: commandEnvironment(), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as any };
-  if (sandboxRoot !== null) return sandboxedSpawn(command, { root: sandboxRoot, ...options });
-  return { child: spawn(command, { ...options, shell: true, windowsHide: true }), cleanup: async () => {}, started: () => true, viewRoot: null as string | null, viewTop: null as string | null, top: null as string | null };
-}
-
-/**
- * Run a command and collect its outcome. A command in Prism's sandbox writes a disposable copy of the project, so before the copy goes,
- * trackedChanged compares the copy's tracked files with the project's, and sandboxFailed marks a sandbox that never started the command.
- */
-async function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null, sandboxRoot = null, config = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any; sandboxRoot?: string | null; config?: any }) {
-  const started = Date.now();
-  let spawned: Awaited<ReturnType<typeof spawnCommand>>;
-  try { spawned = await spawnCommand(command, cwd, sandboxRoot); }
-  catch (error) { return { exitCode: null, signal: null, timedOut: false, cancelled: false, output: `${error.message}\n`, failing: [], durationMs: Date.now() - started, logged: false, ...(error instanceof SandboxUnavailable ? { sandboxFailed: true } : {}) }; }
-  const { child, cleanup } = spawned;
-  const outcome = await new Promise<any>((resolve) => {
+// Every command runs directly as a child of the server, with its environment and rights: Prism starts no sandbox of its own.
+function execute(command: string, cwd: string, { signal, timeoutMs, onProgress, logPath = null }: { signal: any; timeoutMs: number; onProgress: any; logPath?: any }) {
+  return new Promise<any>((resolve) => {
     // The log receives every byte as it arrives, so it holds the whole output while memory keeps only the end.
     let log = logPath ? createWriteStream(logPath) : null;
     log?.on("error", () => { log = null; });
+    const started = Date.now();
     let output = "", timedOut = false, cancelled = false, forced: any = null;
+    const child = spawn(command, { cwd, env: commandEnvironment(), shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     // Only the end of the output is kept, so failing test names are read line by line as the output arrives, before it is cut.
     const failing = new Set();
     const scanners = new Map();
@@ -376,19 +362,6 @@ async function execute(command: string, cwd: string, { signal, timeoutMs, onProg
     child.on("error", (error: Error) => finish(null, null, error));
     child.on("close", (code: number | null, exitSignal: NodeJS.Signals | null) => finish(code, exitSignal));
   });
-  try {
-    if (sandboxRoot !== null && !spawned.started()) return { ...outcome, sandboxFailed: true };
-    if (sandboxRoot !== null && spawned.viewRoot && spawned.viewTop && spawned.top && config) {
-      // Only the files the project held count: a file the command created in its copy is discarded with it and changed nothing it tested.
-      const project = await workTreeContent(sandboxRoot, spawned.top, sandboxRoot, config);
-      const copy = project === null ? null : await workTreeContent(sandboxRoot, spawned.viewTop, spawned.viewRoot, config, project);
-      // A copy whose content Git cannot hash cannot show the command left it as it was, so it counts as changed.
-      outcome.trackedChanged = project === null || copy === null || project !== copy;
-    }
-    return outcome;
-  } finally {
-    await cleanup();
-  }
 }
 
 /** A local path under the home folder written from ~, as a shared record names it, and any other path as it is. */
@@ -500,12 +473,10 @@ async function verificationRun({ root, initiative, slice, target, key, design, s
     } else {
       const timeoutMs = Number(process.env.PRISM_VERIFY_TIMEOUT_MINUTES || DEFAULT_TIMEOUT_MINUTES) * 60000;
       const logPath = await logPathFor(dataDirectory, root, initiative, slice, id);
-      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath, sandboxRoot: sandbox.kept === "prism" ? root : null, config });
-      // A sandbox that could not start the command is no test result, so no run is recorded and the caller asks instead.
-      if (outcome.sandboxFailed) return { sandboxFailed: true, output: outcome.output };
+      const outcome = await execute(command, target.cwd, { signal, timeoutMs, onProgress, logPath });
       if (outcome.logged) log = logPath;
       const after = await contentTree(root, config).catch(() => null);
-      const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before || outcome.trackedChanged ? "tracked_files_changed" : null;
+      const reason = outcome.cancelled ? "cancelled" : outcome.timedOut ? "timed_out" : outcome.exitCode !== 0 ? "command_failed" : after !== before ? "tracked_files_changed" : null;
       // A passing run keeps a snapshot of the verified source, which the derived change map compares with the design baseline.
       const snapshotId = reason === null && design.baselineId ? await conservationStore.capture(root, { initiative, slice }).then((captured) => captured.snapshotId, () => null) : null;
       // The content a passing run tested stays under the slice's passed ref while the slice has start content, so another slice's boundary check can still read it.
@@ -600,9 +571,9 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
-  // The command runs without a question where the harness runs its agent without a sandbox or the sandbox can be kept, and asks once for each command and folder otherwise.
+  // The command runs without a question where the harness runs its agent without a sandbox or the server already runs inside it, and asks once for each command and folder otherwise.
   const facts = await harnessSandbox({ root, facts: harness });
-  const keeping = await keptSandbox(facts, platformSandboxStarts);
+  const keeping = keptSandbox(facts);
   const described = { state: facts.state, harness: facts.harness, source: facts.source };
   let sandbox: any = { ...described, kept: keeping.kept };
   let key = approvalKey(cwd, command);
@@ -621,11 +592,6 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const waited = await awaitJob(`${root}\0${initiative}\0${slice}`, `${command}\0${cwd}\0${sandbox.kept}`, (jobSignal: any, progress: any) => verificationRun({ root, initiative, slice, target, key, design, sandbox, dataDirectory, signal: jobSignal, onProgress: progress })
     .then((run) => completeSlice(root, initiative, slice, design, run)), { signal, onProgress, maxWaitMs });
   if (waited.running) return { status: "running", ...names, sandbox, startedAt: waited.startedAt, message: "The run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
-  // A sandbox that failed to start the command means this machine cannot keep it, so this and every later run asks, as where the sandbox is missing.
-  if (waited.finished.sandboxFailed) {
-    markPlatformSandboxUnavailable();
-    return verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs, harness });
-  }
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled" } : resultOf(waited.finished);
 }
 
