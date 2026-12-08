@@ -214,7 +214,7 @@ test("clause 30: get_initiative reports each scope's latest dependents' run with
   const root = await oneSlice(context);
   await finish(root, INITIATIVE);
   const failed = await runDependents(root, INITIATIVE);
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/shared\n" }));
+  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/\n" }));
   const blocked = (await read(root)).dependents[INITIATIVE];
   assert.equal(blocked.status, "blocked");
   assert.equal(blocked.run, failed.run);
