@@ -1180,6 +1180,12 @@ async function refreshProjects() {
   projectGates!.textContent = String(waiting);
   projectGates!.setAttribute("tip", `${waiting} open ${waiting === 1 ? "gate" : "gates"} in other workspaces`);
   const entries = [...listing.workspaces].sort((left, right) => collator.compare(left.name, right.name) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  // A rename in the settings window, or by a teammate, reaches the label at the next list rather than at the next page load.
+  const listed = entries.find((entry) => entry.id === current);
+  if (thisWorkspace && listed && typeof listed.name === "string" && listed.name !== thisWorkspace.name) {
+    thisWorkspace = { ...thisWorkspace, name: listed.name };
+    showProjectLabel();
+  }
   // An unchanged list is left alone, so a sync that only reorders the workspaces by recency leaves the menu as it is.
   const text = JSON.stringify(entries);
   if (text === projectListing) return;
@@ -1220,6 +1226,16 @@ function noWorkspaceItem() {
   item.setAttribute("disabled", "");
   item.append("No workspace yet", detailLine("Add one from its store address, or start a Prism session in a project"));
   return item;
+}
+
+// The page's project as its latest load gave it, whose label a workspace list that renames this workspace shows again with the new name.
+let labelledProject: any = null;
+function showProjectLabel() {
+  const data = labelledProject;
+  if (!data) return;
+  // A workspace that the app reads through its store's clone alone names no checkout, so the label shows the workspace alone.
+  if (data.checkout === null && Boolean(data.workspace?.id)) setProjectLabel({ repository: thisWorkspace?.name ?? data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
+  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
 }
 
 // A checkout of a workspace leads with the workspace's name, because the records it shows belong to the whole workspace.
@@ -3977,8 +3993,8 @@ async function initialize() {
   // A workspace that the app reads through its store's clone alone names no checkout, so the label shows the workspace alone.
   const storeOnly = data.checkout === null && Boolean(data.workspace?.id);
   thisWorkspace = data.checkout || storeOnly ? data.workspace : null;
-  if (storeOnly) setProjectLabel({ repository: data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
-  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
+  labelledProject = data;
+  showProjectLabel();
   thisProject = data;
   showPrivateServer(data.privateServer);
   let sectionFrame = 0;
