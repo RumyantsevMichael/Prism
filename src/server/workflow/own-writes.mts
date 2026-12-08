@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parseStoreJson } from "./store-json.mjs";
 
 // Before Prism writes, removes, or renames a file that a record store shares, it writes a record of that write in the store's sync folder,
 // so a sync commits, as this machine's change, only a difference between the disk and the branch that such a record explains, and sets every other one aside.
@@ -134,7 +135,7 @@ export async function readOwnWrites(base: string) {
   for (const name of names) {
     const relative = `${OWN_WRITES}/${name}`;
     let value: any = null;
-    try { value = JSON.parse(await readFile(path.join(folder, name), "utf8")); }
+    try { value = parseStoreJson(await readFile(path.join(folder, name), "utf8")); }
     catch (error) { if (error.code === "ENOENT") continue; value = null; }
     const files = value !== null && typeof value === "object" && !Array.isArray(value) && value.schemaVersion === OWN_WRITES_SCHEMA && Array.isArray(value.files) ? value.files : null;
     const valid = files !== null && files.every((entry: any) => entry !== null && typeof entry === "object" && typeof entry.path === "string" && entry.path.length > 0 && (entry.sha256 === null || (typeof entry.sha256 === "string" && HASH.test(entry.sha256))));
