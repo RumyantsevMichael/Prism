@@ -461,11 +461,19 @@ body {
 }
 
 .side-body {
+  /* A document toolbar at the top of the body spans its padding and sticks to its top edge. */
+  --prism-doc-toolbar-inset-block: var(--prism-space-4);
+  --prism-doc-toolbar-inset-inline: var(--prism-space-5);
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: var(--prism-space-4) var(--prism-space-5) var(--prism-space-5);
+  padding: var(--prism-doc-toolbar-inset-block) var(--prism-doc-toolbar-inset-inline) var(--prism-space-5);
   border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+/* In the phone's bottom sheet the panel takes the sheet's whole height and its body scrolls, so the panel's head and the document toolbar stay in view. */
+#side-panel-sheet .side {
+  height: calc(100vh - var(--prism-bar-height));
 }
 
 .side-panel-note {

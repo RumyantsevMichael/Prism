@@ -260,6 +260,8 @@ let pageBar: any;
 let claimIndex: any;
 let agentsMenu: any;
 const viewStates = new Map();
+// The side panel's own view state per document, apart from its tab's, so each keeps its open notes, composers, and unsent text.
+const panelStates = new Map();
 const treeToggles = new Map();
 
 // Every request has a deadline, so a request the browser holds back for want of a free connection fails and shows the connection banner instead of freezing the page.
@@ -3604,12 +3606,13 @@ function fileBlock(content: HTMLElement) {
 }
 
 // Every note of a store artifact, read 20 at a time from the first read's nextNoteOffset; reads that disagree on the count or list a note twice answer null.
-async function allNotes(data: any) {
+// path is what the first read named, a checkout path or a store ref.
+async function allNotes(data: any, path: any = data.path) {
   const notes = [...(data.artifact.notes ?? [])];
   const ids = new Set(notes.map((note: any) => note.id));
   let next = data.artifact.nextNoteOffset;
   while (next !== null && next !== undefined) {
-    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(path)}&noteOffset=${next}`)).artifact;
     if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
     for (const note of read.notes ?? []) {
       if (ids.has(note.id)) return null;
@@ -4090,6 +4093,15 @@ async function initialize() {
   // The side panel and link previews read a file the way opening it does, by the store ref a checkout path names,
   // so a panel, a preview, and the page they open never disagree about which artifact it is, and a store document's links resolve in the store.
   const previewArtifact = (ref: any) => fetchJson(`./api/artifact?${artifactQuery(localTab(ref))}`);
+  // The panel shows every note of a store document, so it reads the rest from each read's nextNoteOffset as the tab does; reads that disagree keep the first read's notes.
+  const panelArtifact = async (ref: any) => {
+    const data = await previewArtifact(ref);
+    if (data?.artifact?.nextNoteOffset != null) {
+      const all = await allNotes(data, localTab(ref)).catch(() => null);
+      if (all) data.artifact = all;
+    }
+    return data;
+  };
   sidePanel = createSidePanel({
     shell: appShell,
     // A view's clause or contract opens on the contract's page, so the panel closes rather than show the view beside it.
@@ -4102,8 +4114,28 @@ async function initialize() {
     // A page's Side panel button follows the panel, however it opens or closes.
     onChange: (open: any) => document.dispatchEvent(new CustomEvent("prism:side-panel", { detail: { open } })),
     fetchJson,
-    fetchArtifact: previewArtifact,
-    renderMarkdown: (path: any, content: any, links: any) => renderText(path, content, markdownOptions(path, links)),
+    fetchArtifact: panelArtifact,
+    renderMarkdown: (path: any, content: any, links: any, extra: any = {}) => renderText(path, content, { ...markdownOptions(path, links), ...extra }),
+    // A store document's notes in the panel take the narrow layout a phone tab shows at every width, with the panel's own view state of the document,
+    // and apply the review app's note actions as the tab does; the panel reads them again after each one.
+    mountNotes: ({ root, data, ref, refresh }: any) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      return mountDocumentNotes({
+        path: data.path,
+        data,
+        root,
+        actionApi,
+        state: panelStates.get(ref),
+        place: "panel",
+        layout: "narrow",
+        scroller: root,
+        refresh: () => { void refresh(); },
+        fetchJson,
+        openRef: (target: string) => openRef(target),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    },
+    closeNotes: () => closeDocumentNotes("panel"),
     // The panel draws a diagram as the same card its page shows, without the name its header already gives, and fitted to the panel's width.
     mountDiagram: async (target: any, diagram: any) => {
       const section = diagramCard(diagram, { compact: true });
@@ -4281,7 +4313,7 @@ async function initialize() {
       closeEvidence();
     } else if (event.key === "Escape" && selectedPath && viewState(selectedPath).maximized) {
       setMaximized(selectedPath, null);
-    } else if (event.key === "Escape" && sidePanel.isOpen() && !document.querySelector(".link-preview:not([hidden])")) {
+    } else if (event.key === "Escape" && sidePanel.isOpen() && !event.defaultPrevented && !document.querySelector(".link-preview:not([hidden])")) {
       sidePanel.close();
     }
   });

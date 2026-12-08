@@ -28,19 +28,33 @@ function legacyWidth() {
   }
 }
 
+// A store document whose tab takes notes takes them in the panel too: a Markdown requirement, ADR, glossary, or plan file, a diagram view, or another view of the store.
+// A file read from a view's own route, such as a frozen test, a checkout file, and a code file take none.
+function takesNotes(data: any, { fromUrl }: { fromUrl: boolean }) {
+  return Boolean(data.artifact) && !fromUrl && data.kind !== "source";
+}
+
+// The document toolbar at the top of the body, whose start holds the notes' navigator and the count of addressed notes.
+const NOTES_TOOLBAR = '<prism-doc-toolbar><span slot="start" class="artifact-notes" data-artifact-notes></span></prism-doc-toolbar>';
+
+// A non-Markdown store view in notes mode: one block 0 that takes notes as a whole, followed by the place its notes show.
+const wholeBlock = (content: string) => `<prism-doc class="diagram-notes" notes><div class="md-block" data-block="0">${content}</div></prism-doc><div data-notes-after></div>`;
+
 // The panel shows a file the way its tab shows it: Markdown rendered with its diagrams drawn, code highlighted with line numbers, a diagram drawn, and a record as highlighted source.
-function fileBody(data: any, { renderMarkdown }: { renderMarkdown: any }) {
+function fileBody(data: any, { renderMarkdown, notes = false }: { renderMarkdown: any; notes?: boolean }) {
   if (data.kind === "source") {
     const note = data.note ? `<p class="side-panel-note">${escapeHtml(data.note)}</p>` : "";
     const lines = highlightLines(data.content.replace(/\r\n/g, "\n").replace(/\n$/, ""), languageOf(data.path));
     return `${note}<ol class="source-lines">${lines.map((line, index) => `<li id="${HEADING_PREFIX}L${index + 1}"><code>${line || " "}</code></li>`).join("")}</ol>`;
   }
   if (data.path.toLowerCase().endsWith(".md")) {
+    if (notes) return `<prism-doc class="document-content" notes>${renderMarkdown(data.path, data.content, data.links, { blocks: true }) || '<p class="muted">The document is empty.</p>'}</prism-doc><div data-notes-after></div>`;
     return `<prism-doc class="document-content">${renderMarkdown(data.path, data.content, data.links) || '<p class="muted">The document is empty.</p>'}</prism-doc>`;
   }
-  if (data.path.toLowerCase().endsWith(".puml")) return "";
+  if (data.path.toLowerCase().endsWith(".puml")) return notes ? wholeBlock("") : "";
   const note = data.kind ? '<p class="side-panel-note">Open it as a page to see it as a structured view.</p>' : "";
-  return `${note}<prism-code language="${escapeHtml(languageOf(data.path) ?? "")}"><pre><code>${highlight(data.content, languageOf(data.path))}</code></pre></prism-code>`;
+  const code = `<prism-code language="${escapeHtml(languageOf(data.path) ?? "")}"><pre><code>${highlight(data.content, languageOf(data.path))}</code></pre></prism-code>`;
+  return notes ? `${note}${wholeBlock(code)}` : `${note}${code}`;
 }
 
 const NARROW = "(max-width: 720px)";
@@ -50,7 +64,11 @@ const NARROW = "(max-width: 720px)";
  * Opening another item replaces the current one. At 720px and below the island opens in `sheet`, a prism-dialog that rises from the bottom edge.
  * `describe(path)` names a file: { label, kind, code }, where code marks a repository file whose path is the subject.
  */
-export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact = (path: any) => fetchJson(`./api/artifact?path=${encodeURIComponent(path)}`), renderMarkdown, mountDiagram = null, onOpenTab, onOpenClause = null, onChange, describe = (path: any) => ({ label: path.split("/").pop() || path, kind: "File", code: true }) }: { shell: any; sheet?: any; fetchJson: any; fetchArtifact?: any; renderMarkdown: any; mountDiagram?: any; onOpenTab: any; onOpenClause?: any; onChange: any; describe?: any }) {
+/**
+ * `mountNotes({ root, data, ref, refresh })` draws a store document's notes in the panel's body and `closeNotes()` closes them, keeping their unsent text for the next drawing;
+ * without them the panel shows no notes.
+ */
+export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact = (path: any) => fetchJson(`./api/artifact?path=${encodeURIComponent(path)}`), renderMarkdown, mountDiagram = null, mountNotes = null, closeNotes = null, onOpenTab, onOpenClause = null, onChange, describe = (path: any) => ({ label: path.split("/").pop() || path, kind: "File", code: true }) }: { shell: any; sheet?: any; fetchJson: any; fetchArtifact?: any; renderMarkdown: any; mountDiagram?: any; mountNotes?: any; closeNotes?: any; onOpenTab: any; onOpenClause?: any; onChange: any; describe?: any }) {
   const root = document.getElementById("side-panel");
   const home = { parent: root!.parentElement, next: root!.nextSibling };
   const source = document.getElementById("side-panel-source");
@@ -133,7 +151,8 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
       if (ticket !== request) return;
       const slot = document.createElement("div");
       slot.className = "side-panel-diagram";
-      body!.appendChild(slot);
+      // A diagram view that takes notes is drawn inside its one block.
+      (body!.querySelector(".diagram-notes > [data-block='0']") ?? body)!.appendChild(slot);
       await mountDiagram(slot, diagram).catch((error: any) => {
         slot.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
       });
@@ -149,8 +168,12 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
   function render(data: any, anchor: any, { keepScroll = false }: any = {}) {
     const top = body!.scrollTop;
     viewHeader(data);
-    body!.innerHTML = (data.view ? viewNoteHtml(data.view, "view-note side-panel-view-note") : "") + fileBody(data, { renderMarkdown });
+    const notes = Boolean(mountNotes) && takesNotes(data, current);
+    // The notes showing keep their unsent text before the body is drawn again.
+    closeNotes?.();
+    body!.innerHTML = (notes ? NOTES_TOOLBAR : "") + (data.view ? viewNoteHtml(data.view, "view-note side-panel-view-note") : "") + fileBody(data, { renderMarkdown, notes });
     for (const content of body!.querySelectorAll(".document-content")) decorateFolds(content, current.folds);
+    if (notes) mountNotes({ root: body, data, ref: current.ref, refresh: () => refresh({ force: true }) });
     void drawDiagrams(data, request).then(() => {
       if (keepScroll) body!.scrollTop = top;
     });
@@ -173,6 +196,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
       scrollTo(anchor);
       return;
     }
+    closeNotes?.();
     body!.innerHTML = '<p class="muted side-panel-loading">Loading…</p>';
     try {
       const data = await (url ? fetchJson(url) : fetchArtifact(path));
@@ -191,6 +215,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     ++request;
     current = { ref, anchor: null, content: null, folds: new Set(), custom: true };
     header({ eyebrow, name, detail, ref });
+    closeNotes?.();
     body!.innerHTML = html;
     for (const content of body!.querySelectorAll(".document-content")) decorateFolds(content, current.folds);
     setOpen(true);
@@ -200,6 +225,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
   }
 
   function close() {
+    closeNotes?.();
     ++request;
     current = null;
     body!.replaceChildren();
@@ -211,14 +237,15 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     if (inSheet() && !root!.hidden) close();
   });
 
-  // A changed file or linked diagram re-renders in place and keeps the reader's scroll position; an unchanged one is left alone.
-  async function refresh() {
+  // A changed file or linked diagram re-renders in place and keeps the reader's scroll position; an unchanged one is left alone,
+  // unless force asks for it, as after a note action in the panel.
+  async function refresh({ force = false }: { force?: boolean } = {}) {
     if (!current?.ref || current.custom || current.content === null) return;
     const ticket = request;
     try {
       const data = await (current.fromUrl ? fetchJson(current.url) : fetchArtifact(current.ref));
       const diagrams = JSON.stringify(data.diagrams ?? []);
-      if (ticket !== request || !current || (data.content === current.content && diagrams === current.diagrams)) return;
+      if (ticket !== request || !current || (!force && data.content === current.content && diagrams === current.diagrams)) return;
       current.content = data.content;
       current.diagrams = diagrams;
       render(data, current.anchor, { keepScroll: true });
@@ -227,6 +254,10 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
   }
 
   if (onOpenClause) bindViewLinks(body, onOpenClause);
+  // Escape in a note's composer keeps its text and leaves the panel, and the bottom sheet that holds it on a phone, open.
+  body!.addEventListener("keydown", (event: any) => {
+    if (event.key === "Escape" && event.target?.closest?.("[data-composer]")) event.preventDefault();
+  });
   openButton!.addEventListener("click", () => {
     if (current?.ref) onOpenTab(current.ref, current.anchor);
   });
