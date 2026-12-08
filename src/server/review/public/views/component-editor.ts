@@ -1,5 +1,5 @@
 // The Edit component dialog of the workspace settings window: a repository section's Add component and each row's Edit open it over the window.
-// It holds the component's Name, Folder, and Uses; Done checks the repository's components with the edit through the check the window gives,
+// It holds the component's Name and Folder; Done checks the repository's components with the edit through the check the window gives,
 // marks the field a refusal names and stays open with Done disabled until the values pass, and hands the edited components back to the window.
 // Remove component hands them back without the component, and Cancel or Escape changes nothing.
 
@@ -8,7 +8,6 @@ export interface ComponentValue {
   name: string;
   folder: string;
   testCommand?: string | null;
-  dependsOn?: string[] | null;
 }
 
 /** What a check of the components with the edit says: null when they pass, or the refusal's rule and message. */
@@ -30,16 +29,13 @@ export interface ComponentEditorOptions {
 }
 
 const NAME_HINT = (repository: string, name: string) => `Short and unique in this repository. Agents name it in plans, as ${repository}/${name}.`;
-const USES_HINT = "Components whose code this one calls, in this repository or another of the workspace, such as web/ui. Agents check them when this one changes.";
 
-type Field = "name" | "folder" | "uses";
+type Field = "name" | "folder";
 
-// The field a refusal of the components setting is about: a folder's rules mark Folder, a dependency's rules mark Uses, and the rest mark Name.
+// The field a refusal of the components setting is about: a folder's rules mark Folder, and the rest mark Name.
 function refusedField(refusal: { rule: string; message: string }): Field {
   if (refusal.rule === "component_overlap" || refusal.rule.startsWith("path_")) return "folder";
-  if (refusal.rule === "component_dependency_unknown" || refusal.rule === "component_cycle") return "uses";
   if (refusal.rule === "component_invalid" && /folder/i.test(refusal.message)) return "folder";
-  if (refusal.rule === "component_invalid" && /depend/i.test(refusal.message)) return "uses";
   return "name";
 }
 
@@ -58,11 +54,7 @@ export function editComponent({ repository, components, index, check, done, clos
   name.setAttribute("hint", NAME_HINT(repository, current?.name || "<name>"));
   const folder: any = document.createElement("prism-field");
   folder.setAttribute("label", "Folder");
-  const uses: any = document.createElement("prism-chip-list");
-  uses.setAttribute("label", "Uses");
-  uses.setAttribute("placeholder", "Add a component…");
-  uses.setAttribute("hint", USES_HINT);
-  form.append(name, folder, uses);
+  form.append(name, folder);
 
   // Remove component stands at the start of the footer, where its note would be, apart from Cancel and Done.
   const start = document.createElement("span");
@@ -84,7 +76,7 @@ export function editComponent({ repository, components, index, check, done, clos
   confirm.textContent = "Done";
   dialog.append(form, start, cancel, confirm);
 
-  const fields: Record<Field, any> = { name, folder, uses };
+  const fields: Record<Field, any> = { name, folder };
   let refused: Field | null = null;
   let checks = 0;
   let busy = false;
@@ -92,7 +84,7 @@ export function editComponent({ repository, components, index, check, done, clos
 
   // The repository's components with the dialog's values in place of the edited one, or after the others for a new one.
   function edited() {
-    const value: ComponentValue = { name: String(name.value ?? "").trim(), folder: String(folder.value ?? "").trim(), dependsOn: uses.values };
+    const value: ComponentValue = { name: String(name.value ?? "").trim(), folder: String(folder.value ?? "").trim() };
     if (current?.testCommand) value.testCommand = current.testCommand;
     return index === null ? [...components, value] : components.map((component, position) => (position === index ? value : component));
   }
@@ -162,7 +154,6 @@ export function editComponent({ repository, components, index, check, done, clos
   document.body.append(dialog);
   name.value = current?.name ?? "";
   folder.value = current?.folder ?? "";
-  uses.values = current?.dependsOn ?? [];
   dialog.show();
   return dialog;
 }

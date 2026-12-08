@@ -248,10 +248,14 @@ test("clauses 18 and 19: a component folder that leads outside the project is re
   assert.deepEqual((await readCoordinationState({ projectRoot: linkedOut, initiative: INITIATIVE })).state?.pending ?? [], [], "no approval was asked");
   assert.deepEqual(await runs(), [], "the command did not run");
 
-  const linkedIn = await started(context);
+  // The folder is linked before the slice starts, so the run's changes cross no boundary and reach the approval, which the crossing check now precedes.
+  const linkedIn = await componentProject(context);
+  await planAndAccept(linkedIn, THREE);
   await mkdir(path.join(linkedIn, "lib"), { recursive: true });
   await rename(path.join(linkedIn, "packages/billing"), path.join(linkedIn, "lib/billing"));
   await symlink("../lib/billing", path.join(linkedIn, "packages/billing"));
+  commitAll(linkedIn, "link billing inside the project");
+  await start(linkedIn, "billing-totals");
   process.env.CLAUDE_CODE_REMOTE = "true";
   context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
   const asked = await verify(linkedIn, "billing-totals");

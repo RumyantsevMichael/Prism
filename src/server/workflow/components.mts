@@ -5,6 +5,7 @@ import { REPOSITORY_NAME } from "./repository-names.mjs";
 // A component's folder may lie inside another's, and each file belongs to the innermost declared component whose folder holds it.
 // Each component is identified across the workspace as <repository>/<component>.
 // Hand-written dependencies, a Depends on line or a dependsOn key, are ignored whatever their value, and the declaration lists them under ignored so that an answer can name them.
+// Until Prism derives dependencies from the repository, the dependents' run still reads the ignored entries that name a component of this repository.
 
 export const COMPONENT_NAME = REPOSITORY_NAME;
 const ROOT_NAME = "root";
@@ -241,24 +242,52 @@ export function findComponent(declaration: ComponentDeclaration, given: string) 
   return declaration.components.find((component) => component.name === name) ?? null;
 }
 
-// The components of this repository that a component depends on directly.
-// Hand-written dependencies are ignored, so a declaration gives none until Prism derives them from the repository.
-function localDependencies(_declaration: ComponentDeclaration, _component: Component): Component[] {
-  return [];
+// The components of this repository that a component depends on directly, read from its ignored hand-written entries until Prism derives them:
+// an entry that names a component of this repository counts, bare or as <repository>/<component>, and every other entry is skipped.
+function localDependencies(declaration: ComponentDeclaration, component: Component): Component[] {
+  const written = declaration.ignored.find((item) => item.component === component.identity)?.dependsOn ?? [];
+  const found = written.map((entry) => findComponent(declaration, entry)).filter((dependency): dependency is Component => dependency !== null && dependency.identity !== component.identity);
+  return [...new Map(found.map((dependency) => [dependency.identity, dependency])).values()];
+}
+
+// The components each component reaches through its dependencies, itself excluded unless a cycle leads back to it.
+function reachedBy(declaration: ComponentDeclaration) {
+  const reached = new Map<string, Set<string>>();
+  for (const component of declaration.components) {
+    const seen = new Set<string>();
+    const pending = localDependencies(declaration, component);
+    while (pending.length) {
+      const next = pending.pop()!;
+      if (seen.has(next.identity)) continue;
+      seen.add(next.identity);
+      pending.push(...localDependencies(declaration, next));
+    }
+    reached.set(component.identity, seen);
+  }
+  return reached;
 }
 
 /**
- * The repository's components in dependency order: every component after the components of this repository it depends on, with ties in declaration order, the root component first.
- * A valid declaration has no cycle, so every component is placed.
+ * The repository's components in dependency order: every component after the components of this repository it depends on, the members of one cycle together in declaration order,
+ * ties in declaration order, the root component first.
  */
 export function dependencyOrder(declaration: ComponentDeclaration) {
+  const reached = reachedBy(declaration);
+  // A component's group is itself and every component in a cycle with it; a group is placed once every component its members depend on outside it is placed.
+  const group = (component: Component) => declaration.components.filter((other) => other.identity === component.identity || (reached.get(component.identity)!.has(other.identity) && reached.get(other.identity)!.has(component.identity)));
   const placed = new Set<string>();
   const order: Component[] = [];
   while (order.length < declaration.components.length) {
-    const next = declaration.components.find((component) => !placed.has(component.identity) && localDependencies(declaration, component).every((dependency) => placed.has(dependency.identity)));
+    const next = declaration.components.find((component) => {
+      if (placed.has(component.identity)) return false;
+      const members = new Set(group(component).map((member) => member.identity));
+      return [...members].every((identity) => [...reached.get(identity)!].every((dependency) => members.has(dependency) || placed.has(dependency)));
+    });
     if (!next) break;
-    placed.add(next.identity);
-    order.push(next);
+    for (const member of group(next)) {
+      placed.add(member.identity);
+      order.push(member);
+    }
   }
   return order;
 }
@@ -268,12 +297,7 @@ export function dependencyOrder(declaration: ComponentDeclaration) {
  * A given component is listed only when it depends on another given one, and a dependency on another repository's component makes nothing depend on it here.
  */
 export function dependentsOf(declaration: ComponentDeclaration, components: Component[]) {
-  const reached = new Set(components.map((component) => component.identity));
-  const dependents = new Set<string>();
-  const order = dependencyOrder(declaration);
-  // In dependency order every dependency of a component comes before it, so one pass reaches every transitive dependent.
-  for (const component of order) {
-    if (localDependencies(declaration, component).some((dependency) => reached.has(dependency.identity) || dependents.has(dependency.identity))) dependents.add(component.identity);
-  }
-  return order.filter((component) => dependents.has(component.identity));
+  const given = new Set(components.map((component) => component.identity));
+  const reached = reachedBy(declaration);
+  return dependencyOrder(declaration).filter((component) => [...reached.get(component.identity)!].some((dependency) => dependency !== component.identity && given.has(dependency)));
 }
