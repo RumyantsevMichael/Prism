@@ -246,10 +246,15 @@ The root component, and a slice accepted before components existed, run the `Tes
 Each result names the command, the folder it runs in, as a project-relative path that is empty for the project root, and the slice's component.
 The folder is where the command really runs once symbolic links are followed, so a component folder that is a link to `lib/billing` runs, and is named, in `lib/billing`.
 
-The first run of a command in a folder asks you in the review browser to allow that exact command in that folder, and a changed command, or the same command in another folder, asks again.
-The question, in the review browser and in a cloud session's chat alike, names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
+The first run of a command in a folder on a machine asks you to allow that exact command in that folder, because it runs with your full rights outside any agent harness's sandbox, and a changed command, or the same command in another folder, asks again.
+This ask is a `sandbox-exit` gate on Attention, and you answer it only in a review app, on the machine that asked or on any other machine that shares the records.
+An agent cannot answer it for you: Prism refuses an agent's quote of your chat answer, also in a cloud session where no review app is reachable from the session, and the agent waits for your answer instead.
+The question names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
+Your allow counts only on the machine whose verification asked, which keeps its asks in `sandbox-asks.json` in its review app folder, readable only by you.
+So the same records read on a teammate's machine ask again there, even though the gate and how it ended reach that machine through the record store.
+An approval that an earlier release of Prism kept in `verification-approvals.json` in its local plugin data still counts, and Prism never changes that file.
 An approval you gave before components existed still allows that command in the project root.
-Approvals stay in Prism's local plugin data, never in your repository.
+Each verification result and run record names the gate resolution that allowed its command in `allowedBy`, or `null` where no ask applied.
 The command runs with your shell in its folder and the environment of the Prism server, except `NODE_USE_ENV_PROXY`, which Prism sets only for its own downloads, and the plugin directories that the agent host sets for Prism, such as `CLAUDE_PLUGIN_DATA`.
 Prism refuses to run when a frozen acceptance test changed after the design was accepted.
 Before it asks for approval, Prism refuses a slice whose recorded component the repository no longer declares with `component_unknown`, one whose component and `## Stack` give no test command with `test_command_missing`, one whose working folder does not exist with `component_folder_missing`, and one whose component folder leads outside the project through a symbolic link with `component_folder_outside`.
@@ -426,8 +431,9 @@ The commands run in dependency order, each in the place of the first dependent t
 Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order that has no command, a missing folder, or a folder that leads outside the project.
 
 One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
-In a cloud session the chat question names the same commands and folders, because Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
-Allowing it allows each listed command in its folder, as a slice's approval does, so later runs ask only about new commands or folders.
+Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
+You answer it in a review app, as a slice's ask, and allowing it allows each listed command in its folder on the machine that asked, so later runs there ask only about new commands or folders.
+Each command in the result names the resolution that allowed it in `allowedBy`, or `null` for a declined command.
 Declining it marks the components of every listed command `declined` for this run, while the commands you allowed earlier still run, and the next run asks again.
 An answer with only a note returns `approval_unclear` and runs nothing.
 The dependents' runs of one work tree run one at a time, and a call while a scope's run is still going returns that run instead of asking again.

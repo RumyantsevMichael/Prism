@@ -64,7 +64,7 @@ Repeat for the next leaf that is `not-started`, has an accepted design, and whos
 2. Call `update_initiative` with `set_status` `in-progress`, which puts its frozen tests in place.
 3. Run `implement` for the slice in one fresh child agent, passing the contract's `slice.md` and the slice folder; it verifies the slice through `verify_slice` itself.
 4. When it returns `DONE`, read the slice with `get_initiative`: when its review mark is `required`, review it through [review](#5-review), then call `update_initiative` with `set_status` `done`; when it is not done otherwise, call `set_status` `done`, which refuses without a fresh passing run.
-5. When the slice was the last leaf of its contract scope that was not done, call `verify_slice` with the scope as `slice` and `dependents` `true` for its dependents' run; call it again after `running`, after `approval_needed` get the user's answer as for an implementer's approval gate below and call it again with `approvalGate` and any `chatApproval`, and report a `failed` or `approval_unclear` scope to the user as blocked, with each `blocked` component.
+5. When the slice was the last leaf of its contract scope that was not done, call `verify_slice` with the scope as `slice` and `dependents` `true` for its dependents' run; call it again after `running`, after `approval_needed` wait for the person's answer as for an implementer's approval gate below and call it again with `approvalGate`, and report a `failed` or `approval_unclear` scope to the user as blocked, with each `blocked` component.
 6. Push when push is on, and in a project without a store, accept the slice's Proposed ADRs and, in the same change, add to the glossary each term that one of them introduces and the glossary lacks, with that ADR as its source.
 7. When continuation is `stepwise`, pause and report the finished slice.
 
@@ -72,7 +72,7 @@ Repeat for the next leaf that is `not-started`, has an accepted design, and whos
   1. Call `update_initiative` with a `claim` operation and `restore_tests` for the scope.
   2. Return the defects to design with the scope.
   3. Accept design's revised proposal, then start the slice again with a fresh implementation session.
-- When the implementer returns `BLOCKED` on an approval gate that needs the user's chat approval, ask the user in chat whether Prism may run the exact command, then run a fresh implementation session with the gate id and their answer quoted word for word; on any other approval gate, wait for it as in [user gates](#6-user-gates), then run a fresh implementation session.
+- When the implementer returns `BLOCKED` on the ask to run a test command, wait for it as in [user gates](#6-user-gates), since the person answers it only in a review app on any machine that shares the records and never in the conversation, then run a fresh implementation session with the gate id.
 - When triage, design, or implementation returns `BLOCKED` or a question, ask the user with its blocker as the gate, never shortening it, and continue with another eligible slice meanwhile.
 
 On resume, continue an `in-progress` slice with a fresh implementation session before starting another slice.
