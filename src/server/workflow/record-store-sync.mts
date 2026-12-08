@@ -660,6 +660,7 @@ export async function readSavedConflict(base: string, savedAs: any) {
  * a comment of this machine's that the sync left out because its artifact's comment folder already held the comments that an artifact may hold carries surplus true,
  * any copy, a record's among them, of a file that this machine's sync held back because it was above its kind's bound and that the other machine then changed or removed carries overBound true,
  * and a file at the store's root, such as a README, that the other machine changed too carries bothChanged true, while any other such file is one whose local version this machine's sync withheld.
+ * A file that a sync set aside because it differed on disk without a change that Prism made on this machine is { store, setAside, savedAs, at }, setAside naming its store path.
  * Ahead of each stamp's copies come the local changes its merge undid and no copy names: { store, undoneRemoval, folder, at } for a removal that gave way, naming the location that holds the artifact again,
  * { store, undoneFile, folder, at } for a removal of a file at the store's root that gave way, naming its path there,
  * { store, undoneRecord, folder, at } for a removal of a record, such as an initiative's or the roadmap's, that gave way, naming it as .prism/<path> as a saved record is named,
@@ -1280,6 +1281,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
   run.ownWritesRead ??= new Set();
   for (const name of read.names) run.ownWritesRead.add(name);
   const { explains } = read;
+  run.explains = explains;
   const differing = [...files].filter(([file, entry]) => !sameEntry(branch.get(file), entry));
   // Only a path that a record names is read, from the object that the commit would take, so the bytes it checks are the bytes it commits.
   const named = differing.filter(([file]) => [...(explains.get(file) ?? [])].some(Boolean));
@@ -2122,7 +2124,13 @@ async function sync(base: string, options: any) {
   const run: any = { ownWritesRead: new Set() };
   const report = (status: any) => writeStatus(base, settledIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run));
   // A sync that ends with its branch pushed, or with no upstream to push to, removes the records of own writes it read, which its commits now hold; a record written since stays for the next sync.
-  const done = async (status: any) => { await removeOwnWriteRecords(base, run.ownWritesRead); return report(status); };
+  // A file that the commit withheld stays this machine's own write, so its entries are carried into a record of their own before the records read go.
+  const done = async (status: any) => {
+    const carried = [...(run.withheld?.keys() ?? [])].flatMap((file: string) => [...(run.explains?.get(file) ?? [])].map((sha256: string | null) => ({ path: file, sha256 })));
+    await writeOwnWriteRecord(base, carried);
+    await removeOwnWriteRecords(base, run.ownWritesRead);
+    return report(status);
+  };
   // Records of own writes that this release cannot read, as a newer Prism may write, stop the sync before it commits, sets aside, merges, or pushes anything, and stay in place.
   const unreadable = async (found: string[]) => writeStatus(base, { state: "own_writes_unreadable", unreadable: found, message: `The record store's sync folder holds ${found.length === 1 ? "a record" : "records"} of Prism's own writes that this Prism ${RELEASE} cannot read: ${listedPaths(found)}. A newer Prism may have written ${found.length === 1 ? "it" : "them"}, so the sync committed, set aside, merged, and pushed nothing; update Prism on this machine, and the next sync reads ${found.length === 1 ? "it" : "them"}.`, ...await counts(base).catch(() => ({})) });
   const first = await readOwnWrites(base);
@@ -3121,7 +3129,7 @@ async function publishCopies(base: string, source: any, about: any = null) {
 // { theirs: [path], tooLong: [{ path, location }], surplus: [path], bothChanged: [path], overBound: [path], undone: [{ removal } | { file } | { record } | { move, movedTo }] }, with theirs naming the saved paths that hold another machine's change rather than this machine's,
 // tooLong the saved paths that the merge left out because their path at the location it gave their artifact, named there, would pass a store path's bounds,
 // surplus the saved comments of this machine's that their folder's bound left out of the store, bothChanged the saved files at the store's root that the other machine changed too,
-// overBound the saved files that this machine's sync held back because each was above its kind's bound and that the other machine then changed or removed,
+// overBound the saved files that this machine's sync held back because each was above its kind's bound and that the other machine then changed or removed, setAside the saved files that differed on disk without a change that Prism made on this machine,
 // a file in undone a file at the store's root, such as its README, and a record in undone a record, such as an initiative's, whose removal by this machine gave way to the other machine's change.
 const ABOUT = "conflict-notes";
 const aboutPath = (base: string, stamp: any) => syncPath(base, ABOUT, `${stamp}.json`);

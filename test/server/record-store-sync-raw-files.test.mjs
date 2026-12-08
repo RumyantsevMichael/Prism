@@ -13,7 +13,7 @@ Object.assign(process.env, {
   HOME: environment, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
-const { cancelRecordSyncs, configureRecordSync, listSavedCopies, prepareStoreFiles, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, prepareStoreFiles, syncRecordStore, syncRecordStoreNow, takeHandChanges, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -76,9 +76,12 @@ test("files Prism does not write that the store's history holds stay as the remo
   await mkdir(path.join(storeB, "artifacts", "plans", "bar"), { recursive: true });
   await writeFile(path.join(storeB, "artifacts", "plans", "bar", ".DS_Store"), "finder rewrote it\n");
   await rm(path.join(storeB, "artifacts", "plans", "bar", "slice.md"));
+  // A store file changed by hand reaches the store only once it is taken in.
+  await takeHandChanges(storeB, ["artifacts/plans/bar/slice.md"]);
   pushFiles(storeA, { "artifacts/plans/a.md": "# A\n" });
   await ok(storeB);
   await writeFile(path.join(storeB, "artifacts", "plans", "b.md"), "# B\n");
+  await takeHandChanges(storeB, ["artifacts/plans/b.md"]);
   await ok(storeB);
   assert.equal(remoteBytes(remote, "artifacts/plans/b.md").toString(), "# B\n");
   assert.equal(remoteBytes(remote, "artifacts/plans/a.md").toString(), "# A\n");
@@ -124,6 +127,7 @@ test("an upstream attributes file with lines Prism does not write never changes 
   git(storeB, ["config", "filter.boom.required", "true"]);
   await ok(storeB);
   await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), "# Slice\n\nLocal edit.\n");
+  await takeHandChanges(storeB, ["artifacts/plans/slice.md"]);
   await ok(storeB);
   assert.deepEqual(remoteBytes(remote, "artifacts/plans/slice.md"), Buffer.from("# Slice\n\nLocal edit.\n"), "the local edit reaches the remote with its bytes");
   pushFiles(storeA, { ".gitattributes": "/roadmap.json linguist-generated=true\n", "artifacts/plans/a.md": "# A\r\nCRLF kept\r\n" });
@@ -140,6 +144,7 @@ test("the person's line-ending and excludes settings never change what a sync ha
   await mkdir(path.join(storeB, "initiatives", "reports"), { recursive: true });
   await writeFile(path.join(storeB, "initiatives", "reports", "initiative.json"), "{\r\n}\r\n");
   await writeFile(path.join(storeB, "artifacts", "plans", "crlf.md"), "# CRLF\r\n");
+  await takeHandChanges(storeB, ["initiatives/reports/initiative.json", "artifacts/plans/crlf.md"]);
   await ok(storeB);
   assert.deepEqual(remoteBytes(remote, "initiatives/reports/initiative.json"), Buffer.from("{\r\n}\r\n"));
   assert.deepEqual(remoteBytes(remote, "artifacts/plans/crlf.md"), Buffer.from("# CRLF\r\n"));
@@ -152,6 +157,7 @@ test("an upstream ignore file never keeps a new record or artifact out of a comm
   await mkdir(path.join(storeB, "initiatives", "reports"), { recursive: true });
   await writeFile(path.join(storeB, "initiatives", "reports", "initiative.json"), "{}\n");
   await writeFile(path.join(storeB, "artifacts", "plans", "new.md"), "# New\n");
+  await takeHandChanges(storeB, ["initiatives/reports/initiative.json", "artifacts/plans/new.md"]);
   const status = await ok(storeB);
   assert.equal(status.ahead, 0);
   assert.equal(remoteBytes(remote, "initiatives/reports/initiative.json").toString(), "{}\n");
@@ -178,17 +184,18 @@ test("a clone whose files an earlier Prism checked out with CR LF line endings i
   await prepareStoreFiles(storeB);
   assert.deepEqual(await readFile(path.join(storeB, "roadmap.json")), Buffer.from("{}\n"), "a converted copy gets its blob's bytes again");
   assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "slice.md")), Buffer.from("# Slice\n"));
-  assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "bar", "slice.md")), Buffer.from("# Bar\n"), "a difference this version did not write takes the branch's version");
-  const saved = (await listSavedCopies(storeB)).find((copy) => copy.path === "artifacts/plans/bar/slice.md");
-  assert.ok(saved, "the difference is saved as a copy");
-  assert.deepEqual(await readFile(path.join(storeB, ...saved.savedAs.split("/"))), Buffer.from("# Bar, changed\r\n"), "the saved copy keeps the disk's bytes");
   assert.equal(await exists(path.join(storeB, ".prism-sync", "raw-files.json")), true, "the clone records that it is migrated");
   const status = await ok(storeB);
   assert.equal(status.ahead, 0);
+  assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "bar", "slice.md")), Buffer.from("# Bar\n"), "a difference that Prism did not write takes the branch's version");
+  const saved = status.setAside?.find((copy) => copy.path === "artifacts/plans/bar/slice.md");
+  assert.ok(saved, "the difference is saved as a copy");
+  assert.deepEqual(await readFile(path.join(storeB, ...saved.savedAs.split("/"))), Buffer.from("# Bar, changed\r\n"), "the saved copy keeps the disk's bytes");
   assert.deepEqual(remoteBytes(remote, "roadmap.json"), Buffer.from("{}\n"), "no converted copy is pushed");
   assert.deepEqual(remoteBytes(remote, "artifacts/plans/bar/slice.md"), Buffer.from("# Bar\n"), "no difference this version did not write is pushed");
   // From now on a file whose only change is its line endings is a change like any other.
   await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), "# Slice\r\n");
+  await takeHandChanges(storeB, ["artifacts/plans/slice.md"]);
   await ok(storeB);
   assert.deepEqual(remoteBytes(remote, "artifacts/plans/slice.md"), Buffer.from("# Slice\r\n"), "a line-ending change reaches the remote");
 });
@@ -202,6 +209,7 @@ test("a branch whose remote branch was deleted publishes it again without a link
   git(remote, ["update-ref", "-d", "refs/heads/main"]);
   git(storeB, ["fetch", "-q", "--prune", "origin"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"local\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   await ok(storeB);
   const tree = remoteTree(remote);
   assert.equal(tree["artifacts/plans/link.md"], undefined, "no link reaches the remote's branch");
@@ -219,6 +227,7 @@ test("a store file whose object Git's object check refuses is never committed, t
   const { parent, remote, storeA, storeB } = await stores(context);
   await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, [".gitattributes", "roadmap.json"]);
   const status = await ok(storeB);
   assert.deepEqual(status.withheld.map((entry) => entry.path), [".gitattributes"]);
   assert.match(status.withheld[0].reason, /gitattributesLineLength/);
@@ -229,6 +238,7 @@ test("a store file whose object Git's object check refuses is never committed, t
   checkedClone(remote, path.join(parent, "fresh"));
   await ok(storeA);
   await writeFile(path.join(storeB, ".gitattributes"), "* -text\n");
+  await takeHandChanges(storeB, [".gitattributes"]);
   const fixed = await ok(storeB);
   assert.equal(fixed.withheld, undefined);
   assert.equal(remoteBytes(remote, ".gitattributes").toString(), "* -text\n");
@@ -253,9 +263,11 @@ for (const removed of [false, true]) {
     pushFiles(storeA, { ".gitattributes": "* -diff\n" });
     await ok(storeB);
     await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
+    await takeHandChanges(storeB, [".gitattributes"]);
     assert.deepEqual((await ok(storeB)).withheld.map((entry) => entry.path), [".gitattributes"]);
     pushFiles(storeA, { ".gitattributes": removed ? null : "* -text\n", "artifacts/plans/slice.md": "# Slice, by a\n" });
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     // A sync that a tool waits for watches the store, so the next tool result names what it saved.
     const status = await syncRecordStoreNow(storeB);
     assert.equal(status.state, "conflicts", JSON.stringify(status));

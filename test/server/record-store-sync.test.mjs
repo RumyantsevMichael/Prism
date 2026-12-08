@@ -16,7 +16,7 @@ Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
 delete process.env.CLAUDE_PLUGIN_DATA;
-const { cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeHandChanges, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { canonicalJson, MergeConflict, nestedDeeperThan, parseVersions } = await import("../../dist/server/workflow/record-merge.mjs");
 const { forgetMigrations, listInitiatives, readRecord, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
@@ -91,7 +91,7 @@ test("creates no commits when store sync is off", async (context) => {
   await writeRecord(root, STATE, "{}\n");
   await pause(100, "sync is off, so no commit may follow, and a change that must not happen leaves nothing to wait for");
   assert.equal(git(storeA, "rev-list", "--count", "HEAD"), "1");
-  assert.equal(await exists(path.join(storeA, ".prism-sync")), false);
+  assert.equal(await exists(path.join(storeA, ".prism-sync", "status.json")), false, "no sync ran");
   assert.match(git(storeA, "status", "--porcelain"), /initiatives\//);
 });
 
@@ -280,6 +280,7 @@ test("turns a local write that lands before the merge step into a saved conflict
     if (injected) return;
     injected = true;
     await writeFile(path.join(storeA, STATE_FILE), "{\"v\":\"a\"}\n");
+    await takeHandChanges(storeA, [STATE_FILE]);
   } });
   assert.equal(status.state, "conflicts");
   assert.deepEqual(status.conflicts.map((item) => item.path), [STATE_FILE]);
@@ -492,7 +493,7 @@ test("keeps the upstream registration whole when both machines change it, even w
   const value = await machines(context);
   const file = "repositories/api.json";
   const registration = (remotes, root) => `${JSON.stringify({ schemaVersion: 1, name: "api", remotes, root, registeredAt: "2026-11-03T00:00:00.000Z" }, null, 2)}\n`;
-  const write = (store, bytes) => mkdir(path.join(store, "repositories"), { recursive: true }).then(() => writeFile(path.join(store, file), bytes));
+  const write = (store, bytes) => mkdir(path.join(store, "repositories"), { recursive: true }).then(() => writeFile(path.join(store, file), bytes)).then(() => takeHandChanges(store, [file]));
   await write(value.storeA, registration(["https://github.com/acme/api.git"], null));
   await syncRecordStore(value.storeA);
   await syncRecordStore(value.storeB);
@@ -516,7 +517,7 @@ test("keeps the upstream registration and saves this machine's when either side 
   const value = await machines(context);
   const file = "repositories/api.json";
   const registration = (remotes) => `${JSON.stringify({ schemaVersion: 1, name: "api", remotes, root: null, registeredAt: "2026-11-03T00:00:00.000Z" }, null, 2)}\n`;
-  const write = (store, name, bytes) => mkdir(path.dirname(path.join(store, name)), { recursive: true }).then(() => writeFile(path.join(store, name), bytes));
+  const write = (store, name, bytes) => mkdir(path.dirname(path.join(store, name)), { recursive: true }).then(() => writeFile(path.join(store, name), bytes)).then(() => takeHandChanges(store, [name]));
   await write(value.storeA, file, registration(["https://github.com/acme/api.git"]));
   await syncRecordStoreNow(value.storeA);
   await syncRecordStoreNow(value.storeB);
@@ -552,6 +553,7 @@ test("merges a registration added on both machines into the upstream one instead
   for (const [store, remote] of [[value.storeA, "https://github.com/acme/api.git"], [value.storeB, "https://github.com/beta/api.git"]]) {
     await mkdir(path.join(store, "repositories"), { recursive: true });
     await writeFile(path.join(store, file), registration(remote));
+    await takeHandChanges(store, [file]);
   }
   const status = await syncBoth(value);
   assert.equal(status.state, "ok");

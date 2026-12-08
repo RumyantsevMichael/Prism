@@ -3,7 +3,7 @@ import { everyMinute } from "../kit/claim-time.js";
 import { diffHtml } from "./line-diff.js";
 import { escapeHtml, formatTime, keyValues, plural } from "./util.js";
 
-const PROBLEMS = { no_upstream: "Records not shared", not_a_repository: "Records not synced", push_rejected: "Records not pushed", merge_failed: "Records not merged", fetch_failed: "Records not fetched", git_failed: "Records not synced", conflicts: "Record conflicts saved" };
+const PROBLEMS = { no_upstream: "Records not shared", not_a_repository: "Records not synced", push_rejected: "Records not pushed", merge_failed: "Records not merged", fetch_failed: "Records not fetched", git_failed: "Records not synced", conflicts: "Record conflicts saved", own_writes_unreadable: "Records held for a newer Prism" };
 const STATES: Record<string, any> = { ok: "Synced", format_newer: "Local changes held for a newer Prism", ...PROBLEMS };
 
 // A store's short name: the last part of its folder or remote, without a .git ending.
@@ -55,7 +55,7 @@ export function syncItem(store: any, status: any, now = Date.now(), workspace = 
   if (!status) return { label: "Not synced yet", tone: "muted", problem: false };
   const when = relativeTime(status.at, now);
   const problem = Object.hasOwn(PROBLEMS, status.state);
-  return withSavedCopies({ label: `${STATES[status.state] ?? status.state}${when ? `${problem ? " · " : " "}${when}` : ""}`, tone: problem ? (status.state === "conflicts" ? "warn" : "danger") : "ok", problem }, status);
+  return withSavedCopies({ label: `${STATES[status.state] ?? status.state}${when ? `${problem ? " · " : " "}${when}` : ""}`, tone: problem ? (status.state === "conflicts" || status.state === "own_writes_unreadable" ? "warn" : "danger") : "ok", problem }, status);
 }
 
 /** What the store's details say of the copies that syncs saved and that still wait, or "" when none waits. */
