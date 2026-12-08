@@ -14,6 +14,7 @@ import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
+import { readGateAnswer } from "./gate-answers.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
@@ -235,6 +236,18 @@ function approvalQuestion(command: string, folder: string, declaredFolder: any, 
   ].join("\n");
 }
 
+// An allow counts only from the record that the Prism process serving the review page wrote in this machine's application folder, outside the project,
+// because the coordination state may live in the project, where a sandboxed agent can write an answer itself.
+const UNRECORDED_ALLOW = Symbol("unrecorded allow");
+const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.";
+
+/** The person's answer to an approval gate: its record when this machine's review app wrote one, a decline or note from the coordination state as before, or UNRECORDED_ALLOW for an allow that only the coordination state holds. */
+async function personAnswer(root: string, initiative: string, gate: string, stated: any) {
+  const recorded = await readGateAnswer({ projectRoot: root, initiative, gate });
+  if (recorded) return recorded;
+  return stated.choice === ALLOW ? UNRECORDED_ALLOW : stated;
+}
+
 /** Whether the person cannot open this session's review browser: Claude Code sets CLAUDE_CODE_REMOTE in a cloud session. */
 export function reviewBrowserUnreachable(env = process.env) {
   return env.CLAUDE_CODE_REMOTE === "true";
@@ -254,18 +267,22 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
     if (requested) {
       const request = store.requests[requested];
       const gate = await pendingGate(root, request.initiative, requested);
+      const answer = gate?.answer ? await personAnswer(root, request.initiative, requested, gate.answer) : null;
       if (!gate) {
         delete store.requests[requested];
-      } else if (gate.answer?.via === "browser" && gate.answer.choice === ALLOW) {
-        store.approved[key] = { root, folder, command, approvedAt: gate.answer.answeredAt, gate: requested };
+      } else if (answer === UNRECORDED_ALLOW) {
+        delete store.requests[requested];
+        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: UNRECORDED_ALLOW_REASON }] }).catch(() => {});
+      } else if (answer?.choice === ALLOW) {
+        store.approved[key] = { root, folder, command, approvedAt: answer.answeredAt, gate: requested };
         delete store.requests[requested];
         await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {});
         return { approved: true, key };
-      } else if (gate.answer) {
+      } else if (answer) {
         delete store.requests[requested];
         await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {});
         // An answer with a note and no choice neither allows nor declines the command.
-        return { approved: false, key, status: gate.answer.choice === DECLINE ? "declined" : "approval_unclear", gateId: requested, note: gate.answer.note ?? null };
+        return { approved: false, key, status: answer.choice === DECLINE ? "declined" : "approval_unclear", gateId: requested, note: answer.note ?? null };
       } else if (chatApproval) {
         const quote = chatApproval.quote.trim();
         const approvedAt = new Date().toISOString();
@@ -719,18 +736,22 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
         for (const item of request.pairs) store.approved[item.key] ??= { root, folder: item.folder, command: item.command, approvedAt, gate: requested, ...extra };
         delete store.requests[requested];
       };
+      const answer = gate?.answer ? await personAnswer(root, request.initiative, requested, gate.answer) : null;
       if (!gate) {
         delete store.requests[requested];
-      } else if (gate.answer?.via === "browser" && gate.answer.choice === ALLOW) {
-        allowAll(gate.answer.answeredAt);
+      } else if (answer === UNRECORDED_ALLOW) {
+        delete store.requests[requested];
+        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: UNRECORDED_ALLOW_REASON }] }).catch(() => {});
+      } else if (answer?.choice === ALLOW) {
+        allowAll(answer.answeredAt);
         await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {});
         return { approved: true, declined: new Set(), gateId: requested };
-      } else if (gate.answer) {
+      } else if (answer) {
         delete store.requests[requested];
         await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {});
         // A decline blocks the components of every pair still to allow, while the allowed pairs run; a note alone neither allows nor declines.
-        if (gate.answer.choice === DECLINE) return { approved: true, declined: new Set(pending.map((pair: any) => pair.key)), gateId: requested, note: gate.answer.note ?? null };
-        return { approved: false, status: "approval_unclear", gateId: requested, pending, note: gate.answer.note ?? null };
+        if (answer.choice === DECLINE) return { approved: true, declined: new Set(pending.map((pair: any) => pair.key)), gateId: requested, note: answer.note ?? null };
+        return { approved: false, status: "approval_unclear", gateId: requested, pending, note: answer.note ?? null };
       } else if (chatApproval) {
         const quote = chatApproval.quote.trim();
         allowAll(new Date().toISOString(), { via: "chat", quote });

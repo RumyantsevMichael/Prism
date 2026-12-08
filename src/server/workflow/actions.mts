@@ -1517,7 +1517,7 @@ export async function applyAction({ projectRoot, target, action, input, revision
       if (!checked) return null;
       const entry = await entryOf(checked, context);
       return { entry, ...definition.change(context, checked.after) };
-    } });
+    }, env });
     applied = written.entry;
   }
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
@@ -1557,7 +1557,7 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const wake = outcome.wake === undefined ? {} : { wake: outcome.wake };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
-    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }) });
+    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }), env });
   } catch (error: any) {
     // A wake already posted its turn and cannot be taken back, so its result stands and the missing history entry is only a warning;
     // answering with an error would invite the person to wake the session again and post a second turn.

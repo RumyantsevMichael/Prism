@@ -11,6 +11,7 @@ import { revisionMismatch } from "./revision.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { initiativeDirectory, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { writeGateAnswer } from "./gate-answers.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
@@ -1277,7 +1278,7 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
   return true;
 }
 
-export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any }) {
+export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord, env = process.env }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any; env?: NodeJS.ProcessEnv }) {
   await refuseShipped(projectRoot, initiative);
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
@@ -1302,12 +1303,15 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
       throw error("invalid_answer", `The answer is invalid: ${problem}.`);
     }
     const pending = [...current.state.pending];
-    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt: new Date().toISOString() } };
+    const answeredAt = new Date().toISOString();
+    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt } };
     const candidate = normalizeState({ ...current.state, pending });
     const validation = validateStateValue(candidate);
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
+    // The answer's record in this machine's application folder comes first, so the coordination state never holds a person's answer that the record lacks.
+    await writeGateAnswer({ projectRoot, initiative, gate: id, choice, note: normalizedNote, answeredAt, env });
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
@@ -1320,7 +1324,7 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
  * or { entry, setting?: { name, value }, answer?: { id, choice, note }, withdraw?: { id, reason } }: a setting is stored and marked in personSettings, an answer is recorded on its gate with its author and entry,
  * a withdrawal closes its unanswered gate without an answer and with its reason, and the entry joins history at its place, in the same write.
  */
-export async function recordPersonAction({ projectRoot, initiative, prepare }: { projectRoot: string; initiative: string; prepare: any }) {
+export async function recordPersonAction({ projectRoot, initiative, prepare, env = process.env }: { projectRoot: string; initiative: string; prepare: any; env?: NodeJS.ProcessEnv }) {
   const decide = async (resolved: any, current: any) => {
     const change = await prepare({ exists: current.exists, revision: current.revision, state: current.state, valid: current.valid });
     if (change !== null && current.exists && !current.valid) {
@@ -1374,6 +1378,8 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
+    // The answer's record in this machine's application folder comes first, so the coordination state never holds a person's answer that the record lacks.
+    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: answer.id, choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));

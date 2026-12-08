@@ -235,6 +235,10 @@ Where the agent's harness runs its commands without a sandbox, the command runs 
 Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you in the review browser to allow that exact command in that folder, because it would run outside that sandbox, and a changed command, or the same command in another folder, asks again.
 Prism reads the harness's sandbox from `PRISM_HARNESS_SANDBOX` in the server's environment (`none`, `sandboxed`, or `inherited`), from the sandbox policy that Codex reports, or from Claude Code's `sandbox.enabled` setting, and each result carries it as `sandbox`.
 The question, in the review browser and in a cloud session's chat alike, names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
+An approval counts only when you allow the command in a review page that Prism serves on this machine: the Prism process that serves the page writes a record of your answer under `gate-answers/` in Prism's [application folder](shared-records.md), outside the project, before it records the answer in the coordination state.
+An allow that only the coordination state holds, whether an agent wrote it into the project or you gave it on another machine, allows nothing: Prism closes that question with a reason saying that no answer in this machine's review app allowed the command, asks a new one, and returns `approval_needed` with the new question's id, running nothing.
+A decline, an answer with only a note, and a cloud session's chat answer count as before.
+A harness sandbox whose writable paths include Prism's application folder lets its agent write that record and so allow its own test commands, so keep the application folder out of the folders your harness lets its agent write.
 An approval you gave before components existed still allows that command in the project root.
 Approvals stay in Prism's local plugin data, never in your repository.
 The command runs with your shell in its folder and the environment of the Prism server, except `NODE_USE_ENV_PROXY`, which Prism sets only for its own downloads, and the plugin directories that the agent host sets for Prism, such as `CLAUDE_PLUGIN_DATA`.
@@ -415,6 +419,7 @@ Before anything is asked, Prism refuses as for a slice's [verification](#verific
 One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
 In a cloud session the chat question names the same commands and folders, because Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
 Allowing it allows each listed command in its folder, as a slice's approval does, so later runs ask only about new commands or folders.
+An allow counts only from this machine's review page, as for a slice's approval, so an allow that only the coordination state holds closes that question and asks a new one.
 Declining it marks the components of every listed command `declined` for this run, while the commands you allowed earlier still run, and the next run asks again.
 An answer with only a note returns `approval_unclear` and runs nothing.
 The dependents' runs of one work tree run one at a time, and a call while a scope's run is still going returns that run instead of asking again.
