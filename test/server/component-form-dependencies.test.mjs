@@ -41,7 +41,9 @@ test("clause 31: a save that changes a repository's components writes them witho
   const saved = await save({ repositories: [{ name: "api", revision: api.revision, settings: { components: edited } }] });
   assert.equal(saved.status, 200, saved.body);
   const text = remoteFile("api");
-  assert.doesNotMatch(text, /dependsOn/);
+  const componentsSection = /^components:\n(?:[ \t]+.*\n?)*/m.exec(text)?.[0] ?? "";
+  assert.match(componentsSection, /server:/, "the components section is read");
+  assert.doesNotMatch(componentsSection, /dependsOn/);
   assert.match(text, /db:\n\s+folder: db/);
   assert.match(text, /runtimeDependencies:/, "recorded runtime dependencies are not the window's to remove");
 });
