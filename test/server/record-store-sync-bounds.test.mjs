@@ -8,7 +8,7 @@ import { checkout, closeServers, isolateGit, notes, requirementFile, server } fr
 
 // A file above its kind's bound never passes through Git or memory on this machine, never reaches the remote, and a file that a merge saves is named for the cause it was saved for.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, markManagedStore, readSavedConflict, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, markManagedStore, readSavedConflict, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -25,6 +25,12 @@ async function put(root, files) {
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, contents);
   }
+}
+
+// This machine's change of store files, written and then taken in, as a change made by hand reaches the store.
+async function change(root, files) {
+  await put(root, files);
+  await takeHandChanges(root, Object.keys(files));
 }
 
 function push(root, message) {
@@ -76,8 +82,9 @@ for (const [file, upstream] of [["README.md", "edit"], ["README.md", "remove"], 
     await put(a, { [file]: upstream === "edit" ? (file.endsWith(".json") ? rec({ text: "edited" }) : "small\nedited\n") : null });
     push(a, upstream);
     await truncate(path.join(b, ...file.split("/")), 70 * MiB);
+    await takeHandChanges(b, [file]);
     const before = await lstat(path.join(b, ...file.split("/")));
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     const status = await syncRecordStoreNow(b);
     assert.equal(status.state, "conflicts", JSON.stringify(status));
     assert.ok(git(remote, ["show", `main:${SLICE}`]).includes("Changed on b."), "this machine's other change reaches the remote");
@@ -100,8 +107,9 @@ test("a withheld file of 70 MiB whose path the other machine leaves alone stays 
   await put(a, { "artifacts/plans/foo/other.md": "# Other\n" });
   push(a, "other");
   await truncate(path.join(b, "README.md"), 70 * MiB);
+  await takeHandChanges(b, ["README.md"]);
   const before = await lstat(path.join(b, "README.md"));
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual(status.withheld.map((entry) => entry.path), ["README.md"]);
@@ -115,9 +123,10 @@ test("a withheld file of 70 MiB whose path the other machine leaves alone stays 
 test("a sync refuses to push a README above 1 MiB that a commit made by hand put on the branch, names it, and syncs again once the commit is taken off as the message says", { timeout: 240000 }, async (context) => {
   const { remote, a, b } = await stores(context);
   await truncate(path.join(b, "README.md"), 2 * MiB);
+  await takeHandChanges(b, ["README.md"]);
   git(b, ["add", "--", "README.md"]);
   git(b, ["commit", "-q", "-m", "by hand"]);
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.match(status.message, /The store's branch holds "README\.md", which holds 2097152 bytes, above the 1 MiB/, status.message);
@@ -139,6 +148,7 @@ test("a sync refuses to push a README above 1 MiB that a commit made by hand put
 test("a sync refuses to push a commit made by hand that the remote lacks and that holds a file above its bound, also when a later commit shrinks it again", { timeout: 240000 }, async (context) => {
   const { remote, b } = await stores(context);
   await truncate(path.join(b, "README.md"), 2 * MiB);
+  await takeHandChanges(b, ["README.md"]);
   git(b, ["add", "--", "README.md"]);
   git(b, ["commit", "-q", "-m", "by hand"]);
   await writeFile(path.join(b, "README.md"), "Prism store\n");
@@ -164,8 +174,8 @@ for (const mover of ["this machine", "the other machine"]) {
     const { parent, a, b } = await stores(context, artifact(W));
     assert.ok(`artifact-comments/${LONG}/${CNAME}`.length > 512 && `artifact-status/${LONG}/status.json`.length <= 512);
     const [commenter, moving] = mover === "this machine" ? [a, b] : [b, a];
-    await put(commenter, { [`artifact-comments/${W}/${CNAME}`]: comment("from the commenter") });
-    await put(moving, { ...gone(W), ...artifact(LONG) });
+    await (commenter === b ? change : put)(commenter, { [`artifact-comments/${W}/${CNAME}`]: comment("from the commenter") });
+    await (moving === b ? change : put)(moving, { ...gone(W), ...artifact(LONG) });
     push(a, mover === "this machine" ? "comment" : "move");
     const synced = await syncRecordStoreNow(b);
     assert.equal(synced.state, "conflicts", JSON.stringify(synced));
@@ -212,8 +222,9 @@ test("a comment file above its bound that a full comment folder leaves no room f
   await put(a, Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`${folder}/${commentName(index)}`, rec({ index })])));
   push(a, "a thousand comments");
   const big = `${folder}/2026-11-09T11-00-00-000Z-0badf00d.json`;
-  await put(b, { [big]: "", [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [big]: "", [SLICE]: "# Foo\n\nChanged on b.\n" });
   await truncate(path.join(b, ...big.split("/")), 70 * MiB);
+  await takeHandChanges(b, [big]);
   const before = await lstat(path.join(b, ...big.split("/")));
   const status = await syncRecordStoreNow(b);
   assert.notEqual(status.state, "merge_failed", JSON.stringify(status));
@@ -233,6 +244,7 @@ test("a store with no commits yet that takes the remote's branch moves a local f
   git(fresh, ["remote", "add", "origin", remote]);
   await put(fresh, { "README.md": "" });
   await truncate(path.join(fresh, "README.md"), 70 * MiB);
+  await takeHandChanges(fresh, ["README.md"]);
   const before = await lstat(path.join(fresh, "README.md"));
   markManagedStore(fresh);
   const status = await syncRecordStoreNow(fresh);
@@ -273,17 +285,19 @@ async function syncWhileGrowing(root, file, size) {
   }
 }
 
-test("a file that grows past its kind's bound after the sync checked its size is withheld by the size of its hashed object, so no commit of the sync holds it and the next sync pushes", { ...GROWING, timeout: 240000 }, async (context) => {
+test("a file that grows past its kind's bound after Prism wrote it on this machine differs from its own-write record, so the sync sets it aside with the disk's bytes saved, no commit of the sync holds it, and the next sync pushes", { ...GROWING, timeout: 240000 }, async (context) => {
   const { remote, b } = await stores(context);
-  await put(b, { "README.md": "Prism store, changed\n", [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { "README.md": "Prism store, changed\n", [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncWhileGrowing(b, "README.md", 2 * MiB);
   assert.equal(status.state, "ok", JSON.stringify(status));
-  assert.deepEqual(status.withheld.map((entry) => [entry.path, /holds 2097152 bytes, above the 1 MiB/.test(entry.reason)]), [["README.md", true]], JSON.stringify(status.withheld));
-  assert.match(status.message, /Make each file above its kind's bound smaller than that bound/, status.message);
+  assert.deepEqual(status.setAside.map((entry) => entry.path), ["README.md"], JSON.stringify(status));
+  assert.equal(status.withheld, undefined, JSON.stringify(status));
+  assert.equal((await lstat(path.join(b, ...status.setAside[0].savedAs.split("/")))).size, 2 * MiB, "the disk's bytes are saved");
+  assert.equal(await readFile(path.join(b, "README.md"), "utf8"), "Prism store\n", "and the disk takes the branch's version");
   assert.equal(git(b, ["cat-file", "-s", "HEAD:README.md"]), "12", "the branch keeps the earlier version");
   assert.equal(git(remote, ["cat-file", "-s", "main:README.md"]), "12", "and so does the remote");
   assert.ok(git(remote, ["show", `main:${SLICE}`]).includes("Changed on b."), "while every other change syncs");
-  await put(b, { "README.md": "Prism store, smaller\n", [SLICE]: "# Foo\n\nChanged on b again.\n" });
+  await change(b, { "README.md": "Prism store, smaller\n", [SLICE]: "# Foo\n\nChanged on b again.\n" });
   const later = await syncRecordStoreNow(b);
   assert.equal(later.state, "ok", JSON.stringify(later));
   assert.doesNotMatch(later.message ?? "", /made by hand/, "no refusal names a commit made by hand");
@@ -291,7 +305,7 @@ test("a file that grows past its kind's bound after the sync checked its size is
   assert.ok(git(remote, ["show", `main:${SLICE}`]).includes("Changed on b again."));
 });
 
-test("a shared comment that grows past a comment's bound after the sync checked its size is withheld for its size, while a full folder keeps every shared comment and the sync ends ok", { ...GROWING, timeout: 240000 }, async (context) => {
+test("a shared comment that grows past a comment's bound during a sync without a change that Prism made on this machine is set aside, while a full folder keeps every shared comment and the sync ends ok", { ...GROWING, timeout: 240000 }, async (context) => {
   const { remote, a, b } = await stores(context);
   const folder = "artifact-comments/plans/foo/slice.md";
   await put(a, Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`${folder}/${commentName(index)}`, rec({ index })])));
@@ -299,14 +313,13 @@ test("a shared comment that grows past a comment's bound after the sync checked 
   assert.equal((await syncRecordStoreNow(b)).state, "ok");
   const last = `${folder}/${commentName(999)}`;
   const early = `${folder}/2026-11-09T09-00-00-000Z-0badf00d.json`;
-  await put(b, { [early]: rec({ early: true }), [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [early]: rec({ early: true }), [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncWhileGrowing(b, last, 70 * 1024);
   assert.equal(status.state, "ok", JSON.stringify(status));
   const reasons = Object.fromEntries((status.withheld ?? []).map((entry) => [entry.path, entry.reason]));
-  assert.deepEqual(Object.keys(reasons).sort(), [early, last].sort(), JSON.stringify(status.withheld));
-  assert.match(reasons[last], /holds 71680 bytes, above the 64 KiB/, reasons[last]);
+  assert.deepEqual(Object.keys(reasons), [early], JSON.stringify(status.withheld));
   assert.match(reasons[early], /its comment folder holds more than 1000 comment files/, reasons[early]);
-  assert.match(status.message, /Make each file above its kind's bound smaller/, status.message);
+  assert.deepEqual(status.setAside.map((entry) => entry.path), [last], JSON.stringify(status));
   assert.equal(git(b, ["cat-file", "-s", `HEAD:${last}`]), String(rec({ index: 999 }).length), "the branch keeps the shared comment's earlier version");
   assert.equal(git(remote, ["ls-tree", "--name-only", "main", `${folder}/`]).split("\n").length, 1000);
   assert.ok(git(remote, ["show", `main:${SLICE}`]).includes("Changed on b."));
@@ -320,7 +333,7 @@ test("a local comment whose name sorts before the 1000 that its folder already s
   push(a, "a thousand comments");
   assert.equal((await syncRecordStoreNow(b)).state, "ok");
   const early = `${folder}/2026-11-09T09-00-00-000Z-0badf00d.json`;
-  await put(b, { [early]: rec({ early: true }), [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [early]: rec({ early: true }), [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual((status.withheld ?? []).map((entry) => entry.path), [early]);
@@ -348,7 +361,8 @@ for (const how of ["a clone of an empty remote", "a store whose remote was added
       await truncate(path.join(b, "README.md"), 2 * MiB);
       git(b, ["add", "-A"]);
       git(b, ["commit", "-q", "-m", "by hand"]);
-      await put(b, { [SLICE]: "# Foo\n" });
+      await takeHandChanges(b, ["README.md"]);
+      await change(b, { [SLICE]: "# Foo\n" });
       markManagedStore(b);
       const status = await syncRecordStoreNow(b);
       assert.equal(status.state, "merge_failed", JSON.stringify(status));
@@ -372,6 +386,7 @@ test("a refusal of a hand commit names the parent of the first commit the remote
   git(remote, ["branch", "-m", "main", "old"]);
   const before = git(b, ["rev-parse", "HEAD"]);
   await truncate(path.join(b, "README.md"), 2 * MiB);
+  await takeHandChanges(b, ["README.md"]);
   git(b, ["add", "--", "README.md"]);
   git(b, ["commit", "-q", "-m", "by hand"]);
   markManagedStore(b);
@@ -387,10 +402,11 @@ for (const file of ["README.md", "artifacts/plans/foo/other.md"]) {
   test(`a ${file} of 70 MiB that a commit made by hand put on the branch, which the other machine then edits, is refused by name before the merge reads it, and the command the refusal gives lets every other change sync`, { timeout: 240000 }, async (context) => {
     const { remote, a, b } = await stores(context, { [file]: "small\n" });
     await truncate(path.join(b, ...file.split("/")), 70 * MiB);
+    await takeHandChanges(b, [file]);
     git(b, ["add", "--", file]);
     git(b, ["commit", "-q", "-m", "by hand"]);
     const before = git(b, ["rev-parse", "HEAD~1"]);
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     await put(a, { [file]: "small\nedited\n" });
     push(a, "edit");
     const status = await syncRecordStoreNow(b);
@@ -425,7 +441,7 @@ test("with the remote's branch deleted, the command that a refusal of a hand com
   const shared = git(b, ["rev-parse", "HEAD"]);
   git(remote, ["update-ref", "-d", "refs/heads/main"]);
   await commentFolderCommit(b);
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.equal(takeOffCommand(status.message), `git reset --soft ${shared}`, status.message);
@@ -457,6 +473,7 @@ test("with the remote's branch deleted, a refusal whose every command would take
   assert.match(status.message, /No command can take the commit you made by hand that holds it off the store's branch without also taking off commits that other machines already share, so move the comment files of "artifact-comments\/plans\/foo\/slice\.md" past the first 1000 by file name out of that folder/, status.message);
   const last = (await readdir(folder)).sort().at(-1);
   await rm(path.join(folder, last));
+  await takeHandChanges(b, [path.relative(b, path.join(folder, last)).split(path.sep).join("/")]);
   const next = await syncRecordStoreNow(b);
   assert.equal(next.state, "ok", JSON.stringify(next));
   assert.equal(git(remote, ["ls-tree", "-r", "--name-only", "main", "artifact-comments/"]).split("\n").length, 1000);
@@ -480,7 +497,7 @@ for (const file of ["README.md", "artifacts/plans/foo/other.md", "roadmap.json"]
     git(a, ["add", "-A"]);
     git(a, ["commit", "-q", "-m", "shrunk again"]);
     git(a, ["push", "-q", "-f", "origin", "main"]);
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     const status = await syncRecordStoreNow(b);
     assert.equal(status.state, "conflicts", JSON.stringify(status));
     assert.deepEqual(status.conflicts.map((conflict) => conflict.path), [file]);
@@ -492,10 +509,10 @@ for (const file of ["README.md", "artifacts/plans/foo/other.md", "roadmap.json"]
 
 test("a .gitattributes with a line of 2048 bytes or more that a commit made by hand put on the branch is refused by name with the command that takes that commit off, after which every other change syncs", { timeout: 240000 }, async (context) => {
   const { remote, b } = await stores(context);
-  await put(b, { ".gitattributes": `*.md ${"x".repeat(3000)}\n`, "artifacts/plans/foo/other.md": "# Other\n\nhand edit\n" });
+  await change(b, { ".gitattributes": `*.md ${"x".repeat(3000)}\n`, "artifacts/plans/foo/other.md": "# Other\n\nhand edit\n" });
   git(b, ["add", "-A"]);
   git(b, ["commit", "-q", "-m", "by hand"]);
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.match(status.message, /The store's branch holds "\.gitattributes" that Git's object check refuses \(.*gitattributesLineLength/, status.message);
@@ -526,7 +543,7 @@ test("the tips that pushes by force outside Prism replaced, which the store's br
     git(a, ["add", "-A"]);
     git(a, ["commit", "-q", "-m", `round ${round}`]);
     git(a, ["push", "-q", "-f", "origin", "main"]);
-    await put(b, { [SLICE]: `# Foo\n\nRound ${round}.\n` });
+    await change(b, { [SLICE]: `# Foo\n\nRound ${round}.\n` });
     const status = await syncRecordStoreNow(b);
     assert.equal(status.state, "ok", JSON.stringify(status));
   }
@@ -549,6 +566,7 @@ test("an artifact above its bound that this machine held back and the other mach
   await put(a, { [file]: "small\nedited\n" });
   push(a, "edit");
   await truncate(path.join(b, ...file.split("/")), 70 * MiB);
+  await takeHandChanges(b, [file]);
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   const savedAs = (await savedFiles(b))[file];
@@ -565,9 +583,10 @@ test("a status record saved beside an artifact above 2 GiB, which no whole read 
   const { parent, a, b } = await stores(context, { [`artifacts/${location}`]: "small\n", [record]: rec({ status: "Draft" }) });
   await put(a, { [record]: rec({ status: "Approved on a" }) });
   push(a, "status on a");
-  await put(b, { [record]: rec({ status: "Approved on b" }) });
+  await change(b, { [record]: rec({ status: "Approved on b" }) });
   // A sparse file, so it takes no disk space, of more bytes than a whole read in Node may take.
   await truncate(path.join(b, "artifacts", ...location.split("/")), 3 * 1024 * MiB);
+  await takeHandChanges(b, [`artifacts/${location}`]);
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.deepEqual(status.conflicts.map((conflict) => conflict.path), [record]);
