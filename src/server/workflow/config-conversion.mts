@@ -21,7 +21,7 @@ export interface ConversionDefinition {
   readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths";
   readonly default: string | null | readonly string[];
 }
-type ComponentAnswer = { name: string; folder: string; testCommand: string | null; dependsOn: string[] };
+type ComponentAnswer = { name: string; folder: string; testCommand: string | null };
 /** A setting's value and source as get_project_settings answers it for the Markdown configuration. */
 export interface ConversionAnswer { key: string; value: string | null | string[] | ComponentAnswer[]; source: "file" | "store" | "default" }
 export interface ConversionNote { section: string | null; text: string }
@@ -211,9 +211,8 @@ export function planConversion({ config, markdown, definitions, settings, record
   } else {
     const declared = components?.value as ComponentAnswer[] | undefined ?? [];
     if (declared.length) {
-      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand, dependsOn }) => [name, {
-        folder, ...(testCommand === null ? {} : { testCommand }), ...(dependsOn.length ? { dependsOn: [...dependsOn] } : {})
-      }]));
+      // A component's Depends on line is ignored, so the converted file declares no dependencies.
+      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand }) => [name, { folder, ...(testCommand === null ? {} : { testCommand }) }]));
       repository.push("components");
     }
     const paths = shared?.value as string[] | undefined ?? [];

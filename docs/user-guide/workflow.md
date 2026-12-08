@@ -366,24 +366,27 @@ A repository can declare its packages as components in `.prism/workflow.md`, so 
 ## Components
 - billing: packages/billing
   - Test command: npm test
-  - Depends on: shared, portal/site
 - shared: packages/shared/
 - Shared paths: package-lock.json, config/shared/
 ```
 
 Each top-level item names a component and its folder, relative to the project root, with forward slashes and without `.` or `..` segments; a trailing `/` is ignored, and the folder need not exist yet.
 A name has 1 to 64 lowercase letters, digits, hyphens, or underscores, and starts and ends with a letter or digit.
-The nested `Test command` and `Depends on` items are optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
+The nested `Test command` item is optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
+A component declares no dependencies, because Prism works them out itself.
+Prism ignores a `Depends on` item, or a `dependsOn` key in `.prism/workflow.yaml`, whatever it holds, and never refuses the configuration for it.
+The first answer of `get_roadmap`, `get_project_settings`, `update_project_settings`, `verify_slice`, and an `update_initiative` that reads the components, after the Prism server starts or after those entries change, holds `notices` with `{ code: "dependencies_ignored", file, components, message }`, where `components` lists each component's identity and its ignored entries as `{ component, dependsOn }`.
+The next save of the components, through `update_project_settings` or the review browser, removes those entries from the file.
 [Verification](#verification) runs a slice's component's test command in the component's folder.
 
 Every file outside the declared folders belongs to the root component, which is named after the repository and tests with the `Test command` under `## Stack`.
 A repository that declares no components is its root component alone.
-A file belongs to the component whose folder holds it, so `packages/billing-extra/a.mjs` lies outside `packages/billing`.
+A component's folder may lie inside another component's folder, and a file belongs to the innermost component whose folder holds it, so with components at `apps/app` and `apps/app/packages/ui`, `apps/app/packages/ui/button.mjs` is the inner component's file and `apps/app/main.mjs` the outer one's.
+A folder holds only the files inside it, so `packages/billing-extra/a.mjs` lies outside `packages/billing`.
 Any slice may change a file under a `Shared paths` entry, which is a file or a folder with everything inside it.
 
 Every component is identified across the workspace as `<repository>/<component>`.
 The repository's name is its `Repository` name under `## Workspace`, with or without a `Store` line, and `root` when it gives none, so the components above are `api/billing` and `api/shared` in a repository named `api`, and its root component is `api/api`.
-A `Depends on` entry names a component of this repository, bare or qualified with this repository's name, or another repository's component as `<repository>/<component>`, which Prism checks only for its form.
 
 Design names each planned slice's component when it proposes the slice plan, and Prism records it on the slice as `<repository>/<component>`.
 In a repository without components, a slice that names none records the root component.
@@ -395,15 +398,13 @@ Accepting a design, and verifying a slice that records a component, refuse an in
 
 | Refusal | Problem |
 |---|---|
-| `component_invalid` | An invalid name, folder, shared path, or `Depends on` entry, a name declared twice or equal to the root component's name, an unknown nested label, a nested item before any component, or an invalid `Repository` name; `entry` quotes the line |
-| `component_overlap` | Two components with the same folder, or one folder inside another |
-| `component_dependency_unknown` | A `Depends on` entry of this repository that names no declared component and not the root component |
-| `component_cycle` | `Depends on` entries that form a cycle, listed in dependency order |
+| `component_invalid` | An invalid name, folder, or shared path, a name declared twice or equal to the root component's name, an unknown nested label, a nested item before any component, or an invalid `Repository` name; `entry` quotes the line |
+| `component_overlap` | Two components with the same folder after a trailing `/` is dropped; `components` lists both as `{ name, folder }` in declaration order |
 
 Reading an initiative never reads the declaration, so an invalid one stops only design acceptance, the verification of slices that record a component, [dependents' runs](#dependents), and shipping.
 
 `get_roadmap` returns the repository's components without refusing an invalid declaration.
-Its `components` holds the repository's name in `repository`, and in `declared` the root component and then each declared component in declaration order, each as `{ component, folder, testCommand, dependsOn }` with identities, where the root component's folder is `""` and a missing test command is `null`.
+Its `components` holds the repository's name in `repository`, and in `declared` the root component and then each declared component in declaration order, each as `{ component, folder, testCommand }` with identities, where the root component's folder is `""` and a missing test command is `null`.
 For an invalid declaration, `declared` is empty and `problem` holds the refusal's `code` and `message`.
 
 ### Component proposal
@@ -425,12 +426,11 @@ A component is named after its `package.json` `name` after the last `/`, else it
 The name is lowercased, each run of other characters than letters, digits, `_`, and `-` becomes `-`, and it is trimmed of leading and trailing `-` and `_` and cut to 64 characters.
 A name that ends up empty, equal to the root component's name, or already taken by an earlier folder uses the folder's last segment the same way, and then `-2`, `-3`, and so on.
 A component whose `package.json` has a `test` script tests with `<manager> run test`, where the manager is `bun` when the root holds `bun.lock` or `bun.lockb`, `pnpm` for `pnpm-lock.yaml` or `pnpm-workspace.yaml`, `yarn` for `yarn.lock`, and `npm` otherwise.
-A component depends, in name order, on every other proposed component that its `package.json` dependencies name, that a `path` dependency of its Cargo `[dependencies]` or `[dev-dependencies]` leads to, or whose Go module its `go.mod` requires; a package name or module that several folders share names the first of them in folder order.
 The shared paths are the root lockfiles of the workspace tools whose manifests gave patterns: the package manager's own lockfile for `package.json` or `pnpm-workspace.yaml`, `Cargo.lock` for Cargo, and `go.work.sum` for Go.
 
-The proposal holds `markdown`, the block ready to commit, its `components` in folder order as `{ name, folder, testCommand, dependsOn }`, `sharedPaths`, and `skipped`, each manifest Prism could not read as `{ path, reason }`.
-A member folder with a manifest Prism could not read is still proposed under its folder name, without a test command or dependencies.
-When the proposed block would be refused, for example because its dependencies form a cycle, `problem` holds the refusal's `code` and `message`, and you change the block before you commit it.
+The proposal holds `markdown`, the block ready to commit, its `components` in folder order as `{ name, folder, testCommand }` without dependencies, `sharedPaths`, and `skipped`, each manifest Prism could not read as `{ path, reason }`.
+A member folder with a manifest Prism could not read is still proposed under its folder name, without a test command.
+When the proposed block would be refused, for example because two members share a folder, `problem` holds the refusal's `code` and `message`, and you change the block before you commit it.
 
 ## Dependents
 
@@ -440,6 +440,7 @@ Prism refuses a slice that is not a scope with `validation_failed`, and a scope 
 
 The dependents are every component of this repository that depends, directly or through other components, on a component that one of the scope's leaves records, a component of the scope included when it depends on another one of them.
 A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none, for the run and for `ship` alike.
+Prism ignores hand-written dependencies, and deriving them from the repository is Planned, so for now no component depends on another.
 When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and nothing is recorded.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 

@@ -62,9 +62,10 @@ export async function baselineSources(declaration: Declaration, open: OpenSource
 
 /** The components that hold a scanned file equal to or inside one of the paths, or every component that holds a scanned file when no path is given. */
 export async function selectComponents(declaration: Declaration, sources: ComponentSource[], paths: string[] = []): Promise<ComponentSource[]> {
-  // A declared component can hold such a file only when its folder and a path contain one another, and the root component only for a path outside every declared folder.
-  const candidates = paths.length ? sources.filter(entry => paths.some(item => entry.folder === ""
-    ? !declaration.declared.some(component => inside(item, component.folder)) : inside(item, entry.folder) || inside(entry.folder, item))) : sources;
+  // Each file belongs to the innermost declared component whose folder holds it, so a component can hold such a file only when it owns the path itself
+  // or its folder lies inside the path; the root component owns every path outside the declared folders.
+  const candidates = paths.length ? sources.filter(entry => paths.some(item => componentOf(declaration, item).identity === entry.component
+    || (entry.folder !== "" && inside(entry.folder, item)))) : sources;
   const selected = [];
   for (const entry of candidates) {
     const { files } = await entry.source.snapshot();

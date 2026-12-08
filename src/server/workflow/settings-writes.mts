@@ -41,7 +41,7 @@ function trimmedText(value: string | null) {
 
 // A value as the settings answer gives it, for comparing a request's value with the one the configuration holds.
 function answerValue(key: string, value: unknown) {
-  if (key === "components") return value === null ? [] : (value as any[]).map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null, dependsOn: [...(item.dependsOn ?? [])] }));
+  if (key === "components") return value === null ? [] : (value as any[]).map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null }));
   return trimmedText(value as string | null);
 }
 
@@ -68,11 +68,10 @@ function sectionRange(lines: ReturnType<typeof markdownLines>, name: string) {
   return { heading: found.index, start: found.index + 1, end };
 }
 
-// A component's lines as a Markdown ## Components section declares it.
-const componentLines = (item: { name: string; folder: string; testCommand: string | null; dependsOn: string[] }) => [
+// A component's lines as a Markdown ## Components section declares it, without dependencies, which Prism works out itself.
+const componentLines = (item: { name: string; folder: string; testCommand: string | null }) => [
   `- ${item.name}: ${item.folder}`,
-  ...(item.testCommand ? [`  - Test command: ${item.testCommand}`] : []),
-  ...(item.dependsOn.length ? [`  - Depends on: ${item.dependsOn.join(", ")}`] : [])
+  ...(item.testCommand ? [`  - Test command: ${item.testCommand}`] : [])
 ];
 
 // A section's body replaced by the lines that body() gives for its old lines, changing no byte outside that body:

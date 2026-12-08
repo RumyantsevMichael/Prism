@@ -11,7 +11,7 @@ import { schemaViolation } from "./yaml-config.mjs";
 
 /** The parts of a setting's definition that its rules read. */
 export interface RuleDefinition { readonly key: string; readonly label: string; readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths"; readonly options?: readonly string[] }
-export interface ComponentValue { name: string; folder: string; testCommand: string | null; dependsOn: string[] }
+export interface ComponentValue { name: string; folder: string; testCommand: string | null; dependsOn?: unknown }
 
 export class SettingError extends Error {
   declare code: string;
@@ -125,22 +125,22 @@ export function checkSetting(definition: RuleDefinition, value: unknown): EditVa
   return value;
 }
 
-// The components setting is a list of { name, folder, testCommand, dependsOn }, written as the mapping of each name to its fields.
+// The components setting is a list of { name, folder, testCommand }, written as the mapping of each name to its folder and test command;
+// an item's dependsOn, which earlier versions wrote, is ignored whatever its value, so every component is written without dependencies.
 function checkComponents(definition: RuleDefinition, value: unknown): EditValue {
   if (value === null) return null;
   const shape = (item: any) => item !== null && typeof item === "object" && !Array.isArray(item) && typeof item.name === "string" && typeof item.folder === "string"
-    && (item.testCommand === undefined || isText(item.testCommand)) && (item.dependsOn === undefined || item.dependsOn === null || (Array.isArray(item.dependsOn) && item.dependsOn.every((entry: unknown) => typeof entry === "string")))
+    && (item.testCommand === undefined || isText(item.testCommand))
     && Object.keys(item).every((key) => ["name", "folder", "testCommand", "dependsOn"].includes(key));
-  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand, dependsOn } or null");
+  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand } or null");
   const mapping: Record<string, EditValue> = {};
   for (const item of value as ComponentValue[]) {
-    for (const text of [item.name, item.folder, item.testCommand ?? "", ...(item.dependsOn ?? [])]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
+    for (const text of [item.name, item.folder, item.testCommand ?? ""]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
     if (!COMPONENT_NAME.test(item.name) || !portableRepositoryName(item.name)) throw refuse(definition, "repository_name", `name each component with ${NAME_RULE}, not ${JSON.stringify(item.name)}`);
     if (Object.hasOwn(mapping, item.name)) throw refuse(definition, "component_invalid", `declare the component ${item.name} only once`);
     relativePath(definition, item.folder);
     const fields: Record<string, EditValue> = { folder: item.folder };
     if (typeof item.testCommand === "string" && item.testCommand.trim() !== "") fields.testCommand = item.testCommand;
-    if (item.dependsOn?.length) fields.dependsOn = [...item.dependsOn];
     mapping[item.name] = fields;
   }
   return mapping;

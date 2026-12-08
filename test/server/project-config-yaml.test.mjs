@@ -133,8 +133,8 @@ test("clauses 1, 4, 10, 11: a YAML configuration is read with every setting in o
   assert.equal(settings.storeSync.value, "off", "a store named by a folder does not sync by default");
   assert.equal(settings.verification.value, "Run the API against the fixtures.\nCompare the responses with the recorded ones.");
   assert.deepEqual(settings.components.value, [
-    { name: "billing", folder: "packages/billing", testCommand: "npm test", dependsOn: ["shared"] },
-    { name: "shared", folder: "packages/shared", testCommand: null, dependsOn: [] }
+    { name: "billing", folder: "packages/billing", testCommand: "npm test" },
+    { name: "shared", folder: "packages/shared", testCommand: null }
   ]);
   assert.deepEqual(settings.sharedPaths.value, ["package-lock.json"]);
   assert.equal(settings["project.runStatistics.collection"].value, "on", "run statistics default to on");

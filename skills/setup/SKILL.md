@@ -30,7 +30,7 @@ Onboarding covers every topic in the interview, while migration and amendment co
 | Stack | Languages, test command, BDD harness, typecheck, and lint or format command and whether it writes changes; a project with no tests yet uses `none yet` as its test command, never a no-op command. |
 | Verification | How to exercise the product and prove a change, and the commands that write changes. |
 | Workspace | Whether records live in a store shared with other checkouts or repositories; with a store, its `store` address, this repository's `repository` name, `storeSync`, and a workspace name, and that the first Prism call moves the checkout's tracked requirements, ADRs, plans, glossary, and roadmap view into the store as [store artifacts](../workflow/SKILL.md#common-terms). |
-| Components | The packages the person declares as [components](../workflow/SKILL.md#common-terms), and for several repositories, the other repositories' components they depend on. |
+| Components | The packages the person declares as [components](../workflow/SKILL.md#common-terms), each with its folder and optional test command. |
 | Tracker and commits | The tracker, its labels, commit scopes, and conventions; for GitHub, whether the repository has a GitHub remote and `gh` is available. |
 | Interaction | The person's [personal settings](../workflow/SKILL.md#common-terms) `interactionStyle`, `reviewBrowser`, `reviewBrowserOnStart`, and `sessionOffer`. |
 | Constraints | Project prohibitions and sign-off requirements. |
@@ -70,8 +70,8 @@ A missing BDD harness uses `none`, making feature files specification-only.
     { "op": "set", "key": "stack.testCommand", "value": "npm test" },
     { "op": "set", "key": "stack.bddHarness", "value": "none" },
     { "op": "set", "key": "components", "value": [
-      { "name": "billing", "folder": "packages/billing", "testCommand": "npm test", "dependsOn": ["shared", "portal/site"] },
-      { "name": "shared", "folder": "packages/shared", "testCommand": null, "dependsOn": [] }
+      { "name": "billing", "folder": "packages/billing", "testCommand": "npm test" },
+      { "name": "shared", "folder": "packages/shared", "testCommand": null }
     ] },
     { "op": "set", "key": "sharedPaths", "value": ["bun.lock"] }
   ]
@@ -79,8 +79,9 @@ A missing BDD harness uses `none`, making feature files specification-only.
 ```
 
 `get_project_settings` lists every setting by its key, label, and where a change of it is kept.
-Each component is a lowercase name and its project-relative folder, optionally with its own test command, which runs in its folder, and its dependencies.
-A dependency names a component of this repository, or another repository's component as `<repository>/<component>`.
+Each component is a lowercase name and its project-relative folder, optionally with its own test command, which runs in its folder.
+A component's folder may lie inside another component's folder, and each file belongs to the innermost component whose folder holds it.
+A component declares no dependencies, because Prism works them out itself, and a save of the components removes any that the file lists.
 Files outside every declared folder belong to the root component, which tests with the repository's `stack.testCommand`.
 Any slice may change a file under a shared path.
 

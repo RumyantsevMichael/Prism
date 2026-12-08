@@ -20,7 +20,7 @@ class Unreadable extends Error {}
 // A parsed TOML table: keys to strings, booleans, arrays, and tables.
 type Toml = Record<string, any>;
 interface Skipped { path: string; reason: string }
-export interface ProposedComponent { name: string; folder: string; testCommand: string | null; dependsOn: string[] }
+export interface ProposedComponent { name: string; folder: string; testCommand: string | null }
 interface Member { folder: string; name?: string; unreadable?: boolean; packageName: string | null; cargoName: string | null; module: string | null; testScript: boolean; packageDependencies: string[]; cargoPaths: string[]; requires: string[] }
 
 const isObject = (value: any): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -445,7 +445,6 @@ function blockMarkdown(components: ProposedComponent[], sharedPaths: string[]) {
   for (const component of components) {
     lines.push(`- ${component.name}: ${component.folder}`);
     if (component.testCommand !== null) lines.push(`  - Test command: ${component.testCommand}`);
-    if (component.dependsOn.length) lines.push(`  - Depends on: ${component.dependsOn.join(", ")}`);
   }
   if (sharedPaths.length) lines.push(`- Shared paths: ${sharedPaths.join(", ")}`);
   return lines.map((entry) => `${entry}\n`).join("");
@@ -453,7 +452,7 @@ function blockMarkdown(components: ProposedComponent[], sharedPaths: string[]) {
 
 /**
  * Propose a ## Components block from the workspace manifests at a project root, or return null when no root manifest gives workspace patterns.
- * Returns { markdown, components, sharedPaths, skipped }, where components lists { name, folder, testCommand, dependsOn } in folder order,
+ * Returns { markdown, components, sharedPaths, skipped }, where components lists { name, folder, testCommand } in folder order,
  * rootName is the root component's name, which no proposed component takes, and every manifest Prism cannot read is listed in skipped as { path, reason }.
  */
 export async function proposeComponents(root: string, { rootName }: { rootName: string }) {
@@ -487,28 +486,7 @@ export async function proposeComponents(root: string, { rootName }: { rootName: 
     member.name = name;
   }
 
-  // A package name or Go module that several folders share resolves to the first of them in folder order.
-  const byPackage = new Map<string, Member>();
-  const byModule = new Map<string, Member>();
-  const byFolder = new Map(members.map((member) => [member.folder, member]));
-  for (const member of members) {
-    if (member.unreadable) continue;
-    if (member.packageName !== null && !byPackage.has(member.packageName)) byPackage.set(member.packageName, member);
-    if (member.module !== null && !byModule.has(member.module)) byModule.set(member.module, member);
-  }
-  const components: ProposedComponent[] = members.map((member) => {
-    if (member.unreadable) return { name: member.name!, folder: member.folder, testCommand: null, dependsOn: [] };
-    const dependencies = new Set<Member>();
-    for (const name of member.packageDependencies) if (byPackage.has(name)) dependencies.add(byPackage.get(name)!);
-    for (const folder of member.cargoPaths) if (byFolder.has(folder)) dependencies.add(byFolder.get(folder)!);
-    for (const module of member.requires) if (byModule.has(module)) dependencies.add(byModule.get(module)!);
-    dependencies.delete(member);
-    return {
-      name: member.name!,
-      folder: member.folder,
-      testCommand: member.testScript ? `${manager} run test` : null,
-      dependsOn: [...dependencies].map((dependency) => dependency.name!).sort(byCodePoint)
-    };
-  });
+  // A proposal names no dependencies: Prism works them out from the repository each time it picks the tests to run.
+  const components: ProposedComponent[] = members.map((member) => ({ name: member.name!, folder: member.folder, testCommand: !member.unreadable && member.testScript ? `${manager} run test` : null }));
   return { markdown: blockMarkdown(components, sharedPaths), components, sharedPaths, skipped };
 }

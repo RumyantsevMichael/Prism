@@ -71,7 +71,7 @@ export const SETTINGS: readonly SettingDefinition[] = Object.freeze([
 // The tracker's system text that earlier versions kept, which is read as a kind while no kind is held.
 const LEGACY_SYSTEM: SettingDefinition = Object.freeze({ key: "project.tracker.system", label: "Issue tracker", description: "", kept: "project", section: "Tracker", line: "System", kind: "line", default: null });
 
-type Value = string | null | string[] | { name: string; folder: string; testCommand: string | null; dependsOn: string[] }[];
+type Value = string | null | string[] | { name: string; folder: string; testCommand: string | null }[];
 export interface SettingAnswer { key: string; label: string; description: string; value: Value; kept: "repository" | "store"; source: "file" | "store" | "default" }
 export interface ProjectSettingsAnswer {
   format: "yaml" | "markdown" | "none";
@@ -151,7 +151,7 @@ function componentValues(config: WorkflowConfig, diagnostics: { code: string; me
   try {
     const declaration = readComponents(config);
     return {
-      components: declaration.declared.map(({ name, folder, testCommand, dependsOn }) => ({ name, folder, testCommand, dependsOn: [...dependsOn] })),
+      components: declaration.declared.map(({ name, folder, testCommand }) => ({ name, folder, testCommand })),
       sharedPaths: [...declaration.sharedPaths]
     };
   } catch (error) {

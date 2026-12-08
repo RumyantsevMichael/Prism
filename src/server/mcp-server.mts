@@ -43,6 +43,9 @@ import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
 import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { readComponents } from "./workflow/components.mjs";
+import { dependencyNotice } from "./workflow/dependency-notices.mjs";
+import { readWorkflowConfig } from "./workflow/workflow-config.mjs";
 import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
@@ -1265,6 +1268,14 @@ async function withDeliveredNotes(argumentsValue: any, value: any) {
 
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
 // A dependents' run checks a finished scope whose leaves are all done, so it works on no slice in progress and needs no claim.
+// A settings answer with the notice of the hand-written component dependencies that its configuration lists and Prism ignores, once per tool and server.
+async function withDependencyNotice(tool: string, projectRoot: string, value: any) {
+  let declaration = null;
+  try { declaration = readComponents(await readWorkflowConfig(projectRoot)); } catch { declaration = null; }
+  const notices = dependencyNotice(tool, projectRoot, declaration);
+  return notices.length ? { ...value, notices } : value;
+}
+
 const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_design_view"]);
 
 // An agent's tool call that works on slices is refused before it changes anything unless the caller holds the claim; the person's actions in the review app never come through here.
@@ -1506,13 +1517,15 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   if (name === "get_project_settings") {
     try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
     catch (error) { error.code = "validation_failed"; throw error; }
-    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await readProjectSettings(projectRoot));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_project_settings") {
     try { assertExactToolArguments(argumentsValue, ["projectRoot", "expectedRevision", "operations"], ["expectedRevision", "operations"], `${name} arguments`); }
     catch (error) { error.code = "validation_failed"; throw error; }
-    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await updateProjectSettings(projectRoot, argumentsValue, { via: "agent" }));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {

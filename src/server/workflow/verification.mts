@@ -7,6 +7,7 @@ import path from "node:path";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
+import { dependencyNotice } from "./dependency-notices.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
@@ -414,6 +415,17 @@ async function crossingPaths(root: string, initiative: string, slice: string, { 
   return changed.filter((file) => !explained.has(file) && crossesComponent(design.startDeclaration, component.identity, folder, file)).sort();
 }
 
+// Whether the work tree's changes since a slice with a component started already leave that component, so its run would fail at the boundary check without running its command.
+async function crossesNow(root: string, initiative: string, slice: string, target: any, design: any) {
+  if (!target.component || !design.startTree || !design.startDeclaration) return false;
+  const frozen = await checkFrozenTests(root, design.frozenTests);
+  if (frozen.changed.length || frozen.missing.length) return false;
+  const tree = await contentTree(root, target.config).catch(() => null);
+  if (!tree) return false;
+  const crossing = await crossingPaths(root, initiative, slice, target, design, tree).catch(() => null);
+  return Boolean(crossing?.length);
+}
+
 /**
  * The files a run records for the content it tested: { files, filesFrom, filesTruncated? }, files { path, blob } sorted by path for each path that differs from the slice's start content, plus each frozen test,
  * blob the Git blob hash of the tested bytes or null for a removed path, at most MAX_RUN_FILES of them.
@@ -535,7 +547,16 @@ function resultOf(run: any) {
 }
 
 /** Run the approved test command of a slice with an accepted design in its working folder, after checking its frozen tests and, for a slice with a component, its component boundary, and record the run. */
-export async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any }) {
+export async function verifySlice(input: { projectRoot: string; initiative: string; slice: string; approvalGate?: any; chatApproval?: any; contractDefects?: any; dependents?: any; dataDirectory?: any; signal?: any; onProgress?: any; maxWaitMs?: any }) {
+  const result: any = await verifySliceAnswer(input as any);
+  // The first answer since the server started, or since they changed, names the hand-written dependencies that the configuration lists and Prism ignores.
+  let declaration = null;
+  try { declaration = readComponents(await readWorkflowConfig(await realpath(input.projectRoot))); } catch { declaration = null; }
+  const notices = dependencyNotice("verify_slice", await realpath(input.projectRoot).catch(() => input.projectRoot), declaration);
+  return notices.length && result && typeof result === "object" ? { ...result, notices } : result;
+}
+
+async function verifySliceAnswer({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any }) {
   try { assertInput(VERIFY_SLICE_SCHEMA, { projectRoot, initiative, slice, ...(approvalGate ? { approvalGate } : {}), ...(chatApproval ? { chatApproval } : {}), ...(contractDefects ? { contractDefects } : {}), ...(dependents === undefined ? {} : { dependents }) }); }
   catch (error) { throw fail("validation_failed", `The verification arguments are invalid: ${describeErrors(error.errors)}`, { errors: error.errors }); }
   const root = await realpath(projectRoot);
@@ -550,7 +571,10 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
-  const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, configFile: configFileOf(target.config) });
+  // A change that already leaves the slice's component fails the run without running the command, so the user is not asked to allow a command that would not run.
+  const crossed = await crossesNow(root, initiative, slice, target, design);
+  const allowed = crossed ? { approved: true, key: approvalKey(cwd, command) } as any
+    : await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, configFile: configFileOf(target.config) });
   if (!allowed.approved) {
     if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user declined this test command, so it did not run." };
     if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };

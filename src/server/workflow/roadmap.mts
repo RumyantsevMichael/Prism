@@ -16,6 +16,7 @@ import { repositoryOf } from "./verification.mjs";
 import { inArtifactStore, listRecordEntries, locateRecord, moveLegacyRecords, oversizedRevision, readRecord, readStoreFileBytes, writeRecord } from "./record-store.mjs";
 import { mergeHistory, mergeKeyed, mergeOrder, mergeScalars, MergeConflict, parseVersions } from "./record-merge.mjs";
 import { ComponentError, listComponents, listsComponents, readComponents } from "./components.mjs";
+import { dependencyNotice } from "./dependency-notices.mjs";
 import { latestDependentsRun, verifiedAt } from "./slice-design.mjs";
 import { initiativePlan } from "./ship-standing.mjs";
 import { acceptLinkedAdrs, linkedAdrProblems, unlinkedAdrs } from "./store-artifacts.mjs";
@@ -594,6 +595,11 @@ export async function readRoadmap(projectRoot: string) {
   return { resolved, loaded, derived: derivedItems };
 }
 
+// The repository's component declaration, or null for an invalid one, which the components answer reports as its problem.
+function declarationOrNull(config: any) {
+  try { return readComponents(config); } catch (error) { if (error instanceof ComponentError) return null; throw error; }
+}
+
 /**
  * The repository's components as get_roadmap reports them, never refusing an invalid declaration: { repository, declared, problem?, proposal? },
  * where proposal is a ## Components block built from the workspace manifests when the configuration lists no component, which Prism never writes.
@@ -651,7 +657,8 @@ export async function getRoadmap(input: any) {
   if (recorded.length) ({ resolved, loaded, derived } = await readRoadmap(input.projectRoot));
   const markedHistory = recorded.filter((item) => item.marked.length);
   if (loaded.valid && loaded.record) derived = await withWorkItems(resolved.root, resolved.config, loaded.record.initiatives, derived);
-  const result = { ...publicResult(resolved, loaded, derived), components: await roadmapComponents(resolved.root, resolved.config), ...(markedHistory.length ? { markedHistory } : {}) };
+  const notices = dependencyNotice("get_roadmap", resolved.root, declarationOrNull(resolved.config));
+  const result = { ...publicResult(resolved, loaded, derived), components: await roadmapComponents(resolved.root, resolved.config), ...(markedHistory.length ? { markedHistory } : {}), ...(notices.length ? { notices } : {}) };
   return input.initiative === undefined ? result : onlyInitiatives(result, [input.initiative], true);
 }
 
@@ -1099,7 +1106,7 @@ async function markShipped(root: string, marks: any) {
 export const ROADMAP_TOOLS = [
   {
     name: "get_roadmap",
-    description: "Read the MCP-managed roadmap record; with initiative, read only that entry, its decision, and its derived state, without the other entries or the record history, refusing an id the roadmap does not hold with unknown_initiative. The record holds initiatives with each id and its recorded decision, each initiative's derived lifecycle state, band (null, with state killed and reason, state merged and mergedInto, or state split and splitInto, for an entry that a work item kill, merge, or split took out of every band), slice progress, active work, and readiness to ship, and the repository's components: its repository name, the declared components by identity <repository>/<component> with their folder, test command, and dependencies, the declaration's problem when it is invalid, and, when the configuration lists no component and a root workspace manifest (package.json, pnpm-workspace.yaml, Cargo.toml, or go.work) gives workspace patterns, a proposal of a ## Components block with its components, shared paths, skipped manifests, and problem. Reads never create files, and the proposal is never written; offer it to the person to commit. The one exception is a shipped entry whose decision has not recorded its slice documents: the read records them with documentsFrom first-read, writes the history mark into each, and lists them under markedHistory ({ initiative, marked }); a document in the checkout is to be committed apart from the task's changes, while one in the record store is shared by its sync and needs no commit. With a record store, recordStore names the store without credentials, its folder on this machine, sync (on or off), and lastSync ({ state, at } or null), since the record then lives in the store, not at recordPath in the checkout.",
+    description: "Read the MCP-managed roadmap record; with initiative, read only that entry, its decision, and its derived state, without the other entries or the record history, refusing an id the roadmap does not hold with unknown_initiative. The record holds initiatives with each id and its recorded decision, each initiative's derived lifecycle state, band (null, with state killed and reason, state merged and mergedInto, or state split and splitInto, for an entry that a work item kill, merge, or split took out of every band), slice progress, active work, and readiness to ship, and the repository's components: its repository name, the declared components by identity <repository>/<component> with their folder and test command, the declaration's problem when it is invalid, and, when the configuration lists no component and a root workspace manifest (package.json, pnpm-workspace.yaml, Cargo.toml, or go.work) gives workspace patterns, a proposal of a ## Components block with its components, shared paths, skipped manifests, and problem. A component's folder may lie inside another's, each file belonging to the innermost; Prism ignores a component's Depends on line or dependsOn key, and the first answer since the server started, or since those entries changed, adds notices [{ code: \"dependencies_ignored\", file, components: [{ component, dependsOn }], message }] naming them. Reads never create files, and the proposal is never written; offer it to the person to commit. The one exception is a shipped entry whose decision has not recorded its slice documents: the read records them with documentsFrom first-read, writes the history mark into each, and lists them under markedHistory ({ initiative, marked }); a document in the checkout is to be committed apart from the task's changes, while one in the record store is shared by its sync and needs no commit. With a record store, recordStore names the store without credentials, its folder on this machine, sync (on or off), and lastSync ({ state, at } or null), since the record then lives in the store, not at recordPath in the checkout.",
     inputSchema: GET_ROADMAP_SCHEMA,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
