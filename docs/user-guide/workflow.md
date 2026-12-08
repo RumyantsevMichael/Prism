@@ -527,7 +527,7 @@ A question ends in one of four ways, and Prism records which one beside the ques
 When you answer or withdraw it in the review app, Prism records that the review app took your answer, with its history entry, your name and checkout, and the machine it ran on.
 When an agent closes it without your answer, Prism records the agent's closing with its reason, the harness, the checkout, and the machine.
 When you answer it in the conversation where no review app can reach you, the agent records your words as it quoted them, and Prism records that an agent took your answer from the conversation, with the quote and the machine.
-When the initiative's autonomy decides a step by itself, Prism records that autonomy settled it, with the autonomy value.
+When the initiative's autonomy decides a step or accepts a design by itself, Prism records that autonomy settled it, with the autonomy value and the record of who set autonomy to that value, as [Who set autonomy](#who-set-autonomy) describes.
 A question that an earlier release closed reads the same way from what that release kept: your browser answer or withdrawal, a decision under full autonomy, an answer the agent took from the conversation, or an agent's closing.
 Reading these questions, a shipped initiative's included, writes nothing.
 Each record names who recorded it and says how strongly it is proven: every record that Prism writes today rests on the word of the review app or agent that recorded it, on the machine it names, and no sign-in proves it yet.
@@ -566,6 +566,21 @@ A push, a ship, an approval, and a removal outside the record store are never un
 The run keeps each such choice as a closed decision question in the initiative's coordination state, with its options, the option it chose, and its reason.
 The review browser shows that decision with the other closed questions, so you can read what the run chose and undo it.
 Under conservative or broad autonomy, Prism refuses such a decision, and the run asks you instead.
+When broad or full autonomy accepts a design, the run records that acceptance as a closed design question that names the slice, with no choice on it, and a reason that reads `Broad autonomy accepted this design without asking.` or `Full autonomy accepted this design without asking.`.
+Under conservative autonomy, Prism refuses such an acceptance, and the run asks you at the design gate instead.
+Autonomy settles only design questions and decisions about undoable steps: Prism refuses a run's attempt to settle a ship's correctness question, an action you must take, or any other question by autonomy, and that question waits for you.
+
+### Who set autonomy
+
+Prism records each change of an initiative's autonomy, so you can tell who set the value that settled a question.
+When you change autonomy in the review app, Prism records your change with its history entry, your name and checkout, and the machine.
+An agent may change autonomy too, and Prism records that the agent set it, with its harness, checkout, and machine, since no answer of yours stands behind it.
+Where no review app can reach you, the agent may instead give your own words from the conversation, and Prism records that the agent set autonomy on your quoted words; elsewhere Prism refuses the quote and changes nothing.
+When the agent tries to change autonomy that you set in the review app, your value stays and Prism records nothing.
+Writing the value autonomy already has records nothing either.
+Prism keeps the newest 50 of these records per initiative beside its coordination state, and the store sync merges the records of every machine that shares the store.
+Each record of a question that autonomy settled names the record of who set autonomy then.
+For an initiative whose autonomy changed before Prism recorded who set it, Prism reads who set it from what the coordination state kept: your change in the review app, an agent's stored value, or nobody for the default, conservative.
 
 ## Changes you make in the review app
 

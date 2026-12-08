@@ -22,6 +22,7 @@ To run a skill in a child, start a fresh child agent with its kind's model and e
 
 Settings live in the initiative's coordination state, read with `get_coordination_state` and written once before active work with `update_coordination_state` and the current revision, and a stored value stays authoritative on resume.
 When a Prism result carries a [person change notice](../workflow/SKILL.md#common-terms) or `keptSettings`, or a gate wait returns `changed`, apply each change at the effect point its action names before the next step, and name its author when you report it to the user.
+Prism records who set each change of `autonomy`: a change you write names you as its setter, and only where Prism reads the [review app as unreachable](../workflow/SKILL.md#common-terms) may you give `settingQuote` beside `settings.autonomy`, and then only with the user's own words that set it.
 
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -36,6 +37,7 @@ When a Prism result carries a [person change notice](../workflow/SKILL.md#common
 - `conservative` waits for the user at every design gate and decision.
 - `broad` accepts a design automatically unless it changes requirements, adds an ADR, or reports an open question.
 - `full` accepts every design and resolves internal decisions, records each choice about an [undoable step](../workflow/SKILL.md#common-terms) with its reason through a `gateOperations` `decide` operation that takes the fields of a decision `ask` and asks the user nothing, but never invents external facts or turns on push.
+- Under `broad` or `full`, record each design gate that autonomy accepts through a `gateOperations` `decide` operation of kind `visual-review` with the scope's slug as `slice`, the question, the artifacts the gate would show, `choice` `approve`, and why autonomy covers it as `reason`.
 
 ## 2. Start
 
