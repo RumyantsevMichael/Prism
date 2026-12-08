@@ -61,8 +61,8 @@ async function placeOf(target: string) {
 }
 
 /** Write one record of own writes in the store at base: files lists { path, sha256 }, with sha256 null for a removal. */
-export async function writeOwnWriteRecord(base: string, files: { path: string; sha256: string | null }[]) {
-  if (!files.length) return;
+export async function writeOwnWriteRecord(base: string, files: { path: string; sha256: string | null }[]): Promise<string | null> {
+  if (!files.length) return null;
   const folder = path.join(base, ...OWN_WRITES.split("/"));
   await mkdir(folder, { recursive: true });
   const name = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`;
@@ -70,6 +70,7 @@ export async function writeOwnWriteRecord(base: string, files: { path: string; s
   try {
     await writeFile(temporary, `${JSON.stringify({ schemaVersion: OWN_WRITES_SCHEMA, files })}\n`, { flag: "wx" });
     await rename(temporary, path.join(folder, name));
+    return `${OWN_WRITES}/${name}`;
   } finally {
     await rm(temporary, { force: true }).catch(() => {});
   }

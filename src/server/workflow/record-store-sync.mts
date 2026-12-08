@@ -3815,7 +3815,7 @@ async function apply(base: string, from: any, to: any, options: any, progress: a
       try {
         for (const target of locked) await mkdir(path.dirname(target), { recursive: true });
         return await holdLocks(locked, async () => {
-          const next = [];
+          const next: any[] = [];
           const listings = new Map();
           // A file is read only up to its kind's bound, so one above it is never read and holds no commit's bytes.
           const ownBytes = async (index: number, cache: any) => (await storedInSpelling(base, files[index], cache)) ? boundedBytes(targets[index], bound(files[index])) : null;
@@ -3846,6 +3846,8 @@ async function apply(base: string, from: any, to: any, options: any, progress: a
               await rm(target, { force: true });
             }
           }
+          // The files the merge writes are recorded first, so a sync stopped before the branch moves leaves them explained to the next sync, which commits them rather than setting them aside.
+          const merged = await writeOwnWriteRecord(base, files.map((file, index) => ({ path: file, sha256: next[index] === null ? null : createHash("sha256").update(next[index]).digest("hex") })));
           // Removals come first, and an artifact folder that one leaves empty, or holding only a file manager's files, goes with it,
           // so a file that takes a removed folder's place, or a folder that differs from a removed one only in letter case, is made anew rather than inside the old one.
           for (const [index, bytes] of next.entries()) {
@@ -3870,6 +3872,7 @@ async function apply(base: string, from: any, to: any, options: any, progress: a
             await git(base, from ? ["read-tree", from] : ["read-tree", "--empty"]);
             throw error;
           });
+          if (merged) await removeOwnWriteRecords(base, [merged]);
           return true;
         });
       } finally {
