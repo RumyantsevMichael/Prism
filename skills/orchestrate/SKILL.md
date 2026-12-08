@@ -22,12 +22,11 @@ To run a skill in a child, start a fresh child agent with its kind's model and e
 
 Settings live in the initiative's coordination state, read with `get_coordination_state` and written once before active work with `update_coordination_state` and the current revision, and a stored value stays authoritative on resume.
 When a Prism result carries a [person change notice](../workflow/SKILL.md#common-terms) or `keptSettings`, or a gate wait returns `changed`, apply each change at the effect point its action names before the next step, and name its author when you report it to the user.
-Prism records who set each change of `autonomy`: a change you write names you as its setter, and only where Prism reads the [review app as unreachable](../workflow/SKILL.md#common-terms) may you give `settingQuote` beside `settings.autonomy`, and then only with the user's own words that set it.
 
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
 | `host` | a supported host, `claude-code` or `codex` | none, so the review app shows the first host found | The host that launched sessions of the initiative and their agents run on. |
-| `autonomy` | `conservative`, `broad`, `full` | `conservative` | Which gates wait for the user. |
+| `autonomy` | `conservative`, `broad`, `full` | `conservative` | Which gates wait for the user; Prism records who set each change, so a change you write names you as its setter, and you give `settingQuote` beside it only with the user's own words and only where Prism reads the [review app as unreachable](../workflow/SKILL.md#common-terms). |
 | `commit` | `on`, `off` | `on` under `full`, otherwise `off` | Whether design and implementation commit their changes. |
 | `push` | `on`, `off` | `off` | Whether finished slices are pushed; autonomy never turns it on. |
 | `continuation` | `auto`, `stepwise` | `auto` | Whether the next slice starts without the user. |
@@ -35,9 +34,8 @@ Prism records who set each change of `autonomy`: a change you write names you as
 | `models` | an object keyed by host, each `{provider, coordinator, designImplementation, codeReview, securityReview, gateSummary}` with each kind's choice `{model, effort, typed}` | `{}` | The choices kept for each host: a part left out is the host's default, `typed` marks a model name the user typed, an earlier `host defaults` or named value reads migrated, and a choice of only `earlier` keeps an earlier name that no host takes and reads as the host default; a launch runs the coordinator with its choice, and `childAgents` from `get_coordination_state` holds each agent kind's `{model, effort}` for the host you run on, `designImplementation` for `design`, `implement`, `setup`, `triage`, and `ideate` agents, `codeReview` for each `review` lane, `securityReview` for the security lane, and `gateSummary` for the example writer, which you pass in the host's child-agent form, such as the Agent tool's `model` and `effort` in Claude Code or `spawn_agent`'s `model` and `reasoning_effort` in Codex, leaving out a `null` value for the host default and, when the host's child agents take none, starting them without it and telling the person once. |
 
 - `conservative` waits for the user at every design gate and decision.
-- `broad` accepts a design automatically unless it changes requirements, adds an ADR, or reports an open question.
+- `broad` accepts a design automatically unless it changes requirements, adds an ADR, or reports an open question, and under `broad` or `full` you record each design that autonomy accepts through a `gateOperations` `decide` operation of kind `visual-review` with the scope's slug as `slice`, the question, the artifacts the gate would show, `choice` `approve`, and why autonomy covers it as `reason`.
 - `full` accepts every design and resolves internal decisions, records each choice about an [undoable step](../workflow/SKILL.md#common-terms) with its reason through a `gateOperations` `decide` operation that takes the fields of a decision `ask` and asks the user nothing, but never invents external facts or turns on push.
-- Under `broad` or `full`, record each design gate that autonomy accepts through a `gateOperations` `decide` operation of kind `visual-review` with the scope's slug as `slice`, the question, the artifacts the gate would show, `choice` `approve`, and why autonomy covers it as `reason`.
 
 ## 2. Start
 
