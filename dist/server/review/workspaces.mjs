@@ -136,12 +136,16 @@ async function nameOfWorkspace(view, env = process.env) {
   const workspaceName = view.kind !== "store" ? null : view.root ? await readWorkspaceName(view.root) : await readStoreWorkspaceName(await storeFolder(view.identity, env));
   return workspaceTitle({ workspaceName, identity: view.identity, root: view.root });
 }
+async function folderGone(root) {
+  return stat(root).then((info) => !info.isDirectory(), (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR");
+}
 const byText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const collator = new Intl.Collator(void 0, { numeric: true, sensitivity: "base" });
 async function listWorkspaces(views, { urlOf, env = process.env } = {}) {
   const machine = await listMachineCheckouts(env).catch(() => []);
   const entries = await Promise.all(views.map(async (view) => {
     const registered = view.members.map((member) => member.root);
+    const gone = (await Promise.all(registered.map(async (root) => await folderGone(root) ? root : null))).filter(Boolean);
     const byRepository = /* @__PURE__ */ new Map();
     const note = (name, root) => {
       if (!name) return;
@@ -165,6 +169,8 @@ async function listWorkspaces(views, { urlOf, env = process.env } = {}) {
         name: await nameOfWorkspace(view, env),
         kind: view.kind,
         added: view.added === true,
+        missing: view.added !== true && registered.length > 0 && gone.length === registered.length,
+        missingCheckouts: gone,
         live: view.live,
         gates: await gateCount(view.root),
         store,
@@ -213,6 +219,7 @@ async function knownComponents({ checkouts = [], repositories = [], scopes = [],
 export {
   checkoutWorkspace,
   checkoutsOnMachine,
+  folderGone,
   knownComponents,
   listWorkspaces,
   nameOfWorkspace,

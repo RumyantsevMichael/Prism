@@ -11,7 +11,7 @@ import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workfl
 import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
-import { getWorkItem } from "../workflow/work-items.mjs";
+import { getWorkItemFacts } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
@@ -25,8 +25,7 @@ import { readPublishedUnits } from "../repository-intelligence/index-status.mjs"
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
-import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
-import { RUN_ID, allRuns, followedRun, followingRun, questionPoints, readRun, shownRun, takesAnswers } from "../workflow/migration-runs.mjs";
+import { allRuns, followedRun, groupStates, questionPoints, takesAnswers } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
 import { relativeLinkTargets } from "./artifact-links.mjs";
 import { shippedActionReason, shippedDecision, shippedHistory, shippedHistoryLabel } from "../workflow/shipped-history.mjs";
@@ -465,7 +464,7 @@ async function computeInitiativeView(projectRoot, id) {
 async function initiativeWorkItem(projectRoot, roadmap, id) {
   if (!roadmap.items.some((item) => item.id === id)) return null;
   try {
-    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItem({ projectRoot, item: id });
+    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItemFacts(projectRoot, id);
     const citing = new Set(cited.flatMap((entry) => entry.citedBy));
     const titles = Object.fromEntries(roadmap.items.filter((other) => citing.has(other.id)).map((other) => [other.id, other.title]));
     return { stage, unmet, revision, record, requirements, cited, proposal, titles };
@@ -891,6 +890,7 @@ async function withAskers(projectRoot, items) {
   const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
   const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
   const { thisClaudeAccount } = await import("../session/claude-account.mjs");
+  const { sessionLinkView } = await import("../session/session-links.mjs");
   const kept = await readAskerSessions().catch(() => ({}));
   const machine = await thisMachine().then((own) => own.id, () => null);
   const account = await thisClaudeAccount().catch(() => null);
@@ -905,7 +905,8 @@ async function withAskers(projectRoot, items) {
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine2 = read.known && own !== null;
     const { state, reason } = await askerState(read, thisMachine2 ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine: thisMachine2, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
+    const details = { askedAt: read.askedAt, session: sessionLinkView(read.cloudLink), accountKnown: read.cloud ? read.cloudAccount !== null : null };
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine: thisMachine2, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
     const view = continuationView(await readContinuation(projectRoot, key), { machineId: machine, account });
     const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
     const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
@@ -917,126 +918,55 @@ async function runItems(projectRoot) {
   const needsYou = [];
   const watch = [];
   for (const run of [...runs].reverse()) {
-    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null, files: run.set.artifacts.length };
-    const points = takesAnswers(run) ? openPoints(run) : [];
-    if (points.length) {
-      const byFile = /* @__PURE__ */ new Map();
-      for (const point of points) {
-        const key = JSON.stringify([point.artifact?.path, point.artifact?.scope?.label ?? null]);
-        const entry = byFile.get(key) ?? { path: point.artifact?.path ?? null, scope: point.artifact?.scope ?? null, points: 0, kinds: [] };
-        entry.points += 1;
-        if (!entry.kinds.includes(point.kind)) entry.kinds.push(point.kind);
-        byFile.set(key, entry);
+    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null };
+    const groups = groupStates(run);
+    if (takesAnswers(run)) {
+      const open = openPoints(run);
+      for (const group of groups) {
+        const ids = new Set(group.migrations.map((migration) => migration.id));
+        const points = open.filter((point) => ids.has(point.migration));
+        if (!points.length) continue;
+        needsYou.push({ type: "migration-question", ...base, group: group.id, points: points.length, files: groupFiles(group.migrations, points), askedAt: run.question?.askedAt ?? null });
       }
-      needsYou.push({ type: "migration-question", ...base, points: points.length, asking: [...byFile.values()], askedAt: run.question?.askedAt ?? null });
     } else if ((run.status === "failed" || run.status === "partly-applied") && !followedRun(runs, run)) {
-      const applied = run.set.artifacts.filter((artifact) => artifact.outcome?.status === "applied");
-      const failed = run.set.artifacts.filter((artifact) => artifact.outcome?.status !== "applied");
-      needsYou.push({ type: "migration-failed", ...base, applied: applied.length, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: failed.map(({ path: file, scope }) => ({ path: file, scope: scope ?? null })) });
+      const applied = run.set.artifacts.filter((artifact) => artifact.outcome?.status === "applied").length;
+      const failed = groups.filter((group) => group.outcome !== "applied");
+      const named = new Set(groups.flatMap((group) => group.migrations.flatMap((migration) => [migration.source, migration.target].map(fileKey))));
+      const unnamed = run.set.artifacts.filter((artifact) => artifact.outcome?.status !== "applied" && !named.has(fileKey(artifact)));
+      const item = (group, files, reason) => ({ type: "migration-failed", ...base, group, applied, total: run.set.artifacts.length, reason: reason ?? run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, files });
+      for (const group of failed) needsYou.push(item(group.id, groupFiles(group.migrations, []), group.migrations.find((migration) => migration.outcome?.reason)?.outcome.reason));
+      if (unnamed.length) needsYou.push(item(null, unnamed.map((artifact) => ({ path: artifact.path, scope: artifact.scope ?? null, source: true, target: false, into: [], points: 0, kinds: [] })), unnamed.find((artifact) => artifact.outcome?.reason)?.outcome.reason));
     } else if (run.status === "waiting-for-host") {
-      watch.push({ type: "migration-waiting", ...base, reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
+      watch.push({ type: "migration-waiting", ...base, files: run.set.artifacts.map((artifact) => ({ path: artifact.path, scope: artifact.scope ?? null })), reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
     }
   }
   return { needsYou, watch };
 }
+const fileKey = (artifact) => JSON.stringify([artifact?.scope?.label ?? null, artifact?.path ?? null]);
+function groupFiles(migrations, points) {
+  const files = /* @__PURE__ */ new Map();
+  const entry = (artifact) => {
+    const key = fileKey(artifact);
+    if (!files.has(key)) files.set(key, { path: artifact.path, scope: artifact.scope ?? null, source: false, target: false, into: [], points: 0, kinds: [] });
+    return files.get(key);
+  };
+  for (const migration of migrations) {
+    entry(migration.target).target = true;
+    const source = entry(migration.source);
+    source.source = true;
+    if (fileKey(migration.source) !== fileKey(migration.target) && !source.into.includes(migration.target.path)) source.into.push(migration.target.path);
+  }
+  for (const point of points) {
+    const file = point.artifact ? files.get(fileKey(point.artifact)) : null;
+    const at = file ?? entry(migrations.find((migration) => migration.id === point.migration)?.target ?? point.artifact);
+    at.points += 1;
+    if (!at.kinds.includes(point.kind)) at.kinds.push(point.kind);
+  }
+  return [...files.values()];
+}
 const openPoints = (run) => questionPoints(run).filter((entry) => entry.open).map((entry) => entry.point);
 const FORMAT_LABELS = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
-const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const RUN_ATTENTION_PAGES = Object.freeze({ asking: "questions", failed: "failed", "partly-applied": "failed", "waiting-for-host": "problems" });
 const migrationRunTitle = (record) => `Format migration \xB7 ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
-async function migrationRunContext(projectRoot, ref, id) {
-  const record = await readRun(projectRoot, id).catch(() => null);
-  const page = record ? takesAnswers(record) && openPoints(record).length ? "questions" : RUN_ATTENTION_PAGES[record.status] : null;
-  const trail = [placeCrumb("attention", "attention"), ...page ? [{ ref: `attention:${page}`, label: PLACE_PAGE_LABELS.attention[page] }] : [], { ref, label: record ? migrationRunTitle(record) : "Format migration" }];
-  return { trail, scope: { kind: "global" }, place: "attention" };
-}
-function runPoint(point, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines, open, history }) {
-  const { id, kind, settled, asked, ...detail } = point;
-  const recommendation = asked?.recommendation ?? null;
-  const extra = {};
-  if (kind === "leftover") extra.sourceLine = sourceLines?.get(id) ?? null;
-  if (kind === "entry") {
-    extra.sourceText = sourceEntries.find((entry) => entry.id === point.entry)?.text ?? null;
-    extra.targetText = contentEntries.find((entry) => entry.id === point.entry)?.text ?? null;
-  }
-  if (kind === "conflict") {
-    const conflict = conflicts.find((entry) => entry.entry === point.entry);
-    extra.sourceText = conflict?.source ?? null;
-    extra.targetText = conflict?.target ?? null;
-  }
-  return {
-    id,
-    kind,
-    ...detail,
-    ...extra,
-    number: number ?? null,
-    settled: settled ? { reason: settled.reason } : null,
-    asked: asked ? { recommendation, recommended: recommendedChoice(kind, recommendation) } : null,
-    answer: answers?.[id] ?? null,
-    ...asked ? { open: open.has(id), history: history.filter((entry) => entry.point === id) } : {}
-  };
-}
-async function loadMigrationRunView(projectRoot, id) {
-  const record = await readRun(projectRoot, id);
-  if (!record) throw Object.assign(new Error("The format migration run no longer exists in this project."), { code: "ENOENT" });
-  const shown = await shownRun(projectRoot, record);
-  const answers = record.answers ?? null;
-  const asked = record.migrations.flatMap((migration) => (migration.points ?? []).filter((point) => point.asked));
-  const numbers = new Map(asked.map((point, index) => [point.id, index + 1]));
-  const groups = new Map(shown.migrations.map((migration) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
-  const open = new Set(takesAnswers(record) ? openPoints(record).map((point) => point.id) : []);
-  const history = Array.isArray(record.answerHistory) ? record.answerHistory.filter((entry) => isRecord(entry)) : [];
-  const migrations = record.migrations.map((migration) => {
-    const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
-    const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
-    const map = statementMap(migration, { answers: answers ?? {} });
-    const sourceLines = /* @__PURE__ */ new Map();
-    for (const statement of map?.statements ?? []) if (statement.landed?.kind === "leftover" && statement.landed.point && !sourceLines.has(statement.landed.point)) sourceLines.set(statement.landed.point, statement.line);
-    return {
-      id: migration.id,
-      type: migration.type,
-      source: migration.source,
-      target: migration.target,
-      separateSource: migration.separateSource,
-      summary: migration.summary,
-      status: headerStatus(migration.content),
-      proposedAt: migration.proposedAt ?? null,
-      continuingAt: migration.continuingAt ?? null,
-      group: groups.get(migration.id)?.group ?? migration.id,
-      outcome: groups.get(migration.id)?.outcome ?? null,
-      map,
-      points: (migration.points ?? []).map((point) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines, open, history }))
-    };
-  });
-  const ended = record.status === "failed" || record.status === "partly-applied";
-  const runs = ended ? await allRuns(projectRoot).catch(() => []) : [];
-  const answered = answers ? Object.values(answers).find((answer) => answer?.by) ?? null : null;
-  return {
-    id: record.id,
-    title: migrationRunTitle(record),
-    type: record.set.type,
-    typeLabel: FORMAT_LABELS[record.set.type] ?? record.set.type,
-    scope: record.set.scope ?? null,
-    formatVersion: record.set.formatVersion ?? null,
-    cause: record.cause,
-    status: record.status,
-    startedAt: record.startedAt ?? null,
-    endedAt: record.endedAt ?? null,
-    reason: typeof record.reason === "string" ? record.reason : null,
-    failure: record.failure ?? null,
-    launch: record.launch ?? null,
-    rerunOf: record.rerunOf ?? null,
-    by: record.by ?? null,
-    followedBy: ended ? followingRun(runs, record)?.id ?? null : null,
-    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
-    askedAt: record.question?.askedAt ?? null,
-    points: asked.length,
-    open: open.size,
-    answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
-    migrations
-  };
-}
-const headerStatus = (text) => typeof text === "string" ? /^Status:\s*(\S.*?)\s*$/m.exec(text.split(/\n## /)[0] ?? "")?.[1] ?? null : null;
 async function loadFormats(projectRoot) {
   let artifacts = [];
   try {
@@ -1767,7 +1697,6 @@ async function entityContext(projectRoot, ref) {
   if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
-  if (parsed?.kind === "migration-run") return migrationRunContext(projectRoot, ref, parsed.id);
   if (typeof ref !== "string" || !ref) throw new Error("A tab reference is required.");
   const prefixed = /^(attention|knowledge):(.+)$/.exec(ref);
   if (prefixed) {
@@ -1846,15 +1775,12 @@ function parseEntityRef(ref) {
   if (match) return { kind: "initiative", id: match[1] };
   match = /^slice:([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "slice", id: match[1], slug: match[2] };
-  match = /^migration-run:(.+)$/.exec(ref ?? "");
-  if (match && RUN_ID.test(match[1])) return { kind: "migration-run", id: match[1] };
   return null;
 }
 async function entityExists(projectRoot, ref) {
   const parsed = parseEntityRef(ref);
   if (!parsed) return false;
   if (SECTION_REFS.includes(parsed.kind) || parsed.kind === "knowledge") return true;
-  if (parsed.kind === "migration-run") return await readRun(projectRoot, parsed.id).catch(() => null) !== null;
   if (parsed.kind === "initiative") {
     const roadmap = await loadRoadmapView(projectRoot);
     if (roadmap.items.some((item) => item.id === parsed.id) || roadmap.unlisted.includes(parsed.id)) return true;
@@ -1874,7 +1800,6 @@ async function initiativeCode(projectRoot, view) {
 async function loadEntity(projectRoot, ref, options = {}) {
   const parsed = parseEntityRef(ref);
   if (!parsed) throw new Error(`Unknown entity reference: ${ref}`);
-  if (parsed.kind === "migration-run") return { ref, kind: "migration-run", data: await loadMigrationRunView(projectRoot, parsed.id) };
   if (parsed.kind === "attention") return { ref, kind: "attention", data: parsed.page ? await attentionPage(projectRoot, parsed.page) : await loadAttentionView(projectRoot) };
   if (parsed.kind === "roadmap") return { ref, kind: "roadmap", data: await loadRoadmapView(projectRoot) };
   if (parsed.kind === "requirements" || parsed.kind === "decisions") return { ref, kind: parsed.kind, data: await loadLibrary(projectRoot, parsed.kind) };

@@ -6,6 +6,7 @@ import { lstatSync, readdirSync, watch } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { execGit } from "../git.mjs";
+import { COMPUTERS } from "../workflow/record-store.mjs";
 const SKIPPED = /* @__PURE__ */ new Set([".git", ".prism-sync"]);
 const VERIFY_MS = 5e3;
 const WATCHED_VERIFY_MS = 3e4;
@@ -34,7 +35,12 @@ function reasonOf(type, target) {
   return "network";
 }
 const transient = (name) => name.endsWith(".lock") || name.startsWith(".") && name.endsWith(".tmp");
-const skipped = (relative) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
+const UNVIEWED = /* @__PURE__ */ new Set([COMPUTERS]);
+const skipped = (relative) => {
+  const segments = relative.split(/[\\/]/);
+  return UNVIEWED.has(segments[0]) || segments.some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
+};
+const listed = (name, relative) => !SKIPPED.has(name) && !(relative === "" && UNVIEWED.has(name));
 const gitHead = (root) => new Promise((resolve) => {
   execGit(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 1e4 }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 });
@@ -48,7 +54,7 @@ async function listing(folder, lines, relative = "") {
   }
   entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
   for (const entry of entries) {
-    if (SKIPPED.has(entry.name) || !entry.isDirectory() && transient(entry.name)) continue;
+    if (!listed(entry.name, relative) || !entry.isDirectory() && transient(entry.name)) continue;
     const child = relative ? `${relative}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       lines.push(`${folder}\0${child}\0d`);
@@ -79,7 +85,7 @@ async function folderListing(folder, lines, details, relative = "") {
   else {
     const own = [];
     for (const entry of entries) {
-      if (SKIPPED.has(entry.name) || entry.isDirectory() || transient(entry.name)) continue;
+      if (!listed(entry.name, relative) || entry.isDirectory() || transient(entry.name)) continue;
       const file = await lstat(path.join(absolute, entry.name)).catch(() => null);
       own.push(`${entry.name}\0${file ? `${file.size}\0${file.mtimeMs}` : "gone"}`);
     }
@@ -87,7 +93,7 @@ async function folderListing(folder, lines, details, relative = "") {
     details.set(absolute, { mtime: info.mtimeMs, line });
     lines.push(line);
   }
-  const folders = entries.filter((entry) => entry.isDirectory() && !SKIPPED.has(entry.name)).map((entry) => entry.name).sort();
+  const folders = entries.filter((entry) => entry.isDirectory() && listed(entry.name, relative)).map((entry) => entry.name).sort();
   lines.push(`${folder}\0${relative}\0folders\0${folders.join("\0")}`);
   for (const name of folders) await folderListing(folder, lines, details, relative ? `${relative}/${name}` : name);
 }

@@ -84,7 +84,8 @@ function withStartLines(hookOutput, event) {
   const added = hookOutput?.hookSpecificOutput?.additionalContext;
   return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...added ? [added] : [], ...lines].join("\n") } };
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   let event = null;
   let hookOutput = null;
   try {
@@ -97,13 +98,19 @@ async function main(input) {
   } catch {
   }
   const output = withStartLines(hookOutput, event);
-  if (output) process.stdout.write(`${JSON.stringify(output)}
+  if (output) written.push(`${JSON.stringify(output)}
 `);
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("record-session-facts", main);
 }
 export {
+  hookText,
   recordSessionFacts
 };

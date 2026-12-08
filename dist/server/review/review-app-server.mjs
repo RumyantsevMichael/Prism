@@ -37,7 +37,7 @@ import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, norma
 import { loadAttention, recheckViews } from "./workspace-model.mjs";
 import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs";
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
-import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
+import { checkoutWorkspace, folderGone, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
@@ -463,6 +463,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
   const currentProject = (view) => projects.get(projectId(view.root)) ?? membersOf(view)[0] ?? null;
   async function placeProject(project) {
+    project.placedGone = await folderGone(project.root);
     const found = await checkoutWorkspace(project.root);
     const previous2 = project.workspaceId;
     project.workspaceId = found.id;
@@ -650,17 +651,43 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (refuseChange(request, response)) return;
     await readBody(request);
     if (!added.has(id)) {
-      const known = (await workspaceList()).some((entry) => entry.id === id);
+      const listed = (await workspaceList()).find((entry) => entry.id === id);
+      if (listed?.missing) {
+        const view = workspaces.get(id);
+        await forgetGoneCheckouts(view);
+        if (view && workspaces.get(id) === view && !membersOf(view).length && !view.storeRoot) dropView(view);
+        if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
+        sendJson(response, 200, { removed: true, clone: null, message: `${listed.name} is no longer listed. Its records and its store were not changed.` });
+        return;
+      }
+      const known = Boolean(listed);
       sendJson(response, known ? 409 : 404, known ? { code: "workspace_not_added", message: "This workspace was not added from its store URL; it is listed while a checkout of it is registered." } : { code: "workspace_unknown", message: "No workspace has that id on this machine." });
       return;
     }
+    await forgetGoneCheckouts(workspaces.get(id));
     await forgetAddedView(id);
     const removed = await added.remove(id, { checkoutsNaming });
     addedUsage.delete(id);
     if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
     sendJson(response, 200, { removed: true, clone: removed.clone, message: removed.message });
   }
-  const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
+  async function workspaceList() {
+    for (const project of projects.values()) {
+      if (project.placedGone && !await folderGone(project.root)) await placeProject(project).catch(() => null);
+    }
+    return listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
+  }
+  async function forgetGoneCheckouts(view) {
+    const members = view ? membersOf(view) : [];
+    let forgot = 0;
+    for (const project of members) {
+      if (!await folderGone(project.root)) continue;
+      projects.delete(project.id);
+      forgot += 1;
+    }
+    if (forgot) await rememberProjects();
+    return forgot;
+  }
   const ownStoreFolder = (view) => storeFolder(view.identity, { ...process.env, PRISM_REVIEW_APP_DIR: directory });
   async function storeRegistrationsOf(view) {
     if (view.kind !== "store") return { remotes: /* @__PURE__ */ new Map(), unreadable: /* @__PURE__ */ new Set() };
@@ -771,14 +798,15 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
     }
   }
-  async function projectFor(projectRoot, { persist = true } = {}) {
+  async function projectFor(projectRoot, { persist = true, restored: restored2 = false } = {}) {
     if (typeof projectRoot !== "string" || !path.isAbsolute(projectRoot)) {
       throw statusError(400, "The projectRoot must be an absolute path.");
     }
-    const root2 = await realpath(projectRoot).catch(() => {
+    const gone = restored2 && await folderGone(projectRoot);
+    const root2 = gone ? path.resolve(projectRoot) : await realpath(projectRoot).catch(() => {
       throw statusError(400, "The projectRoot does not exist.");
     });
-    if (!(await stat(root2)).isDirectory()) {
+    if (!gone && !(await stat(root2)).isDirectory()) {
       throw statusError(400, "The projectRoot must be a directory.");
     }
     const id = projectId(root2);
@@ -1170,7 +1198,7 @@ Connection: close\r
   const restoredIntelligence = await readProjectDirectories(directory, "intelligence");
   const restoredRecords = await readProjectDirectories(directory, "records");
   for (const [index, root2] of restored.entries()) {
-    const project = await projectFor(root2, { persist: false }).catch(() => null);
+    const project = await projectFor(root2, { persist: false, restored: true }).catch(() => null);
     if (project) {
       project.lastSeen = restored.length - index;
       project.evidenceDirectories = restoredEvidence[root2] ?? [];

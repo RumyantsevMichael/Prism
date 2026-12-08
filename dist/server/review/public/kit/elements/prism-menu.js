@@ -235,8 +235,8 @@ class PrismMenu extends Base {
   }
   // The item's trailing action that an event came through, or null.
   actionFrom(event, item) {
-    const action = item.querySelector(":scope > [slot=action]");
-    return action && event.composedPath().includes(action) ? action : null;
+    const path = event.composedPath();
+    return [...item.querySelectorAll(":scope > [slot=action]")].find((action) => path.includes(action)) ?? null;
   }
   /** Sends prism-action with the item's value and its action's, without choosing the item, and closes the menu. */
   act(item, action) {
@@ -263,16 +263,22 @@ class PrismMenu extends Base {
     const items = this.enabledItems;
     const current = this.itemFrom(event);
     const action = current ? this.actionFrom(event, current) : null;
-    const trailing = current?.querySelector(":scope > [slot=action]:not([disabled])");
+    const trailing = current ? [...current.querySelectorAll(":scope > [slot=action]:not([disabled])")] : [];
     if (action && (event.key === "Enter" || event.key === " ")) return;
     if (action && event.key === "ArrowLeft") {
       event.preventDefault();
-      current.focus();
+      const before = trailing[trailing.indexOf(action) - 1];
+      (before ?? current).focus();
       return;
     }
-    if (!action && trailing && event.key === "ArrowRight") {
+    if (action && event.key === "ArrowRight") {
       event.preventDefault();
-      trailing.focus();
+      trailing[trailing.indexOf(action) + 1]?.focus();
+      return;
+    }
+    if (!action && trailing.length && event.key === "ArrowRight") {
+      event.preventDefault();
+      trailing[0].focus();
       return;
     }
     let next = null;

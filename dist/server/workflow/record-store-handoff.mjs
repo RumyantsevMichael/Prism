@@ -2,6 +2,8 @@
 import readline from "node:readline";
 import { configureRecordSync, markManagedStore, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { nameProcess } from "../process-title.mjs";
+nameProcess("store-sync");
 let stores = [];
 const lines = readline.createInterface({ input: process.stdin });
 lines.on("line", (line) => {

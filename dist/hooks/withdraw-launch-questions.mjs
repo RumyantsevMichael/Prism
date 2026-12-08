@@ -28,17 +28,24 @@ async function withdrawLaunchQuestions({ input = process.stdin, environment = pr
   }
   return null;
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   configureRecordSync({ pullOnRead: false });
   try {
     await withdrawLaunchQuestions({ input });
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("withdraw-launch-questions", main);
 }
 export {
+  hookText,
   withdrawLaunchQuestions
 };

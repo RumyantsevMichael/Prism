@@ -2922,6 +2922,34 @@ prism-inline-note > [slot="start"] {
   align-self: center;
 }
 
+/* ---------- prism-facts: each term beside its value in two columns, a long value wrapping inside the list ---------- */
+
+prism-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--prism-space-2) var(--prism-space-5);
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+prism-facts > dt {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+}
+
+prism-facts > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- prism-claim: an agent avatar, the holder, the activity with its phase facet, and the time left ---------- */
 
 prism-claim {
@@ -3525,26 +3553,36 @@ prism-doc img {
   border-radius: var(--prism-radius-md);
 }
 
-/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside. */
-prism-doc > [data-diff] {
+/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside.
+   An item of a top-level list is a block of its own, so an added or removed bullet takes the same marks inside its list. */
+prism-doc > [data-diff],
+prism-doc > :is(ul, ol) > li[data-diff] {
   padding-inline-start: var(--prism-space-4);
   border-inline-start: var(--prism-stroke-strong) solid var(--diff-edge);
   border-radius: 0 var(--prism-radius-xs) var(--prism-radius-xs) 0;
   background: var(--diff-fill);
 }
 
-prism-doc > [data-diff="added"] {
+prism-doc > :is(ul, ol) > li[data-diff] {
+  padding-inline-start: var(--prism-space-2);
+}
+
+prism-doc [data-diff="added"] {
   --diff-edge: var(--prism-color-diff-added);
   --diff-fill: var(--prism-color-diff-added-soft);
 }
 
-prism-doc > [data-diff="removed"] {
+prism-doc [data-diff="removed"] {
   --diff-edge: var(--prism-color-diff-removed);
   --diff-fill: var(--prism-color-diff-removed-soft);
+}
+
+prism-doc > [data-diff="removed"],
+prism-doc > :is(ul, ol) > li[data-diff="removed"] {
   text-decoration: line-through;
 }
 
-prism-doc > [data-diff="changed"] {
+prism-doc [data-diff="changed"] {
   --diff-edge: var(--prism-color-warning);
   --diff-fill: transparent;
 }
@@ -3646,6 +3684,20 @@ prism-doc[notes] :is(h1, h2, h3, h4, h5, h6)[data-block] > .md-note {
 
 prism-doc[notes] [data-block]:is(:hover, :focus-within, [data-noting]) > .md-note {
   visibility: visible;
+}
+
+/* The gutter from a block to its note button counts as the block, so the pointer that leaves the text for the button keeps the button shown on the way. */
+prism-doc[notes] [data-block]:not(h1, h2, h3, h4, h5, h6)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+}
+
+prism-doc[notes] li[data-block]::before {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
 }
 
 /* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
@@ -3889,8 +3941,10 @@ prism-note[collapsed] > .prism-note-text {
   white-space: nowrap;
 }
 
-prism-note[collapsed] > .prism-note-text > * {
+/* The text's own paragraphs keep to the cut line too, whatever white space a note's text asks for when open. */
+prism-note[collapsed] > .prism-note-text * {
   display: inline;
+  white-space: inherit;
 }
 
 prism-note[collapsed] .prism-note-labels {

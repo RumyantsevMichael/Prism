@@ -1,12 +1,14 @@
 // Generated from src/server/review/public/views/block-diff.ts by scripts/native-build/compile.mjs.
 import { diffItems } from "./line-diff.js";
 const SIMILAR = 0.4;
-const blocksOf = (html) => {
+const LIST = /^(UL|OL)$/;
+const blocksOf = (holder) => [...holder.children].flatMap((child) => LIST.test(child.tagName) ? [...child.children].filter((item) => item.tagName === "LI") : [child]);
+const holderOf = (html) => {
   const holder = document.createElement("div");
   holder.innerHTML = html;
-  return [...holder.children];
+  return holder;
 };
-const keyOf = (block) => block.outerHTML.replace(/\sid="[^"]*"/g, "");
+const keyOf = (block) => `${block.tagName === "LI" ? `${block.parentElement.tagName}:` : ""}${block.outerHTML.replace(/\s(?:id|data-block)="[^"]*"/g, "")}`;
 const words = (text) => text.split(/\s+/).filter(Boolean);
 function similarity(left, right) {
   const a = new Set(words(left.textContent)), b = new Set(words(right.textContent));
@@ -96,30 +98,70 @@ const marked = (block, change) => {
   block.dataset.diff = change;
   return block;
 };
+function place(holder, cursor, block, listTag) {
+  const item = block.tagName === "LI";
+  if (cursor === null) {
+    const first = holder.firstElementChild;
+    if (item && first && LIST.test(first.tagName)) first.prepend(block);
+    else if (item) holder.prepend(wrapped(block, listTag));
+    else holder.prepend(block);
+    return;
+  }
+  const inList = cursor.tagName === "LI";
+  if (item && inList) cursor.after(block);
+  else if (item) cursor.after(wrapped(block, listTag));
+  else if (inList) splitAfter(cursor).after(block);
+  else cursor.after(block);
+}
+const wrapped = (item, tag) => {
+  const list = document.createElement(tag);
+  list.append(item);
+  return list;
+};
+function splitAfter(item) {
+  const list = item.parentElement;
+  const rest = [];
+  for (let next = item.nextElementSibling; next; next = next.nextElementSibling) rest.push(next);
+  if (rest.length) {
+    const tail = list.cloneNode(false);
+    tail.removeAttribute("start");
+    tail.append(...rest);
+    list.after(tail);
+  }
+  return list;
+}
 function blockDiff(beforeHtml, afterHtml) {
-  const before = blocksOf(beforeHtml), after = blocksOf(afterHtml);
+  const holder = holderOf(afterHtml);
+  const before = blocksOf(holderOf(beforeHtml)), after = blocksOf(holder);
   const ops = diffItems(before.map(keyOf), after.map(keyOf));
   if (!ops) return null;
-  const out = [];
   let changes = 0;
+  let cursor = null;
+  const putBack = (del) => {
+    const block = removed(before[del].cloneNode(true));
+    place(holder, cursor, block, before[del].parentElement?.tagName === "OL" ? "ol" : "ul");
+    cursor = block;
+  };
   const flush = (dels2, adds2) => {
     let next = 0;
     for (const add of adds2) {
       const block = after[add];
       const found = dels2.findIndex((del, index) => index >= next && before[del].tagName === block.tagName && similarity(before[del], block) >= SIMILAR);
       if (found === -1) {
-        out.push(marked(block, "added"));
+        marked(block, "added");
+        cursor = block;
         changes++;
         continue;
       }
-      for (const del of dels2.slice(next, found)) out.push(removed(before[del]));
+      for (const del of dels2.slice(next, found)) putBack(del);
       changes += found - next;
       markWords(block, before[dels2[found]]);
-      out.push(marked(block, "changed"));
+      marked(block, "changed");
+      cursor = block;
       changes++;
       next = found + 1;
     }
-    for (const del of dels2.slice(next)) out.push(removed(before[del]));
+    for (const del of dels2.slice(next)) putBack(del);
     changes += dels2.length - next;
   };
   let dels = [], adds = [];
@@ -130,14 +172,17 @@ function blockDiff(beforeHtml, afterHtml) {
       flush(dels, adds);
       dels = [];
       adds = [];
-      out.push(after[entry.after]);
+      cursor = after[entry.after];
     }
   }
   flush(dels, adds);
-  return { html: out.map((block) => block.outerHTML).join(""), changes };
+  return { html: holder.innerHTML, changes };
 }
 function removed(block) {
-  for (const node of [block, ...block.querySelectorAll("[id]")]) node.removeAttribute("id");
+  for (const node of [block, ...block.querySelectorAll("[id], [data-block]")]) {
+    node.removeAttribute("id");
+    node.removeAttribute("data-block");
+  }
   return marked(block, "removed");
 }
 export {

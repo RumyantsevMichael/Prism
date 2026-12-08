@@ -885,9 +885,15 @@ async function recordSessionTrace({
     return { status: "ignored", reasonCode: SESSION_TRACE_REASON.INVALID_EVENT };
   }
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   configureRecordSync({ pullOnRead: false });
   await recordSessionTrace({ input });
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
@@ -895,5 +901,6 @@ if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
 }
 export {
   createSessionTraceNormalizer,
+  hookText,
   recordSessionTrace
 };

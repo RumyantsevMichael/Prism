@@ -13,6 +13,7 @@ import { artifactKinds, parseWorkflowConfig, readWorkflowConfig } from "../workf
 import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listRecordStoreOtherCopies, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, storeFormatOf, withRecordReads } from "../workflow/record-store.mjs";
 import { storeFormatMessage } from "../workflow/store-format.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
+import { proposedFile } from "../workflow/proposed-files.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
 import { readProjectSettingsView } from "./project-settings-view.mjs";
@@ -463,10 +464,10 @@ async function readReviewed(projectRoot, file) {
 async function reviewedStoreArtifact(projectRoot, file, options) {
   const stored = await reviewStoreArtifact(projectRoot, file, options);
   if (stored === null) throw Object.assign(new Error(`${file} is not in the record store.`), { code: "ENOENT" });
-  const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
+  const { scope, version, accepted, changed, acceptedFrom, baseline, approvals, proposed, sources, sourceOf, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = stored;
   const location = await artifactStoreLocation(projectRoot, { path: file, scope }).catch(() => null);
   const target = typeof location === "string" ? { target: `artifact:${scope.label}:${location.slice(scopePrefix(scope).length)}` } : {};
-  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, ...target } };
+  return { content: stored.bytes.toString("utf8"), modifiedAt: stored.modifiedAt, artifact: { scope, version, accepted, changed, acceptedFrom, baseline, approvals, ...proposed ? { proposed } : {}, sources: sources ?? [], sourceOf: sourceOf ?? null, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, ...target } };
 }
 async function loadArtifact(projectRoot, artifactPath, { commentOffset = 1, noteOffset = 1 } = {}) {
   if (await inArtifactStore(projectRoot, artifactPath)) {
@@ -1460,9 +1461,9 @@ function createProjectReview({
     const held = new Set((stored?.entries ?? []).map((entry) => entry.location));
     const content = read.bytes.toString("utf8");
     const links = location.toLowerCase().endsWith(".md") ? resolveLinks({ content, location, ...await linkContext(read.scope), scopes: stored?.scopes ?? null, has: (candidate) => held.has(candidate) }) : [];
-    const { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
+    const { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks } = read;
     const below = location.slice(scopePrefix(scope).length);
-    const artifact = { scope, version, accepted, changed, acceptedFrom, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
+    const artifact = { scope, version, accepted, changed, acceptedFrom, baseline, approvals, comments, totalComments, nextCommentOffset, notes, totalNotes, nextNoteOffset, blocks, target: `artifact:${scope.label}:${below}` };
     const answer = { ref, path: ref, location, scope, content, modifiedAt: read.modifiedAt, artifact, links, unresolvedLinks: links.filter((link) => link.resolved === false).length };
     if (path.posix.extname(location).toLowerCase() === ".json") Object.assign(answer, { diagrams: [] }, await loadJsonArtifact(projectRoot, location, content));
     else answer.diagrams = await storeDiagrams(location, content, links, held);
@@ -1796,7 +1797,11 @@ function createProjectReview({
       send(response, 200, JSON.stringify(await entityContext(projectRoot, url.searchParams.get("ref"))), "application/json; charset=utf-8");
     } else if (route === "/api/entity") {
       const ref = url.searchParams.get("ref");
-      if (["initiative", "slice", "migration-run"].includes(parseEntityRef(ref)?.kind) && !await entityExists(projectRoot, ref)) {
+      if (typeof ref === "string" && ref.startsWith("migration-run:")) {
+        send(response, 404, "The review app shows no page for a format migration run; its files show it on their own pages.");
+        return;
+      }
+      if (["initiative", "slice"].includes(parseEntityRef(ref)?.kind) && !await entityExists(projectRoot, ref)) {
         send(response, 404, "The item no longer exists in this project.");
         return;
       }
@@ -1866,7 +1871,8 @@ function createProjectReview({
         return;
       }
       const { artifacts, sources } = await listedFiles(projectRoot, [artifactPath]);
-      if (!artifacts.includes(artifactPath) && !sources.includes(artifactPath)) {
+      const proposing = await inArtifactStore(projectRoot, artifactPath) && !artifacts.includes(artifactPath) ? await proposedFile(projectRoot, artifactPath).catch(() => null) : null;
+      if (!artifacts.includes(artifactPath) && !sources.includes(artifactPath) && !proposing) {
         send(response, 404, "The file is not available for review.");
         return;
       }

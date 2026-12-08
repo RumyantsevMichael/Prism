@@ -69,6 +69,7 @@ import { PrismMaximize } from "./elements/prism-maximize.js";
 import { PrismContents } from "./elements/prism-contents.js";
 import { PrismLineDelta } from "./elements/prism-line-delta.js";
 import { PrismInlineNote } from "./elements/prism-inline-note.js";
+import { PrismFacts } from "./elements/prism-facts.js";
 import { PrismNoteMarker } from "./elements/prism-note-marker.js";
 import { PrismNoteNav } from "./elements/prism-note-nav.js";
 import { PrismNote } from "./elements/prism-note.js";
@@ -143,6 +144,7 @@ const KIT_ELEMENTS = [
   PrismStatus,
   PrismLineDelta,
   PrismInlineNote,
+  PrismFacts,
   PrismNoteMarker,
   PrismNoteNav,
   PrismNote,

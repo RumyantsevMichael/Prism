@@ -59,20 +59,27 @@ async function offerPrism({ input = process.stdin, environment = process.env } =
   const initiatives = config.exists ? [...new Set((await openGates(projectRoot).catch(() => [])).filter(({ gate }) => !gate.answer).map(({ initiative }) => initiative))] : [];
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: offerText({ configured: config.exists, initiatives }) } };
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   configureRecordSync({ pullOnRead: false });
   try {
     const output = await offerPrism({ input });
-    if (output) process.stdout.write(`${JSON.stringify(output)}
+    if (output) written.push(`${JSON.stringify(output)}
 `);
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("offer-prism", main);
 }
 export {
+  hookText,
   offerPrism,
   offerText
 };

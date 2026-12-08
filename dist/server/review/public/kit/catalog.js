@@ -9,6 +9,7 @@ const canvasOf = (scale, extra = "") => `<prism-canvas class="catalog-canvas" sc
 const TONES = ["neutral", "accent", "danger", "warning", "success", "info"];
 const html = escapeHtml;
 const noteOf = (tone, text) => `<prism-inline-note tone="${tone}"><prism-icon slot="start" name="${tone}" size="xs"></prism-icon>${text}</prism-inline-note>`;
+const factsOf = (facts) => `<prism-facts>${facts.map(([term, value2]) => `<dt>${html(term)}</dt><dd>${html(value2)}</dd>`).join("")}</prism-facts>`;
 let ids = 0;
 const id = (prefix) => `${prefix}-${ids += 1}`;
 const repeat = (count, make) => Array.from({ length: count }, (_, index) => make(index)).join("");
@@ -17,7 +18,8 @@ function menuFor(items, { caption = "Open the menu", heading = "", keys = "", wi
   const title = heading ? ` heading="${html(heading)}"${keys ? ` keys="${html(keys)}"` : ""}` : "";
   return `<prism-button id="${trigger}">${caption}<prism-icon name="chevron-down" size="sm"></prism-icon></prism-button><prism-menu for="${trigger}"${title}${wide ? ' size="wide" sheet' : ""}>${items}</prism-menu>`;
 }
-const gearOf = (name) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
+const gearOf = (name, disabled = false) => `<prism-button slot="action" value="settings" variant="ghost" size="sm" shape="square" label="Settings of ${html(name)}"${disabled ? " disabled" : ""}><prism-icon name="settings" size="sm"></prism-icon></prism-button>`;
+const removeOf = (name) => `<prism-button slot="action" value="remove" variant="ghost" size="sm" shape="square" label="Remove ${html(name)} from the list" tip="Remove from the list"><prism-icon name="close" size="sm"></prism-icon></prism-button>`;
 const themeItems = `<prism-menu-group label="Theme"><prism-menu-item type="radio" value="system" checked>System</prism-menu-item><prism-menu-item type="radio" value="light">Light</prism-menu-item><prism-menu-item type="radio" value="dark">Dark</prism-menu-item></prism-menu-group>`;
 const densityItems = `<prism-menu-group label="Density"><prism-menu-item type="radio" value="compact" checked>Compact</prism-menu-item><prism-menu-item type="radio" value="comfortable">Comfortable</prism-menu-item></prism-menu-group>`;
 const themeTiles = `<prism-menu-group label="Theme" layout="tiles"><prism-menu-item type="radio" variant="tile" preview="system" value="system" checked><prism-icon name="monitor" size="xs"></prism-icon>System</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="light" value="light"><prism-icon name="sun" size="xs"></prism-icon>Light</prism-menu-item><prism-menu-item type="radio" variant="tile" preview="dark" value="dark"><prism-icon name="moon" size="xs"></prism-icon>Dark</prism-menu-item></prism-menu-group>`;
@@ -115,6 +117,7 @@ function anchoredFor(caption, body, { heading, foot = "", below = false }) {
   return `<prism-button data-anchors="${popover}"${below ? " data-below" : ""}>${caption}</prism-button><prism-popover id="${popover}" heading="${heading}">${body}${foot ? `<div slot="foot">${foot}</div>` : ""}</prism-popover>`;
 }
 const noteAuthor = (name, { agent = false, item = "", time = "2 min" } = {}) => `<span slot="author"><prism-avatar${agent ? "" : ` kind="person" hue="2"`} name="${html(name)}"></prism-avatar><strong>${html(name)}</strong>${item ? `<span>${html(item)}</span>` : ""}<prism-time>${time}</prism-time></span>`;
+const prismAuthor = (time = "9 min") => `<span slot="author"><prism-avatar kind="prism" name="Prism"></prism-avatar><strong>Prism</strong><prism-time>${time}</prism-time></span>`;
 const noteActions = (author = false) => `<div slot="actions"><prism-button size="sm" variant="ghost">Reply</prism-button><prism-button size="sm" variant="ghost">Mark addressed</prism-button>${author ? `<prism-button size="sm" variant="ghost">Edit</prism-button>` : ""}</div>`;
 const noteThread = (count) => `<ol slot="thread">${repeat(count, (index) => `<li><strong>${index % 2 ? "Claude" : "Dana Okafor"}</strong> Reply ${index + 1} on the export's signature.</li>`)}</ol>`;
 const mentionKinds = `<prism-mention-kind value="item" label="Work item" hint="Reaches the sessions working on it now"><prism-list-item value="billing">Billing</prism-list-item><prism-list-item value="reports">Export activity reports</prism-list-item></prism-mention-kind><prism-mention-kind value="session" label="Agent session" hint="Continues that session's work"><prism-list-item value="session-0123456789abcdef">Claude \xB7 Authorize report access</prism-list-item><prism-list-item value="session-fedcba9876543210">Codex \xB7 Retry timed-out requests</prism-list-item></prism-mention-kind>`;
@@ -143,6 +146,7 @@ const SPECIMENS = {
     square: `<prism-button variant="status" shape="square" label="Settings" tip="Settings (Ctrl ,)"><prism-icon name="settings" size="sm"></prism-icon></prism-button><prism-button variant="ghost" shape="square" label="Hide the sidebar"><prism-icon name="panel-left" size="sm"></prism-icon></prism-button>`,
     menu: `<prism-button size="sm"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button><prism-button size="sm" variant="ghost"><prism-icon name="clock" size="xs"></prism-icon><span>3 h 55 min active</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>`,
     shrink: `<span class="catalog-narrow"><prism-button variant="chrome" shrink><prism-avatar kind="workspace" name="P" aria-hidden="true"></prism-avatar><span>payments-platform / feature/retry-total-deadline</span><prism-badge variant="count" tone="danger">12</prism-badge><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button></span>`,
+    "shrink-name": `<span class="catalog-narrow"><prism-button variant="ghost" size="sm" shrink><prism-avatar kind="agent" size="sm" name="Claude Code on ${UNBROKEN}" aria-hidden="true"></prism-avatar><strong>Claude Code on ${UNBROKEN}</strong><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button></span>`,
     badge: `<prism-button variant="ghost" label="Attention, 5 items"><prism-icon name="bell"></prism-icon><prism-badge slot="badge" solid size="sm">5</prism-badge></prism-button>`,
     text: `<prism-button size="sm" variant="primary" text="Answer"></prism-button><prism-button size="sm" variant="ghost" text="Stop"></prism-button>`,
     "text-icon": `<prism-button variant="primary" icon="lock" text="Allow"></prism-button><prism-button size="sm" icon="play" text="Launch"></prism-button>`,
@@ -251,6 +255,7 @@ const SPECIMENS = {
   },
   "prism-menu-item": {
     action: menuFor(`<prism-menu-item value="copy">Copy link</prism-menu-item><prism-menu-item type="radio" value="exports" checked>Exports${gearOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}${gearOf("the long workspace")}</prism-menu-item>`),
+    actions: menuFor(`<prism-menu-item type="radio" value="exports" checked>Exports<span slot="detail">Records kept in the project \xB7 1 checkout</span>${gearOf("Exports")}${removeOf("Exports")}</prism-menu-item><prism-menu-item type="radio" value="long">${LONG}<span slot="hint">folder missing</span><span slot="detail">/Users/dana/work/${UNBROKEN}</span>${gearOf("the long workspace", true)}${removeOf("the long workspace")}</prism-menu-item>`),
     radio: menuFor(`<prism-menu-item type="radio" value="light">Light</prism-menu-item>`),
     checked: menuFor(`<prism-menu-item type="radio" value="dark" checked>Dark</prism-menu-item>`),
     checkbox: menuFor(`<prism-menu-item type="checkbox" value="wrap" checked>Wrap lines</prism-menu-item>`),
@@ -354,6 +359,7 @@ const SPECIMENS = {
   },
   "prism-avatar": {
     workspace: `<prism-avatar kind="workspace" name="payments"></prism-avatar><prism-avatar kind="workspace" name="demo"></prism-avatar>`,
+    prism: `<prism-avatar kind="prism" name="Prism"></prism-avatar><prism-avatar kind="prism" name="Prism" size="sm"></prism-avatar><prism-avatar kind="prism" name="Prism" size="lg"></prism-avatar>`,
     agent: `<prism-avatar kind="agent" name="Claude on build-2"></prism-avatar><prism-avatar kind="agent" name="Codex on ci" size="sm"></prism-avatar><prism-avatar kind="agent" name="Claude on vm" size="lg"></prism-avatar>`,
     person: repeat(4, (index) => `<prism-avatar kind="person" name="Ada Lovelace" hue="${index + 1}"></prism-avatar>`) + `<prism-avatar kind="person" name="Grace Hopper" hue="3" size="lg"></prism-avatar>`,
     live: `<prism-avatar kind="agent" name="Claude on build-2" live></prism-avatar><prism-avatar kind="agent" name="Codex on ci" live breathing></prism-avatar>`,
@@ -591,7 +597,7 @@ const SPECIMENS = {
     default: `<prism-doc><h3>Contract</h3><p>The review server serves every file under the kit folder.</p></prism-doc>`,
     rich: `<prism-doc><h2>Retries</h2><p>A request retries with <code>backoff</code> until <a href="#entry-prism-doc">a total deadline</a>.</p><ul><li>Each retry waits longer.</li><li>No retry outlives the deadline.</li></ul><blockquote><p>Retries never hide a failure.</p></blockquote><table><tr><th>Term</th><th>Meaning</th></tr><tr><td>Deadline</td><td>The time the last retry must end by.</td></tr></table><pre><code><span class="tok-keyword">const</span> deadline = <span class="tok-number">30</span>;</code></pre></prism-doc>`,
     notes: noteDoc(`<h3 data-block="0">Signed export</h3><p data-block="1">The system shall produce a report <mark data-notes="n-1">signed with the <mark data-notes="n-1 n-2">service key</mark></mark> within one minute.<prism-note-marker count="2" state="open" label="2 open notes"></prism-note-marker></p><p data-block="2" data-notes="n-3" data-current>A signature lets a reader check the report.<prism-note-marker count="1" state="open" current label="1 open note"></prism-note-marker></p><p data-block="3" data-notes="n-4" data-tone="changed">Downloads need a fresh sign-in.<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker></p><p data-block="4">An addressed note highlights nothing.<prism-note-marker count="12" state="addressed" label="12 addressed notes"></prism-note-marker></p>`),
-    diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p></prism-doc>`,
+    diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p><ul><li>Recover from short failures.</li><li data-diff="added">Count the deadline from the first attempt.</li><li data-diff="removed">Retry forever.</li></ul></prism-doc>`,
     "long-text": `<prism-doc><h3>${LONG}</h3><p>${LONG} ${LONG}</p></prism-doc>`,
     "unbroken-name": `<prism-doc><h3>${UNBROKEN}</h3><p><code>${UNBROKEN}</code></p><table><tr><th>${UNBROKEN}</th><td>${UNBROKEN}</td></tr></table></prism-doc>`
   },
@@ -744,6 +750,12 @@ const third = 3;</code></pre></prism-code>`,
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
   },
+  "prism-facts": {
+    default: factsOf([["Harness", "Claude Code"], ["Computer", "studio"], ["Checkout", "payments-platform/main"], ["Asked", "14 min ago"]]),
+    "long-value": `<div class="catalog-narrow">${factsOf([["Harness", "Claude Code"], ["Checkout", "payments-platform/feature/retry-total-deadline \xB7 cloud session"]])}</div>`,
+    "long-text": `<div class="catalog-narrow">${factsOf([["Harness", LONG], ["Computer", LONG]])}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`
+  },
   "prism-note-marker": {
     open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,
     addressed: `<prism-note-marker count="2" state="addressed" label="2 addressed notes"></prism-note-marker>`,
@@ -763,6 +775,8 @@ const third = 3;</code></pre></prism-code>`,
   "prism-note": {
     open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
     question: `<prism-note type="question" state="open">${noteAuthor("Claude", { agent: true, item: "Authorize report access" })}<p>Should links expire after one hour?</p>${noteActions()}</prism-note>`,
+    "prism-question": `<prism-note type="question" state="open">${prismAuthor()}<p class="note-text">Which value is missing?</p><div class="note-gate"><p class="note-gate-context">The source never gave this value, so the format marks it unknown until you give it.</p><p class="note-gate-recommended"><prism-icon name="info" size="xs"></prism-icon><span><strong>Recommended: </strong>Ubiquitous: the requirement holds at all times.</span></p><div class="note-gate-form"><prism-field type="text" label="Value" value="Ubiquitous"></prism-field><p class="note-gate-hint muted">Prism applies this file once its last point is answered.</p><div class="note-gate-actions"><prism-button variant="primary">Send answer</prism-button></div></div></div></prism-note>`,
+    "prism-settled": `<prism-note type="comment" state="addressed" collapsed>${prismAuthor()}<p class="note-text">The source's entry and this file's entry say the same in other words, so the file keeps its own.</p></prism-note>`,
     changed: `<prism-note type="comment" state="open" changed>${noteAuthor("Dana Okafor")}<p slot="on">Written on \u201Clinks expire\u201D</p><blockquote slot="earlier">Requirement: links expire.</blockquote><p>Is an hour enough?</p>${noteActions()}</prism-note>`,
     gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on \u201C<s>Scheduled exports</s>\u201D</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
     addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,

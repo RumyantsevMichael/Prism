@@ -6,7 +6,7 @@ import { isExpired } from "./claim-index.js";
 import { currentPhase } from "./slice.js";
 import { agoText, sinceText, timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
-import { POINT_KINDS, rerunRun, scopeWords, whereChip } from "./format-migration.js";
+import { askingSheet, failedSheet, groupFile, groupTitle, rerunRun, whereChip } from "./migration-groups.js";
 import { createActionList } from "./actions.js";
 const GATE_LABELS = {
   "visual-review": "Visual review",
@@ -118,6 +118,10 @@ const ASKER_STATES = {
   }
 };
 const askerName = (asker) => asker.known ? `${asker.harness ?? "An unnamed harness"} on ${asker.machine ?? "an unnamed machine"}` : "An unknown session";
+const UNVERIFIED_OWNER = {
+  label: "Owner not verified",
+  tip: "Prism knows this cloud session but not which Claude account started it, because an older Prism asked this question. Your answer tries to wake it from this computer. If another account owns it, Claude Code refuses and the card says so. You can always open it from the link."
+};
 function gateWithdraw(item) {
   if (item.answer || item.unavailable || !item.asker || item.asker.state === "waiting" || item.asker.state === "open") return "";
   return `<div class="gate-withdraw" data-gate="${escapeHtml(item.id)}" data-withdraw-target="${escapeHtml(answerTarget(item))}"></div>`;
@@ -142,18 +146,32 @@ function continuationLine(continuation) {
   const words = continuation.state === "delivered" || continuation.state === "started" ? `Continued ${liveTime(continuation.at)}: ${escapeHtml(`${CONTINUED[continuation.kind] ?? "Continued the work"} on ${machine}`)}` : escapeHtml(continuation.state === "failed" ? `The work did not continue: ${continuation.reason ?? "Prism gave no reason."}` : continuation.state === "claimed" ? `${machine} is continuing the work.` : continuation.state === "pending" ? continuation.reason ?? `Waiting for ${machine} to continue the work.` : `Nothing continues the work: ${continuation.reason ?? "no way to continue applies."}`);
   return `<p class="gate-asker-note gate-continuation" data-continuation="${escapeHtml(continuation.state)}"><prism-icon name="${look.icon}" size="xs" tone="${look.tone}"></prism-icon><span>${words}</span></p>`;
 }
+let askerSequence = 0;
+function askerDetails(asker, id) {
+  const checkout = `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " \xB7 cloud session" : ""}`;
+  const facts = [["Harness", escapeHtml(asker.harness ?? "An unnamed harness")], ["Computer", escapeHtml(asker.machine ?? "an unnamed machine")], ["Checkout", escapeHtml(checkout)], ["Asked", liveTime(asker.askedAt)]];
+  const link = asker.session?.url ? `<p class="gate-asker-session"><prism-chip tone="accent" href="${escapeHtml(asker.session.url)}" target="_blank"><prism-icon slot="start" name="external"></prism-icon>Open session</prism-chip></p>` : "";
+  return `<prism-popover class="gate-asker-popover" for="${id}" heading="${escapeHtml(askerName(asker))}"><prism-facts>${facts.map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`).join("")}</prism-facts>${link}</prism-popover>`;
+}
 function gateAsker(item) {
   const asker = item.asker;
   if (!asker) return "";
   const where2 = asker.known ? `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " \xB7 cloud session" : ""}` : "";
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
-  const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(look.label)}" tip="${escapeHtml(look.tip(asker))}" tabindex="0"></prism-icon>`;
+  const unverified = look === ASKER_STATES.unknown && asker.cloud && asker.accountKnown === false;
+  const label = unverified ? UNVERIFIED_OWNER.label : look.label;
+  const tip = unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
+  const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(label)}" tip="${escapeHtml(tip)}" tabindex="0"></prism-icon>`;
   const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
+  const name = escapeHtml(askerName(asker));
+  const avatar = (extra = "") => `<prism-avatar kind="agent" size="sm" name="${name}"${asker.state === "waiting" ? " live" : ""}${extra}></prism-avatar>`;
+  const id = `gate-asker-${++askerSequence}`;
+  const line = asker.known ? `<div class="gate-asker-text"><p class="gate-asker-who"><prism-button id="${id}" variant="ghost" size="sm" shrink>${avatar(' aria-hidden="true"')}<strong class="gate-asker-name">${name}</strong><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>${state}</p>${where2 ? `<p class="gate-asker-where">${escapeHtml(where2)}</p>` : ""}</div>` : `${avatar()}<div class="gate-asker-text"><p class="gate-asker-who"><strong>${name}</strong>${state}</p></div>`;
   return `<section class="gate-asker" aria-label="Asked by">
     <p class="label-caps">Asked by</p>
-    <div class="gate-asker-line"><prism-avatar kind="agent" size="sm" name="${escapeHtml(askerName(asker))}"${asker.state === "waiting" ? " live" : ""}></prism-avatar><div class="gate-asker-text"><p class="gate-asker-who"><strong>${escapeHtml(askerName(asker))}</strong>${state}</p>${where2 ? `<p class="gate-asker-where">${escapeHtml(where2)}</p>` : ""}</div></div>
+    <div class="gate-asker-line">${line}</div>
     ${asker.reach ? `<p class="gate-asker-note">${escapeHtml(asker.reach)}</p>` : ""}${wake}${gateHolder(item)}
-  </section>`;
+  </section>${asker.known ? askerDetails(asker, id) : ""}`;
 }
 function gateHolder(item) {
   const claim = liveHolder(item);
@@ -265,7 +283,7 @@ function answerSlot(item) {
   return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
 }
 const ARCHIVE_SESSION = (launch) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
-function answerFormOptions(item, { beside = null } = {}) {
+function answerFormOptions(item, { beside = null, submitLabel = null } = {}) {
   return {
     heading: "Your answer",
     // The answer ends in its Deliver group: where it goes, then Withdraw beside its submit button, with no hint line.
@@ -278,7 +296,7 @@ function answerFormOptions(item, { beside = null } = {}) {
       const words = answerState(item, { choice: form.input.choice ?? null, note: form.input.note ?? "" });
       return {
         field: { note: { label: noteLabel(words), placeholder: words.notePlaceholder } },
-        submit: { label: words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
+        submit: { label: submitLabel ?? words.submitLabel, variant: words.choice === "request-changes" ? "danger" : "primary" },
         ready: form.ready
       };
     }
@@ -526,18 +544,15 @@ function mountAnswers(container, ctx, gates) {
   for (const slot of container.querySelectorAll(".gate-answer-form[data-answer-target]")) {
     const item = gates.find((gate) => gate.id === slot.dataset.gate && answerTarget(gate) === slot.dataset.answerTarget);
     if (!item) continue;
-    const target = slot.dataset.answerTarget;
     const withdraw = slot.closest(".gate-answer")?.querySelector(".gate-withdraw[data-withdraw-target]") ?? null;
-    lists.push(createActionList({
+    lists.push(answerList({
       root: slot,
-      targets: [target],
+      item,
       api: ctx.actionApi,
       drafts,
       renderMarkdown: ctx.renderMarkdown ?? null,
-      groups: ["Question"],
-      actions: ["gate.answer"],
-      emptyText: "This question takes no answer here.",
-      form: answerFormOptions(item, { beside: withdraw ? () => withdraw : null }),
+      rerender: () => ctx.rerender(),
+      beside: withdraw ? () => withdraw : null,
       // The card confirms the answer in place at once, so the question never shows its form or a refusal between the send and the redraw;
       // the redraw then lists it under Answered, still picked, with the same confirmation, or under Needs you again when its continuation failed.
       onApplied: (_action, input, result) => {
@@ -561,16 +576,30 @@ function mountAnswers(container, ctx, gates) {
         if (item.launch) ctx.showToast("Answer recorded. The launched session resumes with it.");
         else if (continuation) ctx.showToast(`Answer recorded. ${continuedToast(continuation)}`);
         ctx.rerender();
-      },
-      // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
-      onRefused: (_action, result) => {
-        const refusal = answerError({ code: result.code === "unknown_target" ? "unknown_gate" : result.code, message: result.reason ?? result.message ?? "The answer was not recorded." });
-        if (refusal.rerender) queueMicrotask(() => ctx.rerender());
-        return refusal.message;
       }
     }));
   }
   return lists;
+}
+function answerList({ root, item, api, drafts, renderMarkdown = null, rerender, beside = null, submitLabel = null, onApplied }) {
+  return createActionList({
+    root,
+    targets: [answerTarget(item)],
+    api,
+    drafts,
+    renderMarkdown,
+    groups: ["Question"],
+    actions: ["gate.answer"],
+    emptyText: "This question takes no answer here.",
+    form: answerFormOptions(item, { beside, submitLabel }),
+    onApplied,
+    // The server stays the backstop: its refusal shows beside the form in words, and a question that changed under the page is read again.
+    onRefused: (_action, result) => {
+      const refusal = answerError({ code: result.code === "unknown_target" ? "unknown_gate" : result.code, message: result.reason ?? result.message ?? "The answer was not recorded." });
+      if (refusal.rerender) queueMicrotask(rerender);
+      return refusal.message;
+    }
+  });
 }
 function mountGateActions(container, ctx) {
   const lists = [];
@@ -837,38 +866,27 @@ function noteEntry(item, ctx) {
     detail: detailSheet({ className: `note-${escapeHtml(item.type)}`, head: `${badge(content.kind)}<span class="attention-where">${content.where}</span>`, title: content.title, body: content.text ? `<p class="attention-note">${content.text}</p>` : "" })
   };
 }
-const runRef = (item) => `migration-run:${item.run}`;
-const runTitle = (item) => `Format migration \xB7 ${item.label} ${scopeWords(item.scope)}`;
-const runCode = (path) => `<span class="run-code" data-code-subject>${escapeHtml(path)}</span>`;
-const openRun = (item, label, variant = "") => `<prism-button${variant ? ` variant="${variant}"` : ""} data-artifact="${escapeHtml(runRef(item))}">${escapeHtml(label)}</prism-button>`;
 function runEntry(item, ctx) {
   const where2 = `<span class="attention-where">${whereChip(item.scope)}</span>`;
+  const title = escapeHtml(groupTitle(item));
   if (item.type === "migration-question") {
-    const files2 = item.asking ?? [];
-    const title2 = escapeHtml(runTitle(item));
-    const rows2 = `<div class="prism-rows" role="list" aria-label="Files that ask you">${files2.map((file) => `<prism-row icon="document" tone="accent">${runCode(file.path)}<span slot="description">${escapeHtml(file.kinds.map((kind) => POINT_KINDS[kind] ?? kind).join(", "))}</span><prism-badge slot="kind" tone="accent">${file.points}</prism-badge></prism-row>`).join("")}</div>`;
-    const note = `Prism could not settle ${plural(item.points, "point")} in ${files2.length} of the run's ${plural(item.files, "file")}. Answer each point on its own on the run's page, or accept Prism's recommendations for a whole file; Prism applies each file once its last point is answered.`;
+    const sheet2 = askingSheet(item, ctx);
     return {
-      row: { icon: "layers", tone: "accent", unread: true, title: title2, meta: escapeHtml(`${plural(item.points, "point")} in ${files2.length} of ${plural(item.files, "file")} \xB7 Format migration`), end: shortTime(item.askedAt) },
-      detail: detailSheet({ className: "note-migration-question", head: `${badge("Format migration asks you", "accent")}${where2}${when(item.askedAt, "attention-time gate-time")}`, title: title2, body: `<p class="attention-note">${escapeHtml(note)}</p>${rows2}<div class="gate-actions">${openRun(item, "Answer on the run's page", "primary")}</div>` })
+      row: { icon: "layers", tone: "accent", unread: true, title, meta: escapeHtml(`${plural(item.points, "open point")} \xB7 Format migration`), end: shortTime(item.askedAt) },
+      detail: detailSheet({ className: "note-migration-question", head: `${sheet2.head}${where2}${when(item.askedAt, "attention-time gate-time")}`, title, body: sheet2.body })
     };
   }
-  const title = escapeHtml(`${runTitle(item)} failed`);
-  const files = item.artifacts ?? [];
-  const partly = Number.isInteger(item.applied) && item.applied > 0;
-  const rows = `<div class="prism-rows" role="list" aria-label="${partly ? "Files that did not apply" : "Files in the run"}">${files.map((file) => `<prism-row icon="document" tone="neutral">${runCode(file.path)}</prism-row>`).join("")}</div>`;
-  const breaks = files.length === 1 ? "breaks" : "break";
-  const outcome = partly ? `Prism applied ${item.applied} of the run's ${plural(item.files, "file")}. Its ${plural(files.length, "other file")} still ${breaks} the format.` : `Nothing of the run was applied. Its ${plural(files.length, "file")} still ${breaks} the format.`;
+  const sheet = failedSheet(item, ctx);
   return {
-    row: { icon: "warning", tone: "danger", unread: true, title, meta: escapeHtml(`${item.reason ?? "The run failed"} \xB7 Failed`), end: shortTime(item.at) },
-    detail: detailSheet({ className: "note-migration-failed", head: `${badge(partly ? "Format migration partly applied" : "Format migration failed", partly ? "warning" : "danger")}${where2}${when(item.at, "attention-time gate-time")}`, title, body: `<p class="attention-note run-reason">${escapeHtml(item.reason ?? "The run failed without a reason.")}</p><p class="muted">${escapeHtml(outcome)}</p>${rows}<div class="gate-actions">${openRun(item, "Open the run")}<prism-button variant="primary" data-migration-rerun="${escapeHtml(item.run)}">Run again</prism-button></div>` })
+    row: { icon: "warning", tone: "danger", unread: true, title: `${title} failed`, meta: escapeHtml(`${item.reason ?? "The run failed"} \xB7 Failed`), end: shortTime(item.at) },
+    detail: detailSheet({ className: "note-migration-failed", head: `${sheet.head}${where2}${when(item.at, "attention-time gate-time")}`, title, body: sheet.body })
   };
 }
 function waitingRunEntry(item) {
-  const title = escapeHtml(`${runTitle(item)} waits for a host`);
+  const title = escapeHtml(`${groupTitle(item)} waits for a host`);
   return {
     row: { icon: "clock", tone: "warning", title, meta: escapeHtml(`${item.reason ?? "No host is available on this machine"} \xB7 Problem`) },
-    detail: detailSheet({ className: "watch-migration-waiting", head: `${badge("Waits for a host", "warning")}<span class="attention-where">${whereChip(item.scope)}</span>`, title, body: `<p class="watch-detail run-reason">${escapeHtml(item.reason ?? "No host is available on this machine.")}</p><div class="gate-actions">${openRun(item, "Open the run")}</div>` })
+    detail: detailSheet({ className: "watch-migration-waiting", head: `${badge("Waits for a host", "warning")}<span class="attention-where">${whereChip(item.scope)}</span>`, title, body: `<p class="watch-detail run-reason">${escapeHtml(item.reason ?? "No host is available on this machine.")}</p>` })
   };
 }
 function recordName(path, ctx) {
@@ -957,9 +975,9 @@ function filteredItem({ kind, item }, ctx) {
     "roadmap-problem": () => ({ icon: "warning", tone: "danger", title: "The roadmap has a problem", ref: "roadmap", sub: messageHtml(item.message ?? ""), chip: ["Problem", "danger"] }),
     config: () => ({ icon: "warning", tone: "warning", title: "Check the workflow settings", ref: null, sub: messageHtml(item.message ?? ""), chip: ["Problem", "warning"] }),
     "format-findings": () => ({ icon: "document", tone: "warning", title: formatTitle(item), ref: "attention:formats", sub: escapeHtml(formatSummary(item)), chip: ["Format findings", "warning"] }),
-    "migration-question": () => ({ icon: "layers", tone: "accent", title: escapeHtml(runTitle(item)), ref: runRef(item), sub: escapeHtml(`${plural(item.points, "point")} to answer \xB7 Format migration`), chip: ["Question", "accent"], at: item.askedAt, action: "Answer" }),
-    "migration-failed": () => ({ icon: "warning", tone: "danger", title: escapeHtml(`${runTitle(item)} failed`), ref: runRef(item), sub: escapeHtml(item.reason ?? "The run failed"), chip: ["Failed", "danger"], at: item.at }),
-    "migration-waiting": () => ({ icon: "clock", tone: "warning", title: escapeHtml(`${runTitle(item)} waits for a host`), ref: runRef(item), sub: escapeHtml(item.reason ?? "No host is available on this machine"), chip: ["Problem", "warning"] })
+    "migration-question": () => ({ icon: "layers", tone: "accent", title: escapeHtml(groupTitle(item)), ref: groupFile(item), sub: escapeHtml(`${plural(item.points, "open point")} \xB7 Format migration`), chip: ["Question", "accent"], at: item.askedAt, action: "Answer" }),
+    "migration-failed": () => ({ icon: "warning", tone: "danger", title: escapeHtml(`${groupTitle(item)} failed`), ref: groupFile(item), sub: escapeHtml(item.reason ?? "The run failed"), chip: ["Failed", "danger"], at: item.at }),
+    "migration-waiting": () => ({ icon: "clock", tone: "warning", title: escapeHtml(`${groupTitle(item)} waits for a host`), ref: null, sub: escapeHtml(item.reason ?? "No host is available on this machine"), chip: ["Problem", "warning"] })
   }[item.type]?.() ?? { icon: "info", tone: "neutral", title: escapeHtml(item.type), ref: null, sub: "", chip: [kind, "neutral"] };
   const linked = look.ref && ctx.hasArtifact(look.ref);
   const select = look.select ? ` data-attention-select="${escapeHtml(look.select)}"` : "";
@@ -1000,8 +1018,8 @@ function migrationAction(artifact) {
   const migration = artifact.migration;
   if (!migration?.run) return "";
   if (migration.status === "failed") return `<prism-button slot="action" size="sm" data-migration-rerun="${escapeHtml(migration.run)}">Run again</prism-button>`;
-  const label = migration.status === "asking" ? "Answer" : "Open the run";
-  return `<prism-button slot="action" size="sm" data-artifact="${escapeHtml(runRef(migration))}">${label}</prism-button>`;
+  if (migration.status === "asking") return `<prism-button slot="action" size="sm" data-artifact="${escapeHtml(artifact.path)}">Answer</prism-button>`;
+  return "";
 }
 function formatArtifact(artifact) {
   const scope = artifact.scope?.label ?? null;
@@ -1173,6 +1191,7 @@ export {
   NO_RESULT_CHIP,
   answerError,
   answerFormOptions,
+  answerList,
   answerState,
   changeHtml,
   continueFormOptions,

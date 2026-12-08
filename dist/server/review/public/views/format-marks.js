@@ -39,10 +39,9 @@ function dayText(value) {
 function migratedNote(review) {
   const from = review?.acceptedFrom;
   if (!from || typeof from.migration !== "string") return "";
-  const ref = `migration-run:${from.migration}`;
   const day = dayText(from.at);
   const kept = review.changed ? "The file changed since, so its accepted version is still the migrated file." : "Its accepted version is the migrated file, so its status stays as a person decided it.";
-  return `<div class="document-notice"><prism-banner tone="info" heading="Prism migrated this file into its format"><p>${day ? `On ${escapeHtml(day)}. ` : ""}${kept} <a href="./review?artifact=${encodeURIComponent(ref)}" data-doc-link="${escapeHtml(ref)}">See what changed and why</a></p></prism-banner></div>`;
+  return `<div class="document-notice"><prism-banner tone="info" heading="Prism migrated this file into its format"><p>${day ? `On ${escapeHtml(day)}. ` : ""}${kept}</p></prism-banner></div>`;
 }
 export {
   findingsList,

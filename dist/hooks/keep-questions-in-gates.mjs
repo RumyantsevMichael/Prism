@@ -59,19 +59,26 @@ async function keepQuestionsInGates({ input = process.stdin, environment = proce
   ].join("\n");
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   configureRecordSync({ pullOnRead: false });
   try {
     const output = await keepQuestionsInGates({ input });
-    if (output) process.stdout.write(`${JSON.stringify(output)}
+    if (output) written.push(`${JSON.stringify(output)}
 `);
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("keep-questions-in-gates", main);
 }
 export {
+  hookText,
   keepQuestionsInGates
 };

@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/workspace-identity.mjs";
 import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
+import { isSessionLink } from "../session/session-links.mjs";
 import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const ASKER_FIELDS = ["harness", "machine", "machineId", "account", "checkout", "cloud", "launched", "askedAt"];
@@ -45,6 +46,8 @@ async function readGateAsker(projectRoot, key, now = Date.now()) {
     cloud: known && isRecord(record.cloud) && typeof record.cloud.id === "string",
     // The cloud session's cse id, which a wake names; the shared record keeps it as the only session id it holds.
     cloudSession: known && isRecord(record.cloud) && typeof record.cloud.id === "string" ? record.cloud.id : null,
+    // The cloud session's link as the record keeps it, { kind, id }, which the card makes the link that opens it; never an address.
+    cloudLink: known && isSessionLink(record.cloud) ? { kind: record.cloud.kind, id: record.cloud.id } : null,
     // The Claude account that started the cloud session, which only a computer signed in to it wakes; a record without one names none.
     cloudAccount: known && isRecord(record.cloud) ? claudeAccountId(record.cloud.account) : null,
     // The machine id of the computer that asked, and the asking session's Claude account, which tell whose question it is; a record

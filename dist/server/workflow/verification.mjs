@@ -9,6 +9,7 @@ import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
+import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
 import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
@@ -250,8 +251,8 @@ function killGroup(child, signal) {
   }
 }
 const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
-function commandEnvironment() {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !SERVER_ONLY.test(name)));
+function commandEnvironment(session = sessionCommandEnvironmentOf()) {
+  return Object.fromEntries(Object.entries(session ?? process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }
 function execute(command, cwd, { signal, timeoutMs, onProgress, logPath = null }) {
   return new Promise((resolve) => {
@@ -835,6 +836,7 @@ export {
   VerificationError,
   cancelVerifications,
   checkoutOf,
+  commandEnvironment,
   configuredTestCommand,
   failingTests,
   homeRelative,

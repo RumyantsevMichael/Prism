@@ -916,6 +916,18 @@ async function questionGatesOf(seen, scope, address, { whole = false } = {}) {
   }
   return gates.sort((left, right) => left.gate.askedAt < right.gate.askedAt ? -1 : left.gate.askedAt > right.gate.askedAt ? 1 : left.note < right.note ? -1 : left.note > right.note ? 1 : 0);
 }
+async function lastAnsweredQuestion(seen, scope, address) {
+  let last = null;
+  for (const { model } of await questionModels(seen, scope, address)) {
+    const answer = buildNote(model, GONE).note.gate?.answer ?? null;
+    if (!answer || typeof answer.answeredAt !== "string" || last && last.at >= answer.answeredAt) continue;
+    last = { gate: model.gate.id, version: model.version, at: answer.answeredAt, by: answer.by ? { name: answer.by.name, host: answer.by.host ?? null } : null, choice: answer.choice ?? null, note: answer.note ?? null };
+  }
+  return last;
+}
+async function historyText(seen, scope, address, version) {
+  return (await versionTextsOf(seen, artifactLocation(scope, address), /* @__PURE__ */ new Set([version]))).get(version) ?? null;
+}
 async function answerQuestionGate(seen, scope, address, id, { choice = null, note = null, withdrawn = false, by, revision = null }) {
   const held = (await questionModels(seen, scope, address)).find(({ model: model2 }) => model2.gate.id === id);
   if (!held) throw fail("unknown_gate", `No question on this artifact holds the gate ${id}; nothing was recorded.`);
@@ -998,6 +1010,8 @@ export {
   applyNoteOperations,
   deliveriesOf,
   deliveryKey,
+  historyText,
+  lastAnsweredQuestion,
   listNotes,
   movedNoteFile,
   movedNotePath,

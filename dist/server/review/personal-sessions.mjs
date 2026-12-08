@@ -10,7 +10,7 @@ import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { killGroup } from "../workflow/verification.mjs";
-import { MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
+import { COMMAND_ENVIRONMENT_METHOD, MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
 import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 import { MOVE_NOTICE_MS } from "./release-move.mjs";
 const SESSION_IDLE_MS = 180 * 1e3;
@@ -47,6 +47,7 @@ function parseHello(value) {
   for (const field of ["projectDir", "pluginData", "hostSession"]) if (!stringOrNull(context[field])) refuse(`context.${field}`);
   if (!isObject(context.environment) || !Object.values(context.environment).every((entry) => typeof entry === "string")) refuse("context.environment");
   if (!Array.isArray(context.arguments) || !context.arguments.every((entry) => typeof entry === "string")) refuse("context.arguments");
+  if (context.commandEnvironment !== void 0 && !(context.commandEnvironment === null || isObject(context.commandEnvironment) && Object.values(context.commandEnvironment).every((entry) => typeof entry === "string"))) refuse("context.commandEnvironment");
   if (hello.pluginRoot !== void 0 && !stringOrNull(hello.pluginRoot)) throw statusError(400, "The hello's pluginRoot is of another type.");
   return {
     release: hello.release,
@@ -59,7 +60,8 @@ function parseHello(value) {
       pluginData: context.pluginData,
       hostSession: context.hostSession,
       environment: context.environment,
-      arguments: context.arguments
+      arguments: context.arguments,
+      commandEnvironment: context.commandEnvironment ?? null
     }
   };
 }
@@ -151,6 +153,7 @@ function createPersonalSessions({ directory, release, protocol, startedBy, root 
       } });
       write({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, ...hello.client ? { clientInfo: hello.client } : {} } });
     });
+    if (hello.context.commandEnvironment) write({ jsonrpc: "2.0", method: COMMAND_ENVIRONMENT_METHOD, params: { environment: hello.context.commandEnvironment } });
     contexts.set(key, context);
     return context;
   }
@@ -397,8 +400,10 @@ function createPersonalSessions({ directory, release, protocol, startedBy, root 
     });
     return { release, startedBy, sessions: others };
   }
-  function hook(body) {
-    if (closing) return Promise.reject(stopping());
+  async function hook(body) {
+    if (closing) throw stopping();
+    await lookForNewer();
+    if (closing) throw stopping();
     const entry = { child: null, broken: false };
     const tracked = runHook(body, entry).finally(() => hooks.delete(tracked));
     hooks.set(tracked, entry);
@@ -415,7 +420,8 @@ function createPersonalSessions({ directory, release, protocol, startedBy, root 
     return new Promise((resolve, reject) => {
       const env = contextEnvironment(hello.context, directory);
       const releases2 = releasesOf(hello);
-      if (releases2 && body.hook === "record-session-facts") env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases2);
+      const facts = body.hook === "record-session-facts" || body.hook === "run-hooks" && hello.context.arguments.includes("record-session-facts");
+      if (releases2 && facts) env[RELEASE_NOTICE_VARIABLE] = releaseNotice(releases2);
       const child = entry.child = spawn(process.execPath, [file, ...hello.context.arguments], { ...CHILD_OPTIONS, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let stdout = "", stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => {

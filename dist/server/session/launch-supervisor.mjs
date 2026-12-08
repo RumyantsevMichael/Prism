@@ -11,6 +11,7 @@ import { isAcpHost } from "./acp-agents.mjs";
 import { askerResumeOf, hostArguments, hostConversation, hostEnvironment, migrationServerDefinition, MIGRATION_SERVER, redactSessionId, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import { approvalText, confirmApproval } from "./launch-confirmation.mjs";
 import { permissionBroker, shownForm } from "./permission-requests.mjs";
+import { nameProcess } from "../process-title.mjs";
 const STDERR_KEEP = 64 * 1024;
 const STDERR_LINE_MAX = 300;
 const STDERR_HELD = 2 * STDERR_KEEP;
@@ -348,6 +349,7 @@ async function reportRunEnd(folder2, token2) {
 }
 const [folder, cause, token] = process.argv.slice(2);
 if (folder && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  nameProcess("run", path.basename(folder));
   superviseRun({ folder, cause: ["launch", "person", "gate"].includes(cause) ? cause : "person", token: token ?? "" }).catch(() => {
   }).finally(() => process.exit(0));
 }

@@ -5,7 +5,7 @@ import { jsonLine, readJsonLines } from "./json-lines.mjs";
 import { pluginURL } from "./plugin-root.mjs";
 import { tools } from "./mcp-tools.mjs";
 import { mcpIo } from "./mcp-io.mjs";
-import { personalContext } from "./machine-environment.mjs";
+import { COMMAND_ENVIRONMENT_METHOD, personalContext, setSessionCommandEnvironment } from "./machine-environment.mjs";
 import { errorFields, log, startProcessLog } from "./log.mjs";
 import { assertInput } from "./workflow/artifact-schema.mjs";
 import { CONSERVATION_TOOLS, callConservationTool } from "./conservation/conservation-tools.mjs";
@@ -1475,6 +1475,8 @@ input.on("line", async (line) => {
       } finally {
         if (deliveries && !committed) deliveries.release();
       }
+    } else if (request.method === COMMAND_ENVIRONMENT_METHOD) {
+      setSessionCommandEnvironment(request.params?.environment);
     } else if (request.method === "notifications/cancelled") {
       const id = request.params?.requestId;
       if (callsInProgress.has(id)) cancelledCalls.add(id);

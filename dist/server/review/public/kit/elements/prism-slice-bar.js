@@ -5,12 +5,12 @@ const ORDER = ["done", "active", "waiting", "problem", "ready", "idle", "retired
 class PrismSliceBar extends Base {
   static tag = "prism-slice-bar";
   static styles = ["prism-slice-bar.css"];
-  static observedAttributes = ["statuses", "titles", "label", "tip"];
+  static observedAttributes = ["statuses", "titles", "label"];
   static catalog = {
     purpose: "The slices of an initiative as one segment each in the color of the slice's status, the same palette as prism-status, ordered from done to not started so the bar reads as progress, with a label such as 1 of 5 done.",
     options: [
       { name: "statuses", values: ["comma-separated statuses"], default: "", description: `One status per slice, such as ${Object.keys(STATUSES).slice(0, 4).join(", ")}; each segment takes its class's color, and an idle one draws the strong line.` },
-      { name: "titles", values: ["one title per line"], default: "", description: "The slices' titles, one per line in the order of statuses; with them each segment shows its slice's title and status as its tooltip." },
+      { name: "titles", values: ["one title per line"], default: "", description: "The slices' titles, one per line in the order of statuses; with them each segment shows its slice's title and status as its tooltip, so the bar should carry no tip of its own." },
       { name: "label", values: ["text"], default: "", description: "The text after the bar, which is also the bar's accessible name." }
     ],
     states: ["default", "not-started", "done", "titled"],

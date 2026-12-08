@@ -25,8 +25,11 @@ import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWrite
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
-import { artifactChangesView, artifactReviewHtml, mountArtifactReview } from "./views/artifact-review.js";
+import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
+import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
+import { migrationSourcesHtml, migrationTargetsHtml, mountMigrationSource } from "./views/migration-sources.js";
 import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
+import { approvalPanelHtml, mountApprovalPanel } from "./views/approval-panel.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
 import { currentPhase } from "./views/slice.js";
@@ -246,6 +249,49 @@ function welcome() {
   artifact.replaceChildren(empty);
   setBusy(false);
 }
+let folderMissingShown = false;
+function showFolderMissing(entry) {
+  if (folderMissingShown && !entry?.missing) {
+    location.reload();
+    return;
+  }
+  if (!entry?.missing || folderMissingShown) return;
+  folderMissingShown = true;
+  renderedPath = null;
+  document.body.classList.remove("has-maximized");
+  pageBar?.setActions([]);
+  const empty = document.createElement("prism-empty-state");
+  empty.className = "welcome";
+  empty.dataset.folderMissing = "";
+  empty.setAttribute("heading", "Folder missing");
+  const where = element("p", "", entry.missingCheckouts.join(", "));
+  where.dataset.codeSubject = "";
+  const actions = element("div", "welcome-actions");
+  actions.append(emptyStateButton("Remove from the list", () => void removeListedWorkspace(entry), "default"));
+  empty.append(
+    where,
+    element("p", "", "Prism cannot find this project's folder. It opens here again by itself once the folder is back, as when its drive is connected again."),
+    element("p", "", "Remove takes it off this list only. Its records and its store stay as they are, and a Prism session started in the folder lists it again."),
+    actions
+  );
+  writeArtifact("");
+  artifact.replaceChildren(empty);
+  setBusy(false);
+}
+async function openFolderMissing() {
+  const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
+  const entry = listed?.workspaces?.find((item) => new URL(item.url, location.href).pathname === location.pathname);
+  if (!entry?.missing) return false;
+  thisWorkspace = { id: entry.id };
+  project.replaceChildren(element("span", "project-label-text project-workspace", entry.name));
+  projectTile.setAttribute("name", entry.name);
+  document.title = `${entry.name} \xB7 Prism`;
+  watchWorkspaceMenu();
+  showFolderMissing(entry);
+  void refreshProjects();
+  setInterval(() => void refreshProjects(), 5e3);
+  return true;
+}
 function emptyStateButton(text, onClick, variant = "primary") {
   const button = document.createElement("prism-button");
   button.setAttribute("variant", variant);
@@ -315,9 +361,18 @@ let listedWorkspaces = [];
 const currentEntry = () => listedWorkspaces.find((entry) => entry.id === thisWorkspace?.id) ?? null;
 async function removeCurrentWorkspace() {
   const entry = currentEntry();
-  if (!entry?.added) return;
+  if (!entry?.added && !entry?.missing) return;
+  await removeListedWorkspace(entry);
+}
+async function removeListedWorkspace(entry) {
+  if (!entry) return;
   const removed = await workspaceForms().remove(entry);
   if (!removed) return;
+  if (entry.id !== thisWorkspace?.id) {
+    showToast(removed.message, { tone: removed.clone === "kept" ? "warning" : "success" });
+    void (projectPoller ? projectPoller.now() : refreshProjects());
+    return;
+  }
   const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
   const notice = { message: removed.message, tone: removed.clone === "kept" ? "warning" : "success" };
   openWithNotice(listed?.workspaces?.some((item) => item.id === entry.id) ? location.href : appRoot, notice);
@@ -336,6 +391,7 @@ function watchWorkspaceMenu() {
   projectMenu.addEventListener("prism-action", (event) => {
     const detail = event.detail;
     if (detail?.action === "settings") openSettingsOf(detail.value);
+    if (detail?.action === "remove") void removeListedWorkspace(listedWorkspaces.find((item) => item.url === detail.value));
   });
 }
 const HISTORY_KEY = "prism.review.history";
@@ -880,7 +936,8 @@ function stateHint(entry, { gates = true } = {}) {
   if (entry.live) states.push("in use");
   if (entry.indexing === "preparing") states.push("indexing");
   if (entry.indexing === "failed") states.push("index failed");
-  if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
+  if (entry.missing) states.push("folder missing");
+  else if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
   else if (gates && entry.gates) states.push(countText(entry.gates, "gate", "gates"));
   if (!states.length) return null;
   const hint = element("span", "project-states", states.join(" \xB7 "));
@@ -922,9 +979,33 @@ function workspaceItem(entry, current) {
   item.append(entry.name);
   const hint = stateHint(entry);
   if (hint) item.append(hint);
-  item.append(detailLine(workspaceDetail(entry)));
-  item.append(settingsGear(entry));
+  item.append(detailLine(entry.missing ? missingDetail(entry) : workspaceDetail(entry)));
+  const gear = settingsGear(entry);
+  if (entry.missing) {
+    gear.setAttribute("disabled", "");
+    gear.setAttribute("tip", "Its folder is missing");
+  }
+  item.append(gear);
+  if (entry.missing || entry.added) item.append(removeAction(entry));
   return item;
+}
+function missingDetail(entry) {
+  return entry.missingCheckouts.join(", ");
+}
+function removeAction(entry) {
+  const remove = document.createElement("prism-button");
+  remove.slot = "action";
+  remove.setAttribute("value", "remove");
+  remove.setAttribute("variant", "ghost");
+  remove.setAttribute("size", "sm");
+  remove.setAttribute("shape", "square");
+  remove.setAttribute("label", `Remove ${entry.name} from the list`);
+  remove.setAttribute("tip", "Remove from the list");
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "close");
+  icon.setAttribute("size", "sm");
+  remove.append(icon);
+  return remove;
 }
 function settingsGear(entry) {
   const gear = document.createElement("prism-button");
@@ -978,10 +1059,16 @@ async function refreshProjects() {
   projectGates.textContent = String(waiting);
   projectGates.setAttribute("tip", `${waiting} open ${waiting === 1 ? "gate" : "gates"} in other workspaces`);
   const entries = [...listing.workspaces].sort((left, right) => collator.compare(left.name, right.name) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  const listed = entries.find((entry) => entry.id === current);
+  if (thisWorkspace && listed && typeof listed.name === "string" && listed.name !== thisWorkspace.name) {
+    thisWorkspace = { ...thisWorkspace, name: listed.name };
+    showProjectLabel();
+  }
   const text = JSON.stringify(entries);
   if (text === projectListing) return;
   projectListing = text;
   listedWorkspaces = entries;
+  showFolderMissing(entries.find((entry) => entry.id === current) ?? null);
   const group = document.createElement("prism-menu-group");
   group.setAttribute("label", "Workspaces");
   if (entries.length) group.append(...entries.map((entry) => workspaceItem(entry, current)));
@@ -1000,10 +1087,11 @@ function manageGroup(entry) {
   add.setAttribute("value", "workspace:add");
   add.append("Add workspace\u2026", detailLine("Clone a store from its address"));
   group.append(add);
-  if (entry?.added) {
+  if (entry?.added || entry?.missing) {
     const remove = document.createElement("prism-menu-item");
     remove.setAttribute("value", "workspace:remove");
-    remove.append(`Remove ${entry.name}\u2026`, detailLine(entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it"));
+    const detail = entry.missing ? "Its folder is missing; nothing is deleted" : entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it";
+    remove.append(`Remove ${entry.name}\u2026`, detailLine(detail));
     group.append(remove);
   }
   return group;
@@ -1013,6 +1101,13 @@ function noWorkspaceItem() {
   item.setAttribute("disabled", "");
   item.append("No workspace yet", detailLine("Add one from its store address, or start a Prism session in a project"));
   return item;
+}
+let labelledProject = null;
+function showProjectLabel() {
+  const data = labelledProject;
+  if (!data) return;
+  if (data.checkout === null && Boolean(data.workspace?.id)) setProjectLabel({ repository: thisWorkspace?.name ?? data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
+  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
 }
 function setProjectLabel(identity, projectRoot, workspace2 = null) {
   const name = projectName(identity, projectRoot, workspace2);
@@ -1616,7 +1711,6 @@ function describe(path) {
   if (!record) return { label: fileName(path), kind: "File", owner: null, code: true };
   return { ...recordLabel(path, titleIndex()), code: false };
 }
-const runTitles = /* @__PURE__ */ new Map();
 function pageLabel(path) {
   const parsed = parseEntityRef(path);
   if (!parsed) {
@@ -1630,7 +1724,6 @@ function pageLabel(path) {
   const indexed = navigation.index?.find((entry) => entry.ref === path)?.label;
   if (indexed) return indexed;
   if (currentContext?.ref === path) return currentContext.value.trail.at(-1)?.label ?? path;
-  if (parsed.kind === "migration-run") return runTitles.get(path) ?? "Format migration";
   return parsed.kind === "slice" ? parsed.slug : parsed.id;
 }
 function attentionPageLabel(path, page) {
@@ -2456,7 +2549,6 @@ async function refreshContext(path) {
   }
   contextSnapshot = snapshot;
   currentContext = { ref: path, value };
-  if (parseEntityRef(path)?.kind === "migration-run") runTitles.set(path, value.trail?.at(-1)?.label ?? "Format migration");
   renderNavigation();
   pageBar.setTrail(trailOf(path), path);
   const history2 = artifact.querySelector("[data-shipped-history]");
@@ -2742,9 +2834,10 @@ async function showError(response) {
 }
 function documentSheet(data, state) {
   const options = markdownOptions(data.path, data.links);
-  const changes = artifactChangesView(data, state, (content) => renderText(data.path, content, options));
+  const notesOptions = data.artifact ? { ...options, blocks: true } : options;
+  const changes = artifactChangesView(data, state, (content) => renderText(data.path, content, notesOptions));
   const notes = Boolean(data.artifact) && !changes.body;
-  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}>${renderText(data.path, data.content, notes ? { ...options, blocks: true } : options)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
+  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}${changes.marked !== null ? " data-diff-view" : ""}>${changes.marked ?? renderText(data.path, data.content, notesOptions)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
   return `${changes.row}<section class="document-sheet">${changes.body ?? doc}</section>`;
 }
 function bindChanges(root, state, path) {
@@ -2752,8 +2845,8 @@ function bindChanges(root, state, path) {
     lastSnapshot = "";
     void showArtifact(path);
   };
-  root.querySelector("[data-changes-toggle]")?.addEventListener("click", () => {
-    state.changesShown = !state.changesShown;
+  root.querySelector("[data-changes-toggle]")?.addEventListener("click", (event) => {
+    state.changesShown = event.currentTarget.getAttribute("aria-pressed") !== "true";
     redraw();
   });
   root.querySelector("[data-changes-as]")?.addEventListener("change", (event) => {
@@ -2944,8 +3037,11 @@ async function showArtifact(path, { check = false } = {}) {
         <h1${named.code ? " data-code-subject" : ""}>${escapeHtml(heading)}</h1>
         ${named.code ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.path)}</p>` : ""}
         ${data.location ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.location)}</p>` : ""}
+        ${migrationSourcesHtml(data)}
+        ${migrationTargetsHtml(data)}
       </div>
       <div class="artifact-meta">
+        ${proposedChipHtml(data)}
         ${data.scope ? `<prism-chip tone="accent" data-scope-label tip="The scope that holds this artifact in the record store">${escapeHtml(data.scope.label)}</prism-chip>` : ""}
         ${data.unresolvedLinks ? `<prism-chip tone="warning" tip="Links in this file that name no artifact in the record store and no file">${escapeHtml(countText(data.unresolvedLinks, "link not found", "links not found"))}</prism-chip>` : ""}
         ${unavailableLinks(data) ? `<prism-chip tip="Links to code files that no checkout of their repository on this machine holds">${escapeHtml(countText(unavailableLinks(data), "code link not available on this machine", "code links not available on this machine"))}</prism-chip>` : ""}
@@ -2955,16 +3051,29 @@ async function showArtifact(path, { check = false } = {}) {
         ${data.artifact ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
-    ${formatBanner(data.format)}
+    ${proposedBannerHtml(data)}
+    ${data.artifact?.proposed ? "" : formatBanner(data.format)}
     ${migratedNote(data.artifact)}
     ${view ? viewNoteHtml(view, "view-note view-header-note") : ""}
+    ${approvalPanelHtml(data)}
     ${artifactReviewHtml(data, state)}
     <div class="document-history" data-shipped-history>${documentHistoryHtml(path)}</div>
     ${documentCard}`;
   if (view) bindViewLinks(memory.stage, openClause);
   mountArtifactReview(memory.stage, state);
+  mountApprovalPanel(memory.stage, { data, api: actionApi, state, renderMarkdown: (source2) => renderText("document.md", source2, markdownOptions(null)), refresh: () => {
+    lastSnapshot = "";
+    void showArtifact(data.path);
+  } });
+  const migration = { api: actionApi, state, refresh: () => {
+    lastSnapshot = "";
+    void showArtifact(data.path);
+  } };
+  mountProposedBanner(memory.stage, data, migration);
+  mountMigrationSource(memory.stage, data, migration);
   if (data.artifact) {
     memory.afterSwap = () => mountDocumentNotes({
+      supplied: migrationNotes(data, migration),
       path: data.path,
       data,
       root: artifact,
@@ -3293,7 +3402,11 @@ async function initialize() {
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
   void harnesses.refresh();
-  const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
+    if (await openFolderMissing()) return null;
+    throw error;
+  }), preferencesReady()]);
+  if (index === null) return;
   offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
@@ -3337,8 +3450,8 @@ async function initialize() {
   selectedPath = Object.hasOwn(data, "activeTab") ? data.activeTab : null;
   const storeOnly = data.checkout === null && Boolean(data.workspace?.id);
   thisWorkspace = data.checkout || storeOnly ? data.workspace : null;
-  if (storeOnly) setProjectLabel({ repository: data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
-  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
+  labelledProject = data;
+  showProjectLabel();
   thisProject = data;
   showPrivateServer(data.privateServer);
   let sectionFrame = 0;

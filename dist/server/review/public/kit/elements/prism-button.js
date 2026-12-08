@@ -18,13 +18,13 @@ class PrismButton extends Base {
       { name: "text", values: ["text"], default: "", description: "The words of a button without content of its own, drawn inside its native button, so the button's own text is its words, as a script that reads a row's actions by their text expects." },
       { name: "icon", values: ["icon name"], default: "", description: "A prism-icon drawn before the words inside the native button, so a button with the text attribute shows an icon and its own text stays its words, such as Allow with a lock." },
       { name: "tip", values: ["text"], default: "", description: "A short description the kit tooltip shows on hover and keyboard focus." },
-      { name: "shrink", values: ["boolean"], default: "false", description: "Lays the content out in a row where icons, avatars, and badges keep their size and only the span of text shortens to an ellipsis, so a trailing icon stays inside a narrow button." },
+      { name: "shrink", values: ["boolean"], default: "false", description: "Lays the content out in a row where icons, avatars, and badges keep their size and only the span or strong of text shortens to an ellipsis, so a trailing icon stays inside a narrow button." },
       { name: "tone", values: ["neutral", "accent", "warning"], default: "neutral", description: "For the status variant: draws its words and icons in the tone's text color on the tone's soft fill, at rest and on hover, such as the Settings gear while it advises a change." },
       { name: "caption", values: ["text"], default: "", description: "For the status variant: words drawn after the button's own content only while set; the button is then named <label>: <caption>, or the caption alone without a label, and a square or labelled button grows to its content." },
       { name: "caption-short", values: ["text"], default: "", description: "For the status variant: the caption's short form, drawn in its place in a window 720 pixels wide or narrower, while the name keeps the whole caption." },
       { name: 'slot="badge"', values: ["children"], default: "", description: "A prism-badge on the button's top end corner, such as a count on an icon button, or, while a caption is set, on the top end corner of the leading icon." }
     ],
-    states: ["default", "primary", "ghost", "danger", "chrome", "status", "status-tone", "status-caption", "status-caption-badge", "search", "round", "square", "small", "disabled", "pressed", "icon-only", "badge", "menu", "shrink", "text", "text-icon"],
+    states: ["default", "primary", "ghost", "danger", "chrome", "status", "status-tone", "status-caption", "status-caption-badge", "search", "round", "square", "small", "disabled", "pressed", "icon-only", "badge", "menu", "shrink", "shrink-name", "text", "text-icon"],
     keyboard: ["Enter and Space activate the button.", "A disabled button is skipped by Tab."]
   };
   constructor() {

@@ -20,7 +20,7 @@ function answerTargets(asker, here, computers, persons) {
   const base = { consequence: null };
   if (asker.known && asker.cloud) {
     const display = `${harnessOf(asker)} \xB7 cloud`;
-    const waker = here.account !== null && asker.cloudAccount === here.account ? persons.find((record) => record.online && record.can.wake) : void 0;
+    const waker = here.account !== null && (asker.cloudAccount === null || asker.cloudAccount === here.account) ? persons.find((record) => record.online && record.can.wake) : void 0;
     if (here.wakeReason === null) options.push({ ...base, value: `wake@${self.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: self, online: true, seenAt: null, display, detail: "Cloud session \xB7 wakes it now" });
     else if (waker) options.push({ ...base, value: `wake@${waker.machine.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: elsewhere(waker), online: true, seenAt: waker.seenAt, display, detail: `Cloud session \xB7 ${waker.machine.host} wakes it` });
     else options.push({ ...base, value: "wake@none", label: askerLabel(asker), reason: here.remote ? NO_WAKER : here.wakeReason, group: "asker", kind: "wake", machine: null, online: false, seenAt: null, display, detail: "Cloud session" });

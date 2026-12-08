@@ -193,16 +193,22 @@ function fitting(list, room) {
   }
   return picked;
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   configureRecordSync({ pullOnRead: false });
   try {
     const output = await deliverGateAnswers({ input });
     if (output) {
-      process.stdout.write(`${JSON.stringify(output)}
+      written.push(`${JSON.stringify(output)}
 `);
     }
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
@@ -210,6 +216,7 @@ if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
 }
 export {
   deliverGateAnswers,
+  hookText,
   openGates,
   sessionGates
 };

@@ -137,7 +137,7 @@ function titleHtml(entry) {
 }
 function workHtml(entry, ctx, now) {
   const migration = entry.kind === "launch" && entry.launch?.migrationRun;
-  const item = migration ? artifactLink(`migration-run:${migration}`, entry.name, ctx) : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
+  const item = migration ? `<span>${escapeHtml(entry.name)}</span>` : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
   let detail = "";
   if (entry.kind === "launch" && entry.state === "failed") detail = escapeHtml(workText(entry, now));
   else if (entry.slice) detail = [entry.activity ? escapeHtml(entry.activity) : "", entry.slice.title ? artifactLink(entry.slice.ref, entry.slice.title, ctx) : ""].filter(Boolean).join(" \xB7 ");

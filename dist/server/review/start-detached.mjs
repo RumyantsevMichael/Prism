@@ -12,6 +12,10 @@ const done = (code, signal) => {
   process.exit(0);
 };
 if (!entry || !pidFile) process.exit(2);
+try {
+  writeFileSync(`${pidFile}.starter`, String(process.pid));
+} catch {
+}
 const child = spawn(process.execPath, [entry], { detached: true, stdio: "ignore", windowsHide: true, env: process.env });
 child.once("spawn", () => {
   try {

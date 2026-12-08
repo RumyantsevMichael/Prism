@@ -61,7 +61,7 @@ const initialized = new Promise((resolve) => {
 });
 let initializeRequest = null;
 setTimeout(() => hostInitialized(), INITIALIZE_GRACE_MS).unref();
-const hello = () => relayHello({ release, client, hostSession: process.env.CLAUDE_CODE_SESSION_ID || null });
+const hello = () => relayHello({ release, client, hostSession: process.env.CLAUDE_CODE_SESSION_ID || null, commands: true });
 const hellos = /* @__PURE__ */ new Set();
 const TIMED_OUT = Symbol("timed out");
 const remaining = (until) => Math.max(0, until() - Date.now());

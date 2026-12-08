@@ -21,7 +21,10 @@ const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 function helloEnvironment(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([name, value]) => typeof value === "string" && helloVariable(name)));
 }
-function relayHello({ release, client = null, hostSession, env = process.env }) {
+function sessionCommandEnvironment(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === "string"));
+}
+function relayHello({ release, client = null, hostSession, env = process.env, commands = false }) {
   return {
     release: release ?? "unknown",
     protocol: RELAY_PROTOCOL,
@@ -34,7 +37,8 @@ function relayHello({ release, client = null, hostSession, env = process.env }) 
       pluginData: env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || null,
       hostSession,
       environment: helloEnvironment(env),
-      arguments: process.argv.slice(2)
+      arguments: process.argv.slice(2),
+      ...commands ? { commandEnvironment: sessionCommandEnvironment(env) } : {}
     }
   };
 }
@@ -202,6 +206,7 @@ export {
   relayHello,
   releaseLaunch,
   running,
+  sessionCommandEnvironment,
   sleep,
   timeoutReason,
   untrustedApartMessage

@@ -90,13 +90,19 @@ async function keepOrchestratorRole({ input = process.stdin, environment = proce
   if (CHILD_SKILLS.has(skill) && await isOrchestrating(marker)) return deny(skill);
   return null;
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   try {
     const output = await keepOrchestratorRole({ input });
-    if (output) process.stdout.write(`${JSON.stringify(output)}
+    if (output) written.push(`${JSON.stringify(output)}
 `);
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
@@ -104,6 +110,7 @@ if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
 }
 export {
   CHILD_SKILLS,
+  hookText,
   keepOrchestratorRole,
   prismSkill,
   promptSkill

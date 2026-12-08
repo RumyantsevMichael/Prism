@@ -40,7 +40,19 @@ function takeReleaseNotice() {
   return personalContext && typeof notice === "string" && notice ? notice : null;
 }
 const releaseNotice = takeReleaseNotice();
+const COMMAND_ENVIRONMENT_METHOD = "notifications/prism/commandEnvironment";
+let sessionCommandEnvironment = null;
+function setSessionCommandEnvironment(environment) {
+  if (!personalContext || environment === null || typeof environment !== "object" || Array.isArray(environment)) return false;
+  const entries = Object.entries(environment).filter(([, value]) => typeof value === "string");
+  sessionCommandEnvironment = Object.freeze(Object.fromEntries(entries));
+  return true;
+}
+function sessionCommandEnvironmentOf() {
+  return sessionCommandEnvironment;
+}
 export {
+  COMMAND_ENVIRONMENT_METHOD,
   CREDENTIAL_VARIABLE,
   GIT_SETTING,
   MACHINE_VARIABLE,
@@ -52,6 +64,8 @@ export {
   helloVariable,
   personalContext,
   releaseNotice,
+  sessionCommandEnvironmentOf,
+  setSessionCommandEnvironment,
   storeGitSettings,
   storeGitValue
 };

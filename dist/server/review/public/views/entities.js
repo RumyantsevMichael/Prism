@@ -22,8 +22,7 @@ const VIEWS = {
   agents: () => import("./agents.js"),
   diagrams: () => import("./library.js"),
   touched: () => import("./knowledge.js"),
-  changed: () => import("./knowledge.js"),
-  "migration-run": () => import("./format-migration.js")
+  changed: () => import("./knowledge.js")
 };
 const KNOWLEDGE_PAGES = Object.freeze({ diagrams: "Diagrams", touched: "Touched by my work", changed: "Changed this week" });
 function codeNarrowing(ref) {
@@ -48,8 +47,6 @@ function parseEntityRef(ref) {
   if (match) return { kind: "initiative", id: match[1] };
   match = /^slice:([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "slice", id: match[1], slug: match[2] };
-  match = /^migration-run:(run-[0-9a-f]{16})$/.exec(ref ?? "");
-  if (match) return { kind: "migration-run", id: match[1] };
   return null;
 }
 const RECORD_KINDS = [
@@ -100,7 +97,6 @@ function entityLabel(entity) {
   if (entity.kind === "roadmap") return { eyebrow: "Roadmap", title: "Roadmap", lead: data.serves || null, subtitle: data.recordPath ?? null };
   if (entity.kind === "initiative") return { eyebrow: "Initiative", title: data.roadmapItem?.title ?? data.id, subtitle: data.recordPath };
   if (entity.kind === "slice") return { eyebrow: `Slice \xB7 ${data.initiativeTitle}`, title: data.slice.title, subtitle: data.artifacts?.folder ?? null };
-  if (entity.kind === "migration-run") return { eyebrow: "Format migration", title: `${data.title} ${data.scope?.label ? `in scope ${data.scope.label}` : "in this checkout"}`, lead: null, subtitle: null };
   if (entity.kind === "agents") return { title: ENTITY_LABELS.agents, lead: "Every agent working on this workspace, and every session launched on this computer.", subtitle: null };
   if (entity.kind === "glossary") return { eyebrow: "Library", title: "Glossary", subtitle: data.path };
   if (entity.kind === "code") return { eyebrow: "Library", title: "Code", subtitle: null };

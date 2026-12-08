@@ -58,18 +58,25 @@ async function waitForGateAnswers({ input = process.stdin, directory, pollMs, se
   ];
   return { decision: "block", reason: lines.join("\n") };
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   try {
     const output = await waitForGateAnswers({ input });
-    if (output) process.stdout.write(`${JSON.stringify(output)}
+    if (output) written.push(`${JSON.stringify(output)}
 `);
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("wait-for-gate-answers", main);
 }
 export {
+  hookText,
   waitForGateAnswers
 };

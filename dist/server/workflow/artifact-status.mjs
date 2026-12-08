@@ -96,6 +96,23 @@ const serializeRecord = (record) => `${JSON.stringify(record)}
 `;
 const keep = (entries, count) => entries.slice(-count);
 const latestAnsweredGate = (record) => record.closed.findLast((gate) => gate.answer) ?? null;
+function acceptanceOf(record) {
+  if (record.acceptedVersion === null) return null;
+  const item = [...record.history].reverse().find((entry) => isRecord(entry) && entry.acceptedVersion === record.acceptedVersion) ?? null;
+  const gate = typeof item?.gate === "string" ? record.closed.find((closed) => closed.id === item.gate && closed.answer) ?? null : null;
+  const by = gate?.answer.by ?? (isRecord(item?.by) ? item.by : null) ?? (record.approval && record.approval.gate === item?.gate && isRecord(record.approval.by) ? record.approval.by : null);
+  const at = typeof item?.at === "string" ? item.at : gate?.answer.answeredAt ?? null;
+  return { at, by: by ? { name: by.name, host: by.host ?? null } : null };
+}
+function lastAnsweredApproval(record) {
+  let last = null;
+  for (const gate of record.closed) {
+    if (!gate.answer || typeof gate.answer.answeredAt !== "string") continue;
+    if (last && last.at >= gate.answer.answeredAt) continue;
+    last = { gate: gate.id, version: gate.version, at: gate.answer.answeredAt, by: gate.answer.by ? { name: gate.answer.by.name, host: gate.answer.by.host ?? null } : null, choice: gate.answer.choice, note: gate.answer.note ?? null };
+  }
+  return last;
+}
 const answerFields = (gate) => ({ gate: gate.id, status: gate.status, choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt ?? null, by: gate.answer.by ?? null, entry: typeof gate.answer.entry === "string" ? gate.answer.entry : null });
 function statusFields(kind, record, version) {
   const answered = latestAnsweredGate(record);
@@ -387,6 +404,7 @@ export {
   DRAFT_STATUS,
   SHIP_STATUS,
   acceptAtShip,
+  acceptanceOf,
   acceptedLocation,
   acceptedWhenMoved,
   answerApproval,
@@ -396,6 +414,7 @@ export {
   decideDraft,
   decidedRecord,
   hasStatus,
+  lastAnsweredApproval,
   latestAnsweredGate,
   linkedPaths,
   mergeStatusRecord,

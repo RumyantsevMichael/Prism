@@ -797,7 +797,6 @@ const NO_INITIATIVE = "The question names no initiative, so a new session has no
 const NOT_LISTED = "The roadmap does not list this initiative, so a new session has nothing to resume from.";
 const SUPERSEDED = "The initiative was superseded, so it is history.";
 const LAUNCHED_ASKER = "Prism launched the session that asked, so answering resumes it from its launched session.";
-const NO_ASKER_ACCOUNT = "Prism does not know which Claude account started the cloud session that asked, so no computer wakes it.";
 const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
 const OTHER_ACCOUNT = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
 const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Prism wakes the cloud session that asked, resumes the session that asked, or starts a new orchestration session, whichever applies first.";
@@ -911,9 +910,8 @@ function wakeReason(context, c) {
   if (c.remote) return "A wake must be sent from your own computer, not from a cloud session.";
   const claude = c.hosts.find((item) => item.host === "claude-code");
   if (!claude?.available) return claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
-  if (!context.asker.cloudAccount) return NO_ASKER_ACCOUNT;
   if (!c.account) return NO_LOCAL_ACCOUNT;
-  if (c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
+  if (context.asker.cloudAccount && c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
   return null;
 }
 const continuesHere = (context) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched && !context.launchedGate;

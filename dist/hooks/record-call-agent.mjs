@@ -23,16 +23,23 @@ async function recordCallAgentHook({ input = process.stdin, directory } = {}) {
   if (!session) return false;
   return recordCallAgent({ session, toolUseId: hookInput.tool_use_id, agentId: hookInput.agent_id, ...directory ? { directory } : {} });
 }
-async function main(input) {
+async function hookText(input) {
+  const written = [];
   try {
     await recordCallAgentHook({ input });
   } catch {
   }
+  return written.join("");
+}
+async function main(input) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
   await runHookCommand("record-call-agent", main);
 }
 export {
+  hookText,
   recordCallAgentHook
 };

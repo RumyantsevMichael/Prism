@@ -29,16 +29,27 @@ class UnreadableRoadmapError extends Error {
 const shipDate = (decision) => String(decision.at).slice(0, 10);
 const entryShippedDecision = (entry) => entry?.decision?.kind === "shipped" && typeof entry.decision.at === "string" ? entry.decision : null;
 async function roadmapEntry(projectRoot, initiative) {
-  let record;
+  let entries;
   try {
     const { bytes } = await readRecord(projectRoot, { kind: "roadmap" });
     if (!bytes) return { entry: void 0 };
-    record = parseStoreJson(bytes.toString("utf8"));
+    entries = roadmapEntries(bytes.toString("utf8"));
   } catch (error) {
     return { problem: error instanceof SyntaxError ? "it is not valid JSON" : error.message, error };
   }
-  const entries = Array.isArray(record?.initiatives) ? record.initiatives : [];
-  return { entry: entries.find((entry) => entry?.id === initiative) };
+  const entry = entries.get(initiative);
+  return { entry: entry === void 0 ? void 0 : structuredClone(entry) };
+}
+let parsedRoadmap = null;
+function roadmapEntries(text) {
+  if (parsedRoadmap?.text === text) return parsedRoadmap.entries;
+  const record = parseStoreJson(text);
+  const entries = /* @__PURE__ */ new Map();
+  for (const entry of Array.isArray(record?.initiatives) ? record.initiatives : []) {
+    if (typeof entry?.id === "string" && !entries.has(entry.id)) entries.set(entry.id, entry);
+  }
+  parsedRoadmap = { text, entries };
+  return entries;
 }
 async function shippedDecision(projectRoot, initiative) {
   const { entry } = await roadmapEntry(projectRoot, initiative);

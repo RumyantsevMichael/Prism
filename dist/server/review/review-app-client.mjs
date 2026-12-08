@@ -111,7 +111,7 @@ function removeStaleLaunchFiles() {
   try {
     const now = Date.now();
     for (const name of readdirSync(tmpdir())) {
-      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit)?$/.test(name)) continue;
+      if (!/^prism-launch-[0-9a-f-]{36}\.pid(\.exit|\.starter)?$/.test(name)) continue;
       const file = path.join(tmpdir(), name);
       try {
         if (now - statSync(file).mtimeMs > STALE_LAUNCH_MS) rmSync(file, { force: true });
@@ -122,6 +122,7 @@ function removeStaleLaunchFiles() {
   }
 }
 const EXIT_POLL_MS = 500;
+const STARTER_WAIT_MS = 10 * 1e3;
 function scriptHostLaunch({ node, starter, entry, pidFile }) {
   return {
     PRISM_LAUNCH_COMMAND: '"%PRISM_LAUNCH_NODE%" "%PRISM_LAUNCH_STARTER%"',
@@ -204,7 +205,7 @@ function launchWithoutHandles(entry, env, direct) {
       }
       if (!(Number.isSafeInteger(pid) && pid > 0) && (existsSync(`${pidFile}.exit`) || Date.now() > waitUntil)) {
         clearInterval(read);
-        for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+        for (const file of [pidFile, `${pidFile}.exit`, `${pidFile}.starter`]) rmSync(file, { force: true });
         fallBack();
         return;
       }
@@ -212,6 +213,7 @@ function launchWithoutHandles(entry, env, direct) {
         clearInterval(read);
         app.pid = pid;
         let missing = 0;
+        let goneAt = null;
         const ended = setInterval(() => {
           let result = null;
           try {
@@ -219,19 +221,33 @@ function launchWithoutHandles(entry, env, direct) {
           } catch {
           }
           if (result) {
-            for (const file of [pidFile, `${pidFile}.exit`]) rmSync(file, { force: true });
+            for (const file of [pidFile, `${pidFile}.exit`, `${pidFile}.starter`]) rmSync(file, { force: true });
             exit(Number.isSafeInteger(result.code) ? result.code : null, typeof result.signal === "string" ? result.signal : null);
             return;
           }
-          let running = true;
-          try {
-            process.kill(pid, 0);
-          } catch {
-            running = false;
+          const alive = (id) => {
+            if (!(Number.isSafeInteger(id) && id > 0)) return false;
+            try {
+              process.kill(id, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          if (alive(pid)) {
+            goneAt = null;
+            missing = 0;
+            return;
           }
-          missing = running ? 0 : missing + 1;
+          goneAt ??= Date.now();
+          let starterPid = NaN;
+          try {
+            starterPid = Number(readFileSync(`${pidFile}.starter`, "utf8"));
+          } catch {
+          }
+          missing = alive(starterPid) && Date.now() - goneAt < STARTER_WAIT_MS ? 0 : missing + 1;
           if (missing >= 2) {
-            rmSync(pidFile, { force: true });
+            for (const file of [pidFile, `${pidFile}.starter`]) rmSync(file, { force: true });
             exit(null, null);
           }
         }, EXIT_POLL_MS);

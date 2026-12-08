@@ -3,6 +3,7 @@ import { claudeAccountId, inCloudSession, thisClaudeAccount } from "../session/c
 import { hostAvailability } from "../session/launch-hosts.mjs";
 import { thisMachine } from "./gate-continuations.mjs";
 import { listComputerRecords, writeRecord } from "./record-store.mjs";
+import { validUntil } from "./view-validity.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const SCHEMA_VERSION = 1;
 const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
@@ -35,6 +36,7 @@ function validComputer(value, id) {
   };
 }
 async function readComputers(projectRoot) {
+  validUntil(Date.now() + COMPUTER_RENEW_MS);
   const records = await listComputerRecords(projectRoot).catch(() => []);
   const computers = /* @__PURE__ */ new Map();
   for (const { id, bytes } of records) {

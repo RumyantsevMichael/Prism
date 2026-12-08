@@ -75,11 +75,8 @@ function sliceBar(item) {
   const done = slices.filter((slice) => slice.status === "done").length;
   const started = slices.filter((slice) => slice.status !== "not-started").length;
   const label = done || started ? `${done} of ${slices.length} done` : `0 of ${slices.length} started`;
-  const counts = /* @__PURE__ */ new Map();
-  for (const slice of slices) counts.set(slice.status, (counts.get(slice.status) ?? 0) + 1);
-  const tip = [...counts].map(([value, count]) => `${count} ${value.replace(/-/g, " ")}`).join(" \xB7 ");
   const titles = slices.map((slice) => String(slice.title ?? slice.slug ?? "").replace(/\s+/g, " ")).join("&#10;");
-  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}" tip="${escapeHtml(tip)}"></prism-slice-bar>`;
+  return `<prism-slice-bar statuses="${escapeHtml(slices.map((slice) => slice.status).join(","))}" titles="${titles.split("&#10;").map(escapeHtml).join("&#10;")}" label="${label}"></prism-slice-bar>`;
 }
 function cardFoot(item, titles) {
   const holders = item.claims?.length ? claimStack(item.claims) : item.slices?.length && (item.state === "planned" || item.state === "in-progress") ? "<span>Nobody holds a slice yet</span>" : "";
