@@ -87,6 +87,37 @@ test("clause 22: without entries, who set autonomy reads from the person's mark,
   assert.equal(existsSync(autonomyPath(root)), false, "reading writes no entry");
 });
 
+test("clauses 17, 22: an entry that is not the autonomy in force never names who set it, and a policy resolution never names it", { skip: posixOnly }, async (t) => {
+  const mark = "e".repeat(32);
+  const by = { name: "Grace Hopper", email: "grace@example.com", checkout: "reports/main on far" };
+  const base = { schemaVersion: 1, active: [], pending: [], next: [], evidence: [], closed: [] };
+  const personBroad = { settings: { autonomy: "broad" }, personSettings: { autonomy: { at: "2026-11-01T10:00:00.000Z", entry: mark } }, history: [{ id: mark, action: "initiative.autonomy", target: `initiative:${INITIATIVE}`, before: "conservative", after: "broad", at: "2026-11-01T10:00:00.000Z", by, via: "review-app" }] };
+  const recorder = { machine: "near", harness: "Claude Code", checkout: null };
+  const agentFull = { id: "setting-00000000000000a1", value: "full", resolver: "agent", evidence: { reason: null }, strength: "recorder-word", identity: null, recordedBy: recorder, at: "2026-11-01T10:05:00.000Z" };
+  const agentEarlierBroad = { ...agentFull, id: "setting-00000000000000a0", value: "broad", at: "2026-11-01T09:00:00.000Z" };
+  const personEntry = { id: "setting-00000000000000b1", value: "broad", resolver: "review-app", evidence: { entry: mark, by }, strength: "recorder-word", identity: null, recordedBy: { machine: "far", harness: null, checkout: "reports/main" }, at: "2026-11-01T10:00:00.000Z" };
+  const cases = [
+    // The person's broad is in force, while the only entry is an agent's full that a failed entry write or an earlier release left last.
+    ["a failed entry write", personBroad, [agentFull], { id: null, resolver: "review-app", evidence: { entry: mark, by }, recorded: false }],
+    // A store sync kept the person's broad and left an agent's full entry after the person's own entry.
+    ["a store sync", personBroad, [personEntry, agentFull], { id: personEntry.id, resolver: "review-app", evidence: personEntry.evidence, recorded: true }],
+    // No person's mark: an earlier release changed autonomy to broad without an entry after an agent's full, so no entry is in force, not even an older broad.
+    ["an earlier release", { settings: { autonomy: "broad" }, history: [] }, [agentEarlierBroad, agentFull], { id: null, resolver: "agent", evidence: { reason: null }, recorded: false }]
+  ];
+  for (const [situation, state, recorded, expected] of cases) {
+    const { server, root } = await resolutionProject(t, { page: false });
+    const folder = path.join(root, ".prism/initiatives", INITIATIVE);
+    await mkdir(path.join(folder, "settings"), { recursive: true });
+    await writeFile(path.join(folder, "state.json"), `${JSON.stringify({ ...base, ...state }, null, 2)}\n`);
+    await writeFile(autonomyPath(root), `${JSON.stringify({ schemaVersion: 1, setting: "autonomy", entries: recorded }, null, 2)}\n`);
+    const setter = (await coordination(server)).settingResolutions.autonomy;
+    assert.deepEqual({ id: setter.id, value: setter.value, resolver: setter.resolver, evidence: setter.evidence, recorded: setter.recorded }, { ...expected, value: "broad" }, situation);
+    result(await change(server, { gateOperations: [DESIGN] }));
+    const record = readJson(resolutionPath(root, (await coordination(server)).state.closed.at(-1).id));
+    assert.deepEqual(record.evidence, { policy: "autonomy", value: "broad", setting: expected.id }, situation);
+  }
+});
+
 test("clauses 17, 31: a decision under full autonomy records a policy resolution that names the autonomy entry in force", { skip: posixOnly }, async (t) => {
   const { server, root } = await resolutionProject(t, { page: false });
   result(await change(server, { settings: { autonomy: "full" } }));
