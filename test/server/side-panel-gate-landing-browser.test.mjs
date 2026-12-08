@@ -30,13 +30,13 @@ async function openFromCard(page, card) {
   await repainted(page);
 }
 
-// Where the note and its block sit in the panel: the block's top below the notes bar, the note right after it, the note focused, and the navigator's place.
+// Where the note and its block sit in the panel: the block's top below the document toolbar, the note right after it, the note focused, and the navigator's place.
 const landing = (page, id) => page.evaluate((id) => {
   const body = document.getElementById("side-panel-body");
   const note = body.querySelector(`prism-note[data-note="${CSS.escape(id)}"]`);
   let block = note?.previousElementSibling;
   while (block && block.tagName === "PRISM-NOTE") block = block.previousElementSibling;
-  const bar = body.querySelector("[data-artifact-notes]")?.getBoundingClientRect();
+  const bar = body.querySelector("prism-doc-toolbar")?.getBoundingClientRect();
   const view = body.getBoundingClientRect();
   const blockBox = block?.getBoundingClientRect();
   const noteBox = note?.getBoundingClientRect();
@@ -61,7 +61,7 @@ for (const [width, colorScheme] of [[1440, "light"], [1440, "dark"], [390, "ligh
     const where = landing(page, note);
     const seen = await where;
     assert.equal(seen.block, "5");
-    assert.equal(seen.blockVisible, true, "the block the question is about shows at the top of the panel, below its notes bar");
+    assert.equal(seen.blockVisible, true, "the block the question is about shows at the top of the panel, below its document toolbar");
     assert.equal(seen.noteVisible, true);
     assert.equal(seen.focused, true, "the question's note has focus");
     assert.match(seen.nav, /4 of 4 open notes/, "the navigator names the question as its current note");

@@ -4,9 +4,10 @@ import test from "node:test";
 import { isolateGit, ok } from "./fixtures/workspace-artifacts.mjs";
 import { skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
-import { INDEX, PLAN, QUESTION, SHOWN, blockBefore, notesOf, openInPanel, panel, personNote, project, selectInPanel, tab, write } from "./fixtures/side-panel-notes.mjs";
+import { INDEX, PLAN, QUESTION, SHOWN, blockBefore, selectInPage, notesOf, openInPanel, panel, personNote, project, selectInPanel, tab, write } from "./fixtures/side-panel-notes.mjs";
 
-// Contract clauses 9 to 16 of notes in the side panel: a person writes, replies to, edits, addresses, and reopens notes in the side panel, answers a question note there, and the tab's own notes keep working beside it.
+// Contract clauses 9 to 15, 25, and 26 of notes in the side panel: a person writes, replies to, edits, addresses, and reopens notes in the side panel, answers a question note there, and the tab's own notes keep working beside it;
+// the words of a new note stay marked while it is written, and a selection across two blocks says that a note covers words within one block.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -129,19 +130,20 @@ test("clause 13: Escape in a composer of the panel keeps the panel open and the 
 });
 
 for (const width of [1440, 390]) {
-  test(`clause 14 at ${width} px: a question note in the panel shows the gate's answer controls, and an answer there records it and marks the note addressed`, { skip: noBrowser, timeout: 180000 }, async (context) => {
+  test(`clause 14 at ${width} px: a question note in the panel takes an answer through the tab's question answer control, which records the gate's answer and shows the note answered`, { skip: noBrowser, timeout: 180000 }, async (context) => {
     const { prism, review, version } = await project(context);
-    const { note, gate } = ok(await prism.call("update_notes", { path: PLAN, operations: [{ op: "ask", version, line: 10, ...QUESTION }] })).results[0];
+    const { note } = ok(await prism.call("update_notes", { path: PLAN, operations: [{ op: "ask", version, line: 10, ...QUESTION }] })).results[0];
     const page = await tab(context, review, INDEX, { width });
     await openInPanel(page, "the billing plan");
     const question = panel(page).locator(`prism-note[data-note='${note}']`);
     await question.waitFor({ timeout: 15000 });
     assert.equal(await question.getAttribute("type"), "question");
     assert.equal(await blockBefore(page, note), "5");
-    const form = question.locator(`[data-note-gate='${gate}']`);
-    await form.getByText("Your answer").waitFor({ timeout: 20000 });
-    await form.getByRole("radio", { name: /^No\b/ }).click();
-    await form.getByRole("button", { name: "Send answer" }).click();
+    // The question note's own answer control, whichever form the tab's question note gives it: the option No, then the control that sends the answer.
+    const option = question.getByRole("radio", { name: /^No\b/ }).or(question.getByRole("button", { name: /^No\b/ })).first();
+    await option.waitFor({ timeout: 20000 });
+    await option.click();
+    await question.getByRole("button", { name: /^(send )?answer$/i }).first().click();
     const answered = await settled(() => notesOf(prism), (notes) => notes.find((item) => item.id === note)?.gate?.status === "answered");
     const read = answered.find((item) => item.id === note);
     assert.equal(read.gate.answer.choice, "no");
@@ -172,3 +174,48 @@ test("clause 15: the tab and the panel show the same document's notes at once, e
   await popover.waitFor({ timeout: 15000 });
   assert.deepEqual(page.errors, []);
 });
+
+test("clause 25: while a new note on selected words is written in the panel its words stay marked in the block, and Cancel removes the mark", { skip: noBrowser, timeout: 180000 }, async (context) => {
+  const { prism, review } = await project(context);
+  const page = await tab(context, review, INDEX);
+  await openInPanel(page, "the billing plan");
+  await selectInPanel(page, 2, "payer waits");
+  const composer = panel(page).locator(".note-inline-new");
+  await composer.waitFor({ timeout: 15000 });
+  const marked = panel(page).locator("prism-doc [data-block='2'] mark", { hasText: "payer waits" });
+  await composer.getByRole("textbox").click();
+  await repainted(page);
+  assert.ok(await marked.count(), "the words stay marked once the text box has focus and the selection is gone");
+  assert.equal((await marked.first().innerText()).trim(), "payer waits");
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await repainted(page);
+  assert.equal(await composer.count(), 0);
+  assert.equal(await marked.count(), 0, "Cancel removes the mark");
+  assert.deepEqual(await notesOf(prism), []);
+  assert.deepEqual(page.errors, []);
+});
+
+for (const [where, width] of [["panel", 1440], ["phone tab", 390]]) {
+  test(`clause 26 in the ${where}: a selection across two blocks shows that a note covers words within one block, stores nothing, and a press elsewhere removes the message`, { skip: noBrowser, timeout: 180000 }, async (context) => {
+    const { prism, review } = await project(context);
+    const page = await tab(context, review, where === "panel" ? INDEX : PLAN, { width });
+    const scope = where === "panel" ? "#side-panel-body" : "#artifact";
+    if (where === "panel") {
+      await openInPanel(page, "the billing plan");
+      await selectInPanel(page, 2, "payer waits", 3, "First item.");
+    } else {
+      await page.locator("#artifact prism-doc [data-block]").first().waitFor({ timeout: 15000 });
+      await selectInPage(page, scope, 2, "payer waits", 3, "First item.");
+    }
+    const message = page.locator(scope).getByText("A note covers words within one block.");
+    await message.waitFor({ timeout: 15000 });
+    assert.equal(await page.locator(`${scope} .note-inline-new`).count(), 0, "no composer opens");
+    assert.deepEqual(await notesOf(prism), []);
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    const heading = page.locator(`${scope} prism-doc [data-block='1']`);
+    if (width <= 720) await heading.tap(); else await heading.click();
+    await repainted(page);
+    assert.equal(await message.count(), 0, "a press elsewhere removes the message");
+    assert.deepEqual(page.errors, []);
+  });
+}

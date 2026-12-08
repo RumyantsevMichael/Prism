@@ -133,3 +133,24 @@ export const inPanelView = (page, selector) => page.evaluate((selector) => {
   const box = element.getBoundingClientRect();
   return box.bottom > outer.top && box.top < outer.bottom && box.height > 0;
 }, selector);
+
+/** Selects words of a block under scope as a long press on a phone leaves them selected: the document's selection set to the words, from the start of `from` to the end of `to`. */
+export async function selectInPage(page, scope, fromBlock, from, toBlock = fromBlock, to = from) {
+  await page.evaluate(({ scope, fromBlock, from, toBlock, to }) => {
+    const find = (index, words, end) => {
+      const block = document.querySelector(`${scope} prism-doc [data-block='${index}']`);
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent.indexOf(words);
+        if (at >= 0) return [node, end ? at + words.length : at];
+      }
+      throw new Error(`No "${words}" in block ${index}`);
+    };
+    const range = document.createRange();
+    range.setStart(...find(fromBlock, from, false));
+    range.setEnd(...find(toBlock, to, true));
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, { scope, fromBlock, from, toBlock, to });
+}

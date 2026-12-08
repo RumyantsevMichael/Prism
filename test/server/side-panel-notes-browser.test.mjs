@@ -4,9 +4,9 @@ import test from "node:test";
 import { isolateGit, ok, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { escapes, skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
-import { DOC, INDEX, MODEL, PLAN, blockBefore, inPanelView, openInPanel, panel, personNote, project, tab, write } from "./fixtures/side-panel-notes.mjs";
+import { DOC, INDEX, MODEL, PLAN, QUESTION, blockBefore, inPanelView, openInPanel, panel, personNote, project, tab, write } from "./fixtures/side-panel-notes.mjs";
 
-// Contract clauses 1 to 8 of notes in the side panel: a store document in the side panel shows its notes under their blocks, with the notes bar, highlights, and changed, gone, and addressed notes, at any window width.
+// Contract clauses 1 to 8 and 24 of notes in the side panel: a store document in the side panel shows its notes under their blocks, with the document toolbar, highlights, and changed, gone, and addressed notes, at any window width, each note a hairline card set apart from its block.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -34,9 +34,49 @@ for (const [width, colorScheme] of [[1440, "light"], [1440, "dark"], [1024, "lig
     if (width > 720) {
       await page.locator("#artifact a", { hasText: "the readme" }).first().click({ modifiers: ["Alt"] });
       await body.getByText("The billing service.").waitFor({ timeout: 15000 });
-      assert.equal(await body.locator("[data-artifact-notes], [data-block], prism-note").count(), 0);
+      assert.equal(await body.locator("prism-note-nav, [data-block], prism-note").count(), 0);
       assert.equal(await body.getByRole("button", { name: "Note on this block" }).count(), 0);
     }
+    assert.deepEqual(page.errors, []);
+  });
+}
+
+// The computed style of the first open inline note under a scope, beside the values the kit's tokens resolve to there.
+const inlineStyle = (page, scope) => page.evaluate((scope) => {
+  const note = document.querySelector(`${scope} prism-doc[notes] prism-note:not([collapsed])`);
+  const probe = document.createElement("div");
+  probe.style.cssText = "margin-top: var(--prism-space-3); border-top: var(--prism-stroke) solid var(--prism-color-line);";
+  note.parentElement.append(probe);
+  const token = getComputedStyle(probe);
+  const tokens = { gap: token.marginTop, stroke: token.borderTopWidth, line: token.borderTopColor };
+  probe.remove();
+  const style = getComputedStyle(note);
+  let block = note.previousElementSibling;
+  while (block && !block.hasAttribute("data-block")) block = block.previousElementSibling;
+  return {
+    tokens,
+    margin: style.marginTop,
+    widths: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+    colors: [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor],
+    shadow: style.boxShadow,
+    space: block ? note.getBoundingClientRect().top - block.getBoundingClientRect().bottom : null
+  };
+}, scope);
+
+for (const [where, width, colorScheme] of [["panel", 1440, "light"], ["panel", 1440, "dark"], ["phone tab", 390, "light"]]) {
+  test(`clause 24 in the ${where} at ${width} px ${colorScheme}: an inline note is a hairline card set apart from its block by the kit's gap, with no accent rule and no shadow`, { skip: noBrowser, timeout: 180000 }, async (context) => {
+    const { prism, review, version } = await project(context);
+    const question = ok(await prism.call("update_notes", { path: PLAN, operations: [{ op: "ask", version, line: 5, ...QUESTION }] })).results[0].note;
+    const page = await tab(context, review, where === "panel" ? INDEX : PLAN, { width, colorScheme });
+    if (where === "panel") await openInPanel(page, "the billing plan");
+    const scope = where === "panel" ? "#side-panel-body" : "#artifact";
+    await page.locator(`${scope} prism-note[data-note='${question}']`).waitFor({ timeout: 15000 });
+    const seen = await inlineStyle(page, scope);
+    assert.equal(seen.margin, seen.tokens.gap, "the gap above a block's first note is the kit's --prism-space-3");
+    assert.ok(seen.space >= Number.parseFloat(seen.tokens.gap) - 0.5, `the note sits at least that far below its block (${seen.space})`);
+    assert.deepEqual(seen.widths, Array(4).fill(seen.tokens.stroke), "one hairline on every side, no heavier rule at the start");
+    assert.deepEqual(seen.colors, Array(4).fill(seen.tokens.line), "every side in the line color, a question too");
+    assert.equal(seen.shadow, "none");
     assert.deepEqual(page.errors, []);
   });
 }
@@ -78,7 +118,8 @@ for (const width of [1440, 390]) {
     ok(await other.call("update_notes", { path: PLAN, operations: [{ op: "set_state", note: addressed, state: "addressed" }] }));
     const page = await tab(context, review, INDEX, { width });
     await openInPanel(page, "the billing plan");
-    const bar = panel(page).locator("[data-artifact-notes]");
+    // The panel's document toolbar, a kit element, holds the notes navigator at its start.
+    const bar = panel(page).locator("prism-doc-toolbar");
     const nav = bar.locator("prism-note-nav");
     await nav.waitFor({ timeout: 15000 });
     assert.match(await nav.innerText(), /2 open notes/);
@@ -103,7 +144,7 @@ for (const width of [1440, 390]) {
     assert.equal(await nav.isVisible(), true);
     const barBox = await bar.boundingBox();
     const headBox = await page.locator("#side-panel-close").boundingBox();
-    assert.ok(barBox && barBox.y >= 0 && barBox.y < page.viewportSize().height / 2, "the notes bar stays at the top of the panel");
+    assert.ok(barBox && barBox.y >= 0 && barBox.y < page.viewportSize().height / 2, "the document toolbar stays at the top of the panel");
     assert.ok(headBox && headBox.y >= 0, "the panel's head stays in view");
     assert.deepEqual(page.errors, []);
   });
