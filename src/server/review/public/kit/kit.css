@@ -3690,28 +3690,29 @@ prism-doc[notes] li[data-block]::before {
   inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
 }
 
-/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+/* In the narrow layout, on a phone and in the side panel, each block's notes follow it in the flow as quiet hairline cards, set apart from the block by a gap;
+   whether a note is a question, addressed, or on changed text, its own labels say. */
 prism-doc[notes] prism-note:not([collapsed]),
 prism-doc[notes] .note-inline {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
   padding: var(--prism-space-3) var(--prism-space-4);
   border: var(--prism-stroke) solid var(--prism-color-line);
-  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
   border-radius: var(--prism-radius-sm);
   background: var(--prism-color-surface);
-  box-shadow: var(--prism-shadow-lift);
+  box-shadow: none;
 }
 
 prism-doc[notes] prism-note[collapsed] {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
 }
 
-prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
-  border-inline-start-color: var(--prism-color-success);
-}
-
-prism-doc[notes] prism-note:is([changed], [gone]) {
-  border-inline-start-color: var(--prism-color-warning);
+/* The words a new note is on stay marked in the current note's tone while its composer is open. */
+prism-doc[notes] mark[data-note-pending] {
+  border-radius: var(--prism-radius-xs);
+  background: var(--prism-color-note-current);
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {

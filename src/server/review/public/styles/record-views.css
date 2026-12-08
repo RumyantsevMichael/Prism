@@ -245,6 +245,11 @@
   font-weight: var(--prism-font-weight-semibold);
 }
 
+/* In the narrow layout the message about a selection across blocks follows the block where the selection starts. */
+.note-cross {
+  margin-block: var(--prism-space-3) var(--prism-space-4);
+}
+
 [data-note-popover] > .prism-popover-body {
   display: grid;
   gap: var(--prism-space-4);

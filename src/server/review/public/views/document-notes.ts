@@ -133,7 +133,8 @@ let hoverTimer = 0;
 let hideTimer = 0;
 // The layer that holds the notes' popovers, outside the page area, so a popover never holds the page's redraws and is kept across them.
 let layer: HTMLElement | null = null;
-let active: Controller | null = null;
+// One controller per place that shows notes: the page's tab, and the side panel beside it.
+const actives: Map<Place, Controller> = new Map();
 // The person applying, once a note shows who that is, and the files whose notes were already asked.
 let me: { name: string; host: string } | null = null;
 const triedMe = new Set<string>();
@@ -146,11 +147,13 @@ function popoverLayer() {
   return layer;
 }
 
-/** Closes the notes of the page showing, keeping what is open and every unsent text in the view state, so the next drawing of the same file opens them again. */
-export function closeDocumentNotes() {
-  active?.teardown();
-  active = null;
+/** Closes the notes of one place, the page or the side panel, keeping what is open and every unsent text in its view state, so the next drawing of the same file opens them again. */
+export function closeDocumentNotes(place: Place = "page") {
+  actives.get(place)?.teardown();
+  actives.delete(place);
 }
+
+type Place = "page" | "panel";
 
 type Options = {
   path: string;
@@ -163,6 +166,12 @@ type Options = {
   openRef: (ref: string) => void;
   // The agent sessions a mention may name, each with its holder id, as the review server serves them to the mention picker alone.
   mentionSessions?: () => Promise<any[]>;
+  // Where the notes show: the page's tab, by default, or the side panel, whose controller lives beside the page's.
+  place?: Place;
+  // "narrow" draws the notes in the flow under their blocks at every window width, as a phone does; without it the window's width decides.
+  layout?: "narrow";
+  // The element that scrolls the notes' document, when it is not the page, so stepping to a note scrolls only it.
+  scroller?: HTMLElement | null;
 };
 
 // The sessions the picker lists, kept across redraws so a reopened composer lists them at once, and read again once they are this old.
@@ -171,11 +180,12 @@ let mentionSessions: Promise<any[]> | null = null;
 let sessionsReadAt = 0;
 let knownSessions: any[] = [];
 
-/** Draws the notes of a store artifact on its page: the document's prism-doc, the header's navigator, and the notes after the document or the view. */
+/** Draws the notes of a store artifact in its place: the document's prism-doc, the navigator, and the notes after the document or the view; another place's notes stay as they are. */
 export function mountDocumentNotes(options: Options) {
-  closeDocumentNotes();
+  const place = options.place ?? "page";
+  closeDocumentNotes(place);
   const controller = new Controller(options);
-  active = controller;
+  actives.set(place, controller);
   controller.mount();
   return controller;
 }
@@ -201,7 +211,15 @@ class Controller {
     this.blocks = options.data.artifact?.blocks ?? [];
     this.doc = options.root.querySelector("prism-doc[notes]");
     this.view = (options.state.notes ??= { open: null, current: null, expanded: [], earlier: [], folded: {}, drafts: {}, tapped: null, phoneComposer: null });
-    this.narrow = narrow();
+    this.narrow = options.layout === "narrow" || narrow();
+  }
+
+  get place(): Place {
+    return this.options.place ?? "page";
+  }
+
+  get active() {
+    return actives.get(this.place) === this;
   }
 
   get artifact() {
@@ -314,9 +332,9 @@ class Controller {
       const entity = await this.options.fetchJson("./api/entity?ref=roadmap");
       for (const item of entity?.data?.items ?? []) this.roadmap.set(item.id, item.title ?? item.id);
     } catch { /* Without the roadmap, work items show by id. */ }
-    if (!ids.size || active !== this) return;
+    if (!ids.size || !this.active) return;
     // Names that arrive after the notes were drawn replace the ids they showed.
-    for (const element of document.querySelectorAll("[data-item-title]")) {
+    for (const element of this.options.root.querySelectorAll("[data-item-title]")) {
       const id = (element as HTMLElement).dataset.itemTitle!;
       if (this.roadmap.has(id)) element.textContent = this.roadmap.get(id)!;
     }
@@ -380,14 +398,26 @@ class Controller {
     const nav = this.options.root.querySelector("prism-note-nav");
     nav?.setAttribute("index", String(next + 1));
     if (!this.placed(note) || this.narrow || this.isFile()) {
-      const element = document.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) as HTMLElement | null;
-      element?.scrollIntoView({ block: "center" });
+      const element = this.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) as HTMLElement | null;
+      if (element) this.reveal(element);
       if (element) { element.tabIndex = -1; element.focus({ preventScroll: true }); }
       return;
     }
     const anchor = this.anchorOf(note);
     (anchor instanceof Range ? anchor.startContainer.parentElement : anchor)?.scrollIntoView?.({ block: "center" });
     this.openNotes([note.id]);
+  }
+
+  // Centers an element in the notes' own scroller, which leaves the page where it is, or in the page when the notes have none.
+  reveal(element: HTMLElement) {
+    const scroller = this.options.scroller;
+    if (!scroller) {
+      element.scrollIntoView({ block: "center" });
+      return;
+    }
+    const outer = scroller.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    scroller.scrollTop += box.top - outer.top - Math.max(0, (outer.height - box.height) / 2);
   }
 
   // ---------- Highlights, markers, and block buttons ----------
@@ -503,13 +533,16 @@ class Controller {
     this.on(document, "selectionchange", () => this.onSelectionChange());
     this.on(document, "keydown", (event: any) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Escape in another place's composer belongs to that place.
+      if (event.target?.closest?.("[data-composer]") && !this.options.root.contains(event.target) && ![...this.popovers.values()].some((popover) => popover.contains(event.target))) return;
       if (this.popovers.size && ![...this.popovers.values()].some((popover) => popover.contains(document.activeElement))) {
         this.closePopovers();
         globalThis.getSelection?.()?.removeAllRanges();
       }
     });
+    // Only notes whose layout follows the window draw again when it crosses the phone width.
     this.on(globalThis, "resize", () => {
-      if (narrow() !== this.narrow) this.options.refresh();
+      if (this.options.layout !== "narrow" && narrow() !== this.narrow) this.options.refresh();
     });
   }
 
@@ -518,6 +551,8 @@ class Controller {
     if (selection && !selection.isCollapsed) return;
     if (event.target.closest("a, prism-button, button, prism-note, .note-inline, prism-note-marker")) return;
     const block = event.target.closest("[data-block]");
+    // A press elsewhere in the document removes the message about a selection across blocks.
+    this.clearCross();
     if (this.narrow) {
       // A tap on a block shows its Note on this block button.
       for (const tapped of this.doc!.querySelectorAll("[data-noting]")) if (tapped !== block) tapped.removeAttribute("data-noting");
@@ -546,6 +581,7 @@ class Controller {
     requestAnimationFrame(() => {
       const range = this.selectionInDoc();
       if (!range) return;
+      this.clearCross();
       const element = (node: Node) => (node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement)?.closest("[data-block]") ?? null;
       const from = element(range.startContainer);
       const to = element(range.endContainer);
@@ -691,7 +727,7 @@ class Controller {
   }
 
   openCross(range: Range) {
-    if (this.narrow) return;
+    if (this.narrow) return this.showCrossInline(range);
     this.closePopovers();
     this.view.open = { kind: "cross" };
     const popover = this.popover("cross", "New note");
@@ -699,8 +735,30 @@ class Controller {
     popover.anchorTo(range.cloneRange(), this.column());
   }
 
+  // In the narrow layout a selection across blocks says so in the flow, right after the block where it starts, and opens no composer.
+  showCrossInline(range: Range) {
+    const start = range.startContainer;
+    const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("[data-block]");
+    if (!block || !this.doc?.contains(block)) return;
+    this.clearCross();
+    const message = make("div", { class: "note-cross", role: "status", "data-note-cross": "" },
+      make("p", { class: "note-cross-message" }, "A note covers words within one block."),
+      make("p", { class: "note-overlay-hint" }, "Select words inside one block, or use Note on this block to note it whole."));
+    block.after(message);
+  }
+
+  clearCross() {
+    for (const message of this.options.root.querySelectorAll("[data-note-cross]")) message.remove();
+  }
+
   // A new note on a block, or on words within it: a popover on a wide window, inline under the block on a phone.
   startNote(index: number, words: { text: string; start: number } | null, range: Range | null = null) {
+    this.clearCross();
+    if ((this.narrow || this.isFile()) && this.sameComposer(index, words)) {
+      // The selection that opened this composer settles again; the composer and its text stay as they are.
+      this.view.open = { kind: "new", block: index, words };
+      return;
+    }
     this.view.open = { kind: "new", block: index, words };
     if (this.narrow || this.isFile()) {
       this.view.phoneComposer = { block: index, words };
@@ -973,7 +1031,7 @@ class Controller {
     for (const note of candidates) {
       let listing: any;
       try { listing = await this.options.actionApi.list(this.target(note.id)); } catch { return; }
-      if (active !== this) return;
+      if (!this.active) return;
       if (!listing.actions?.some((action: any) => action.id === "note.edit" && action.available)) continue;
       const distinct = new Map(people(note).map((author: any) => [`${author.name}\u0000${author.host}`, author]));
       if (distinct.size !== 1) continue;
@@ -1153,7 +1211,7 @@ class Controller {
       submitLabel: "Add note",
       slot,
       emptyDisabled: true,
-      cancel: this.narrow || this.isFile() ? () => { this.view.phoneComposer = null; this.view.open = null; document.querySelector(".note-inline-new")?.remove(); } : null,
+      cancel: this.narrow || this.isFile() ? () => { this.view.phoneComposer = null; this.view.open = null; this.options.root.querySelector(".note-inline-new")?.remove(); this.unmarkPending(); } : null,
       submit: async (text, mentions) => {
         const result = await this.options.actionApi.apply({
           action: "note.write",
@@ -1224,14 +1282,51 @@ class Controller {
     host.append(composer);
   }
 
-  // The inline new-note composer on a phone, or under a diagram view, after its block.
+  // Whether the inline composer showing is the one for this block and these words.
+  sameComposer(index: number, words: any) {
+    const kept = this.view.phoneComposer;
+    if (!kept || kept.block !== index || !this.options.root.querySelector(".note-inline-new")) return false;
+    return (kept.words?.text ?? null) === (words?.text ?? null) && (kept.words?.start ?? null) === (words?.start ?? null);
+  }
+
+  // The words a new note is on stay marked in their block while its composer is open, after the selection that chose them is gone.
+  markPending(index: number, words: { text: string; start: number }) {
+    const map = this.mapOf(index);
+    if (!map || map.text.slice(words.start, words.start + words.text.length) !== words.text) return;
+    for (const segment of segments(map, words.start, words.start + words.text.length).reverse()) {
+      let node = segment.node;
+      if (segment.to < node.data.length) node.splitText(segment.to);
+      if (segment.from > 0) node = node.splitText(segment.from);
+      const mark = make("mark", { "data-note-pending": "" });
+      node.replaceWith(mark);
+      mark.append(node);
+    }
+    this.maps.delete(index);
+  }
+
+  unmarkPending() {
+    for (const mark of this.options.root.querySelectorAll("mark[data-note-pending]")) {
+      const parent = mark.parentNode;
+      mark.replaceWith(...mark.childNodes);
+      parent?.normalize();
+    }
+    this.maps.clear();
+  }
+
+  // The inline new-note composer on a phone, in the side panel, or under a diagram view, after its block.
   drawPhoneComposer(index: number, words: any, { focus = false } = {}) {
-    document.querySelector(".note-inline-new")?.remove();
+    this.options.root.querySelector(".note-inline-new")?.remove();
+    this.unmarkPending();
     const holder = make("div", { class: "note-inline note-inline-new" });
     holder.append(make("p", { class: "note-inline-heading" }, `New note on ${this.section(index)}`));
     if (words) holder.append(make("p", { class: "note-inline-on" }, `On “${words.text}”`));
     holder.append(this.newComposer(index, words, { slot: null }));
     const block = this.blockElement(index);
+    if (words && block && !this.isFile()) {
+      this.markPending(index, words);
+      // The mark now shows the words, so the selection that chose them is let go.
+      if (this.selectionInDoc()) globalThis.getSelection?.()?.removeAllRanges();
+    }
     if (this.isFile()) this.options.root.querySelector("[data-file-notes]")?.prepend(holder);
     else if (block) this.insertAfterBlock(block, holder);
     if (focus) requestAnimationFrame(() => holder.querySelector("textarea")?.focus());
@@ -1326,7 +1421,7 @@ class Controller {
 
   captureDrafts() {
     for (const popover of this.popovers.values()) this.captureDraftsOf(popover);
-    this.captureDraftsOf(document.body);
+    this.captureDraftsOf(this.options.root);
   }
 }
 
