@@ -5,7 +5,7 @@ import { parseStoreJson } from "./store-json.mjs";
 
 // Who set an initiative's autonomy: each change of it appends one entry to the initiative's autonomy record, beside the coordination state and never a field of it,
 // because earlier releases refuse a state that holds a field they do not know. An entry names its resolver and evidence as a gate's resolution does,
-// so a policy resolution names the entry that put its autonomy in force, and an initiative without entries reads who set it from its state, derived.
+// so a policy resolution names the entry that put its autonomy in force, and an initiative without an entry in force reads who set it from its state, derived.
 
 const SCHEMA_VERSION = 1;
 const LOWEST_STRENGTH = "recorder-word";
@@ -104,19 +104,23 @@ export async function undoAutonomyEntry(projectRoot: string, initiative: string,
 }
 
 /**
- * Who set an initiative's autonomy: the latest entry of its settings record, and without one, derived from the state with recorded false,
- * the person's mark and its history entry as the review app's, a value only an agent stored as an agent's, and null for the default.
+ * Who set an initiative's autonomy: the entry in force, and where none is, derived from the state with id null and recorded false, or null for the default.
+ * With the person's mark, the entry in force is the newest review app entry of the stored value that names the mark's history entry; without one, the latest entry when it holds the stored value.
+ * A failed entry write, an earlier release's change without an entry, or a store sync that leaves another entry last then never names an entry whose value is not in force.
  */
 export function settingResolutionOf(state: any, entries: any[]) {
-  if (entries.length) return { ...entries[entries.length - 1], recorded: true };
   const value = isRecord(state?.settings) ? text(state.settings.autonomy) : null;
   if (value === null) return null;
-  const mark = isRecord(state?.personSettings) ? state.personSettings.autonomy : null;
+  const mark = isRecord(state?.personSettings) && isRecord(state.personSettings.autonomy) ? state.personSettings.autonomy : null;
+  const inForce = mark
+    ? entries.findLast((entry: any) => entry.resolver === "review-app" && entry.value === value && isRecord(entry.evidence) && text(entry.evidence.entry) !== null && entry.evidence.entry === mark.entry)
+    : entries.at(-1)?.value === value ? entries.at(-1) : undefined;
+  if (inForce) return { ...inForce, recorded: true };
   const base = { id: null, value, strength: LOWEST_STRENGTH, identity: null, recorded: false };
-  if (isRecord(mark)) {
+  if (mark) {
     const entry = (Array.isArray(state.history) ? state.history : []).find((item: any) => isRecord(item) && item.id === mark.entry) ?? null;
     const author = isRecord(entry?.by) ? entry.by : null;
-    return { ...base, resolver: "review-app", evidence: { entry: text(mark.entry), by: author }, recordedBy: { machine: checkoutParts(author?.checkout).machine, harness: null, checkout: null }, at: text(entry?.at) ?? text(mark.at) };
+    return { ...base, resolver: "review-app", evidence: { entry: text(mark.entry), by: author }, recordedBy: { machine: checkoutParts(author?.checkout).machine, harness: null, checkout: null }, at: text(entry?.at) };
   }
   return { ...base, resolver: "agent", evidence: { reason: null }, recordedBy: { machine: null, harness: null, checkout: null }, at: null };
 }
