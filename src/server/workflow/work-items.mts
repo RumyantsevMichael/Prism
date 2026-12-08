@@ -545,16 +545,30 @@ async function commentsSince(context: any, record: any, cited: any[]) {
 /** Read one work item: its entry's facts, stage and unmet conditions, shaping record and revision, cited artifacts, and the comments made on them since the record changed. */
 export async function getWorkItem(input: any) {
   validateInput(GET_WORK_ITEM_SCHEMA, input);
-  const config = await readWorkflowConfig(input.projectRoot);
-  const { entries, entry } = await roadmapEntry(input.projectRoot, input.item);
-  const { revision, record } = await readShapingRecord(input.projectRoot, entry.id);
-  const context = citationContext(input.projectRoot, config, entries);
-  const { cited, stage, unmet } = await describeItem(context, entry, record);
+  const { context, entry, item } = await workItemOf(input.projectRoot, input.item);
   return {
-    item: entry.id, title: entry.title, intent: entry.intent, band: entry.band, stage, unmet, revision, record,
-    requirements: [...(entry.requirements ?? [])], cited, comments: await commentsSince(context, record, cited), proposal: record?.proposal ?? null,
+    ...item, comments: await commentsSince(context, item.record, item.cited),
     notes: context.store ? await storeNotesMentioning(input.projectRoot, entry.id) : []
   };
+}
+
+/**
+ * One work item as getWorkItem reads it without the comments and notes made on its artifacts, which read every note folder of the store,
+ * for a page that shows only the item's stage, unmet conditions, shaping record, and cited artifacts.
+ */
+export async function getWorkItemFacts(projectRoot: string, item: string) {
+  validateInput(GET_WORK_ITEM_SCHEMA, { projectRoot, item });
+  return (await workItemOf(projectRoot, item)).item;
+}
+
+async function workItemOf(projectRoot: string, id: string) {
+  const config = await readWorkflowConfig(projectRoot);
+  const { entries, entry } = await roadmapEntry(projectRoot, id);
+  const { revision, record } = await readShapingRecord(projectRoot, entry.id);
+  const context = citationContext(projectRoot, config, entries);
+  const { cited, stage, unmet } = await describeItem(context, entry, record);
+  const item = { item: entry.id, title: entry.title, intent: entry.intent, band: entry.band, stage, unmet, revision, record, requirements: [...(entry.requirements ?? [])], cited, proposal: record?.proposal ?? null };
+  return { context, entry, item };
 }
 
 /**
