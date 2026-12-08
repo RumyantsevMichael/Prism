@@ -22,4 +22,7 @@ test("an autonomy record merge with a later release's record is a conflict, neve
     assert.equal(result.contents, undefined);
     assert.match(result.conflict, /schemaVersion 1/);
   }
+  const base = mergeAutonomyRecord({ base: newer, local: ours, upstream: ours });
+  assert.equal(base.contents, undefined);
+  assert.match(base.conflict, /schemaVersion 1/);
 });

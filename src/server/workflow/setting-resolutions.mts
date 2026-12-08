@@ -140,14 +140,14 @@ const entryOrder = (left: any, right: any) => {
 
 /**
  * The structural merge of an initiative's autonomy record: every entry of either side once by id, in time order, keeping the newest 50.
- * A side of another schemaVersion, such as a later release wrote, is a conflict, so the merge never writes it back as this release's schema without the fields it does not know.
+ * A version of another schemaVersion, base included, such as a later release wrote, is a conflict, so the merge never writes it back as this release's schema without the fields it does not know.
  */
 export function mergeAutonomyRecord(versions: any) {
   try {
     const parsed = parseVersions<any>(versions, () => ({ schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: [] }));
     const sides = [parsed.local, parsed.upstream];
     if (sides.some((side) => !isRecord(side) || !Array.isArray(side.entries))) throw new MergeConflict("A version of the autonomy record has no list of entries.");
-    if (sides.some((side) => side.schemaVersion !== SCHEMA_VERSION)) throw new MergeConflict(`A version of the autonomy record is not of schemaVersion ${SCHEMA_VERSION}, so this release of Prism keeps it as it is and writes no merge over it.`);
+    if ([parsed.base, ...sides].some((side) => !isRecord(side) || side.schemaVersion !== SCHEMA_VERSION)) throw new MergeConflict(`A version of the autonomy record is not of schemaVersion ${SCHEMA_VERSION}, so this release of Prism keeps it as it is and writes no merge over it.`);
     const entries = new Map<string, any>();
     for (const side of sides) for (const entry of side.entries) {
       if (!isRecord(entry) || typeof entry.id !== "string") throw new MergeConflict("An autonomy entry has no id.");
