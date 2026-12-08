@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,19 +6,13 @@ import test from "node:test";
 import { BILLING, CLAUDE_CODE, CODEX, DESIGNER, DISCOVERER, IMPLEMENTER, INITIATIVE, ORCHESTRATOR, TWO_BILLING, answer, billingDiscovery, command, commitAll, coordination, discoveryProject, node, plannedAndStarted, prismServer, setAutonomy } from "./fixtures/test-commands.mjs";
 import { runLog } from "./fixtures/components.mjs";
 
-// Requirements: docs/requirements/test-discovery.md §9, §10, §11.
+// Requirements: docs/requirements/test-discovery.md §9, §16.
 // Contract: docs/plans/slice-test-selection/slice.md clauses 26-31.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandboxed-verification-")));
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-
-const onPath = (name) => {
-  try { execFileSync(process.platform === "win32" ? "where" : "which", [name], { stdio: "ignore" }); return true; } catch { return false; }
-};
-// Whether this machine can start the platform sandbox that Prism runs a command in: bubblewrap on Linux, sandbox-exec on macOS.
-const platformSandbox = process.platform === "linux" ? onPath("bwrap") && (() => { try { execFileSync("bwrap", ["--ro-bind", "/", "/", "true"], { stdio: "ignore" }); return true; } catch { return false; } })() : process.platform === "darwin" && onPath("sandbox-exec");
 
 /** A Claude Code user settings folder and, when given, the project's .claude/settings.json, for a server that Claude Code started. */
 async function claudeSettings(context, root, project) {
@@ -83,6 +76,10 @@ test("clause 26: PRISM_HARNESS_SANDBOX in the server's environment states the sa
   assert.deepEqual(ran.sandbox, { state: "none", harness: "another-harness", source: "environment", kept: "none" });
   const inherited = await ready(context, { clientInfo: other, env: { PRISM_HARNESS_SANDBOX: "inherited" } });
   assert.deepEqual((await verify(inherited.server)).sandbox, { state: "sandboxed", harness: "another-harness", source: "environment", kept: "inherited" });
+  const sandboxed = await ready(context, { clientInfo: other, env: { PRISM_HARNESS_SANDBOX: "sandboxed" } });
+  const asked = await verify(sandboxed.server);
+  assert.equal(asked.status, "approval_needed", asked.message);
+  assert.deepEqual(asked.sandbox, { state: "sandboxed", harness: "another-harness", source: "environment", kept: null, reason: "sandboxed" });
 });
 
 test("clauses 26, 30, 31: a harness whose sandbox Prism cannot tell asks once for each command and folder on this machine", async (context) => {
@@ -115,49 +112,42 @@ test("clause 30: a declined command does not run", async (context) => {
   assert.deepEqual(await runs(), []);
 });
 
-test("clauses 29, 30: Claude Code sandbox limits that Prism does not apply make Prism ask", async (context) => {
-  const { server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox: { enabled: true, network: { allowedDomains: ["registry.npmjs.org"] } } } });
-  const asked = await verify(server);
-  assert.equal(asked.status, "approval_needed");
-  assert.deepEqual(asked.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: null, reason: "limits" });
-});
-
-test("clause 30: a sandboxed session on a machine that cannot start the platform sandbox asks", { skip: process.platform !== "linux" || onPath("bwrap") ? "needs Linux without bubblewrap" : false }, async (context) => {
-  const { server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox: { enabled: true } } });
-  const asked = await verify(server);
-  assert.equal(asked.status, "approval_needed");
-  assert.equal(asked.sandbox.reason, "unavailable");
-});
-
-test("clause 29: a sandboxed session's command runs in Prism's sandbox, which writes only in the project and its temporary folder", { skip: platformSandbox ? false : "needs bubblewrap or sandbox-exec" }, async (context) => {
+test("clauses 29, 30, 31: a Claude Code session with its sandbox on asks once for each command and folder, whatever its limits, and the allowed command runs outside any sandbox", async (context) => {
   const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandbox-outside-")));
   context.after(() => rm(outside, { recursive: true, force: true }));
+  // The probe passes only when it can write outside the project, which no sandbox of Prism's own would allow.
   const probe = [
     'import { writeFileSync } from "node:fs";',
-    'import path from "node:path";',
-    "const tryWrite = (file) => { try { writeFileSync(file, \"x\"); return true; } catch { return false; } };",
-    `const outside = tryWrite(${JSON.stringify(path.join(outside, "escaped"))});`,
-    'const inside = tryWrite(path.resolve("inside.txt"));',
-    'const temporary = tryWrite(path.join(process.env.TMPDIR, "scratch.txt"));',
-    "process.exit(!outside && inside && temporary ? 0 : 1);",
+    `try { writeFileSync(${JSON.stringify(path.join(outside, "written"))}, "x"); } catch { process.exit(1); }`,
     ""
   ].join("\n");
-  const { server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox: { enabled: true } }, beforeServer: async (root) => { await writeFile(path.join(root, "probe.mjs"), probe); commitAll(root, "add the sandbox probe"); } });
-  const passed = await verify(server);
-  assert.equal(passed.status, "passed", passed.outputTail ?? passed.message);
-  assert.deepEqual(passed.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: "prism" });
+  for (const sandbox of [{ enabled: true }, { enabled: true, network: { allowedDomains: ["registry.npmjs.org"] } }]) {
+    const { root, server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox }, beforeServer: async (root) => { await writeFile(path.join(root, "probe.mjs"), probe); commitAll(root, "add the probe"); } });
+    const asked = await verify(server);
+    assert.equal(asked.status, "approval_needed", asked.message);
+    assert.deepEqual(asked.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: null, reason: "sandboxed" });
+    const gate = (await coordination(root)).pending.find((pending) => pending.id === asked.gateId);
+    assert.match(gate.context, /sandbox/i);
+    assert.match(gate.context, /outside/i);
+    await answer(root, asked.gateId, "allow");
+    const passed = await verify(server, "billing-totals", { approvalGate: asked.gateId });
+    assert.equal(passed.status, "passed", passed.outputTail ?? passed.message);
+    assert.deepEqual(passed.sandbox, { state: "sandboxed", harness: "Claude Code", source: "settings", kept: "approved" });
+    const run = JSON.parse(await readFile(path.join(root, passed.run), "utf8"));
+    assert.deepEqual(run.sandbox, passed.sandbox);
+    await rm(path.join(outside, "written"), { force: true });
+  }
 });
 
 test("clause 26: a Claude Code process started with --settings has settings Prism cannot read, so Prism asks", { skip: process.platform === "win32" ? "reads the parent's command line on Linux and macOS" : false }, async (context) => {
   const { server } = await ready(context, { clientInfo: CLAUDE_CODE, project: { sandbox: { enabled: false } }, argv: ["--settings", "{\"sandbox\":{\"enabled\":true}}"] });
   const asked = await verify(server);
   assert.equal(asked.status, "approval_needed");
-  assert.equal(asked.sandbox.state, "unknown");
-  assert.equal(asked.sandbox.source, "settings");
+  assert.deepEqual(asked.sandbox, { state: "unknown", harness: "Claude Code", source: "settings", kept: null, reason: "unknown" });
 });
 
 test("clause 26: a harness that reports its sandbox policy over MCP decides the state", async (context) => {
-  for (const [policy, expected] of [[{ type: "danger-full-access" }, { status: "passed", state: "none" }], [{ type: "read-only" }, { status: "approval_needed", state: "sandboxed", reason: "limits" }]]) {
+  for (const [policy, expected] of [[{ type: "danger-full-access" }, { status: "passed", state: "none" }], [{ type: "workspace-write" }, { status: "approval_needed", state: "sandboxed", reason: "sandboxed" }], [{ type: "read-only" }, { status: "approval_needed", state: "sandboxed", reason: "sandboxed" }]]) {
     const root = await discoveryProject(context);
     await setAutonomy(root, "full");
     const server = await prismServer(context, root);
