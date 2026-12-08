@@ -487,8 +487,8 @@ Otherwise **Remove** ends the repository's registration at once: the registratio
 A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
 A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
 
-**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name**, its **Folder**, and **Uses**, a list of the components whose code it calls, in this repository or another of the workspace, such as `web/ui`.
-**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that overlaps another component's, is marked with the reason beside its field, and Done stays off until the values pass.
+**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name** and its **Folder**; the dialog edits no dependencies, since Prism works them out itself, and a component's row shows only its name and folder.
+**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that another component already names, is marked with the reason beside its field, and Done stays off until the values pass.
 An edited component's dialog also offers **Remove component**.
 A passing edit, or a removal, closes the dialog, shows in the component rows at once, and counts as one unsaved change of that repository's components, which Save commits with its other settings, while **Cancel** and Escape close the dialog without changing anything.
 

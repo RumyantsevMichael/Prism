@@ -440,7 +440,8 @@ Prism refuses a slice that is not a scope with `validation_failed`, and a scope 
 
 The dependents are every component of this repository that depends, directly or through other components, on a component that one of the scope's leaves records, a component of the scope included when it depends on another one of them.
 A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none, for the run and for `ship` alike.
-Prism ignores hand-written dependencies, and deriving them from the repository is Planned, so for now no component depends on another.
+Deriving dependencies from the repository is Planned; until then the dependents' run still reads the ignored `Depends on` items and `dependsOn` keys that name a component of this repository, bare or as `<repository>/<component>`, and skips every other entry.
+Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
 When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and nothing is recorded.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 
@@ -698,7 +699,6 @@ components:
   billing:
     folder: packages/billing
     testCommand: npm test
-    dependsOn: [shared]
   shared:
     folder: packages/shared
 sharedPaths: [package-lock.json]
