@@ -1533,6 +1533,8 @@ async function callRepositoryTool(name: string, argumentsValue: any) {
 const VERIFY_EARLY_RETURN_MS = 45000;
 
 async function callVerifySlice(argumentsValue: any, metadata: any, requestId: any) {
+  // Only the listed arguments reach verification: the folder that holds approvals and logs is this server's own, never one the calling agent names.
+  assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments");
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const controller = new AbortController();
   if (requestId !== undefined) pendingWaits.set(requestId, controller);
@@ -1541,6 +1543,7 @@ async function callVerifySlice(argumentsValue: any, metadata: any, requestId: an
     const value = await verifySlice({
       ...argumentsValue,
       projectRoot,
+      dataDirectory: undefined,
       signal: controller.signal,
       harness: { name: clientHarness, host: clientHost(), policy: harnessSandboxPolicy },
       maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
