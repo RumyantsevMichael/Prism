@@ -872,11 +872,6 @@
   font-size: var(--prism-font-size-sm);
 }
 
-.gate-taken-who > prism-time {
-  color: var(--prism-color-ink-muted);
-  font-size: var(--prism-font-size-xs);
-}
-
 .gate-taken-where {
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
