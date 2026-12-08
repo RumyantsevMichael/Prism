@@ -15,7 +15,8 @@ import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
 import { reviewAppReach } from "../session/review-app-reach.mjs";
-import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readAutonomyEntries, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
+import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -105,8 +106,12 @@ const ACTIVE_KEYS = new Set(["slice", "activity", "label", "workers", "workspace
 const GATE_KINDS = new Set(["visual-review", "correctness", "decision", "assistance"]);
 const GATE_KEYS = new Set(["id", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "askedAt", "standing", "answer"]);
 const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended"];
-// A decision that a run makes by itself under full autonomy is a decision ask with the run's own choice and reason, and takes no kind.
-const DECIDE_KEYS = ["op", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
+// A decision that a run makes by itself under autonomy is an ask with the run's own choice and reason: a decision under full autonomy,
+// or a design gate, kind visual-review, that broad or full autonomy accepts.
+const DECIDE_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
+// The gate kinds each autonomy settles by itself, which no other kind and no other autonomy does.
+const POLICY_COVERS: Record<string, Set<string>> = { conservative: new Set(), broad: new Set(["visual-review"]), full: new Set(["decision", "visual-review"]) };
+const POLICY_KINDS = new Set(["decision", "visual-review"]);
 const OPTION_KEYS = new Set(["id", "label", "consequence"]);
 const RECOMMENDED_KEYS = new Set(["option", "reason"]);
 const CONTEXT_LIMIT = 8000;
@@ -621,7 +626,8 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
   const opened: any[] = [];
   const closed: any[] = [];
   const superseded: any[] = [];
-  const decided = new Set<string>();
+  // Each gate that autonomy decided, with the choice its policy resolution records.
+  const decided = new Map<string, string>();
   const quoted = new Map<string, string>();
   operations.forEach((operation: any, index: number) => {
     if (!isRecord(operation)) {
@@ -667,8 +673,8 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      const gate = decidedGate(operation, index, autonomy);
-      decided.add(gate.id);
+      const { gate, choice } = decidedGate(operation, index, autonomy);
+      decided.set(gate.id, choice);
       closed.push(gate);
     } else if (operation.op === "resolve") {
       const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice", "quote"].includes(key));
@@ -719,11 +725,17 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
   return { pending: next, opened, closed, superseded: superseded.sort(), decided, quoted };
 }
 
-// Under full autonomy a run decides an undoable step by itself: the decision is checked as a decision ask and kept as a closed gate
-// with the run's choice and reason, so the person can read it later, while no question opens.
+// Under autonomy a run decides by itself what that autonomy covers: full autonomy an undoable step, kept as a closed decision gate
+// with the run's choice and reason, and broad or full autonomy a design gate, kept as a closed visual-review gate with no choice,
+// since earlier releases refuse a choice on any other kind; the person can read either later, while no question opens.
 function decidedGate(operation: any, index: number, autonomy: string) {
-  if (autonomy !== "full") {
-    throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
+  const kind = operation.kind ?? "decision";
+  if (!POLICY_KINDS.has(kind)) {
+    throw error("policy_not_covering", `gateOperations[${index}] decides a ${kind} gate by itself, which no autonomy covers; autonomy settles only decision and visual-review gates, so ask the person with an ask operation.`, { kind });
+  }
+  if (!POLICY_COVERS[autonomy]?.has(kind)) {
+    if (kind === "decision") throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
+    throw error("policy_not_in_force", `gateOperations[${index}] accepts a design by itself, which only broad or full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`, { autonomy });
   }
   const unknown = Object.keys(operation).filter((key) => !DECIDE_KEYS.includes(key));
   if (unknown.length) {
@@ -731,7 +743,7 @@ function decidedGate(operation: any, index: number, autonomy: string) {
   }
   const gate = {
     id: `gate-${randomBytes(6).toString("hex")}`,
-    kind: "decision",
+    kind,
     ...(operation.slice === undefined ? {} : { slice: operation.slice }),
     question: operation.question,
     ...(operation.context === undefined ? {} : { context: operation.context }),
@@ -749,13 +761,23 @@ function decidedGate(operation: any, index: number, autonomy: string) {
   if (errors.length) {
     throw error("invalid_changes", `The decision is invalid: ${errors.join("; ")}.`, { errors });
   }
-  if (typeof operation.choice !== "string" || !(gate.options ?? []).some((option: any) => option?.id === operation.choice)) {
-    throw error("invalid_changes", `gateOperations[${index}].choice must be the id of one of the decision's options.`);
-  }
   if (!boundedText(operation.reason, REASON_LIMIT)) {
     throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
   }
-  return { ...gate, closedAt: gate.askedAt, reason: operation.reason.trim(), choice: operation.choice };
+  if (kind === "visual-review") {
+    if (typeof operation.slice !== "string") {
+      throw error("invalid_changes", `gateOperations[${index}] accepts a design, so it names the slice whose design it accepts.`);
+    }
+    if (operation.choice !== "approve") {
+      throw error("invalid_changes", `gateOperations[${index}].choice must be approve: autonomy only accepts a design, and a design that needs changes waits for the person.`);
+    }
+    const value = autonomy === "full" ? "Full" : "Broad";
+    return { gate: { ...gate, closedAt: gate.askedAt, reason: `${value} autonomy accepted this design without asking.` }, choice: "approve" };
+  }
+  if (typeof operation.choice !== "string" || !(gate.options ?? []).some((option: any) => option?.id === operation.choice)) {
+    throw error("invalid_changes", `gateOperations[${index}].choice must be the id of one of the decision's options.`);
+  }
+  return { gate: { ...gate, closedAt: gate.askedAt, reason: operation.reason.trim(), choice: operation.choice }, choice: operation.choice };
 }
 
 // Only the review browser records answers, so agent updates may keep an answer but never add or change one,
@@ -908,7 +930,7 @@ function validateChanges(changes: any) {
     if (REGISTRY_KEYS.has(key)) {
       throw error("invalid_changes", `The state field ${key} records the person's changes in the review app, so only the review app's actions write it.`);
     }
-    if ((!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations") || key === "schemaVersion" || key === "closed") {
+    if ((!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations" && key !== "settingQuote") || key === "schemaVersion" || key === "closed") {
       throw error("invalid_changes", `The state field ${key} cannot be changed through this capability.`);
     }
   }
@@ -918,6 +940,13 @@ function validateChanges(changes: any) {
   // Only the review app's page records a person's answer, and only a sign-in a proven resolution, so an agent's change that names either is refused before anything else.
   const carried = [...(Array.isArray(changes.gateOperations) ? changes.gateOperations : []), changes.settings].map(refusedResolutionField).find((field) => field !== null);
   if (carried) throw error("resolution_refused", RESOLUTION_REFUSED_MESSAGE, { field: carried });
+  // A settingQuote is the person's own words that set autonomy, which Prism takes, as a gate's quote, only where no review app is reachable.
+  if (changes.settingQuote !== undefined) {
+    const quote = settingQuoteOf(changes);
+    if (quote === null || quote.length > QUOTE_LIMIT) throw error("invalid_changes", `The changes.settingQuote field must be the person's words of 1 to ${QUOTE_LIMIT} characters.`);
+    if (!isRecord(changes.settings) || !Object.hasOwn(changes.settings, "autonomy")) throw error("invalid_changes", "The changes.settingQuote field quotes the person's words that set autonomy, so it comes with changes.settings.autonomy.");
+    assertReviewAppUnreachable();
+  }
   for (const key of ["active", "pending", "next", "evidence", "gateOperations"]) {
     if (changes[key] !== undefined && !Array.isArray(changes[key])) {
       throw error("invalid_changes", `The changes.${key} field must be an array.`);
@@ -1267,11 +1296,23 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     }
     await refuseReusedGateIds(resolved.root, resolved.initiative, before, changes.pending, gateResult);
     const ended = [...dropped, ...gateResult.closed];
-    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy, gateResult.quoted);
+    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy, before, gateResult.quoted);
     const contents = stateContents(candidate);
+    // An agent's change of the stored autonomy records who set it: the agent's own word, or the person's words it quoted; a value Prism kept as the person's records nothing.
+    const autonomyChanged = requested !== null && Object.hasOwn(requested.settings, "autonomy") && requested.settings.autonomy !== (before.settings ?? {}).autonomy;
+    const recordedBy = autonomyChanged ? await agentRecorder(resolved.root) : null;
     await ending.recordThen(async () => {
-      if (!current.exists || contents !== current.contents) {
-        await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
+      let entry = null;
+      try {
+        entry = autonomyChanged ? await appendAutonomyEntry(resolved.root, resolved.initiative, agentAutonomyEntry(requested.settings.autonomy, { quote: settingQuoteOf(changes), recordedBy })).catch((caught: any) => {
+          throw error("setting_not_recorded", `Prism could not record who set autonomy, so the update was not written and autonomy stays as it was: ${caught?.message ?? caught}`);
+        }) : null;
+        if (!current.exists || contents !== current.contents) {
+          await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
+        }
+      } catch (caught) {
+        if (entry) await undoAutonomyEntry(resolved.root, resolved.initiative, entry).catch(() => {});
+        throw caught;
       }
     });
     const updated = await loadState(resolved.path);
@@ -1298,7 +1339,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
 async function refuseReusedGateIds(projectRoot: string, initiative: string, before: any, replacement: any, gateResult: any) {
   const earlier = new Set((before.pending ?? []).filter(isRecord).map((gate: any) => gate.id));
   const introduced = (list: any) => (Array.isArray(list) ? list : []).filter((gate: any) => isRecord(gate) && typeof gate.id === "string" && !earlier.has(gate.id)).map((gate: any) => gate.id);
-  const added = [...new Set([...introduced(replacement), ...introduced(gateResult.pending), ...gateResult.decided])];
+  const added = [...new Set([...introduced(replacement), ...introduced(gateResult.pending), ...gateResult.decided.keys()])];
   if (!added.length) return;
   const closed = new Set((before.closed ?? []).filter(isRecord).map((gate: any) => gate.id));
   const targets = new Set((before.history ?? []).filter(isRecord).map((entry: any) => entry.target));
@@ -1315,9 +1356,11 @@ async function refuseReusedGateIds(projectRoot: string, initiative: string, befo
  * Each resolver is checked against what the gate's kind accepts before anything is written, so a refused one leaves every record as it was.
  * recordThen(write) records them, then writes the state; a record or state write that fails takes back the records it wrote and fails the update, so the gates stay as they were.
  */
-async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Set<string>, autonomy: string, quoted: Map<string, string> = new Map()) {
+async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Map<string, string>, autonomy: string, state: any, quoted: Map<string, string> = new Map()) {
   if (!ended.length) return { recordThen: async (write: () => Promise<unknown>) => { await write(); } };
   const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
+  // A policy resolution names the autonomy entry in force, the one that who set autonomy reads now, or null where none was recorded.
+  const setting = settingResolutionOf(state, autonomyEntries)?.id ?? null;
   const writes: { key: ResolutionKeyOf; fields: any }[] = [];
   for (const gate of ended) {
     if (!isRecord(gate) || gate.answer) continue;
@@ -1347,7 +1390,7 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     // A quote rests on the agent's word alone, so Prism takes it only where this session cannot reach a review app in which the person could answer.
     if (resolver === "quoted-answer") assertReviewAppUnreachable();
     const fields = resolver === "policy"
-      ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting: autonomyEntries.at(-1)?.id ?? null }, recordedBy, at: gate.closedAt }
+      ? { kind, outcome: "answered", choice: decided.get(gate.id) ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting }, recordedBy, at: gate.closedAt }
       : resolver === "quoted-answer"
         ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { quote }, recordedBy, at: gate.closedAt }
         : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
@@ -1374,6 +1417,9 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     }
   };
 }
+
+// The person's words an agent quoted for a change of autonomy, trimmed, or null.
+const settingQuoteOf = (changes: any) => (typeof changes?.settingQuote === "string" && changes.settingQuote.trim() ? changes.settingQuote.trim() : null);
 
 type ResolutionKeyOf = { initiative: string; gate: string; askedAt?: string | null };
 
@@ -1413,7 +1459,7 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
   }
   const closedByShip = closed[closed.length - 1];
   // A closing whose resolution cannot be recorded fails, so the ship, which closes its gate before its decision is written, stays unrecorded and a later ship tries again.
-  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], new Set(), effectiveSettings(current.state).autonomy);
+  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], new Map(), effectiveSettings(current.state).autonomy, current.state);
   await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
   return true;
 }

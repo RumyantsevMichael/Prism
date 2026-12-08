@@ -21,7 +21,8 @@ import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinua
 import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
-import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { checkoutLabel, hostLabel as machineLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { appendAutonomyEntry, reviewAppAutonomyEntry } from "./setting-resolutions.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
@@ -1527,6 +1528,9 @@ export async function applyAction({ projectRoot, target, action, input, revision
     applied = parsed.kind === "gate" && definition.id === "gate.answer"
       ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record })
       : await record();
+    // The person's change of autonomy records who set it, with the action's history entry and author, beside the state; the action stands
+    // where the entry cannot be written, and who set autonomy then reads from the person's mark that the state keeps.
+    if (definition.id === "initiative.autonomy" && applied) await appendAutonomyEntry(projectRoot, parsed.initiative, reviewAppAutonomyEntry(applied, machineLabel()), { strict: false });
   }
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
   if (parsed.kind === "approval") return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope } };

@@ -16,7 +16,7 @@ const MERGES = [
   // A resolution is written once per asking, so of two versions of one asking's record, or of an earlier record without an asking, every machine keeps the same one by its resolver, never by its time.
   { matches: (relative: string) => /^(?:initiatives\/[A-Za-z0-9_-]+\/resolutions|approval-resolutions)\/(?:gate|approval)-[0-9a-f]{8,32}(?:\/asking-[0-9a-f]{16})?\.json$/.test(relative), load: async () => (await import("./gate-resolutions.mjs")).mergeResolutionRecord },
   // An initiative's autonomy record keeps every entry that either machine appended, by entry id.
-  { matches: (relative: string) => /^initiatives\/[A-Za-z0-9_-]+\/settings\/autonomy\.json$/.test(relative), load: async () => (await import("./gate-resolutions.mjs")).mergeAutonomyRecord }
+  { matches: (relative: string) => /^initiatives\/[A-Za-z0-9_-]+\/settings\/autonomy\.json$/.test(relative), load: async () => (await import("./setting-resolutions.mjs")).mergeAutonomyRecord }
 ];
 
 /** Whether a store-relative record path has a structural merge. */

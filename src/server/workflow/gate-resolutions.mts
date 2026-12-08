@@ -4,6 +4,7 @@ import { currentGateAsker } from "./gate-askers.mjs";
 import { canonicalJson, MergeConflict, parseVersions } from "./record-merge.mjs";
 import { listResolutionAskings, readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { checkoutParts, readAutonomyEntries, settingResolutionOf } from "./setting-resolutions.mjs";
 
 // How a gate ended: one resolution in a record of its own beside the gate, never a field of the gate, a closed gate, or a history entry,
 // because earlier releases refuse a gate record that holds a field they do not know. Each resolution ends one asking of its gate, the gate's id with the
@@ -30,10 +31,8 @@ export const REFUSED_FIELDS = Object.freeze(["resolver", "strength", "identity",
 export const RESOLUTION_REFUSED_MESSAGE = "Only the review app's page records a person's answer in a review app, and only a sign-in records a proven resolution; an agent records a quoted answer with quote, a policy with decide, or a closing with reason.";
 const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
 const CHAT_ALLOW_PREFIX = "The user allowed this command in chat, as recorded by the agent: \"";
-const AUTONOMY_ENTRIES_KEPT = 50;
 // The newest history entries an initiative's coordination state keeps, as its HISTORY_LIMIT.
 const HISTORY_KEPT = 200;
-const SETTING_ID = /^setting-[0-9a-f]{16}$/;
 
 /** One asking of an initiative's gate, or of an approval gate, which names no initiative; without askedAt, the earlier record under the gate's id alone. */
 export type ResolutionKey = { initiative: string; gate: string; askedAt?: string | null } | { initiative?: undefined; gate: string; askedAt?: string | null };
@@ -53,13 +52,6 @@ const recordKey = (key: ResolutionKey) => (key.initiative === undefined
 export const askingKey = (initiative: string, gate: any): { initiative: string; gate: string; askedAt: string | null } => ({ initiative, gate: gate.id, askedAt: typeof gate?.askedAt === "string" ? gate.askedAt : null });
 /** The key of the record that an earlier build wrote under a gate's id alone, without its asking. */
 const earlierKey = (key: ResolutionKey): ResolutionKey => ({ ...key, askedAt: null });
-
-// An author's checkout reads "<repository>/<branch> on <host>": the label before the last " on ", the host after it.
-const checkoutParts = (checkout: any) => {
-  if (typeof checkout !== "string") return { label: null, machine: null };
-  const at = checkout.lastIndexOf(" on ");
-  return at === -1 ? { label: text(checkout), machine: null } : { label: text(checkout.slice(0, at)), machine: text(checkout.slice(at + 4)) };
-};
 
 /** The gate ids that an initiative's shaping record names as the gate of a question or a proposal, open or closed. */
 export async function workItemGates(projectRoot: string, initiative: string) {
@@ -420,37 +412,6 @@ export async function gateResolution(projectRoot: string, key: ResolutionKey, ga
   return withWords(resolution, false, { autonomyEntries });
 }
 
-/** The autonomy entries an initiative's settings record holds, newest last, or none when it has no readable record. */
-export async function readAutonomyEntries(projectRoot: string, initiative: string) {
-  try {
-    const { bytes } = await readRecord(projectRoot, { kind: "setting", initiative, setting: "autonomy" });
-    if (bytes === null) return [];
-    const value = parseStoreJson(bytes);
-    if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION || !Array.isArray(value.entries)) return [];
-    return value.entries.filter((entry: any) => isRecord(entry) && typeof entry.id === "string" && SETTING_ID.test(entry.id));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Who set an initiative's autonomy: the latest entry of its settings record, and without one, derived from the state with recorded false,
- * the person's mark and its history entry as the review app's, a value only an agent stored as an agent's, and null for the default.
- */
-export function autonomySetting(state: any, entries: any[]) {
-  if (entries.length) return { ...entries[entries.length - 1], recorded: true };
-  const value = isRecord(state?.settings) ? text(state.settings.autonomy) : null;
-  if (value === null) return null;
-  const mark = isRecord(state?.personSettings) ? state.personSettings.autonomy : null;
-  const base = { id: null, value, strength: LOWEST_STRENGTH, identity: null, recorded: false };
-  if (isRecord(mark)) {
-    const entry = (Array.isArray(state.history) ? state.history : []).find((item: any) => isRecord(item) && item.id === mark.entry) ?? null;
-    const author = isRecord(entry?.by) ? entry.by : null;
-    return { ...base, resolver: "review-app", evidence: { entry: text(mark.entry), by: author }, recordedBy: { machine: checkoutParts(author?.checkout).machine, harness: null, checkout: null }, at: text(entry?.at) ?? text(mark.at) };
-  }
-  return { ...base, resolver: "agent", evidence: { reason: null }, recordedBy: { machine: null, harness: null, checkout: null }, at: null };
-}
-
 /**
  * Everything get_coordination_state reports about how gates end: the resolution of each answered pending gate and each closed gate,
  * each pending gate's kind with what it accepts, and who set autonomy. It only reads, so a shipped initiative's records stay as they are.
@@ -481,7 +442,7 @@ export async function coordinationResolutions(projectRoot: string, initiative: s
     const resolution = await gateResolution(projectRoot, key, gate, { kind: gateKindOf(gate, { workItems, record }), history, autonomyEntries, record });
     if (resolution) resolutions[gate.id] = resolution;
   }
-  return { resolutions, gateKinds, settingResolutions: { autonomy: autonomySetting(state, autonomyEntries) } };
+  return { resolutions, gateKinds, settingResolutions: { autonomy: settingResolutionOf(state, autonomyEntries) } };
 }
 
 /** The resolutions of the named gates of a state, for an update or a wait's result, keyed by gate id. */
@@ -527,37 +488,5 @@ export function mergeResolutionRecord(versions: any) {
     return { contents: `${JSON.stringify(kept(local, upstream), null, 2)}\n` };
   } catch (caught) {
     return { conflict: caught instanceof MergeConflict ? caught.message : `The resolution record versions could not be merged: ${caught.message}` };
-  }
-}
-
-// Of two versions of one autonomy entry, the one with the earlier at, then the smaller bytes, so every machine keeps the same one.
-function earlierEntry(left: any, right: any) {
-  const [l, r] = [String(left?.at ?? ""), String(right?.at ?? "")];
-  if (l !== r) return l < r ? left : right;
-  return canonicalJson(left) <= canonicalJson(right) ? left : right;
-}
-
-const entryOrder = (left: any, right: any) => {
-  const [l, r] = [String(left.at ?? ""), String(right.at ?? "")];
-  if (l !== r) return l < r ? -1 : 1;
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-};
-
-/** The structural merge of an initiative's autonomy record: every entry of either side once by id, in time order, keeping the newest 50. */
-export function mergeAutonomyRecord(versions: any) {
-  try {
-    const parsed = parseVersions<any>(versions, () => ({ schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: [] }));
-    const sides = [parsed.local, parsed.upstream];
-    if (sides.some((side) => !isRecord(side) || !Array.isArray(side.entries))) throw new MergeConflict("A version of the autonomy record has no list of entries.");
-    const entries = new Map<string, any>();
-    for (const side of sides) for (const entry of side.entries) {
-      if (!isRecord(entry) || typeof entry.id !== "string") throw new MergeConflict("An autonomy entry has no id.");
-      const held = entries.get(entry.id);
-      entries.set(entry.id, held ? earlierEntry(held, entry) : entry);
-    }
-    const merged = { schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: [...entries.values()].sort(entryOrder).slice(-AUTONOMY_ENTRIES_KEPT) };
-    return { contents: `${JSON.stringify(merged, null, 2)}\n` };
-  } catch (caught) {
-    return { conflict: caught instanceof MergeConflict ? caught.message : `The autonomy record versions could not be merged: ${caught.message}` };
   }
 }
