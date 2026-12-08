@@ -27,6 +27,9 @@ async function running(t, host = "claude-code") {
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host, env: fixture.env });
   const [run] = await waitFor(() => fixture.runs(host === "codex" ? "codex" : "claude").length ? fixture.runs(host === "codex" ? "codex" : "claude") : null, { what: "the stub to start" });
   const sessionId = host === "codex" ? "01a1c2bc-3a0f-7690-9e2f-4d3f9be316a4" : run.argv[3];
+  // The supervisor records the run only after its host started, so the stub can be running before the record names its run.
+  const { launchFolder, readLaunchRecord } = await import("../../dist/server/session/launch-records.mjs");
+  await waitFor(async () => (await readLaunchRecord(launchFolder(fixture.env, launch.id)))?.runs.length > 0, { what: "the launch record to name its run" });
   return { fixture, id: launch.id, sessionId };
 }
 const stop = (sessionId, root, extra = {}) => ({ hook_event_name: "Stop", session_id: sessionId, cwd: root, stop_hook_active: false, last_assistant_message: "Should I park the roadmap entry or supersede it?", background_tasks: [], ...extra });
