@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const productiveSkills = [
-  "design", "ideate", "implement", "orchestrate", "refactor", "review", "triage",
+  "design", "discover-tests", "ideate", "implement", "orchestrate", "refactor", "review", "triage",
   "setup", "workflow", "write-adr", "write-contracts", "write-feature",
   "write-requirements", "write-step-definitions", "write-user-docs"
 ];
@@ -193,10 +193,10 @@ test("setup interviews the person, owns the configuration, and loads when Prism 
   for (const entry of ["**Onboard**", "**Migrate**", "**Amend**"]) assert.ok(setup.includes(entry), entry);
   assert.match(setup, /Ask one topic per round, with each discovered value filled in and a recommended answer/);
   assert.match(setup, /return `BLOCKED` with each open topic as a \[blocker\]/);
-  assert.match(setup, /uses `none yet` as its test command, never a no-op command/);
+  assert.match(setup, /keep each existing `Test command` line unchanged/);
   assert.match(setup, /`set_workspace_name` operation/);
   assert.match(setup, /Repository/);
   const orchestrate = await skill("orchestrate");
   assert.match(orchestrate, /run `setup` in a fresh child agent while no slice is `in-progress`, asking its blockers as gates/);
-  assert.match(await skill("design"), /when the test command is `none yet`, put the test runner and the real `Test command` line in the first slice's \*\*Changes\*\*/);
+  assert.match(await skill("design"), /when the component has no test runner yet, put the runner in the first slice's \*\*Changes\*\*/);
 });

@@ -1,19 +1,20 @@
 ---
 name: setup
-description: "Set up, amend, or migrate Prism for a project by interviewing the person about project kind, stack and test command, shared store and workspace, components, tracker, and interaction, then writing `.prism/workflow.md`. Use when a project has no Prism configuration, when a Prism tool or skill reports a missing, placeholder, or earlier-version setting or record, or when the person adds a test, lint, or BDD tool or another repository."
+description: "Set up, amend, or migrate Prism for a project by interviewing the person about project kind, stack, shared store and workspace, components, tracker, and interaction, then writing `.prism/workflow.md`. Use when a project has no Prism configuration, when a Prism tool or skill reports a missing, placeholder, or earlier-version setting or record, or when the person adds a lint or BDD tool or another repository."
 sdm: "0.3"
 ---
 
 # Set up Prism
 
-Setup owns `.prism/workflow.md`: other skills report a change it needs, and setup asks the person and writes it, except that the slice whose design adds the test runner replaces `none yet` with the real `Test command`.
+Setup owns `.prism/workflow.md`: other skills report a change it needs, and setup asks the person and writes it.
+Setup never asks for a test command, because `discover-tests` finds each component's command in a session other than its implementer's and the person confirms it or autonomy decides it, as its [test command record](../workflow/SKILL.md#common-terms) shows.
 Configured paths resolve from the project root.
 
 ## 1. Choose the entry
 
 - **Onboard** when `.prism/workflow.md` does not exist.
 - **Migrate** when `.claude/workflow-config.md`, a hand-written roadmap without a roadmap record, or a Prism refusal names configuration or records from an earlier Prism.
-- **Amend** when the person or another skill names a change, such as a new tool, a real test command for `none yet`, a missing `Repository` line, or another repository.
+- **Amend** when the person or another skill names a change, such as a new tool, a missing `Repository` line, or another repository.
 
 Onboarding covers every topic in the interview, while migration and amendment cover only the topics their change touches.
 
@@ -27,7 +28,7 @@ Onboarding covers every topic in the interview, while migration and amendment co
 | Topic | What to settle |
 | --- | --- |
 | Project kind | Greenfield, with no source or tests yet, or brownfield; and whether the work spans several packages or repositories. |
-| Stack | Languages, test command, BDD harness, typecheck, and lint or format command and whether it writes changes; a project with no tests yet uses `none yet` as its test command, never a no-op command. |
+| Stack | Languages, BDD harness, typecheck, and lint or format command and whether it writes changes. |
 | Verification | How to exercise the product and prove a change, and the commands that write changes. |
 | Workspace | Whether records live in a store shared with other checkouts or repositories; with a store, its `Store` location, this repository's `Repository` name, `Store sync`, and a workspace name, and that the first Prism call moves the checkout's tracked requirements, ADRs, plans, glossary, and roadmap view into the store as [store artifacts](../workflow/SKILL.md#common-terms). |
 | Components | The packages the person declares as [components](../workflow/SKILL.md#common-terms), and for several repositories, the other repositories' components they depend on. |
@@ -57,6 +58,7 @@ A missing BDD harness uses `none`, making feature files specification-only.
 1. When migrating `.claude/workflow-config.md`, convert project-root paths such as `/docs/ADRs/` to `docs/ADRs/` and keep other values without reinterpretation.
 2. Write `.prism/workflow.md` with all sections below and the settled values, using `n/a` for unavailable values except the BDD harness value `none`, and with configured paths that are [portable names](../workflow/SKILL.md#common-terms).
 3. Add `## Workspace` after `## Paths` only when the project uses a shared store.
+4. When migrating or amending, keep each existing `Test command` line unchanged, since it stays its component's configured command until a discovered command replaces it, and write no new one.
 
 ```markdown
 # Workflow config
@@ -78,7 +80,6 @@ A missing BDD harness uses `none`, making feature files specification-only.
 
 ## Stack
 - Languages: <...>
-- Test command: <command, or none yet>
 - BDD harness: <name and acceptance command, or none>
 - Typecheck: <...>
 - Lint/format: <command and whether it writes changes>
@@ -106,15 +107,14 @@ Components example:
 ```markdown
 ## Components
 - billing: packages/billing
-  - Test command: npm test
   - Depends on: shared, portal/site
 - shared: packages/shared
 - Shared paths: bun.lock
 ```
 
-Each component is a lowercase name and its project-relative folder, optionally with its own test command, which runs in its folder, and its dependencies.
+Each component is a lowercase name, its project-relative folder, and its dependencies.
 A dependency names a component of this repository, or another repository's component as `<repository>/<component>`.
-Files outside every declared folder belong to the root component, which tests with the `Test command` under `## Stack`.
+Files outside every declared folder belong to the root component.
 Any slice may change a file under a shared path.
 
 Workspace example:
@@ -143,7 +143,7 @@ Plans hold each slice's design document and recovery notes, with no seed file.
 
 ## 5. Report readiness
 
-1. Report the changed paths and whether Prism can work in the project now: the test command is set, or `none yet` until the first slice adds a runner; a store answers `get_roadmap`; and, in Codex, the person must trust Prism's hooks through `/hooks` before gate answers and run totals work.
+1. Report the changed paths and whether Prism can work in the project now: whether a store answers `get_roadmap`, and, in Codex, that the person must trust Prism's hooks through `/hooks` before gate answers and run totals work.
 2. For a migration, name each initiative recorded as shipped before Prism without the ship gate, and explain that Prism no longer reads the legacy file and the person may remove it after review.
 3. Point to `workflow`.
 

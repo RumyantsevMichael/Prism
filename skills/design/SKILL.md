@@ -37,7 +37,7 @@ Every slug, folder, test, probe, and view that design creates has a [portable na
 5. Plan the slices that implement the contract, each small enough for one fresh implementation session and inside one [component](../workflow/SKILL.md#common-terms), in dependency order, and when the repository declares no components but `get_roadmap` returns a [component proposal](../workflow/SKILL.md#common-terms) in `components.proposal`, plan them in the root component and report its block as an open question, never adding it to `.prism/workflow.md` yourself.
 6. Write acceptance tests in the project's test location, black-box through the starting surface, with one test per contract clause, covering error, edge, and interaction cases as well as the main path.
    Give each slice its own new test files, so that each file belongs to exactly one slice and lies inside its component or under a shared path; Prism keeps a slice's test files out of the work tree until the slice starts.
-7. Run the tests and confirm they build and fail because the behavior is absent, not because of setup defects; when the test command is `none yet`, put the test runner and the real `Test command` line in the first slice's **Changes** and run the tests with that runner.
+7. Run the tests and confirm they build and fail because the behavior is absent, not because of setup defects; when the component has no test runner yet, put the runner in the first slice's **Changes** and run the tests with it.
 8. In **Slices**, list each slice with its slug, title, outcome, component, requirement references, dependencies, frozen test files, and review recommendation.
 9. For each slice, write `slice.md` in its slice folder, the folder named by its slug in the initiative's plans folder, with the sections in the [slice example](#slice-example).
    In **Changes**, list each file you expect to add, change, or remove, starting with `add`, `change`, or `remove` and one or more comma-separated paths in backticks, then a colon, the functions, types, or modules it adds or whose interface it changes, a few words on why, and, in parentheses, the Contract clauses it serves, such as `(§1, §3)`, unless it supports every clause.
@@ -113,12 +113,13 @@ A done scope, which holds reported defects, is designed as one fix slice whose o
 
 ## 6. Propose the result
 
-1. Read the initiative's revision with `get_initiative`, and call `update_initiative` with one `propose_design` operation for the scope:
+1. For a `FIT` design, read `get_test_commands` for the component of each planned leaf slice, and for each component whose state is `none`, `rejected`, or `needs-missing`, or that is `stale`, use `discover-tests` with the scope as the slice it serves, passing a rejection's note, so that an agent other than the implementer chooses the command.
+2. Read the initiative's revision with `get_initiative`, and call `update_initiative` with one `propose_design` operation for the scope:
    - `FIT`: a `split` of the scope into its planned slices, their `set_dependencies` operations, and an `accept_design` operation per slice with its frozen tests, review recommendation, and `component`, which a repository without declared components leaves out; for a one-slice plan, only `accept_design` on the scope.
    - `SPLIT`: a `split` into the parts with the evidence, and their `set_dependencies` operations.
    - A done scope: one `add_fix` naming the scope with the defect ids it fixes and the fix slice's slug, title, outcome, and requirements, the fix slug's `set_dependencies` and `update_slice` when needed, and one `accept_design` of the fix slug.
-2. When Prism refuses the proposal, fix the design and propose again; on `revision_conflict`, read the revision again, and on a refusal of the components declaration, such as `component_invalid`, return `BLOCKED` with its message.
-3. Return `PROPOSED` with the scope's `slice.md` path, the failing test result from step 7 of section 3, and open questions, or `BLOCKED`, each question written as a [blocker](../workflow/SKILL.md#common-terms).
+3. When Prism refuses the proposal, fix the design and propose again; on `revision_conflict`, read the revision again, and on a refusal of the components declaration, such as `component_invalid`, return `BLOCKED` with its message.
+4. Read `testCommands` in the proposal's result, and when it lists a slice whose state is `needs-missing`, return `BLOCKED` naming each need in its `missing`; otherwise return `PROPOSED` with the scope's `slice.md` path, the failing test result from step 7 of section 3, and open questions, or `BLOCKED`, each question written as a [blocker](../workflow/SKILL.md#common-terms).
 
 ## 7. Revise a design
 
