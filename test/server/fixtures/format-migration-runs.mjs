@@ -10,7 +10,7 @@ import { COMPONENTS, STORE_PATHS } from "./artifact-formats-store.mjs";
 import { isolatedEnv } from "./isolated-env.mjs";
 import { controlledPath, launchSupervisors, processesNaming, recordedSupervisors, settledEnd, stubBin, waitFor } from "./launched-sessions.mjs";
 import { prismServer } from "./repository-checkouts.mjs";
-import { removeLast } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { checkout, isolateGit, workspace } from "./workspace-artifacts.mjs";
 
 // Projects for the format migration run tests: a checkout or a store workspace whose Prism server sees only stub hosts,
@@ -113,6 +113,9 @@ export async function stubHosts(context, { hosts = ["claude"], plans = { claude:
   let ending = null;
   context.after(() => ending?.());
   const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-hosts-")));
+  // A later stubHosts of the same test registers its after hook behind the teardown of the folders, so its stubs also end as a teardown step,
+  // after the servers started since and before any folder is removed.
+  defer(context, () => ending?.());
   removeLast(context, scratch);
   const app = path.join(scratch, "app");
   await mkdir(app, { recursive: true });

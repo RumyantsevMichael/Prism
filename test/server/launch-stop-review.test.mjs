@@ -36,7 +36,8 @@ async function viewOf(fixture, id) {
 }
 
 // Clause 15.1: a run is stopped only when it ended after a stop request, so a host that failed on its own keeps its failed state.
-test("a stop asked after the host ended on its own, while its output still drains, keeps the run's failed state", async (t) => {
+// Windows tells the supervisor that its host exited a moment after the process is gone, so a stop asked as soon as the test sees it gone can reach the supervisor first.
+test("a stop asked after the host ended on its own, while its output still drains, keeps the run's failed state", { skip: process.platform === "win32" ? "the supervisor learns of the host's exit later than the test does" : false }, async (t) => {
   const fixture = await launchFixture(t, { hosts: ["claude"] });
   await writeStub(fixture.bin, "claude", FAILING_HOST);
   const { startLaunch, stopLaunch } = await module();

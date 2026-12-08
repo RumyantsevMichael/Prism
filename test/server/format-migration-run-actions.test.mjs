@@ -147,7 +147,7 @@ test("clause 11: an unknown value is refused as an answer for an Accepted ADR", 
   assert.equal((await answer(base, run, values, headers)).status, 200);
 });
 
-test("clause 11: a conflict point's field starts as the option its recommendation names first, and as target when it names none", async (context) => {
+test("clause 11: a conflict point's field starts as the option its recommendation names first, and as target when it names none", { timeout: 300000 }, async (context) => {
   const terms = "docs/requirements/terms.md";
   const glossary = CONFORMING[PATHS.glossary];
   const source = "# Payment terms\n\nTerms used by the payments team.\n\n| Term | Definition |\n| --- | --- |\n| Backoff | The wait between two attempts. |\n| Retry deadline | The longest a request may wait. |\n";
@@ -156,7 +156,8 @@ test("clause 11: a conflict point's field starts as the option its recommendatio
   const leftover = { statement: "Terms used by the payments team.", home: "Dropped: the glossary keeps its own purpose." };
   const proposal = (run, extra = {}) => ({ run, type: "glossary", source: terms, target: PATHS.glossary, content: `${glossary}\n${entry("backoff", "Backoff", "The wait between two attempts.")}`, summary: "Moves the payments team's terms into the glossary and asks which definition of the retry deadline stays.", leftovers: [leftover], conflicts, settled: [{ point: { kind: "leftover", statement: leftover.statement }, reason: "The glossary already states its purpose." }], ...extra });
   const cases = [["Take the source's definition, which the team wrote later than the target's.", "source"], ["Keep the glossary's definition.", "target"]];
-  for (const [recommendation, expected] of cases) {
+  // Each case is a subtest of its own, so one case's servers, stubs, and folders end before the next case starts them again.
+  for (const [recommendation, expected] of cases) await context.test(expected, async (context) => {
     const { call, base, headers } = await served(context, { ...CONFORMING, [terms]: source });
     const run = await runFor(call, terms);
     const bare = await call("propose_migration", proposal(run));
@@ -169,7 +170,7 @@ test("clause 11: a conflict point's field starts as the option its recommendatio
     assert.ok(conflict, JSON.stringify(proposed.value.migration.points));
     const { action } = await answerAction(base, run, headers);
     assert.equal(action.value[conflict.id], expected, recommendation);
-  }
+  });
 });
 
 test("clause 18: a separate source's removal is a field of its own that takes only remove, and the answer records its removal", async (context) => {

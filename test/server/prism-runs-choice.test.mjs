@@ -53,7 +53,8 @@ test("clause 2: a choice is stored in the review app folder, readable only by th
   assert.deepEqual({ host: stored.host, provider: stored.provider, model: stored.model, effort: stored.effort, typed: stored.typed }, { host: "claude-code", provider: null, model: "fable", effort: "high", typed: false });
   assert.match(stored.at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(typeof stored.by, "string");
-  assert.equal((await stat(choiceFile(s))).mode & 0o777, 0o600);
+  // Windows keeps no POSIX file mode, so there only the folder's own access settings keep the file private.
+  if (process.platform !== "win32") assert.equal((await stat(choiceFile(s))).mode & 0o777, 0o600);
   const after = await current(s);
   assert.notEqual(after.revision, before, "the revision follows the stored choice");
   assert.deepEqual(after.value, { host: "claude-code", provider: null, run: { model: "fable", effort: "high", typed: false } });

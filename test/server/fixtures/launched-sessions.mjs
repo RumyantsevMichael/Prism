@@ -249,20 +249,21 @@ export function controlledPath(bin, inherited = "") {
 
 // On Windows a stub is a CommonJS script beside an npm command shim that runs it, as npm installs claude and codex there,
 // since Prism starts a host there only from an .exe or from the script that an npm shim names, by Node's own path.
-const WINDOWS = process.platform === "win32";
+// A name with its own extension, such as codex.exe, is written as it is.
+const shimmed = (name) => process.platform === "win32" && !path.extname(name);
 const npmShim = (name) => `@ECHO off\r\n"${process.execPath}" "%~dp0\\${name}.cjs" %*\r\n`;
 
 /** The file that holds the script of the stub program `name` in `bin`: `name` itself on POSIX, and `name.cjs` beside its shim on Windows. */
-export const stubScript = (bin, name) => path.join(bin, WINDOWS ? `${name}.cjs` : name);
+export const stubScript = (bin, name) => path.join(bin, shimmed(name) ? `${name}.cjs` : name);
 
 /** The executable that a launch finds for the stub program `name` in `bin`: `name` itself on POSIX, and its `name.cmd` shim on Windows. */
-export const stubExecutable = (bin, name) => path.join(bin, WINDOWS ? `${name}.cmd` : name);
+export const stubExecutable = (bin, name) => path.join(bin, shimmed(name) ? `${name}.cmd` : name);
 
 /** Writes the stub program `name` in `bin` that runs the Node script `source`, so a launch finds and starts it on every system, and returns its executable. */
 export async function writeStub(bin, name, source) {
   const script = stubScript(bin, name);
   await writeFile(script, source);
-  if (WINDOWS) await writeFile(stubExecutable(bin, name), npmShim(name));
+  if (shimmed(name)) await writeFile(stubExecutable(bin, name), npmShim(name));
   else chmodSync(script, 0o755);
   return stubExecutable(bin, name);
 }

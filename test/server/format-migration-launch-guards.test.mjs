@@ -10,6 +10,7 @@ import { CONFORMING, PATHS, REQUIREMENT, WORKFLOW, write } from "./fixtures/arti
 import { COMPONENTS, STORE_PATHS } from "./fixtures/artifact-formats-store.mjs";
 import { listedTools, readRun, runCheckout, runFor, serve, stubHosts, waitFor } from "./fixtures/format-migration-runs.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { checkout, isolateGit, syncedWorkspace } from "./fixtures/workspace-artifacts.mjs";
 import { pause } from "./fixtures/wait.mjs";
 
@@ -51,7 +52,8 @@ test("a run's Claude Code session works in its own folder with no built-in tool 
   assert.deepEqual({ run: mcp.mcpServers["prism-run"].env.PRISM_MIGRATION_RUN, project: mcp.mcpServers["prism-run"].env.PRISM_MIGRATION_PROJECT }, { run, project: await realpath(root) });
   // Deny rules win over every allow rule and added folder, also those of the person's own settings, so no setting reads the checkout again.
   const real = await realpath(root);
-  assert.equal(after("--disallowedTools"), `Read(/${real}),Read(/${real}/**)`);
+  const { deniedReads } = await import("../../dist/server/session/launch-hosts.mjs");
+  assert.equal(after("--disallowedTools"), deniedReads(real).join(","));
   // The session has no built-in tool and takes the format reference from get_migration_run, so it adds no folder.
   assert.equal(started.argv.includes("--add-dir"), false);
   const checkout = await realpath(root);
@@ -126,14 +128,20 @@ test("a Prism server that a run's session starts lists and takes only the run's 
 /** A Prism server started in an empty folder outside the checkout, as a run's session starts it, scoped to the run and its project: its get_artifact. */
 async function scopedRead(context, root, run) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-folder-")));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   const env = isolatedEnv({
     PRISM_REVIEW_APP: "off",
     PRISM_NATIVE_ASSET_MANIFEST: fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url)),
     CLAUDE_PROJECT_DIR: folder, PRISM_MIGRATION_RUN: run, PRISM_MIGRATION_PROJECT: root
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url))], { cwd: folder, env, stdio: ["pipe", "pipe", "pipe"] });
-  context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  // The server ends before its folder is removed, since Windows removes no folder that a running process works in.
+  defer(context, async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+  });
   const answers = new Map();
   readline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -288,7 +296,7 @@ test("two machines that see one waiting run in a synced store launch it once", {
   const run = await runFor(callA, PATHS.requirements);
   await waitFor(async () => (await readRun(callA, run)).status === "waiting-for-host" || null, { what: "the run to wait for a host" });
   const elsewhere = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-machine-b-")));
-  context.after(() => rm(elsewhere, { recursive: true, force: true }));
+  removeLast(context, elsewhere);
   const rootB = await checkout({ ...place.b, parent: elsewhere, storeSetting: place.storeB }, "api", options);
   const [hostsA, hostsB] = [await stubHosts(context), await stubHosts(context)];
   // Two machines with a host each, the first a second checkout of the first store clone, check at the same moment.

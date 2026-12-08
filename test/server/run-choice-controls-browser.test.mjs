@@ -344,6 +344,6 @@ test("a saved choice that a failed read cannot check shows the read's reason, ne
   await settled(() => coordinator.innerText(), (text) => text.includes("Not checked"));
   assert.match(await coordinator.innerText(), /Not checked: Claude Code did not report its run options: Not logged in\./);
   assert.doesNotMatch(await s.dialog.innerText(), /does not offer/);
-  assert.match(await s.dialog.locator(".prism-run-choices-source").innerText(), /^Prism asked Claude Code at .+claude\.$/);
+  assert.match(await s.dialog.locator(".prism-run-choices-source").innerText(), /^Prism asked Claude Code at .+claude(?:\.cmd)?\.$/);
   assert.deepEqual(s.page.errors, []);
 });

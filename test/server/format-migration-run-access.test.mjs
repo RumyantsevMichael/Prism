@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs";
 import { runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 // A format migration run's session works outside the checkout, so its scoped Prism server serves the run's checkout sources,
 // the project's paths, and the sources' Git history, takes its project from the launch, and reads no other checkout file.
@@ -20,7 +21,7 @@ const RUN_TOOLS = ["fail_migration_run", "finish_migration_run", "get_artifact",
 /** A Prism server started in an empty folder outside the checkout, as a run's session starts it, scoped to the run and its project: its call. */
 async function scopedServer(context, root, run) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-folder-")));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   const env = isolatedEnv({
     PRISM_REVIEW_APP: "off",
     PRISM_NATIVE_ASSET_MANIFEST: fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url)),
@@ -29,7 +30,13 @@ async function scopedServer(context, root, run) {
     PRISM_MIGRATION_PROJECT: root
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url))], { cwd: folder, env, stdio: ["pipe", "pipe", "pipe"] });
-  context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  // The server ends before its folder is removed, since Windows removes no folder that a running process works in.
+  defer(context, async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+  });
   const answers = new Map();
   readline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);

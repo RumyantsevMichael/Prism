@@ -32,7 +32,7 @@ async function rejection(promise) {
 
 const firstRun = (fixture, host) => waitFor(() => fixture.runs(host)[0] ?? null, { what: `the ${host} stub to start` });
 
-test("a stop interrupts a Claude Code turn through its input, closes the input, and the host exits by itself while its detached work keeps running", async (t) => {
+test("a stop interrupts a Claude Code turn through its input, closes the input, and the host exits by itself while its detached work keeps running", { skip: process.platform === "win32" ? "Windows ends the attached processes of a host when the host ends" : false }, async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever", children: ["attached", "detached"] }] } });
   fixture.env.PRISM_LAUNCH_STOP_GRACE_MS = "8000";
   const { startLaunch, stopLaunch } = await module();
@@ -79,7 +79,7 @@ test("a stop interrupts a Codex turn with turn/interrupt, closes the input, and 
   assert.equal(alive(run.children[0].pid), true, "a process the host detached keeps running");
 });
 
-test("a host that answers no interrupt is forcibly ended after the grace period counted from the request, and nothing else is", async (t) => {
+test("a host that answers no interrupt is forcibly ended after the grace period counted from the request, and nothing else is", { skip: process.platform === "win32" ? "Windows ends the attached processes of a host when the host ends" : false }, async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever", ignoreInterrupt: true, children: ["attached"] }], codex: [{ hold: "forever", ignoreInterrupt: true, children: ["attached"] }] } });
   const { startLaunch, stopLaunch } = await module();
   const claude = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
