@@ -16,7 +16,7 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
+const posixOnly = false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const BILLING = "docs/requirements/billing.md";
 const BILLING_SOURCE = AUDIT_SOURCE.replace("# Audit log", "# Billing log");

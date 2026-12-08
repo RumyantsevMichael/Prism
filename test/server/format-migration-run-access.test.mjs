@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs";
 import { runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 // A format migration run's session works outside the checkout, so its scoped Prism server serves the run's checkout sources,
 // the project's paths, and the sources' Git history, takes its project from the launch, and reads no other checkout file.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const SECRET = "TOKEN=do-not-move-me\n";
 const RUN_TOOLS = ["fail_migration_run", "finish_migration_run", "get_artifact", "get_migration_run", "propose_migration"];
@@ -21,7 +21,7 @@ const RUN_TOOLS = ["fail_migration_run", "finish_migration_run", "get_artifact",
 /** A Prism server started in an empty folder outside the checkout, as a run's session starts it, scoped to the run and its project: its call. */
 async function scopedServer(context, root, run) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-folder-")));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   const env = isolatedEnv({
     PRISM_REVIEW_APP: "off",
     PRISM_NATIVE_ASSET_MANIFEST: fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url)),
@@ -30,7 +30,13 @@ async function scopedServer(context, root, run) {
     PRISM_MIGRATION_PROJECT: root
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url))], { cwd: folder, env, stdio: ["pipe", "pipe", "pipe"] });
-  context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  // The server ends before its folder is removed, since Windows removes no folder that a running process works in.
+  defer(context, async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+  });
   const answers = new Map();
   readline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -58,7 +64,7 @@ async function waitingRun(context) {
   return { root, run: await runFor(call, PATHS.requirements) };
 }
 
-test("clauses 17, 18: the run's server takes its project from the launch, reads the run's checkout source without a store, and refuses every other checkout file", { skip: posixOnly }, async (context) => {
+test("clauses 17, 18: the run's server takes its project from the launch, reads the run's checkout source without a store, and refuses every other checkout file", async (context) => {
   const { root, run } = await waitingRun(context);
   const scoped = await scopedServer(context, root, run);
   assert.deepEqual(await scoped.list(), RUN_TOOLS);
@@ -79,7 +85,7 @@ test("clauses 17, 18: the run's server takes its project from the launch, reads 
   assert.equal(elsewhere.value?.code, "migration_scope", elsewhere.text);
 });
 
-test("clause 19: get_migration_run gives the project's paths, whether a store is configured, and each source's Git history", { skip: posixOnly }, async (context) => {
+test("clause 19: get_migration_run gives the project's paths, whether a store is configured, and each source's Git history", async (context) => {
   const { root, run } = await waitingRun(context);
   const scoped = await scopedServer(context, root, run);
   const { value } = await scoped.call("get_migration_run", { run });

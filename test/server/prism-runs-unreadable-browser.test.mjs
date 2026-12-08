@@ -13,9 +13,8 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-r
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 
-test("an unreadable choice shows why and applies any available host as a readable choice", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("an unreadable choice shows why and applies any available host as a readable choice", { skip, timeout: 90000 }, async (t) => {
   const fixture = await runOptionsFixture(t, { hosts: ["claude"] });
   fixture.useAsProcessEnv();
   const file = path.join(fixture.app, "prism-runs.json");

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { pluginURL } from "./plugin-root.mjs";
+import { nameProcess } from "./process-title.mjs";
 import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
 import { startReviewApp } from "./review/review-app-server.mjs";
 import { completeMove } from "./review/release-move.mjs";
@@ -9,6 +10,7 @@ import { configureRecordSync, handOffRecordSyncs } from "./workflow/record-store
 
 // The detached review app that no agent session owns; a start that loses the lock exits quietly, so concurrent starts leave one app.
 const { version } = JSON.parse(await readFile(pluginURL(".claude-plugin", "plugin.json"), "utf8"));
+nameProcess("server", null, version);
 // The app runs detached with no terminal, so the shared Prism log file is its only record.
 startProcessLog("review-app", { version });
 // A detached watcher finishes the app's pending store syncs if the app is ended by force.

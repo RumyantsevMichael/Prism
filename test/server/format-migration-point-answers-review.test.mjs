@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const BILLING = "docs/requirements/billing.md";
 const BILLING_SOURCE = AUDIT_SOURCE.replace("# Audit log", "# Billing log");
@@ -50,7 +49,7 @@ async function served(context) {
   return { call, questions, act, run, record, audit: pointsOf(AUDIT), billing: pointsOf(BILLING) };
 }
 
-test("clause 25: Attention counts only the open points, one item per group, and keeps a group a question while another continues", { skip: posixOnly }, async (context) => {
+test("clause 25: Attention counts only the open points, one item per group, and keeps a group a question while another continues", async (context) => {
   const { call, questions, act, run, record, audit, billing } = await served(context);
   const groups = async () => Object.fromEntries((await questions()).filter((entry) => entry.type === "migration-question" && entry.run === run).map((entry) => [entry.files.map((file) => file.path).join(","), entry]));
   assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "unknown" })).status, 200);

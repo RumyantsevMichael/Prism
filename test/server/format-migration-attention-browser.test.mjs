@@ -18,7 +18,7 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const skip = noBrowser || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
+const skip = noBrowser;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const BILLING = "docs/requirements/billing.md";

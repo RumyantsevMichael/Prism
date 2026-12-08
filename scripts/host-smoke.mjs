@@ -131,10 +131,10 @@ function killTree(child) {
 function processReport() {
   try {
     if (process.platform === "win32") {
-      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|prism|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
       return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
     }
-    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|codex|claude/.test(line)).join("\n");
+    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|prism|codex|claude/.test(line)).join("\n");
   } catch (error) {
     return `(no process list: ${error.message})`;
   }

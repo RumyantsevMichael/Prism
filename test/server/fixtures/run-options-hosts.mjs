@@ -7,10 +7,9 @@
 // first user message and exits when its input closes. A codex stub runs as `codex app-server` and answers initialize, the provider and
 // model lists of the catalog, one model per page, thread/start, thread/resume, and turn/start, whose turn completes after 100 ms.
 // The catalog file decides what each host reports, and a test can change it between reads.
-import { chmodSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { launchFixture } from "./launched-sessions.mjs";
+import { launchFixture, writeStub } from "./launched-sessions.mjs";
 import { actionOf, apply, get, listing, pageSession, startActionReview } from "./review-actions.mjs";
 
 export { INITIATIVE } from "./review-actions.mjs";
@@ -158,11 +157,7 @@ process.stdin.on("error", () => {});
  */
 export async function runOptionsFixture(context, { hosts = ["claude", "codex"], catalog = DEFAULT_CATALOG, dialog = { code: 0 } } = {}) {
   const fixture = await launchFixture(context, { hosts, dialog });
-  for (const name of hosts) {
-    const file = path.join(fixture.bin, name);
-    await writeFile(file, STUB);
-    chmodSync(file, 0o755);
-  }
+  for (const name of hosts) await writeStub(fixture.bin, name, STUB);
   const catalogFile = path.join(path.dirname(fixture.log), "stub-catalog.json");
   const setCatalog = (value) => writeFile(catalogFile, JSON.stringify(value));
   await setCatalog(catalog);

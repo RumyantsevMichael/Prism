@@ -3686,6 +3686,20 @@ prism-doc[notes] [data-block]:is(:hover, :focus-within, [data-noting]) > .md-not
   visibility: visible;
 }
 
+/* The gutter from a block to its note button counts as the block, so the pointer that leaves the text for the button keeps the button shown on the way. */
+prism-doc[notes] [data-block]:not(h1, h2, h3, h4, h5, h6)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+}
+
+prism-doc[notes] li[data-block]::before {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
+}
+
 /* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
 prism-doc[notes] prism-note:not([collapsed]),
 prism-doc[notes] .note-inline {
@@ -3927,8 +3941,10 @@ prism-note[collapsed] > .prism-note-text {
   white-space: nowrap;
 }
 
-prism-note[collapsed] > .prism-note-text > * {
+/* The text's own paragraphs keep to the cut line too, whatever white space a note's text asks for when open. */
+prism-note[collapsed] > .prism-note-text * {
   display: inline;
+  white-space: inherit;
 }
 
 prism-note[collapsed] .prism-note-labels {

@@ -57,6 +57,11 @@ test("§51: an item's page holds its shaping record, its cited artifacts with th
   assert.deepEqual(item.cited.map((entry) => [entry.path, entry.status]), expected.cited.map((entry) => [entry.path, entry.status]));
   assert.ok(item.cited.some((entry) => entry.path === DRAFT_REQUIREMENT && entry.status === "Draft"));
   assert.deepEqual(item.unmet, expected.unmet);
+  // The page reads the item without the comments and notes made on its artifacts, which read every note folder of the store and which it does not show.
+  const { getWorkItem, getWorkItemFacts } = await import("../../dist/server/workflow/work-items.mjs");
+  const { comments, notes, ...facts } = await getWorkItem({ projectRoot: root, item: "sync" });
+  assert.deepEqual(await getWorkItemFacts(root, "sync"), facts);
+  assert.deepEqual(Object.keys(item).filter((key) => key === "comments" || key === "notes"), []);
   const page = await readFile(new URL("../../dist/server/review/public/views/initiative.js", import.meta.url), "utf8");
   assert.match(page, /workItem/, "the initiative page renders the work item");
 });

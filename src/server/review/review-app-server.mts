@@ -36,7 +36,7 @@ import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, norma
 import { loadAttention, recheckViews } from "./workspace-model.mjs";
 import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs";
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
-import { checkoutWorkspace, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
+import { checkoutWorkspace, folderGone, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
 import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
@@ -490,7 +490,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   const currentProject = (view: any) => projects.get(projectId(view.root)) ?? membersOf(view)[0] ?? null;
 
   // The workspace a registered checkout belongs to, made with its review on first use; the store URL the checkout names joins the workspace's URLs in the order first seen.
+  // A checkout placed while its folder is gone names no store it can read, so it is placed again once its folder is back.
   async function placeProject(project: any) {
+    project.placedGone = await folderGone(project.root);
     const found = await checkoutWorkspace(project.root);
     const previous = project.workspaceId;
     project.workspaceId = found.id;
@@ -686,13 +688,25 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (refuseChange(request, response)) return;
     await readBody(request);
     if (!added.has(id)) {
-      const known = (await workspaceList()).some((entry) => entry.id === id);
+      const listed = (await workspaceList()).find((entry) => entry.id === id);
+      // A workspace whose every registered checkout is gone leaves the list with their registrations, and nothing else changes.
+      if (listed?.missing) {
+        const view = workspaces.get(id);
+        await forgetGoneCheckouts(view);
+        // A page of it that is open closes, since no checkout is left to read it through.
+        if (view && workspaces.get(id) === view && !membersOf(view).length && !view.storeRoot) dropView(view);
+        if (!(await workspaceList()).some((entry) => entry.id === id)) await code.dropWorkspace(id);
+        sendJson(response, 200, { removed: true, clone: null, message: `${listed.name} is no longer listed. Its records and its store were not changed.` });
+        return;
+      }
+      const known = Boolean(listed);
       sendJson(response, known ? 409 : 404, known
         ? { code: "workspace_not_added", message: "This workspace was not added from its store URL; it is listed while a checkout of it is registered." }
         : { code: "workspace_unknown", message: "No workspace has that id on this machine." });
       return;
     }
-    // The page stops syncing the store's clone before the removal decides whether to delete it.
+    // The page stops syncing the store's clone before the removal decides whether to delete it, and checkouts of it whose folders are gone leave with it.
+    await forgetGoneCheckouts(workspaces.get(id));
     await forgetAddedView(id);
     const removed = await added.remove(id, { checkoutsNaming });
     addedUsage.delete(id);
@@ -701,7 +715,25 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     sendJson(response, 200, { removed: true, clone: removed.clone, message: removed.message });
   }
 
-  const workspaceList = () => listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
+  async function workspaceList() {
+    for (const project of projects.values()) {
+      if (project.placedGone && !(await folderGone(project.root))) await placeProject(project).catch(() => null);
+    }
+    return listWorkspaces(workspaceViews(), { urlOf: workspaceUrl });
+  }
+
+  // The registered checkouts of a workspace whose folders are gone leave the list and the saved projects; their records, stores, and clones stay as they are.
+  async function forgetGoneCheckouts(view: any) {
+    const members = view ? membersOf(view) : [];
+    let forgot = 0;
+    for (const project of members) {
+      if (!(await folderGone(project.root))) continue;
+      projects.delete(project.id);
+      forgot += 1;
+    }
+    if (forgot) await rememberProjects();
+    return forgot;
+  }
 
   // The registrations of a workspace's store that its clones follow: remotes, each registered repository without removedAt, by name, with its remotes, and none without a store,
   // and unreadable, the repositories whose registration could not be read now; null while the store's folder in this app's folder is not there or its repositories/ cannot be read,
@@ -838,12 +870,14 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
   }
 
-  async function projectFor(projectRoot: string, { persist = true }: any = {}) {
+  // A restored project whose folder is gone, as on a drive that is not mounted, keeps its saved path, so it stays listed as missing until its folder is back or a person removes it.
+  async function projectFor(projectRoot: string, { persist = true, restored = false }: any = {}) {
     if (typeof projectRoot !== "string" || !path.isAbsolute(projectRoot)) {
       throw statusError(400, "The projectRoot must be an absolute path.");
     }
-    const root = await realpath(projectRoot).catch(() => { throw statusError(400, "The projectRoot does not exist."); });
-    if (!(await stat(root)).isDirectory()) {
+    const gone = restored && await folderGone(projectRoot);
+    const root = gone ? path.resolve(projectRoot) : await realpath(projectRoot).catch(() => { throw statusError(400, "The projectRoot does not exist."); });
+    if (!gone && !(await stat(root)).isDirectory()) {
       throw statusError(400, "The projectRoot must be a directory.");
     }
     const id = projectId(root);
@@ -1278,7 +1312,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   const restoredIntelligence = await readProjectDirectories(directory, "intelligence");
   const restoredRecords = await readProjectDirectories(directory, "records");
   for (const [index, root] of restored.entries()) {
-    const project = await projectFor(root, { persist: false }).catch(() => null);
+    const project = await projectFor(root, { persist: false, restored: true }).catch(() => null);
     if (project) {
       project.lastSeen = restored.length - index;
       project.evidenceDirectories = restoredEvidence[root] ?? [];

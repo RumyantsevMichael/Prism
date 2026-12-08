@@ -12,9 +12,8 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-l
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("§8 §9 a Claude Code run keeps the model of its init event, and a resumed run's model replaces it", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§8 §9 a Claude Code run keeps the model of its init event, and a resumed run's model replaces it", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, { plans: { claude: [{ model: "claude-opus-5-5", hold: 50 }, { model: "claude-sonnet-5-5", hold: 50 }] } });
   const id = await s.start(INITIATIVE, "claude-code");
   const first = await s.settledLaunch(id, (view) => view.state === "ended-without-result");
@@ -25,7 +24,7 @@ test("§8 §9 a Claude Code run keeps the model of its init event, and a resumed
   assert.equal(second.model, "claude-sonnet-5-5", "the launch names its last run's model");
 });
 
-test("§8 §9 a Codex run keeps the model of its thread start while it runs", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§8 §9 a Codex run keeps the model of its thread start while it runs", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, { plans: { codex: [{ model: "gpt-5.5-codex", hold: "forever" }] } });
   const id = await s.start(INITIATIVE, "codex");
   const running = await s.settledLaunch(id, (view) => view.state === "running" && view.model !== null);
@@ -33,7 +32,7 @@ test("§8 §9 a Codex run keeps the model of its thread start while it runs", { 
   assert.equal(running.endedAt, null, "a running launch has not ended");
 });
 
-test("§8 a run whose host names no model, or a malformed one, keeps none", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§8 a run whose host names no model, or a malformed one, keeps none", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, { plans: { claude: [{ hold: 50 }], codex: [{ model: `m${"x".repeat(200)}`, hold: 50 }] } });
   const claude = await s.start(INITIATIVE, "claude-code");
   const codex = await s.start("search", "codex");
@@ -43,7 +42,7 @@ test("§8 a run whose host names no model, or a malformed one, keeps none", { sk
   assert.equal(malformed.model, null);
 });
 
-test("§9 a launch names the claim holder of its session and never its host session id outside the terminal command", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§9 a launch names the claim holder of its session and never its host session id outside the terminal command", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, { plans: { claude: [{ model: "claude-opus-5-5", hold: 50 }], codex: [{ model: "gpt-5.5", hold: 50 }] } });
   const claude = await s.start(INITIATIVE, "claude-code");
   const codex = await s.start("search", "codex");
@@ -60,7 +59,7 @@ test("§9 a launch names the claim holder of its session and never its host sess
   }
 });
 
-test("§9 a waiting launch names the question it waits on, and names none once the question is answered", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§9 a waiting launch names the question it waits on, and names none once the question is answered", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, { plans: { claude: [{ model: "claude-opus-5-5", hold: "forever" }] } });
   const id = await s.start(INITIATIVE, "claude-code");
   await s.settledLaunch(id, (view) => view.state === "running");

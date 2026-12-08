@@ -10,7 +10,6 @@ import { answeredApproval } from "./fixtures/approval-askers.mjs";
 // A person who asks for changes to a requirement resumes the session that asked for its approval, such as the ideate agent,
 // on the machine where it ran, while that session is not running, with the answer's own press.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -20,19 +19,19 @@ const continuationOf = (review, gate) => eventually(async () => {
   return [...data.needsYou, ...data.answered].find((item) => item.id === gate)?.continuation;
 }, 30000, "the approval shows its continuation");
 
-test("clauses 13, 19: an answered approval gate of a Claude Code session that is not open resumes it", { skip: posixOnly }, async (t) => {
+test("clauses 13, 19: an answered approval gate of a Claude Code session that is not open resumes it", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
   const continuation = await continuationOf(review, gate);
   assert.deepEqual([continuation.kind, continuation.state], ["resume", "started"]);
 });
 
-test("clauses 13, 19: an approval gate that names no initiative still resumes its asker", { skip: posixOnly }, async (t) => {
+test("clauses 13, 19: an approval gate that names no initiative still resumes its asker", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION }, initiative: null });
   const continuation = await continuationOf(review, gate);
   assert.deepEqual([continuation.kind, continuation.state], ["resume", "started"]);
 });
 
-test("clauses 13, 19: an approval gate that a cloud session asked is woken instead of resumed", { skip: posixOnly }, async (t) => {
+test("clauses 13, 19: an approval gate that a cloud session asked is woken instead of resumed", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: CLOUD_ASKER_ENV });
   const continuation = await continuationOf(review, gate);
   assert.equal(continuation.kind, "wake");

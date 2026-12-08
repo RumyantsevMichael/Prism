@@ -17,7 +17,7 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
+const skip = false;
 const NEW = "docs/requirements/audit-log.md";
 const NOTE = "Which pattern fits the audit log?";
 

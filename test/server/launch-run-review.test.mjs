@@ -13,7 +13,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-l
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const hosts = () => import("../../dist/server/session/launch-hosts.mjs");
 const sessions = () => import("../../dist/server/session/launched-sessions.mjs");
 const SESSION = "0b6f2a52-6c1b-4d5e-9f3a-2b7c8d9e0f11";
@@ -33,7 +32,7 @@ test("the host commands take only a coordinator choice that keeps the name rules
   assert.equal(Object.hasOwn(codexTurnRequest({ threadId: "t", initiative: INITIATIVE }).params, "effort"), false);
 });
 
-test("a launch record without a coordinator choice resumes with host defaults, and one whose choice breaks the rules resumes nothing", { skip: posixOnly }, async (t) => {
+test("a launch record without a coordinator choice resumes with host defaults, and one whose choice breaks the rules resumes nothing", async (t) => {
   const fixture = await launchFixture(t);
   const { listLaunches, resumeLaunch, resumeRefusal, startLaunch } = await sessions();
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", coordinator: { provider: null, model: "opus", effort: "high", typed: false }, env: fixture.env });
@@ -85,7 +84,7 @@ async function invalidState(s) {
   assert.equal((await readCoordinationState({ projectRoot: s.root, initiative: INITIATIVE })).valid, false);
 }
 
-test("a launch on an initiative whose coordination state reads invalid is refused before any host read, confirmation, or start", { skip: posixOnly }, async (t) => {
+test("a launch on an initiative whose coordination state reads invalid is refused before any host read, confirmation, or start", async (t) => {
   const s = await runOptionsReview(t);
   await invalidState(s);
   const reason = "This initiative's saved settings cannot be read, so Prism cannot tell which host, models, and efforts to launch with.";
@@ -99,7 +98,7 @@ test("a launch on an initiative whose coordination state reads invalid is refuse
   assert.deepEqual(await readdir(path.join(s.app, "launches")).catch(() => []), [], "no launch record was written");
 });
 
-test("with no supported host found the launch names the hosts Prism supports, also while the coordination state reads invalid", { skip: posixOnly }, async (t) => {
+test("with no supported host found the launch names the hosts Prism supports, also while the coordination state reads invalid", async (t) => {
   const s = await runOptionsReview(t, { hosts: [] });
   await invalidState(s);
   const reason = "No host that Prism supports was found on this computer. Prism supports Claude Code and Codex.";
