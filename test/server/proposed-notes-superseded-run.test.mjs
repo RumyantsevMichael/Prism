@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -53,7 +53,7 @@ test("a note shown on the proposed page of a run that supersedes the run it was 
   assert.equal(written.status, 200, written.text);
 
   // The person changes the source while the run asks, so a new run supersedes it and proposes the same file.
-  const stored = execFileSync("find", [place.store, "-name", "audit.md", "-path", "*/store/artifacts/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+  const stored = readdirSync(place.store, { recursive: true }).map((file) => path.join(place.store, file)).filter((file) => path.basename(file) === "audit.md" && file.split(path.sep).join("/").includes("/store/artifacts/"));
   assert.equal(stored.length, 1, stored.join(", "));
   writeFileSync(stored[0], AUDIT_SOURCE.replace("nobody can trace", "nobody can trace or undo"));
   await entryFor(call, AUDIT);
