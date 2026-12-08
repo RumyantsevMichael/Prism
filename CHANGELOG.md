@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.43.0](https://github.com/RumyantsevMichael/Prism/compare/v0.42.1...v0.43.0) (2026-12-08)
+
+
+### Added
+
+* **review:** show document changes and pending questions on the document page ([#658](https://github.com/RumyantsevMichael/Prism/issues/658)) ([2908455](https://github.com/RumyantsevMichael/Prism/commit/2908455e58fc7df732e0826afd642967b702304f))
+* **server:** name Prism's processes in process lists ([#654](https://github.com/RumyantsevMichael/Prism/issues/654)) ([0ed1528](https://github.com/RumyantsevMichael/Prism/commit/0ed15285579abf1968d8108066092e22582ffd0b))
+
+
+### Fixed
+
+* **hooks:** run each event's hooks in one process ([#648](https://github.com/RumyantsevMichael/Prism/issues/648)) ([1e394fc](https://github.com/RumyantsevMichael/Prism/commit/1e394fca25848b9cc6367cb90715efc2e55860c7)), closes [#647](https://github.com/RumyantsevMichael/Prism/issues/647)
+* **review:** add the browser test for Folder missing workspaces ([#659](https://github.com/RumyantsevMichael/Prism/issues/659)) ([08fb9a7](https://github.com/RumyantsevMichael/Prism/commit/08fb9a770e6276b0920deb203b02e5351a11a947)), closes [#620](https://github.com/RumyantsevMichael/Prism/issues/620)
+* **review:** keep cached views when a computer renews its record ([#625](https://github.com/RumyantsevMichael/Prism/issues/625)) ([69f06e3](https://github.com/RumyantsevMichael/Prism/commit/69f06e3b1041db8c23225be9a6b0dce18ddfdfe2))
+* **review:** keep the note button reachable and collapsed notes on one line ([#653](https://github.com/RumyantsevMichael/Prism/issues/653)) ([8e5ad0a](https://github.com/RumyantsevMichael/Prism/commit/8e5ad0a0733cf769f352c8d5a214fa96305e4d1f)), closes [#652](https://github.com/RumyantsevMichael/Prism/issues/652)
+* **review:** read an initiative page's work item without its notes ([#656](https://github.com/RumyantsevMichael/Prism/issues/656)) ([4547d73](https://github.com/RumyantsevMichael/Prism/commit/4547d73ccf5953217aacf4f551e8ad60f09a1a22)), closes [#418](https://github.com/RumyantsevMichael/Prism/issues/418)
+* **review:** round the slice bar's segments and give it one tooltip ([#651](https://github.com/RumyantsevMichael/Prism/issues/651)) ([8fb03f1](https://github.com/RumyantsevMichael/Prism/commit/8fb03f1d58e01dc2107e2b060c9489dd85209628)), closes [#650](https://github.com/RumyantsevMichael/Prism/issues/650)
+* **review:** show a project whose folder is gone as Folder missing, with Remove ([#657](https://github.com/RumyantsevMichael/Prism/issues/657)) ([55f9e13](https://github.com/RumyantsevMichael/Prism/commit/55f9e1304d6c4c01a2fcbd13e71c1192d45db2b3)), closes [#620](https://github.com/RumyantsevMichael/Prism/issues/620)
+* **review:** show a renamed workspace's name on the selector without a reload ([#655](https://github.com/RumyantsevMichael/Prism/issues/655)) ([76f4165](https://github.com/RumyantsevMichael/Prism/commit/76f4165830d66f78c379bf1dd113f3bc5835b2f3)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+
 ## [0.42.1](https://github.com/RumyantsevMichael/Prism/compare/v0.42.0...v0.42.1) (2026-12-07)
 
 
