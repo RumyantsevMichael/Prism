@@ -578,9 +578,11 @@ An agent may change autonomy too, and Prism records that the agent set it, with 
 Where no review app can reach you, the agent may instead give your own words from the conversation, and Prism records that the agent set autonomy on your quoted words; elsewhere Prism refuses the quote and changes nothing.
 When the agent tries to change autonomy that you set in the review app, your value stays and Prism records nothing.
 Writing the value autonomy already has records nothing either.
+When Prism cannot write the record of an agent's change, for example because the record was written by a newer Prism that a store sync brought, it refuses the change with `setting_not_recorded`, and autonomy stays as it was.
 Prism keeps the newest 50 of these records per initiative beside its coordination state, and the store sync merges the records of every machine that shares the store.
 Each record of a question that autonomy settled names the record of who set autonomy then.
-For an initiative whose autonomy changed before Prism recorded who set it, Prism reads who set it from what the coordination state kept: your change in the review app, an agent's stored value, or nobody for the default, conservative.
+Prism reads who set autonomy only from the record of the change in force: the record of your change in the review app while your value stands, and otherwise the newest record when it holds the value in force, so a record of another change never names the setter.
+Where no record holds the value in force, such as when autonomy changed before Prism recorded who set it, Prism reads who set it from what the coordination state kept: your change in the review app, an agent's stored value, or nobody for the default, conservative, and a question that autonomy settled then names no record.
 
 ## Changes you make in the review app
 
