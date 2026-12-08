@@ -42,7 +42,7 @@ test("clauses 4, 5, and 6: checkouts that name one store are one workspace, and 
   const alone = listed.find((entry) => entry.kind === "project");
   assert.equal(shared.id, workspaceId(store.identity));
   assert.equal(alone.id, projectWorkspaceId(notes));
-  assert.deepEqual(Object.keys(shared).sort(), ["added", "checkouts", "gates", "id", "kind", "live", "name", "repositories", "store", "url"]);
+  assert.deepEqual(Object.keys(shared).sort(), ["added", "checkouts", "gates", "id", "kind", "live", "missing", "missingCheckouts", "name", "repositories", "store", "url"]);
   assert.equal(shared.added, false);
   assert.equal(shared.live, true);
   assert.equal(shared.store.identity, store.identity);
