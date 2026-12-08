@@ -90,8 +90,8 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
 }
 
 /** Who took a gate's answer: the session that the place handing the answer over named, how the answer reached it, and when. */
-export type GateTake = { harness: string | null; machine: string | null; machineId: string | null; checkout: string | null; cloud: SessionLink | null; launched: boolean; via: "wait" | "hook" | "continuation"; continuation: "wake" | "resume" | "new-session" | null; at: string };
-const TAKE_VIA = new Set(["wait", "hook", "continuation"]);
+export type GateTake = { harness: string | null; machine: string | null; machineId: string | null; checkout: string | null; cloud: SessionLink | null; launched: boolean; via: "wait" | "hook" | "read"; continuation: "wake" | "resume" | "new-session" | null; at: string };
+const TAKE_VIA = new Set(["wait", "hook", "read"]);
 const TAKE_CONTINUATIONS = new Set(["wake", "resume", "new-session"]);
 
 // A take as a record keeps it, or null for none or one this release cannot read.
@@ -105,7 +105,7 @@ function readTake(value: any): GateTake | null {
     cloud: isSessionLink(value.cloud) ? { kind: value.cloud.kind, id: value.cloud.id } : null,
     launched: value.launched === true,
     via: value.via,
-    continuation: value.via === "continuation" && TAKE_CONTINUATIONS.has(value.continuation) ? value.continuation : null,
+    continuation: TAKE_CONTINUATIONS.has(value.continuation) ? value.continuation : null,
     at: value.at
   };
 }
@@ -119,7 +119,7 @@ export async function takeGate(projectRoot: string, key: GateTarget, take: Omit<
     const previous = await readShared(projectRoot, key);
     const earlier = readTake(previous?.taken);
     if (earlier) return { take: earlier, written: false };
-    const recorded: GateTake = { harness: take.harness, machine: take.machine, machineId: take.machineId, checkout: take.checkout, cloud: take.cloud ? { kind: take.cloud.kind, id: take.cloud.id } : null, launched: take.launched === true, via: take.via, continuation: take.via === "continuation" ? take.continuation : null, at: take.at ?? new Date().toISOString() };
+    const recorded: GateTake = { harness: take.harness, machine: take.machine, machineId: take.machineId, checkout: take.checkout, cloud: take.cloud ? { kind: take.cloud.kind, id: take.cloud.id } : null, launched: take.launched === true, via: take.via, continuation: TAKE_CONTINUATIONS.has(take.continuation as any) ? take.continuation : null, at: take.at ?? new Date().toISOString() };
     const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
     const { schemaVersion: _, taken: __, ...fields } = asker;
     await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, taken: recorded }, null, 2)}\n`);

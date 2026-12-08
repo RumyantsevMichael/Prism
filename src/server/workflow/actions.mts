@@ -1353,30 +1353,11 @@ async function continueClaimed({ projectRoot, context, env, claimed, goal, recor
   // The history entry is written beside the record's final state, which names nothing it holds.
   if (record) await Promise.all([finished, record(outcome)]);
   else await finished;
-  // A continuation that reached a session hands it the answer, so this computer takes the answer for that session, which closes an initiative's gate.
-  if (outcome.state === "delivered" || outcome.state === "started") await takeContinued({ projectRoot, context, env, outcome }).catch(() => {});
   return {
     continuation: { kind: outcome.kind, state: outcome.state, reason: outcome.reason, at, machine: claimed.machine.host, launch: outcome.launch?.id ?? null },
     launch: outcome.launch ?? null,
     wake: outcome.wake ?? null
   };
-}
-
-// The session a continuation handed the answer to: the asker as its record names it for a wake or a resume, and for a new session the
-// launch's harness on this machine and checkout, which Prism launched and which has no cloud link.
-async function takeContinued({ projectRoot, context, env, outcome }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; outcome: any }) {
-  const { askerTaker, localTaker, takeGateAnswers } = await import("./gate-takes.mjs");
-  const key = gateKey(context) as any;
-  let taker;
-  if (outcome.kind === "new-session") {
-    const target = context.continuation?.launch?.context;
-    const host = outcome.launch?.host ?? (target ? launchHostOf(target) : null);
-    const harness = HOSTS.find((entry) => entry.host === host)?.label ?? outcome.launch?.hostLabel ?? (target && host ? hostLabel(target, host) : host);
-    taker = await localTaker(projectRoot, { harness: typeof harness === "string" ? harness : null, cloud: null, launched: true, env });
-  } else {
-    taker = await askerTaker(projectRoot, key);
-  }
-  await takeGateAnswers(projectRoot, [key], taker, { via: "continuation", continuation: outcome.kind });
 }
 
 const failedWay = (kind: string, error: any) => ({ kind, state: "failed", reason: String(error?.message ?? error).slice(0, 300) || "The continuation failed.", launch: null });
@@ -2613,11 +2594,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   }
   // A withdrawn gate leaves the pending gates, so its target has no actions left.
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
-  // A continuation that took the answer closed an initiative's gate, so its target has no actions left either.
-  const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, (error) => {
-    if (parsed.kind === "gate" && continued && error?.code === "unknown_target") return [];
-    throw error;
-  });
+  const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
   // An answer to a gate that a launched session of this machine asked is recorded for that session, which it may resume.
   if (parsed.kind === "gate") {
     const asked = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;

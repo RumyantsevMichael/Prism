@@ -64,8 +64,8 @@ export async function waitForGateAnswers({ input = process.stdin, directory, pol
   const artifactWait = typeof request.artifact === "string";
   const named = request.taker && typeof request.taker === "object" ? request.taker : null;
   const environment = directory ? { ...process.env, PRISM_REVIEW_APP_DIR: path.dirname(directory) } : process.env;
-  const taker = await localTaker(request.projectRoot, { harness: typeof named?.harness === "string" ? named.harness : "Codex", cloud: isSessionLink(named?.cloud) ? named.cloud : null, launched: named?.launched === true, env: environment }).catch(() => null);
-  await takeGateAnswers(request.projectRoot, result.answered.map((gate: any) => answeredKey(gate, artifactWait ? null : request.initiative)), taker, { via: "wait" }).catch(() => {});
+  const taker = await localTaker(request.projectRoot, { harness: typeof named?.harness === "string" ? named.harness : "Codex", cloud: isSessionLink(named?.cloud) ? named.cloud : null, launched: named?.launched === true, launch: typeof named?.launch === "string" ? named.launch : null, env: environment }).catch(() => null);
+  await takeGateAnswers(request.projectRoot, result.answered.map((gate: any) => answeredKey(gate, artifactWait ? null : request.initiative)), taker, { via: "wait", env: environment }).catch(() => {});
   const lines = [
     "The user answered while Prism's wait_for_user_gate call waited after your turn; this is its result.",
     ...result.answered.map(answerText),

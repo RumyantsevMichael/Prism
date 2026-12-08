@@ -614,7 +614,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
       const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
       // The hook takes the answers it returns for the session that asked for the wait, so the request keeps how that session is named.
       const asker = currentGateAsker();
-      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null } : null;
+      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null, launch: asker.launch ?? namedLaunch() } : null;
       const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}), taker });
       // The request this one replaced never reaches the hook, so its wait lets go of its gates.
       if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {});
@@ -720,6 +720,18 @@ function childAgents(read: any) {
   return { host, kinds };
 }
 
+// The launch that PRISM_LAUNCH names for this server, or null.
+const namedLaunch = () => typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+
+// A read of answered gates takes each one whose continuation session the calling session is: the launch that a new session or a resume
+// started for it, or the woken cloud session that asked it. Any other session's read takes nothing, and a failure never fails the read.
+async function takeReadAnswers(projectRoot: string, keys: { initiative?: string; gate: string }[]) {
+  const asker = currentGateAsker();
+  if (!keys.length || !asker || (asker.launch === null && namedLaunch() === null && asker.cloud === null)) return;
+  const taker = await callTaker(projectRoot).catch(() => null);
+  await takeGateAnswers(projectRoot, keys, taker, { via: "read" }).catch(() => {});
+}
+
 async function callStateTool(name: string, argumentsValue: any) {
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const input = { ...argumentsValue, projectRoot };
@@ -749,6 +761,10 @@ async function callStateTool(name: string, argumentsValue: any) {
     throw new Error(`Unknown state tool: ${name}`);
   }
   if (name === "get_coordination_state" || name === "update_coordination_state") resultValue = await withRecordStore(projectRoot, resultValue);
+  // A continuation session that reads its own answered gate takes the answer, after the result is made, so the result shows the gate as it was read.
+  if (name === "get_coordination_state" && typeof argumentsValue.initiative === "string" && Array.isArray(resultValue?.state?.pending)) {
+    await takeReadAnswers(projectRoot, resultValue.state.pending.filter((gate: any) => gate && typeof gate.id === "string" && gate.answer).map((gate: any) => ({ initiative: argumentsValue.initiative, gate: gate.id })));
+  }
   // Closed gates are history for the review browser, which a read keeps so an agent can tell a question the person withdrew; an update leaves them out.
   if (name !== "get_coordination_state" && resultValue?.state?.closed) {
     const { closed, ...state } = resultValue.state;
@@ -1492,6 +1508,7 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
     await noteApprovalDelivery(name, input.projectRoot, value);
+    if (name === "get_artifact" && typeof value?.latestAnswer?.gate === "string") await takeReadAnswers(input.projectRoot, [{ gate: value.latestAnswer.gate }]);
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_notes") {

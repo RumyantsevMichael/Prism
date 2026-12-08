@@ -593,13 +593,14 @@ function answeredState(item: any) {
 // Who took an answer, as its row and card name the session: its harness on its computer, or an unknown session.
 export const takenName = (taken: any) => taken.known ? `${taken.harness ?? "An unnamed harness"} on ${taken.machine ?? "an unnamed machine"}` : "an unknown session";
 
-// How the answer reached the session that took it.
+// How the answer reached the session that took it: by the continuation whose session took it, or else by how it reached it.
 const TAKEN_HOW: Record<string, string> = {
+  wake: "Prism woke the cloud session that asked, and it read the answer.",
+  resume: "Prism resumed the session that asked, and it read the answer.",
+  "new-session": "Prism started a new orchestration session, and it read the answer.",
   wait: "Its wait returned the answer.",
   hook: "Prism gave it the answer with its next message.",
-  wake: "Woke the cloud session that asked.",
-  resume: "Resumed the session that asked.",
-  "new-session": "Started a new orchestration session."
+  read: "It read the answer from Prism's records."
 };
 
 // The card's Taken by group, after Asked by: the session that took the answer, when, and from which checkout and how.
@@ -607,7 +608,7 @@ function gateTaken(item: any) {
   const taken = item.taken;
   if (!taken) return "";
   const name = escapeHtml(takenName(taken));
-  const how = TAKEN_HOW[taken.via === "continuation" ? taken.continuation : taken.via] ?? "";
+  const how = TAKEN_HOW[taken.continuation ?? taken.via] ?? "";
   const where = [taken.checkout ? `${taken.checkout}${taken.cloud ? " · cloud session" : ""}` : taken.cloud ? "cloud session" : "", how].filter(Boolean).join(" · ");
   return `<section class="gate-taken" aria-label="Taken by">
     <p class="label-caps">Taken by</p>

@@ -231,8 +231,9 @@ async function takeListed(projectRoot: string, environment: NodeJS.ProcessEnv, h
   try {
     const { hookTaker, takeGateAnswers } = await import("../server/workflow/gate-takes.mjs");
     // The environment given names this hook's review app folder over the process's own.
-    const taker = await hookTaker(projectRoot, hookInput, environment, environment === process.env ? environment : { ...process.env, ...environment });
-    await takeGateAnswers(projectRoot, [...gates.map(({ initiative, gate }: any) => ({ initiative, gate: gate.id })), ...approvals.map(({ gate }: any) => ({ gate: gate.id }))], taker, { via: "hook" });
+    const machineEnv = environment === process.env ? environment : { ...process.env, ...environment };
+    const taker = await hookTaker(projectRoot, hookInput, environment, machineEnv);
+    await takeGateAnswers(projectRoot, [...gates.map(({ initiative, gate }: any) => ({ initiative, gate: gate.id })), ...approvals.map(({ gate }: any) => ({ gate: gate.id }))], taker, { via: "hook", env: machineEnv });
   } catch {
     // The answers still reached the session; their gates stay as they were.
   }
