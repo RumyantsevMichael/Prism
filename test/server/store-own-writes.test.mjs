@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -256,4 +256,41 @@ test("§3 the next tool result of a Prism server on the machine names each set-a
   assert.match(first, /^Store sync took the branch's version of 1 store file that differed on disk without a change that Prism made on this machine, and saved the disk's bytes/m, first);
   assert.ok(first.includes(`- ${STATE} in the record store at ${mine} (the disk's bytes: ${path.join(mine, ...savedAs.split("/"))})`), first);
   assert.doesNotMatch(second, /state\.json/, "the saved copy is named once");
+});
+
+test("§6 a store file above its kind's bound is set aside by moving it, so its bytes are never read", async (context) => {
+  const { remote, mine } = await stores(context);
+  // A state record may hold at most 1 MiB.
+  const oversized = `${"x".repeat(1024 * 1024)}\n`;
+  await put(mine, { [STATE]: oversized });
+  const before = await lstat(path.join(mine, ...STATE.split("/")), { bigint: true });
+  const status = await syncRecordStoreNow(mine);
+  assert.equal(remoteText(remote, STATE), rec({ step: 1 }), "the oversized file never reaches the remote");
+  assert.ok((await diskText(mine, STATE)) === rec({ step: 1 }), "the disk takes the branch's version");
+  assert.deepEqual(status.setAside?.map((item) => item.path), [STATE], JSON.stringify({ ...status, message: undefined }));
+  const saved = path.join(mine, ...status.setAside[0].savedAs.split("/"));
+  const after = await lstat(saved, { bigint: true });
+  assert.equal(after.ino, before.ino, "the saved copy is the file itself, moved rather than copied");
+  assert.equal(after.size, BigInt(Buffer.byteLength(oversized)));
+});
+
+test("§6 a file whose saved copy cannot be written stays on disk, enters no commit, and is named under notSetAside", async (context) => {
+  const { remote, mine } = await stores(context);
+  // A file where the saved copies' folder belongs makes every saved copy impossible to write.
+  await rm(path.join(mine, ".prism-sync", "conflicts"), { recursive: true, force: true });
+  await put(mine, { ".prism-sync/conflicts": "not a folder\n", [STATE]: rec({ step: "by hand" }) });
+  const status = await syncRecordStoreNow(mine);
+  assert.equal(remoteText(remote, STATE), rec({ step: 1 }), "the file enters no commit");
+  assert.equal(await diskText(mine, STATE), rec({ step: "by hand" }), "the file stays on disk as it is");
+  assert.equal(status.setAside, undefined, JSON.stringify(status));
+  assert.equal(status.notSetAside?.length, 1, JSON.stringify(status));
+  assert.equal(status.notSetAside[0].path, STATE);
+  assert.equal(typeof status.notSetAside[0].reason, "string");
+  assert.ok(status.notSetAside[0].reason.length > 0);
+  assert.ok(status.message.includes(STATE), status.message);
+
+  await rm(path.join(mine, ".prism-sync", "conflicts"));
+  const later = await syncRecordStoreNow(mine);
+  assert.deepEqual(later.setAside?.map((item) => item.path), [STATE], "a later sync sets it aside once the copy can be written");
+  assert.equal(later.notSetAside, undefined);
 });

@@ -196,3 +196,33 @@ test("§4 the store details list each hand change and set-aside copy with an act
   assert.equal(remoteText(remote, ROADMAP), rec({ initiatives: ["by hand"] }));
   assert.equal(remoteText(remote, STATE), rec({ step: "set aside" }));
 });
+
+test("§4 the review app names each difference as changed, added, or removed, and lists set-aside copies newest first with the time they were saved", async (context) => {
+  const { store, root } = await project(context);
+  const older = "initiatives/older/state.json";
+  const newer = "initiatives/newer/state.json";
+  const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+  // Two hand-added files set aside by two syncs, the second one later.
+  await put(store, { [older]: rec({ which: "older" }) });
+  const first = await syncRecordStoreNow(store);
+  const olderCopy = first.setAside[0].savedAs;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await put(store, { [newer]: rec({ which: "newer" }) });
+  const second = await syncRecordStoreNow(store);
+  const newerCopy = second.setAside[0].savedAs;
+  // Differences that the next sync would set aside: one of each change.
+  const added = "initiatives/reports/claims/extra.json";
+  await put(store, { [STATE]: rec({ step: "by hand" }), [added]: rec({ by: "hand" }) });
+  await rm(path.join(store, ROADMAP));
+  const review = await reviewBrowser(context, root);
+  const listed = await browserRequest(review, "/api/store/hand-changes");
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(listed.body.differences, [
+    { path: STATE, change: "changed" },
+    { path: added, change: "added" },
+    { path: ROADMAP, change: "removed" }
+  ].sort((left, right) => (left.path < right.path ? -1 : 1)), "sorted by path");
+  assert.deepEqual(listed.body.setAside.map((item) => [item.path, item.savedAs]), [[newer, newerCopy], [older, olderCopy]], "newest first");
+  for (const item of listed.body.setAside) assert.match(item.at, ISO);
+  assert.ok(Date.parse(listed.body.setAside[0].at) >= Date.parse(listed.body.setAside[1].at));
+});
