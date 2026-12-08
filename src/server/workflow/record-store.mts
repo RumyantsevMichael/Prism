@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
@@ -314,7 +314,7 @@ const readScope = new AsyncLocalStorage<ReadScope>();
 
 /** Runs `action` as one burst of record reads: what it reads is resolved as of its start, and writes it makes resolve the store again. */
 export async function withRecordReads<T>(action: () => T) {
-  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), folderChecks: folderChecks() };
+  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), missing: new Set() };
   try {
     return await readScope.run(scope, action);
   } finally {
@@ -323,7 +323,7 @@ export async function withRecordReads<T>(action: () => T) {
     scope.stores.clear();
     scope.synced.clear();
     scope.configs.clear();
-    scope.folderChecks = null;
+    scope.missing.clear();
   }
 }
 
@@ -366,7 +366,7 @@ export async function recordStoreSummary(projectRootPath: string) {
 
 export type RecordStore = { root: string; base: string; contain: string; external: boolean; sync: boolean; checkoutless?: boolean; repository?: string | null };
 export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string> };
-type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; folderChecks: FolderChecks | null };
+type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; missing: Set<string> };
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
@@ -388,13 +388,17 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason: string) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
-  let base;
-  try { base = await realpath(resolved); }
-  catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
-    throw error;
+  // A read scope takes the store's folder as an earlier read found it, until a sync that Git could not describe drops it, so a warm read looks at no folder above a store file again.
+  let base = currentScope() ? locatedStores.get(resolved) : undefined;
+  if (base === undefined) {
+    try { base = await realpath(resolved); }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
+      throw error;
+    }
+    if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
+    locatedStores.set(resolved, base);
   }
-  if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
   if (inside(root, base)) throw unavailable("is inside the project root. Place the store outside the project, so every checkout can share it.");
   if (inside(base, root)) throw unavailable("contains the project root. Place the store beside the project, so records and project files never share a folder.");
   // A store with sync on is refused on a Git older than its sync needs, which would fail some of the sync's commands midway.
@@ -562,16 +566,18 @@ export async function resolveRecordFile(projectRootPath: string, relative: strin
 }
 
 // Every existing ancestor must resolve inside the project, or inside the record store, so a symlink cannot redirect writes.
-// With checks, from folderChecks, a folder whose real path one check found is not resolved again.
-// A burst of reads shares its checks across every read, and a write checks its folders again, so a symlink placed since cannot redirect it.
+// With checks, a folder whose real path one check found is not resolved again: a read scope takes them from its store's folder table, which outlives the scope.
+// A write checks its folders again and drops the table's entries on its path first, also when it is refused, so a symlink placed since cannot redirect it or a later read.
 async function assertContained(root: string, target: string, label = "the project root", checks: FolderChecks | null = null, { write = false } = {}) {
-  checks ??= write ? null : currentScope()?.folderChecks ?? null;
+  if (write) storePathsChanged([target]);
+  checks ??= write ? null : scopedChecks(root);
   let current = path.dirname(target);
   while (true) {
     try {
       if (checks?.missing.has(current)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
       const real = checks?.reals.get(current) ?? await realpath(current);
-      if (!inside(root, real)) throw fail("invalid_path", `The record location resolves outside ${label}.`);
+      if (!inside(root, real)) storePathsChanged([current]);
+      if (!inside(root, real)) throw fail("invalid_path", label === "the record store" && inside(root, current) && current !== root ? `The store folder ${storeRelative_(root, current)} resolves outside the record store.` : `The record location resolves outside ${label}.`);
       checks?.reals.set(current, real);
       return;
     } catch (error) {
@@ -1523,34 +1529,90 @@ export async function repositoryScopes(seen: any, repository: string) {
 }
 
 // No folder between the store and an artifact may be a symbolic link, so a link placed in the store cannot redirect a read or write elsewhere.
-// With checks, from folderChecks, a folder above the target that one check found to be a folder is not looked at again; the target itself always is.
-async function assertUnlinked(base: string, target: string, checks: FolderChecks | null = null) {
+// With checks, a folder above the target that one check found to be a folder is not looked at again; the target itself always is.
+// Without checks, a read scope takes them from the store's folder table, and outside one every folder is looked at.
+async function assertUnlinked(base: string, target: string, checks: FolderChecks | null | undefined = undefined) {
+  if (checks === undefined) checks = scopedChecks(base);
   const relative = path.relative(base, target);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) throw fail("invalid_path", "The artifact location resolves outside the record store.");
   let current = base;
   const parts = relative.split(path.sep);
   for (const [index, part] of parts.entries()) {
     current = path.join(current, part);
-    const above = checks !== null && index < parts.length - 1;
-    if (above && checks.folders.has(current)) continue;
-    if (above && checks.missing.has(current)) return;
+    const above = index < parts.length - 1;
+    if (above && checks?.folders.has(current)) continue;
+    if (above && checks?.missing.has(current)) return;
     let info;
     try { info = await lstat(current); }
     catch (error) {
       if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-      if (above) checks.missing.add(current);
+      if (above) checks?.missing.add(current);
       return;
     }
-    if (info.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    if (above && info.isDirectory()) checks.folders.add(current);
+    // A link found by any check, such as a write's, drops what the tables kept on its path, so a later read finds it too.
+    if (info.isSymbolicLink()) storePathsChanged([current]);
+    if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
+    if (above && info.isDirectory()) checks?.folders.add(current);
   }
 }
 
+// A path in a store with / separators, as refusals name it.
+const storeRelative_ = (base: string, target: string) => path.relative(base, target).split(path.sep).join("/");
+
 /**
- * The checks of the folders above store files that one update shares while it holds the store's artifact lock and before it changes any file,
- * so a folder above many of its files is looked at once rather than once for each file, which an update of a thousand files, such as the move of a checkout's artifacts, needs on Windows, where each look opens the folder:
- * folders holds each folder found and no link, missing each folder found missing, and reals each folder's real path. A seen store carries them as seen.folderChecks.
+ * The folder table of each store, by the folder its checks start from: folders holds each folder found to be a folder and no link, and reals each folder's real path.
+ * It outlives read scopes, so a read looks at no folder above a store file again while no start, sync, or write changed a path below that folder since its check,
+ * and it is kept in memory only, so a newly started server checks every folder again.
+ * A folder found missing is never kept beyond one read scope or one update, so a folder that appears later is always checked.
  */
+const folderTables = new Map<string, { folders: Set<string>; reals: Map<string, string> }>();
+// The real folder of each configured store location that a read found, which read scopes take until a sync that Git could not describe drops it.
+const locatedStores = new Map<string, string>();
+
+const tableOf = (base: string) => {
+  let table = folderTables.get(base);
+  if (!table) folderTables.set(base, table = { folders: new Set(), reals: new Map() });
+  return table;
+};
+
+/**
+ * The checks that one update or one pass of reads of a store shares: the store's folder table, which outlives it, and its own set of missing folders.
+ * The writes of an update look at every folder again, so a table entry stands only for its reads.
+ */
+export const storeFolderChecks = (base: string): FolderChecks => ({ ...tableOf(base), missing: new Set() });
+
+// The checks of the current read scope for a store, or null outside one, where every folder is looked at.
+function scopedChecks(base: string): FolderChecks | null {
+  const scope = currentScope();
+  return scope ? { ...tableOf(base), missing: scope.missing } : null;
+}
+
+/**
+ * Note that the server changed, or tried to change, these absolute paths in a store, or that a sync changed them: every folder table drops each entry at or above each path and each entry below it,
+ * so the next read checks those folders again. targets null drops every entry of the store at base.
+ */
+export function storePathsChanged(targets: string[] | null, base: string | null = null) {
+  if (targets === null) {
+    for (const [root, table] of folderTables) {
+      if (base === null || root === base || inside(base, root) || inside(root, base)) { table.folders.clear(); table.reals.clear(); }
+    }
+    for (const [resolved, located] of locatedStores) if (base === null || located === base) locatedStores.delete(resolved);
+    return;
+  }
+  if (!folderTables.size) return;
+  for (const target of targets) {
+    const affected = (folder: string) => folder === target || target.startsWith(`${folder}${path.sep}`) || folder.startsWith(`${target}${path.sep}`);
+    for (const table of folderTables.values()) {
+      for (const folder of table.folders) if (affected(folder)) table.folders.delete(folder);
+      for (const folder of table.reals.keys()) if (affected(folder)) table.reals.delete(folder);
+    }
+  }
+}
+
+// A sync reports the store-relative paths it changed, or null when Git could not list them.
+onStoreFilesChanged((base: string, relatives: string[] | null) => storePathsChanged(relatives === null ? null : relatives.map((relative) => path.join(base, ...relative.split("/"))), base));
+
+/** Fresh checks for one pass of reads that keeps nothing beyond itself. */
 export const folderChecks = (): FolderChecks => ({ folders: new Set(), missing: new Set(), reals: new Map() });
 
 /**
@@ -1560,7 +1622,7 @@ export const folderChecks = (): FolderChecks => ({ folders: new Set(), missing: 
 export async function resolveArtifactFile(seen: any, location: any, { fresh = false } = {}) {
   const target = path.join(seen.base, ...location.split("/"));
   if (!inside(seen.base, target) || target === seen.base) throw fail("invalid_path", "The artifact location resolves outside the store's artifacts folder.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
@@ -1572,7 +1634,7 @@ export async function resolveStatusFile(seen: any, relative: string, { fresh = f
   if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
   const target = path.join(seen.store.base, ...relative.split("/"));
   if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
@@ -1580,46 +1642,18 @@ export async function resolveStatusFile(seen: any, relative: string, { fresh = f
 
 /**
  * A resolver of store-relative paths below the status folders for one read of many artifacts, such as one Attention read: it makes the checks that resolveStatusFile makes,
- * with each folder's link check and real path taken once for the resolver's life, so a read of a thousand artifacts checks each shared folder once rather than once for each artifact.
- * It is meant for a single read, during which a folder that changes is read as it was at its first check.
+ * with each folder's checks taken from the store's folder table in a read scope, or once for the resolver's life outside one, and each file itself checked at each call.
  */
 export function statusFileResolver(seen: any) {
-  const kinds = new Map(), reals = new Map();
-  const kindOf = (target: string) => {
-    if (!kinds.has(target)) kinds.set(target, lstat(target).then((info) => info.isSymbolicLink() ? "link" : "present", (error) => { if (["ENOENT", "ENOTDIR"].includes(error.code)) return "missing"; throw error; }));
-    return kinds.get(target);
-  };
-  const realOf = (target: string) => { if (!reals.has(target)) reals.set(target, realpath(target)); return reals.get(target); };
-  return async (relative: string) => {
-    const top = relative.split("/")[0];
-    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
-    const folder = path.join(seen.store.base, top);
-    const target = path.join(seen.store.base, ...relative.split("/"));
-    if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-    let current = seen.store.base;
-    for (const part of path.relative(seen.store.base, target).split(path.sep)) {
-      current = path.join(current, part);
-      const kind = await kindOf(current);
-      if (kind === "missing") break;
-      if (kind === "link") throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    }
-    for (let parent = path.dirname(target); ; parent = path.dirname(parent)) {
-      try {
-        if (!inside(seen.store.contain, await realOf(parent))) throw fail("invalid_path", "The record location resolves outside the record store.");
-        return target;
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        if (path.dirname(parent) === parent) throw fail("invalid_path", "The record location cannot be resolved inside the record store.");
-      }
-    }
-  };
+  const checks = seen.folderChecks ?? scopedChecks(seen.store.base) ?? folderChecks();
+  return (relative: string) => resolveStatusFile({ ...seen, folderChecks: checks }, relative);
 }
 
 /** The file of a ledger name below artifact-migrations/ in a seen store, after the checks that resolveArtifactFile makes. */
 export async function resolveLedgerFile(seen: any, name: string) {
   if (!ARTIFACT_LEDGER_FILE.test(name)) throw fail("invalid_path", "An artifact ledger file has a time and a random suffix as its name.");
   const target = path.join(seen.store.base, ARTIFACT_MIGRATIONS, name);
-  await assertUnlinked(seen.store.base, target);
+  await assertUnlinked(seen.store.base, target, null);
   await assertContained(seen.store.contain, target, "the record store", null, { write: true });
   return target;
 }

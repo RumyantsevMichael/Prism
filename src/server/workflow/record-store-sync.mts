@@ -791,7 +791,10 @@ export function syncRecordStore(base: string, options: any = {}) {
       return await withFileLock(syncPath(base, "sync"), async () => {
         // Only a process that logs reads the state before the sync, so a sync where nothing logs runs no Git command more.
         const before = log ? await Promise.all([readSyncStatus(base), headOf(base)]).catch(() => null) : null;
-        const status = await sync(base, options);
+        const head = before ? before[1] : await headOf(base).catch(() => null);
+        let status;
+        try { status = await sync(base, options); }
+        finally { await reportChangedFiles(base, head); }
         if (before) await logSync(base, before[0], before[1], status).catch(() => {});
         // A caller that must act on the store exactly as this sync left it, such as a move that decides against this pull, does so before the lock is released.
         await options.whileLocked?.(status);
@@ -825,6 +828,35 @@ export function syncRecordStore(base: string, options: any = {}) {
 }
 
 const syncListeners = new Set<(base: string, status: any) => void>();
+const changeListeners = new Set<(base: string, relatives: string[] | null) => void>();
+
+/**
+ * Calls listener with a store's base and the store-relative paths that a sync changed, each time a sync moves the store's HEAD, before the sync lock is released,
+ * or with null when Git cannot list them, so the listener drops everything it kept of that store.
+ */
+export function onStoreFilesChanged(listener: (base: string, relatives: string[] | null) => void) {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+// The paths that changed between the HEAD before a sync and the HEAD after it, reported to each listener; nothing when HEAD did not move.
+async function reportChangedFiles(base: string, before: string | null) {
+  if (!changeListeners.size) return;
+  const after = await headOf(base).catch(() => null);
+  if (after === before) return;
+  let relatives: string[] | null = null;
+  if (before !== null && after !== null) {
+    const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", before, after]).catch(() => null);
+    if (diff?.ok) relatives = diff.stdout.toString("utf8").split("\0").filter(Boolean);
+  }
+  notifyFilesChanged(base, relatives);
+}
+
+function notifyFilesChanged(base: string, relatives: string[] | null) {
+  for (const listener of changeListeners) {
+    try { listener(base, relatives); } catch {}
+  }
+}
 
 /** Calls listener with each store's base and outcome after each sync that ran, and returns a function that stops it. */
 export function onRecordStoreSynced(listener: (base: string, status: any) => void) {
@@ -1070,7 +1102,8 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
   return withFileLock(syncPath(source, "sync"), async () => {
     if (!(await qualifies())) return false;
     const token = (await readFile(lock, "utf8").then(parseStoreJson).catch(() => null))?.token;
-    await renameFolder(source, target);
+    try { await renameFolder(source, target); }
+    finally { notifyFilesChanged(source, null); notifyFilesChanged(target, null); }
     const moved = path.join(target, path.relative(source, lock));
     const owner = await readFile(moved, "utf8").then(parseStoreJson).catch(() => null);
     if (token && owner?.token === token) await rm(moved, { force: true });

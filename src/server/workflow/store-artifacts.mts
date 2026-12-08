@@ -12,13 +12,13 @@ import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_
 import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { migrationSources, proposedFile, sourceQuestions } from "./proposed-files.mjs";
-import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
+import { checkArtifactFolders, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, storeFolderChecks, storePathsChanged, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { declaredView } from "./view-declarations.mjs";
-import { resolveLinks } from "../review/artifact-links.mjs";
+import { markdownLinks, resolveLinks } from "../review/artifact-links.mjs";
 
 // Agents read and write a workspace's descriptive artifacts in its record store through these tools, addressed by the project-relative path the checkout's configured paths give them.
 const PAGE_LINES = 2000;
@@ -411,7 +411,9 @@ function baseFor(seen: any, target: string) {
 // A written file's path is checked again just before the write, below the folder it belongs to, looking at every folder above it again;
 // with writes, the checks that one update's writes share, a folder above it that an earlier write's check found to be a real folder is not looked at again, and a missing folder is never taken from an earlier look.
 const writeChecks = (): any => ({ folders: new Set(), missing: { has: () => false, add: () => {} }, reals: new Map() });
+// Each path checked for a write is reported first, also when the check refuses it, so later reads check the folders on it again.
 const resolveAgain = (seen: any, target: string, writes = null) => {
+  storePathsChanged([target]);
   const fresh = { ...seen, folderChecks: writes };
   return baseFor(seen, target) === seen.base
     ? resolveArtifactFile(fresh, path.relative(seen.base, target).split(path.sep).join("/"), { fresh: writes === null })
@@ -549,6 +551,8 @@ async function readByLocation(seen: any, input: any) {
  * or { location: null, reason }, reason ambiguous with candidates, the locations of every scope's artifact it could name, or not_found for a link that names nothing.
  */
 export async function artifactLinks(seen: any, scope: any, location: string, content: string) {
+  // Content without a link needs no listing of the store, so its read looks at no folder of the store for one.
+  if (!markdownLinks(content).length) return [];
   const index = await artifactIndex(seen, seen.all);
   const held = new Map<string, any>(index.entries.map((entry: any) => [entry.location, entry]));
   const repository = scope.repository ?? seen.repository ?? null;
@@ -874,9 +878,17 @@ const isRecordValue = (value: any) => value !== null && typeof value === "object
  * Apply checked operations while the store's artifact lock is held: every operation is checked against the store before any file changes.
  * Every change to a store artifact, an agent's update and Prism's own plan files and views alike, goes through here.
  */
-async function applyOperations(seenStore: any, checked: any, { held = null, noteWrites = false, formatCheck = { unknownAside: false, appliedMigration: null } }: { held?: any; noteWrites?: boolean; formatCheck?: any } = {}) {
-  // The update checks each folder above the files it reads and writes once, and every file again right before it is written; nothing changes the store before the writes, so each folder's names are listed once too.
-  const seen = { ...seenStore, folderChecks: folderChecks() };
+async function applyOperations(seenStore: any, checked: any, options: { held?: any; noteWrites?: boolean; formatCheck?: any } = {}) {
+  // Every path the update meant to change is reported, also when it was refused, so later reads check the folders on it again.
+  const changing = new Set<string>();
+  try { return await applyChecked(seenStore, checked, options, changing); }
+  finally { storePathsChanged([...changing]); }
+}
+
+async function applyChecked(seenStore: any, checked: any, { held = null, noteWrites = false, formatCheck = { unknownAside: false, appliedMigration: null } }: { held?: any; noteWrites?: boolean; formatCheck?: any }, changing: Set<string>) {
+  // The update's reads take each folder above the files they read from the store's folder table, and the writes check every folder again before anything changes;
+  // nothing changes the store before the writes, so each folder's names are listed once too.
+  const seen = { ...seenStore, folderChecks: storeFolderChecks(seenStore.store.base) };
   const listed: any = new Map();
   // Each file's bytes as the earlier operations of this update leave them, so later operations see their effect.
   const original = new Map();
@@ -1240,17 +1252,22 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
   // New bytes are written before removals, so a move interrupted midway leaves the artifact in both scopes rather than in neither.
   const changed = [...state].filter(([target, record]) => (record?.version ?? null) !== (original.get(target)?.version ?? null));
   const clearing = [...strays].filter(([target]) => names.has(target));
+  for (const [target] of changed) changing.add(target);
+  for (const [, stray] of clearing) changing.add(stray);
   await checkLayout(seen, changed.filter(([target, record]) => record !== null && !strays.has(target)), state, names);
-  // From here the update changes files, so no folder check of the earlier ones stands for a later look.
+  // From here the update changes files, so no folder check of the earlier ones stands for a later look,
+  // and every path it changes is checked again first, so a link placed in the store refuses the update before any file changes.
   seen.folderChecks = null;
-  // A stray entry where an identity file of this update belongs goes first, as no file of any artifact.
+  // A stray entry where an identity file of this update belongs goes first, as no file of any artifact, after its path is checked again.
+  for (const [, stray] of clearing) await resolveAgain(seen, stray);
   for (const [, stray] of clearing) {
     if ((await lstat(stray).catch(() => null))?.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
     await rm(stray, { recursive: true, force: true });
     await pruneArtifactFolders(baseFor(seen, stray), stray);
   }
-  // The writes create folders and remove none, so a folder that one write's check found real stands for the later writes; a missing folder is never taken from an earlier look.
   const writes = writeChecks();
+  for (const [target] of changed) await resolveAgain(seen, target, writes);
+  // The writes create folders and remove none, so a folder that one write's check found real stands for the later writes; a missing folder is never taken from an earlier look.
   for (const [target, record] of changed.filter(([, record]) => record !== null)) {
     await mkdir(path.dirname(target), { recursive: true });
     await resolveAgain(seen, target, writes);
@@ -2145,12 +2162,14 @@ export async function recordMovedStatus(seen: any, scope: any, address: any, wri
     const version = artifactVersion(bytes);
     const kept = await resolveStatusFile(seen, acceptedLocation(version));
     if ((await locationKind(kept, baseFor(seen, kept))) === "missing") {
+      await resolveAgain(seen, kept);
       await mkdir(path.dirname(kept), { recursive: true });
       await resolveAgain(seen, kept);
       await writeAtomically(kept, bytes);
     }
     record = withAcceptedVersion(record, version, { event: "moved", at: new Date().toISOString() });
   }
+  await resolveAgain(seen, target);
   await mkdir(path.dirname(target), { recursive: true });
   await resolveAgain(seen, target);
   await writeAtomically(target, serializeRecord(record));
