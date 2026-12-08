@@ -6,6 +6,7 @@ import path from "node:path";
 import { windowsDeviceName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { recordCheckout } from "./machine-checkouts.mjs";
+import { removeOwnFiles } from "./own-writes.mjs";
 import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
@@ -330,7 +331,7 @@ async function withRegistrationLock<T>(base: string, fail: any, action: () => Pr
 async function withdraw(base: string, name: string, contents: any) {
   const target = registrationFile(base, name);
   const bytes = await registrationBytes(target).catch(() => null);
-  if (bytes?.equals(Buffer.from(serialize(contents)))) await rm(target, { force: true });
+  if (bytes?.equals(Buffer.from(serialize(contents)))) await removeOwnFiles(target, { force: true });
 }
 
 const unconfirmed = (fail: any, name: string, status: any) => {

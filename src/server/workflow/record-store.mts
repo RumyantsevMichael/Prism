@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { registerOwnWriteStore, removeOwnFiles } from "./own-writes.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
@@ -370,6 +371,13 @@ type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; syn
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
+  const store = await locateStore(projectRootPath);
+  // Every write of Prism to an external store's shared files is recorded first, so the store's sync commits only those.
+  if (store.external) registerOwnWriteStore(store.base);
+  return store;
+}
+
+async function locateStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
   const checkoutless = checkoutlessRoots.get(root);
   if (checkoutless) return { root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true };
@@ -1248,7 +1256,7 @@ export async function removeRecord(projectRootPath: string, key: any) {
   if (!(await regularFile(located.target))) return false;
   // A removal is a write: a store of an older format records this process's format first, as every other write does.
   await ensureHousekeeping(store);
-  await rm(located.target, { force: true });
+  await removeOwnFiles(located.target, { force: true });
   await rmdir(path.dirname(located.target)).catch(() => {});
   if (store.sync) scheduleRecordSync(store.base);
   return true;
@@ -1394,13 +1402,13 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
   // A removal is a write: it is refused while the store's format is newer, and a store of an older format records this process's format first.
   if (store.external) await refuseFormatOf(store.base);
   await ensureHousekeeping(store);
-  for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
-  await rm(path.join(target, CLAIMS), { recursive: true, force: true });
-  await rm(path.join(target, ASKERS), { recursive: true, force: true });
-  await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
+  for (const kind of ["initiative", "state"]) await removeOwnFiles(physical(store, recordPath({ kind, initiative })), { force: true });
+  await removeOwnFiles(path.join(target, CLAIMS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, ASKERS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, CONTINUATIONS), { recursive: true, force: true });
   for (const slice of await directoryNames(path.join(target, "slices"))) {
     const folder = path.join(target, "slices", slice);
-    for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
+    for (const entry of await readdir(folder)) if (entry !== "runs") await removeOwnFiles(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {});
   }
   // Only folders left empty go, so a slice that still holds runs keeps its path.

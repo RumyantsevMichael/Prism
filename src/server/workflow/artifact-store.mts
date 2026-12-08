@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { open, lstat, readFile, rm, rename, utimes } from "node:fs/promises";
 import path from "node:path";
+import { recordOwnWrite } from "./own-writes.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 const LOCK_TIMEOUT_MS = 5000;
@@ -178,6 +179,8 @@ export async function writeAtomically(artifactPath: string, contents: string | U
     }
   }
   const temporaryPath = path.join(path.dirname(artifactPath), `.${path.basename(artifactPath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+  // A file that a record store shares is recorded as this machine's own write before it changes, so the store's sync commits it.
+  await recordOwnWrite(artifactPath, contents);
   await beforeTemporary?.(temporaryPath);
   let committed = false;
   try {

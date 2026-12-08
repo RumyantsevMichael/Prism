@@ -6,6 +6,7 @@ import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolde
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
 import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
+import { removeOwnFiles } from "./own-writes.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
@@ -1246,7 +1247,7 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
   // A stray entry where an identity file of this update belongs goes first, as no file of any artifact.
   for (const [, stray] of clearing) {
     if ((await lstat(stray).catch(() => null))?.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    await rm(stray, { recursive: true, force: true });
+    await removeOwnFiles(stray, { recursive: true, force: true });
     await pruneArtifactFolders(baseFor(seen, stray), stray);
   }
   // The writes create folders and remove none, so a folder that one write's check found real stands for the later writes; a missing folder is never taken from an earlier look.
@@ -1258,7 +1259,7 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     if (noteWrites) noteToolCallWrite(target, record.version);
   }
   for (const [target] of changed.filter(([, record]) => record === null)) {
-    await rm(target, { force: true });
+    await removeOwnFiles(target, { force: true });
     await pruneArtifactFolders(baseFor(seen, target), target);
   }
   // A change syncs as a record write does, so it is committed and pushed without a further call; the sync stages artifacts only once this update releases the artifact lock.
