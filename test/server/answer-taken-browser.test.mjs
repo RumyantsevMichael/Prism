@@ -4,9 +4,10 @@ import path from "node:path";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, get } from "./fixtures/gate-askers.mjs";
 import { escapes, launch, openPage, reviewUrl, skip as noBrowser, waitForView, writableReviewUrl } from "./fixtures/kit-browser.mjs";
+import { answerNow, askedGate } from "./fixtures/answer-continues.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 
-// Requirements: docs/requirements/late-gate-answers.md §52, §54.
+// Requirements: docs/requirements/late-gate-answers.md §52, §54, §55.
 // Contract: docs/plans/answer-continues-work/answer-taken/slice.md clauses 11 and 12.
 // A taken answer's row under Answered names the session that took it with no spinner, and its card says who took it, when, and how;
 // an answer that no session took for 7 days lists in a Not taken group of its own with no spinner.
@@ -92,4 +93,23 @@ test("clause 12: an answer no session took for 7 days lists in Not taken with no
     assert.deepEqual(await escapes(page), [], `nothing escapes its container at ${width}px`);
     assert.deepEqual(page.errors, []);
   }
+});
+
+test("clause 11: an answer that a resumed session read says Prism resumed the session that asked and it read the answer", { skip, timeout: 150000 }, async (t) => {
+  const { s, id, review } = await askedGate(t);
+  const answered = await answerNow(review, id);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["resume", "started"]);
+  const resumed = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, PRISM_LAUNCH: answered.json.continuation.launch } });
+  await resumed.call("get_coordination_state", { initiative: INITIATIVE });
+  await settled(async () => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((entry) => entry.id === id)?.taken?.continuation, "resume");
+  const page = await openPage(await launch(t), reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
+  await waitForView(page);
+  const row = page.locator(`prism-inbox-item[value="answered:${id}"]`);
+  await settled(() => row.count(), 1);
+  assert.equal(await row.locator("prism-spinner").count(), 0, "the row shows no spinner");
+  await row.click();
+  await repainted(page);
+  const section = page.locator('.attention-sheet:not([hidden]) section.gate-taken[aria-label="Taken by"]');
+  assert.match(await shownText(section), /Prism resumed the session that asked, and it read the answer\./);
+  assert.deepEqual(page.errors, []);
 });

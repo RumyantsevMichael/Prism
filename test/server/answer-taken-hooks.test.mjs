@@ -4,14 +4,15 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, get } from "./fixtures/gate-askers.mjs";
+import { CLOUD_ENV, CLOUD_SESSION, answerNow, askedGate, pointer } from "./fixtures/answer-continues.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 const { deliverGateAnswers } = await import("../../dist/hooks/deliver-gate-answers.mjs");
 const { waitForGateAnswers } = await import("../../dist/hooks/wait-for-gate-answers.mjs");
 const { NOTICE_FOLDER } = await import("../../dist/server/workflow/change-notices.mjs");
 
-// Requirements: docs/requirements/late-gate-answers.md §51, §52.
-// Contract: docs/plans/answer-continues-work/answer-taken/slice.md clauses 1, 2, 4, 5, and 9.
+// Requirements: docs/requirements/late-gate-answers.md §52, §55.
+// Contract: docs/plans/answer-continues-work/answer-taken/slice.md clauses 1, 2, 4, 5, 6, and 9.
 // The prompt hook that hands answers to a session and the Stop hook that continues a deferred wait each take the answers they hand over,
 // so the gate closes and its card names the session that took it, and neither asks the agent to resolve the gate any more.
 
@@ -26,7 +27,8 @@ const takenOf = (root, id) => {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).taken ?? null : null;
 };
 const answeredItem = async (review, id) => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((item) => item.id === id);
-const prompt = (root, session) => Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, cwd: root, prompt: "go" })]);
+const prompt = (root, session, text = "go") => Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, cwd: root, prompt: text })]);
+const resumeStart = (root, session) => Readable.from([JSON.stringify({ hook_event_name: "SessionStart", source: "resume", session_id: session, cwd: root })]);
 
 test("clauses 1, 2, 5, 9: the prompt hook takes each answer it hands to the session, closes the gate, and hands it only once", { skip: posixOnly, timeout: 120000 }, async (t) => {
   const s = await askerFixture(t);
@@ -74,4 +76,36 @@ test("clauses 1, 2, 4, 9: the Stop hook that continues a deferred Codex wait tak
   assert.deepEqual([taken.harness, taken.machine, taken.via, taken.continuation], ["Codex", MACHINE, "wait", null]);
   const item = await settled(() => answeredItem(review, id), (entry) => entry?.taken?.known === true);
   assert.deepEqual([item.taken.via, item.taken.harness], ["wait", "Codex"]);
+});
+
+test("clauses 5, 6: a wake that was delivered takes nothing, and the woken cloud session's prompt hook takes the answer as a wake", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: CLOUD_ENV });
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["wake", "delivered"]);
+  assert.equal(takenOf(s.root, id), null, "a delivered wake alone takes nothing");
+  assert.ok(stateOf(s.root).pending.find((gate) => gate.id === id)?.answer, "the gate stays pending with its answer");
+  // The woken cloud session's next prompt is the wake's pointer, and its prompt hook hands it the answer.
+  const { CLAUDE_CODE_ACCOUNT_UUID, ...cloud } = CLOUD_ENV;
+  const output = await deliverGateAnswers({ input: prompt(s.root, CLOUD_ENV.CLAUDE_CODE_SESSION_ID, pointer(id)), environment: { PRISM_REVIEW_APP_DIR: s.app, ...cloud }, directory: path.join(s.app, NOTICE_FOLDER) });
+  assert.match(output.hookSpecificOutput.additionalContext, new RegExp(`Gate ${id} \\(decision, initiative ${INITIATIVE}\\)`));
+  const taken = takenOf(s.root, id);
+  assert.deepEqual([taken.via, taken.continuation, taken.harness, taken.cloud?.id, taken.launched], ["hook", "wake", "Claude Code", CLOUD_SESSION, false]);
+  assert.equal(stateOf(s.root).closed.find((gate) => gate.id === id).reason, TAKEN_REASON);
+  const item = await settled(() => answeredItem(review, id), (entry) => entry?.taken?.known === true);
+  assert.deepEqual([item.taken.via, item.taken.continuation, item.taken.cloud], ["hook", "wake", true]);
+});
+
+test("clauses 5, 6: a resume that started takes nothing, and the resumed session's start hook takes the answer as a resume", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, id, review } = await askedGate(t);
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["resume", "started"]);
+  assert.equal(takenOf(s.root, id), null, "a resume that started takes nothing by itself");
+  const output = await deliverGateAnswers({ input: resumeStart(s.root, CLAUDE_SESSION), environment: { PRISM_REVIEW_APP_DIR: s.app, PRISM_LAUNCH: answered.json.continuation.launch }, directory: path.join(s.app, NOTICE_FOLDER) });
+  assert.match(output.hookSpecificOutput.additionalContext, new RegExp(`Gate ${id} \\(decision, initiative ${INITIATIVE}\\)`));
+  const taken = takenOf(s.root, id);
+  assert.deepEqual([taken.via, taken.continuation, taken.harness, taken.machine, taken.launched], ["hook", "resume", "Claude Code", MACHINE, true]);
+  assert.equal(stateOf(s.root).closed.find((gate) => gate.id === id).reason, TAKEN_REASON);
+  assert.ok(await answeredItem(review, id), "the taken gate lists under Answered");
 });

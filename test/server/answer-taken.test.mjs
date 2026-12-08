@@ -6,9 +6,9 @@ import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, askGate, askerFixtu
 import { actionOf, apply, askedGate, answerNow, continuationRecord, listing, target } from "./fixtures/answer-continues.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
-// Requirements: docs/requirements/late-gate-answers.md §51, §52, §53, §54.
+// Requirements: docs/requirements/late-gate-answers.md §52, §53, §54, §55.
 // Contract: docs/plans/answer-continues-work/answer-taken/slice.md clauses 1 to 3, 6 to 10, and 13.
-// Prism closes an initiative's gate once its answer reaches an agent, records which session took it beside the gate, accepts an agent's
+// Prism closes an initiative's gate once a session reads its answer, never on a continuation's start alone, records which session took it beside the gate, accepts an agent's
 // later closing without a change, and lists an answer that no session took within 7 days apart from Answered.
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
@@ -102,17 +102,57 @@ test("clause 7: an agent's resolve of a gate that Prism closed reports it as alr
   assert.throws(() => result(unknown), /No pending user gate has the id gate-0123456789ab/, "a gate that was never closed by a take is still unknown");
 });
 
-test("clause 6: a continuation that started takes the answer for the session it continued and closes the gate", { skip: posixOnly, timeout: 120000 }, async (t) => {
+// The answer of a gate on its Attention card and in the shared records while no session has taken it: pending with its answer, and no take.
+async function untaken(s, review, id) {
+  const item = await settled(async () => (await attention(review)).answered.find((entry) => entry.id === id), Boolean);
+  assert.equal(item.taken, null, "the continuation alone takes nothing");
+  assert.ok(JSON.parse(readFileSync(stateFile(s.root), "utf8")).pending.find((gate) => gate.id === id)?.answer, "the gate stays pending with its answer");
+  assert.equal(askerRecord(s.root, id)?.taken ?? null, null, "the asker record holds no take");
+}
+
+test("clause 6: a resume that started takes nothing, and the resumed session takes the answer when it reads the gate", { skip: posixOnly, timeout: 120000 }, async (t) => {
   const { s, id, review } = await askedGate(t);
-  assert.equal((await answerNow(review, id)).status, 200);
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["resume", "started"]);
+  const launch = answered.json.continuation.launch;
+  await untaken(s, review, id);
+
+  // A read by a session that no continuation of the gate started is no take.
+  const other = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: "0c6e2f1a-7d3b-4e9a-8b52-1f4d6a9c3e07" } });
+  result(await other.call("get_coordination_state", { initiative: INITIATIVE }));
+  await untaken(s, review, id);
+
+  const resumed = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, PRISM_LAUNCH: launch } });
+  const read = result(await resumed.call("get_coordination_state", { initiative: INITIATIVE }));
+  assert.equal(read.state.pending.find((gate) => gate.id === id)?.answer?.choice, "drop", "the read gives the session the gate with its answer");
+  const taken = askerRecord(s.root, id).taken;
+  assert.deepEqual([taken.via, taken.continuation, taken.harness, taken.machine, taken.cloud, taken.launched], ["read", "resume", "Claude Code", MACHINE, null, true]);
+  const closed = JSON.parse(readFileSync(stateFile(s.root), "utf8")).closed.find((gate) => gate.id === id);
+  assert.deepEqual([closed.reason, closed.answer.choice, closed.closedAt], [TAKEN_REASON, "drop", taken.at]);
   const item = await settled(async () => (await attention(review)).answered.find((entry) => entry.id === id), (entry) => entry?.taken?.known === true);
-  const record = continuationRecord(s.root, id);
-  assert.ok(["started", "delivered"].includes(record.state), `the continuation ran: ${JSON.stringify(record)}`);
-  assert.deepEqual([item.taken.via, item.taken.continuation, item.taken.harness, item.taken.machine], ["continuation", record.kind, "Claude Code", MACHINE]);
-  const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
-  assert.equal(state.pending.some((gate) => gate.id === id), false);
-  assert.equal(state.closed.find((gate) => gate.id === id).reason, TAKEN_REASON);
-  assert.equal(askerRecord(s.root, id).taken.via, "continuation");
+  assert.deepEqual([item.taken.via, item.taken.continuation, item.taken.at], ["read", "resume", taken.at]);
+});
+
+test("clauses 6, 10: a new session that never reads the answer leaves it untaken, so it lists under Not taken until the session reads it", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: null });
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["new-session", "started"]);
+  const launch = answered.json.continuation.launch;
+  await untaken(s, review, id);
+  assert.deepEqual(listedIn(await attention(review), id), ["answered"]);
+
+  // The session the continuation started never read the answer, so a week later the answer lists as not taken.
+  answeredDaysAgo(s.root, id, 8);
+  await settled(async () => listedIn(await attention(review), id), (groups) => groups.length === 1 && groups[0] === "notTaken");
+
+  const launched = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { PRISM_LAUNCH: launch } });
+  result(await launched.call("get_coordination_state", { initiative: INITIATIVE }));
+  const taken = askerRecord(s.root, id).taken;
+  assert.deepEqual([taken.via, taken.continuation, taken.harness, taken.machine, taken.cloud, taken.launched], ["read", "new-session", "Claude Code", MACHINE, null, true]);
+  assert.equal(JSON.parse(readFileSync(stateFile(s.root), "utf8")).closed.find((gate) => gate.id === id).reason, TAKEN_REASON);
+  await settled(async () => listedIn(await attention(review), id), (groups) => groups.length === 1 && groups[0] === "earlier");
 });
 
 test("clauses 9, 10, 13: an answer no session took for 7 days lists apart, and withdrawing it keeps the answer and tells a returning wait", { skip: posixOnly, timeout: 120000 }, async (t) => {
