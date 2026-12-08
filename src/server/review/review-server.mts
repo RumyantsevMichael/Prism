@@ -42,6 +42,7 @@ import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } f
 import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
+import { canonicalJson, sharedRequests } from "./shared-requests.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
@@ -1137,6 +1138,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
   }
   const writableRequest = (request: any) => canWrite(request.headers["x-prism-write"]);
+  // A GET of the same route, query, and write permission, or an action of the same write session and fields, that arrives while an identical one
+  // is still answered shares its one computation and its status and body, so a page polled from several tabs, or an action sent twice, is computed once.
+  const inFlight = sharedRequests();
 
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
   // write-session checks as an applied action, before anything is read or written. The mark stays on this machine and records no history.
@@ -1952,9 +1956,14 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
 
   // A page's reads resolve the record store and its folders once per request; the event streams stay open for the page's life, so they read afresh.
   // A workspace's page reads every scope's store artifacts in its libraries, and a checkout's own page reads the checkout's paths.
+  // An API GET other than an event stream is answered from the in-flight computation of an identical request when one runs.
   function handle(request: any, response: any, route: string, url: any) {
-    const read = () => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, response, route, url) : withRecordReads(() => serve(request, response, route, url));
-    return workspace ? asWorkspaceView(read) : read();
+    const read = (target: any) => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, target, route, url) : withRecordReads(() => serve(request, target, route, url));
+    const answer = (target: any) => workspace ? asWorkspaceView(() => read(target)) : read(target);
+    if (request.method === "GET" && route.startsWith("/api/") && !route.startsWith("/api/events")) {
+      return inFlight.answer(response, JSON.stringify(["GET", route, url.search, writableRequest(request)]), answer);
+    }
+    return answer(response);
   }
 
   async function serve(request: any, response: any, route: string, url: any) {
@@ -2119,24 +2128,28 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
-      try {
-        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
-        // A wake changes what the page shows even when its history entry could not be recorded.
-        if (result.applied || result.wake !== undefined) forgetWorkspace();
-        // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
-        // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
-        // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
-        if (result.applied) {
-          const target = parseTarget(result.applied.target);
-          // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
-          const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {});
-          else notify("action", event);
+      // An identical action of the same write session that arrives while this one is applied takes its result rather than applying it again.
+      const identity = JSON.stringify(["apply", String(request.headers["x-prism-write"]), canonicalJson({ target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed })]);
+      await inFlight.answer(response, identity, async (answered: any) => {
+        try {
+          const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
+          // A wake changes what the page shows even when its history entry could not be recorded.
+          if (result.applied || result.wake !== undefined) forgetWorkspace();
+          // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
+          // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
+          // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
+          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
+          if (result.applied) {
+            const target = parseTarget(result.applied.target);
+            // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
+            const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
+            if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {});
+            else notify("action", event);
+          }
+        } catch (error) {
+          sendActionError(answered, error);
         }
-      } catch (error) {
-        sendActionError(response, error);
-      }
+      });
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
     } else if (route === "/api/write-tab" && request.method === "POST") {
