@@ -204,6 +204,8 @@ Prism uses Git in the store only to keep these files' bytes: the clone and every
 So no `.gitignore` or `.gitattributes` line, in the store or in your Git configuration, and no line-ending setting such as `core.autocrlf`, changes what Prism commits, merges, or writes.
 A sync pushes only the changes that Prism made on this machine.
 Before Prism writes, removes, or moves a file that the store shares, from any session, hook, or review app, it writes a record of that write under `.prism-sync/own-writes/`, named by the UTC time and a random suffix, such as `2026-12-08T09-30-00-000Z-1a2b3c4d.json`.
+Prism writes these records only while the store's sync is on, since a store whose sync is off is never committed by Prism.
+The files that a sync's merge writes are recorded the same way until the sync moves the branch, so a sync that stops in between, as when its host closes, leaves them for the next sync to commit rather than set aside.
 A record holds `{"schemaVersion":1,"files":[{"path":"<store path>","sha256":"<hash of the bytes written>"}]}`, with `sha256` null for a removal, and a move records its source as removed and its target with its bytes.
 A sync commits a file whose state on disk differs from the store's branch only when a record names that file with the hash of the bytes it holds, or names its removal while the disk lacks it.
 Every other difference takes the branch's version, whoever made it, such as a person who edited the file in the clone, Git run by hand, or another Prism version that moved the branch without writing the file:

@@ -8,7 +8,7 @@ import { closeServers, isolateGit, requirementFile } from "./fixtures/workspace-
 
 // A store's tree holds a bounded number of files, a sync lists no more of a tree than that bound, and what a store knows it shares with other machines outlasts a remote branch it never merged.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { STORE_TREE_FILES_MAX } = await import("../../dist/server/workflow/record-store.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
@@ -23,6 +23,11 @@ async function put(root, files) {
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, contents);
   }
+}
+
+async function change(root, files) {
+  await put(root, files);
+  await takeHandChanges(root, Object.keys(files));
 }
 
 function push(root, message) {
@@ -77,8 +82,10 @@ const remoteFiles = (remote) => git(remote, ["ls-tree", "-r", "--name-only", "ma
 // Whether every commit of a branch's history holds at most max files, as no sync commits a tree past the bound.
 const historyWithin = (cwd, ref, max) => git(cwd, ["rev-list", ref]).split("\n").every((commit) => git(cwd, ["ls-tree", "-r", "--name-only", commit]).split("\n").length <= max);
 
-function remove(root, files) {
-  return Promise.all(files.map((file) => rm(path.join(root, ...file.split("/")))));
+// Remove files by hand: on this machine, b, each removal is then taken in as this machine's change, as the other machine's are committed by push.
+async function remove(root, files) {
+  await Promise.all(files.map((file) => rm(path.join(root, ...file.split("/")))));
+  if (path.basename(root) === "b") await takeHandChanges(root, files);
 }
 
 // A commit on a's branch that adds a folder of count empty files, built from Git's objects alone, without a work tree.
@@ -102,7 +109,7 @@ test(`a store's tree takes at most ${STORE_TREE_FILES_MAX} files: an upstream of
   git(a, ["reset", "-q", "--hard", at]);
   const past = wideCommit(a, STORE_TREE_FILES_MAX - 1);
   git(a, ["push", "-q", "-f", "origin", `${past}:refs/heads/main`]);
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.match(status.message, new RegExp(`^The upstream holds a tree of more than ${STORE_TREE_FILES_MAX} files, the most files that a store's tree may hold, .* Remove files from the remote's branch until it holds at most ${STORE_TREE_FILES_MAX}\\.$`), status.message);
@@ -113,7 +120,7 @@ test("a sync whose own changes would take the tree past its bound commits, merge
   const { remote, a, b } = await stores(context);
   await withTreeBound(10, async () => {
     const added = Array.from({ length: 12 }, (_, n) => `artifacts/plans/foo/n${String(n).padStart(2, "0")}.md`);
-    await put(b, { ...Object.fromEntries(added.map((file) => [file, "# N\n"])), [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { ...Object.fromEntries(added.map((file) => [file, "# N\n"])), [SLICE]: "# Foo\n\nChanged on b.\n" });
     await put(a, { "README.md": "Prism store, edited on a\n" });
     push(a, "from a");
     const tip = git(remote, ["rev-parse", "main"]);
@@ -144,7 +151,7 @@ test("a commit made by hand that takes the branch past the bound on a store tree
     await put(b, Object.fromEntries(added.map((file) => [file, "# N\n"])));
     git(b, ["add", "-A"]);
     git(b, ["commit", "-q", "-m", "by hand"]);
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     await put(a, { "README.md": "Prism store, edited on a\n" });
     push(a, "from a");
     const status = await syncRecordStoreNow(b);
@@ -153,6 +160,7 @@ test("a commit made by hand that takes the branch past the bound on a store tree
     assert.match(status.message, /; then remove files that the store no longer needs from it until it holds at most 10, and the next sync shares every change\.$/, status.message);
     assert.equal(takeOffCommand(status.message), `git reset --soft ${before}`, status.message);
     git(b, ["reset", "-q", "--soft", before]);
+    await takeHandChanges(b, added);
     const stopped = await syncRecordStoreNow(b);
     assert.equal(stopped.state, "merge_failed", JSON.stringify(stopped));
     assert.match(stopped.message, stopAt(14, 10), stopped.message);
@@ -168,7 +176,7 @@ test("a commit made by hand that takes the branch past the bound on a store tree
 
 test("a shared commit of this machine's branch stays known when the remote's branch takes a tip that this machine never merges and is then deleted, so the command a refusal gives keeps it", { timeout: 240000 }, async (context) => {
   const { parent, remote, a, b } = await stores(context);
-  await put(b, { "artifacts/plans/foo/b1.md": "b1\n" });
+  await change(b, { "artifacts/plans/foo/b1.md": "b1\n" });
   assert.equal((await syncRecordStoreNow(b)).state, "ok");
   const shared = git(b, ["rev-parse", "HEAD"]);
   git(parent, ["clone", "-q", remote, "c"]);
@@ -201,7 +209,7 @@ test("a merge of this machine's changes with the upstream's that would take the 
     push(a, "four on a");
     const tip = git(remote, ["rev-parse", "main"]);
     const mine = Array.from({ length: 6 }, (_, n) => `artifacts/plans/foo/b${n}.md`);
-    await put(b, Object.fromEntries(mine.map((file) => [file, "# B\n"])));
+    await change(b, Object.fromEntries(mine.map((file) => [file, "# B\n"])));
     const before = await stateOf(b);
     const status = await syncRecordStoreNow(b);
     assert.equal(status.state, "merge_failed", JSON.stringify(status));
@@ -276,7 +284,7 @@ test("a push whose history that the remote lacks lists more than a sync reads is
   push(a, "junk");
   configureRecordSync({ historyBytesMax: 8192 });
   try {
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     const merged = await syncRecordStoreNow(b);
     assert.equal(merged.state, "push_rejected", JSON.stringify(merged));
     // A commit made by hand that adds as many files lists more than the bound, so its push is refused by name, with the store as it was, and the process goes on.
@@ -306,7 +314,7 @@ test("a first commit made by hand whose listing passes what a sync reads for one
   await put(b, Object.fromEntries(Array.from({ length: 300 }, (_, n) => [`mine/${String(n).padStart(4, "0")}-${"y".repeat(100)}.txt`, `${n}\n`])));
   git(b, ["add", "-A"]);
   git(b, ["commit", "-q", "-m", "by hand"]);
-  await put(b, { [SLICE]: "# Foo\n" });
+  await change(b, { [SLICE]: "# Foo\n" });
   markManagedStore(b);
   configureRecordSync({ historyBytesMax: 8192 });
   try {
@@ -327,13 +335,13 @@ test("the push check walks each commit of an honest history once, so a store who
     // Many syncs' commits, first while the push fails and then while the fetch fails too, hold far more than the bound together and far less each.
     git(b, ["config", "remote.origin.pushurl", path.join(parent, "nowhere.git")]);
     for (let n = 0; n < 15; n++) {
-      await put(b, { [SLICE]: `# Foo\n\nSync ${n}.\n` });
+      await change(b, { [SLICE]: `# Foo\n\nSync ${n}.\n` });
       assert.equal((await syncRecordStoreNow(b)).state, "push_rejected");
     }
     const url = git(b, ["config", "remote.origin.url"]);
     git(b, ["config", "remote.origin.url", path.join(parent, "nowhere.git")]);
     for (let n = 15; n < 30; n++) {
-      await put(b, { [SLICE]: `# Foo\n\nSync ${n}.\n` });
+      await change(b, { [SLICE]: `# Foo\n\nSync ${n}.\n` });
       assert.equal((await syncRecordStoreNow(b)).state, "fetch_failed");
     }
     git(b, ["config", "remote.origin.url", url]);
@@ -364,7 +372,7 @@ for (const chain of [false, true]) {
     await withTreeBound(8, async () => {
       // One artifact moves to a new place and another takes its old place, a new one or the second artifact of a chain of moves, with more files than the bound allows.
       await remove(b, [...Object.keys(artifactOf(W, "1")), ...(chain ? Object.keys(artifactOf(L0, "3")) : [])]);
-      await put(b, { ...artifactOf(W2, "1"), ...artifactOf(W, chain ? "3" : "2"), ...(chain ? { "artifacts/plans/foo/b0.md": "# B\n" } : {}) });
+      await change(b, { ...artifactOf(W2, "1"), ...artifactOf(W, chain ? "3" : "2"), ...(chain ? { "artifacts/plans/foo/b0.md": "# B\n" } : {}) });
       const before = await stateOf(b);
       const status = await syncRecordStoreNow(b);
       assert.equal(status.state, "merge_failed", JSON.stringify(status));
@@ -386,7 +394,7 @@ for (const kind of ["moves", "removes"]) {
     assert.equal((await syncRecordStoreNow(b)).state, "ok");
     const mine = `artifact-comments/${W}/${CNAME}`;
     await withTreeBound(9, async () => {
-      await put(b, { [mine]: comment("about the first artifact") });
+      await change(b, { [mine]: comment("about the first artifact") });
       assert.match((await syncRecordStoreNow(b)).message, stopAt(10, 9));
       // The other machine takes the artifact away from its place and makes room, then writes a new artifact there.
       await remove(a, [...Object.keys(artifactOf(W, "1")), ...Array.from({ length: 4 }, (_, n) => `artifacts/plans/foo/a${n}.md`)]);
@@ -415,7 +423,7 @@ test("a sync whose own commit would pass the bound on a store tree's files fetch
   await withTreeBound(10, async () => {
     // This machine adds four files, a commit of eleven files, while the other machine removes three and changes the slice.
     const mine = Array.from({ length: 3 }, (_, n) => `artifacts/plans/foo/b${n}.md`);
-    await put(b, { ...Object.fromEntries(mine.map((file) => [file, "# B\n"])), "README.md": "Prism store, edited on b\n" });
+    await change(b, { ...Object.fromEntries(mine.map((file) => [file, "# B\n"])), "README.md": "Prism store, edited on b\n" });
     await put(a, { [SLICE]: "# Foo\n\nChanged on a.\n" });
     await remove(a, theirs.slice(0, 3));
     push(a, "a makes room");
@@ -435,7 +443,7 @@ test("a sync whose own commit would pass the bound on a store tree's files fetch
 test("a stop at the bound on a store tree's files after an earlier attempt of the sync merged and lost its push says that the merge stays", { timeout: 240000 }, async (context) => {
   const { remote, a, b } = await stores(context);
   await withTreeBound(5, async () => {
-    await put(b, { "artifacts/plans/foo/b0.md": "# B\n" });
+    await change(b, { "artifacts/plans/foo/b0.md": "# B\n" });
     await put(a, { "artifacts/plans/foo/a0.md": "# A\n" });
     push(a, "one on a");
     let raced = false;
