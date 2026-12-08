@@ -72,8 +72,12 @@ async function temporary(context, prefix) {
  * env adds to or replaces the server's environment; capabilities are the client's initialize capabilities;
  * argv runs the server through a wrapper process whose command line holds these arguments, as a harness started with them would.
  */
+// The application folder of the server that prismServer last started for each project, where Prism keeps the record of a person's answer.
+const applicationFolders = new Map();
+
 export async function prismServer(context, root, { clientInfo = CODEX, env = {}, capabilities = {}, argv = null } = {}) {
   const app = await temporary(context, "prism-test-commands-app-");
+  applicationFolders.set(path.resolve(root), env.PRISM_REVIEW_APP_DIR ?? app);
   const data = env.PLUGIN_DATA ?? await temporary(context, "prism-test-commands-data-");
   const environment = isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: app, PLUGIN_DATA: data, CLAUDE_CODE_SESSION_ID: "", PRISM_NATIVE_ASSET_MANIFEST: path.join(ROOT, "test/server/fixtures/native-manifest-unavailable.json"), CLAUDE_PROJECT_DIR: root, ...env });
   for (const [name, value] of Object.entries(environment)) if (value === undefined) delete environment[name];
@@ -167,7 +171,9 @@ export async function coordination(root) {
 /** Answer a gate as the person does in the review app. */
 export async function answer(root, id, choice, note = null) {
   const { answerUserGate } = await import("../../../dist/server/workflow/state.mjs");
-  return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note });
+  // The person answers on the machine of the server that asked, so the answer's record goes to that server's application folder.
+  const folder = applicationFolders.get(path.resolve(root));
+  return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note, ...(folder ? { env: { ...process.env, PRISM_REVIEW_APP_DIR: folder } } : {}) });
 }
 
 /** The arguments of a discovery of billing's command, citing its package manifest. */
