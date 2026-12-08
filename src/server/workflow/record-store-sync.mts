@@ -16,7 +16,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
 import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage, StoreFormatError } from "./store-format.mjs";
-import { fileSha256, readOwnWrites, removeOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
+import { compactOwnWrites, diskHolds, fileSha256, readOwnWrites, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
@@ -766,6 +766,30 @@ export async function commitStoreFiles(base: any, { message, files }: any) {
   }, undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
 
+// Whether the branch's tip holds an own-write record's entry: the file with bytes of its SHA-256, or no file at its path for a removal.
+async function committedState(base: string) {
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const tree = head.ok ? await treeFiles(base, head.text) : new Map();
+  const hashes = new Map<string, Promise<string | null>>();
+  return async (entry: { path: string; sha256: string | null }) => {
+    const held = tree.get(entry.path);
+    if (entry.sha256 === null) return held === undefined;
+    if (held === undefined || !FILE_MODES.has(held.mode)) return false;
+    if (!hashes.has(entry.path)) hashes.set(entry.path, readBlobs(base, [{ file: entry.path, entry: held }]).then(([bytes]: any) => Buffer.isBuffer(bytes) ? sha256Of(bytes) : null));
+    return await hashes.get(entry.path) === entry.sha256;
+  };
+}
+
+/**
+ * Compact the own-write records of the store at base under its sync lock, which a running sync holds, so it then compacts nothing:
+ * records that a store whose sync is off or that is no Git checkout gathers are bounded so, as no sync removes them. Returns the record files left, or null while a sync runs.
+ */
+export async function compactOwnWriteRecords(base: string) {
+  await mkdir(syncPath(base), { recursive: true });
+  try { return await withFileLock(syncPath(base, "sync"), () => withoutOwnWrites(() => compactOwnWrites(base)), undefined, { ...syncLockOptions(), timeoutMs: 1 }); }
+  catch (error) { if (error.code === "lock_timeout") return null; throw error; }
+}
+
 /**
  * Take hand changes of the store at base as this machine's own: files are store-relative paths, or absolute paths inside the store, of files the store shares.
  * One record of own writes names each file's current state on disk, so the next sync commits it: [{ path, change }] in the given order, change being changed for a file on disk and removed for one that is absent.
@@ -1272,14 +1296,14 @@ const sha256Of = (bytes: Buffer) => createHash("sha256").update(bytes).digest("h
  * and then the branch's bytes are written over the file, or the file is removed where the branch lacks it; a file that the disk lacks is written back from the branch, and nothing is saved for it.
  * Each replacement happens under the file's write lock, an artifact's or status record's under the artifact lock that the commit holds, and only while the file still holds the bytes that were saved,
  * so a file changed meanwhile is left as it is for the next sync. A file whose saved copy cannot be written stays on disk as it is, and the commit takes the branch's version of it.
- * run.setAside takes { path, savedAs }, run.restored the paths written back, run.notSetAside { path, reason }, and run.ownWritesRead the record files read;
+ * run.setAside takes { path, savedAs }, run.restored the paths written back, run.notSetAside { path, reason }, and run.ownWritesRead the record files read, by name;
  * records that this release cannot read set run.unreadable and settle nothing.
  */
 async function settleDifferences(base: string, branch: Map<string, any>, files: Map<string, any>, withheld: Map<string, any>, oversized: Map<string, any>, run: any) {
   const read = await readOwnWrites(base);
   if (read.unreadable.length) { run.unreadable = read.unreadable; return; }
-  run.ownWritesRead ??= new Set();
-  for (const name of read.names) run.ownWritesRead.add(name);
+  run.ownWritesRead ??= new Map();
+  for (const record of read.records) run.ownWritesRead.set(record.name, record);
   const { explains } = read;
   run.explains = explains;
   const differing = [...files].filter(([file, entry]) => !sameEntry(branch.get(file), entry));
@@ -2121,14 +2145,18 @@ async function sync(base: string, options: any) {
   await migrateLineEndings(base);
   // Local versions that a sync stopped while saving or replacing are saved for good, or dropped when no file was replaced, before anything else changes.
   const conflicts = await recoverSaved(base);
-  const run: any = { ownWritesRead: new Set() };
+  const run: any = { ownWritesRead: new Map() };
   const report = (status: any) => writeStatus(base, settledIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run));
-  // A sync that ends with its branch pushed, or with no upstream to push to, removes the records of own writes it read, which its commits now hold; a record written since stays for the next sync.
-  // A file that the commit withheld stays this machine's own write, so its entries are carried into a record of their own before the records read go.
+  // A sync that ends with its branch pushed, or with no upstream to push to, removes the records of own writes it read, whose writes its commits now hold; a record written since stays for the next sync.
+  // An entry whose write no commit of the branch holds, such as a file that the commit withheld or a write that reached the disk after the sync read the files, stays while the disk holds it.
+  // A file outside the artifact lock, which the commit held as it read the records, is checked under its own write lock, so a write whose record the sync read has reached the disk, and one whose lock stays busy keeps its entry.
   const done = async (status: any) => {
-    const carried = [...(run.withheld?.keys() ?? [])].flatMap((file: string) => [...(run.explains?.get(file) ?? [])].map((sha256: string | null) => ({ path: file, sha256 })));
-    await writeOwnWriteRecord(base, carried);
-    await removeOwnWriteRecords(base, run.ownWritesRead);
+    const holds = async (entry: any) => {
+      if (isGuardedFile(entry.path) || await outsideStore(base, entry.path).catch(() => true)) return diskHolds(base, entry);
+      const target = path.join(base, ...entry.path.split("/"));
+      return holdLocks([target], () => diskHolds(base, entry)).catch((error: any) => error.code === "lock_timeout" || diskHolds(base, entry));
+    };
+    await settleOwnWriteRecords(base, [...run.ownWritesRead.values()], await committedState(base), holds);
     return report(status);
   };
   // Records of own writes that this release cannot read, as a newer Prism may write, stop the sync before it commits, sets aside, merges, or pushes anything, and stay in place.

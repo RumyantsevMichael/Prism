@@ -205,6 +205,8 @@ So no `.gitignore` or `.gitattributes` line, in the store or in your Git configu
 A sync pushes only the changes that Prism made on this machine.
 Before Prism writes, removes, or moves a file that the store shares, from any session, hook, or review app, it writes a record of that write under `.prism-sync/own-writes/`, named by the UTC time and a random suffix, such as `2026-12-08T09-30-00-000Z-1a2b3c4d.json`.
 Prism writes these records also while the store's sync is off, so a sync turned on later commits those changes; with sync off, they stay under `.prism-sync/own-writes/` and nothing is committed.
+Once the folder holds more than 64 records, the next write merges them into as few records as their entries need, and drops each entry older than ten minutes whose bytes the file no longer holds, so the folder stays small while no sync empties it.
+A sync removes each record it read once its commits hold the record's writes, and keeps an entry whose write no commit holds while the file on disk still holds it, as a write that reached the disk while the sync ran does.
 The files that a sync's merge writes are recorded the same way until the sync moves the branch, so a sync that stops in between, as when its host closes, leaves them for the next sync to commit rather than set aside.
 A record holds `{"schemaVersion":1,"files":[{"path":"<store path>","sha256":"<hash of the bytes written>"}]}`, with `sha256` null for a removal, and a move records its source as removed and its target with its bytes.
 A sync commits a file whose state on disk differs from the store's branch only when a record names that file with the hash of the bytes it holds, or names its removal while the disk lacks it.
@@ -221,6 +223,7 @@ A change made by hand in the store's clone reaches the store only once it is tak
 A sync removes each record it read once it pushed, or found no upstream to push to, and a record written since stays for the next sync; a record of a file that the sync withheld is carried into a new record, so the file stays this machine's change.
 A record left by a session that ended before any sync counts at the machine's next sync.
 A record file whose name ends in `.json` and that holds no record of schema version 1, as a newer Prism may write, stays in place, and the sync then commits, sets aside, merges, and pushes nothing and ends in state `own_writes_unreadable`, naming the files under `unreadable`.
+Prism never reads a record file that is a link, a pipe, or anything other than a regular file, or that holds more than 1 MiB, and counts it as such a file, so remove it by hand.
 Every commit that a sync makes, its merges among them, ends with the trailers `Prism-Writes: own` and `Prism-Release: <release>`.
 Earlier Prism versions decided what a sync commits from `.prism-sync/disk-records.json` and `.prism-sync/disk.json`, which this version neither reads nor writes.
 Prism runs each Git command in the store with `core.autocrlf=false`, `core.eol=lf`, `core.safecrlf=false`, `core.longpaths=true`, and an empty `core.attributesFile` and `core.excludesFile` for that command only, without changing your Git configuration.
