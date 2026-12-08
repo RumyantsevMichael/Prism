@@ -124,16 +124,16 @@ test("clauses 9, 10, 13: an answer no session took for 7 days lists apart, and w
   const fresh = await settled(async () => (await attention(review)).answered.find((entry) => entry.id === id), Boolean);
   assert.equal(fresh.taken, null, "an answer no session took has no take");
   assert.deepEqual(listedIn(await attention(review), id), ["answered"]);
-  assert.equal(actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw").unavailable, "The question already has an answer.", "a week-young answer cannot be withdrawn");
+  assert.equal(actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw").reason, "The question already has an answer.", "a week-young answer cannot be withdrawn");
 
   const answeredAt = answeredDaysAgo(s.root, id, 8);
   const old = await settled(async () => (await attention(review)).notTaken?.find((entry) => entry.id === id), Boolean);
   assert.deepEqual([old.answer.choice, old.answer.answeredAt, old.taken], ["keep", answeredAt, null]);
   assert.deepEqual(listedIn(await attention(review), id), ["notTaken"], "an old answer no session took lists apart from Answered");
-  assert.equal(actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw").unavailable, "The session that asked is open, so withdraw the question only after that session ends.", "Withdraw follows the rule of an unanswered question");
+  assert.equal(actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw").reason, "The session that asked is open, so withdraw the question only after that session ends.", "Withdraw follows the rule of an unanswered question");
 
   await s.setAgents({ stdout: "[]\n" });
-  const action = await settled(async () => actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw"), (found) => found && !found.unavailable);
+  const action = await settled(async () => actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw"), (found) => found?.available === true);
   assert.equal((await apply(review.base, { action: "gate.withdraw", target: target(id), input: {}, revision: action.revision }, review.headers)).status, 200);
   const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
   const closed = state.closed.find((gate) => gate.id === id);

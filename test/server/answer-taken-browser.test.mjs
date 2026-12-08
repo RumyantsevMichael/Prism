@@ -60,7 +60,7 @@ test("clause 11: a taken answer's row names the session with no spinner, and its
   await repainted(page);
   const section = page.locator('.attention-sheet:not([hidden]) section.gate-taken[aria-label="Taken by"]');
   assert.equal(await section.count(), 1, "the card has a Taken by group");
-  assert.equal(await shownText(section.locator(".label-caps")), "Taken by");
+  assert.equal((await shownText(section.locator(".label-caps"))).toLowerCase(), "taken by", "the group is labelled Taken by, which label-caps shows in capitals");
   assert.equal(await section.locator(`prism-avatar[kind="agent"][name="${NAME}"]`).count(), 1);
   assert.equal(await shownText(section.locator("strong")), NAME);
   assert.equal(await section.locator(`prism-time[datetime="${item.taken.at}"]`).count(), 1, "the card says when it was taken");
@@ -85,7 +85,7 @@ test("clause 12: an answer no session took for 7 days lists in Not taken with no
     await repainted(page);
     const banner = page.locator('.attention-sheet:not([hidden]) prism-banner[tone="warning"]');
     assert.equal(await banner.getAttribute("heading"), "No session took this answer");
-    assert.equal(await shownText(banner.locator("p")), "Prism has no record that a session took this answer in the 7 days since it was given. Withdraw the question if no session will act on it.");
+    assert.equal(await shownText(banner.locator("p:not(.prism-banner-heading)")), "Prism has no record that a session took this answer in the 7 days since it was given. Withdraw the question if no session will act on it.");
     const withdraw = page.locator('.attention-sheet:not([hidden]) prism-button[data-apply]').filter({ hasText: "Withdraw" });
     await settled(() => withdraw.count(), 1);
     assert.equal(await withdraw.getAttribute("variant"), "ghost");
