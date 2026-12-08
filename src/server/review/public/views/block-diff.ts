@@ -1,18 +1,25 @@
-// The changes between two renderings of one Markdown file, drawn on the rendered text: each top-level block of the newer rendering is kept, added, or changed,
+// The changes between two renderings of one Markdown file, drawn on the rendered text: each block of the newer rendering is kept, added, or changed,
 // and each block only the older one has is put back where it stood, marked removed. A changed block marks the words it gained and those it lost.
+// A block is a top-level element, or an item of a top-level list, so one added bullet is marked alone; each block of the newer rendering keeps its data-block number,
+// so notes find their blocks on the marked text, and a removed block keeps none, so it takes no note.
 import { diffItems } from "./line-diff.js";
 
 // A block pairs with a removed one of the same kind as a change when at least this share of their words is shared; otherwise it is an addition beside a removal.
 const SIMILAR = 0.4;
 
-const blocksOf = (html: any) => {
+const LIST = /^(UL|OL)$/;
+
+// A rendering's blocks in order: each top-level element, with a top-level list standing for its items.
+const blocksOf = (holder: any) => [...holder.children].flatMap((child: any) => LIST.test(child.tagName) ? [...child.children].filter((item: any) => item.tagName === "LI") : [child]);
+
+const holderOf = (html: any) => {
   const holder = document.createElement("div");
   holder.innerHTML = html;
-  return [...holder.children];
+  return holder;
 };
 
-// A block's identity for matching: its markup without the ids that the renderer derives from heading text.
-const keyOf = (block: any) => block.outerHTML.replace(/\sid="[^"]*"/g, "");
+// A block's identity for matching: its markup without the ids that the renderer derives from heading text and the block numbers of notes, and with the kind of list an item is in.
+const keyOf = (block: any) => `${block.tagName === "LI" ? `${block.parentElement.tagName}:` : ""}${block.outerHTML.replace(/\s(?:id|data-block)="[^"]*"/g, "")}`;
 const words = (text: string) => text.split(/\s+/).filter(Boolean);
 
 function similarity(left: any, right: any) {
@@ -117,16 +124,60 @@ const marked = (block: any, change: any) => {
   return block;
 };
 
+// Puts a removed block back right after the block before it, or first, keeping a list item in a list and every other block outside one.
+function place(holder: any, cursor: any, block: any, listTag: string) {
+  const item = block.tagName === "LI";
+  if (cursor === null) {
+    const first = holder.firstElementChild;
+    if (item && first && LIST.test(first.tagName)) first.prepend(block);
+    else if (item) holder.prepend(wrapped(block, listTag));
+    else holder.prepend(block);
+    return;
+  }
+  const inList = cursor.tagName === "LI";
+  if (item && inList) cursor.after(block);
+  else if (item) cursor.after(wrapped(block, listTag));
+  else if (inList) splitAfter(cursor).after(block);
+  else cursor.after(block);
+}
+
+const wrapped = (item: any, tag: string) => {
+  const list = document.createElement(tag);
+  list.append(item);
+  return list;
+};
+
+// The list that holds an item, split after it so the items that follow go on in a list of their own; the list that ends with the item is returned.
+function splitAfter(item: any) {
+  const list = item.parentElement;
+  const rest = [];
+  for (let next = item.nextElementSibling; next; next = next.nextElementSibling) rest.push(next);
+  if (rest.length) {
+    const tail = list.cloneNode(false);
+    tail.removeAttribute("start");
+    tail.append(...rest);
+    list.after(tail);
+  }
+  return list;
+}
+
 /**
  * The blocks of `afterHtml` with each change against `beforeHtml` marked by data-diff (added, removed, or changed), and the count of changed blocks,
  * as { html, changes }; or null when the two have too many blocks to compare.
  */
 export function blockDiff(beforeHtml: any, afterHtml: any) {
-  const before = blocksOf(beforeHtml), after = blocksOf(afterHtml);
+  const holder = holderOf(afterHtml);
+  const before = blocksOf(holderOf(beforeHtml)), after = blocksOf(holder);
   const ops = diffItems(before.map(keyOf), after.map(keyOf));
   if (!ops) return null;
-  const out = [];
   let changes = 0;
+  // The block that the next removed block follows: the last block of the newer rendering passed, or the last removed block put back.
+  let cursor: any = null;
+  const putBack = (del: number) => {
+    const block = removed(before[del].cloneNode(true));
+    place(holder, cursor, block, before[del].parentElement?.tagName === "OL" ? "ol" : "ul");
+    cursor = block;
+  };
   // A run of removals and additions between kept blocks pairs each addition with the next removal of its kind that reads alike.
   const flush = (dels: any, adds: any) => {
     let next = 0;
@@ -134,18 +185,20 @@ export function blockDiff(beforeHtml: any, afterHtml: any) {
       const block = after[add];
       const found = dels.findIndex((del: any, index: number) => index >= next && before[del].tagName === block.tagName && similarity(before[del], block) >= SIMILAR);
       if (found === -1) {
-        out.push(marked(block, "added"));
+        marked(block, "added");
+        cursor = block;
         changes++;
         continue;
       }
-      for (const del of dels.slice(next, found)) out.push(removed(before[del]));
+      for (const del of dels.slice(next, found)) putBack(del);
       changes += found - next;
       markWords(block, before[dels[found]]);
-      out.push(marked(block, "changed"));
+      marked(block, "changed");
+      cursor = block;
       changes++;
       next = found + 1;
     }
-    for (const del of dels.slice(next)) out.push(removed(before[del]));
+    for (const del of dels.slice(next)) putBack(del);
     changes += dels.length - next;
   };
   let dels = [], adds = [];
@@ -156,15 +209,18 @@ export function blockDiff(beforeHtml: any, afterHtml: any) {
       flush(dels, adds);
       dels = [];
       adds = [];
-      out.push(after[entry.after]);
+      cursor = after[entry.after];
     }
   }
   flush(dels, adds);
-  return { html: out.map((block) => block.outerHTML).join(""), changes };
+  return { html: holder.innerHTML, changes };
 }
 
-// A removed block keeps no ids, so a heading that stays under the same title is still the one a link reaches.
+// A removed block keeps no ids and no block number, so a heading that stays under the same title is still the one a link reaches, and notes never land on it.
 function removed(block: any) {
-  for (const node of [block, ...block.querySelectorAll("[id]")]) node.removeAttribute("id");
+  for (const node of [block, ...block.querySelectorAll("[id], [data-block]")]) {
+    node.removeAttribute("id");
+    node.removeAttribute("data-block");
+  }
   return marked(block, "removed");
 }

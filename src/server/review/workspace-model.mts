@@ -24,8 +24,7 @@ import { readPublishedUnits } from "../repository-intelligence/index-status.mjs"
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
-import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
-import { RUN_ID, allRuns, followedRun, followingRun, questionPoints, readRun, shownRun, takesAnswers } from "../workflow/migration-runs.mjs";
+import { allRuns, followedRun, groupStates, questionPoints, takesAnswers } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
 import { relativeLinkTargets } from "./artifact-links.mjs";
 import { shippedActionReason, shippedDecision, shippedHistory, shippedHistoryLabel } from "../workflow/shipped-history.mjs";
@@ -1135,37 +1134,70 @@ async function withAskers(projectRoot: string, items: any[]) {
 }
 
 /**
- * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks or continues and holds an open point,
- * counting only its open points, and each failed
- * or partly applied run that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
+ * The format migration runs that Attention lists, read at each request since a run moves on its own: one item for each group of linked migrations
+ * of a run that asks or continues and that holds an open point, counting only its open points; one for each group of a failed or partly applied run
+ * that no later run follows whose migrations did not apply, with the run's files that no migration names as one more such group; and each run that waits
+ * for a host is a problem to watch. Each group names every file it reads or writes, so its item opens those files' pages and never a page of the run.
+ * A project whose runs cannot be read lists none.
  */
 async function runItems(projectRoot: string) {
   const runs = await allRuns(projectRoot).catch((): any[] => []);
   const needsYou: any[] = [];
   const watch: any[] = [];
   for (const run of [...runs].reverse()) {
-    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null, files: run.set.artifacts.length };
-    const points = takesAnswers(run) ? openPoints(run) : [];
-    if (points.length) {
-      const byFile = new Map();
-      for (const point of points) {
-        const key = JSON.stringify([point.artifact?.path, point.artifact?.scope?.label ?? null]);
-        const entry = byFile.get(key) ?? { path: point.artifact?.path ?? null, scope: point.artifact?.scope ?? null, points: 0, kinds: [] };
-        entry.points += 1;
-        if (!entry.kinds.includes(point.kind)) entry.kinds.push(point.kind);
-        byFile.set(key, entry);
+    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null };
+    const groups = groupStates(run);
+    if (takesAnswers(run)) {
+      const open = openPoints(run);
+      for (const group of groups) {
+        const ids = new Set(group.migrations.map((migration: any) => migration.id));
+        const points = open.filter((point: any) => ids.has(point.migration));
+        if (!points.length) continue;
+        needsYou.push({ type: "migration-question", ...base, group: group.id, points: points.length, files: groupFiles(group.migrations, points), askedAt: run.question?.askedAt ?? null });
       }
-      needsYou.push({ type: "migration-question", ...base, points: points.length, asking: [...byFile.values()], askedAt: run.question?.askedAt ?? null });
     } else if ((run.status === "failed" || run.status === "partly-applied") && !followedRun(runs, run)) {
-      // A partly applied run lists only the files that did not apply, and counts those that did.
-      const applied = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied");
-      const failed = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied");
-      needsYou.push({ type: "migration-failed", ...base, applied: applied.length, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: failed.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
+      const applied = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied").length;
+      const failed = groups.filter((group: any) => group.outcome !== "applied");
+      const named = new Set(groups.flatMap((group: any) => group.migrations.flatMap((migration: any) => [migration.source, migration.target].map(fileKey))));
+      // A file of the run's set that no migration names, such as one of a run that failed before its session proposed it, fails as a group of its own files.
+      const unnamed = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied" && !named.has(fileKey(artifact)));
+      const item = (group: string | null, files: any[], reason: any) => ({ type: "migration-failed", ...base, group, applied, total: run.set.artifacts.length, reason: reason ?? run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, files });
+      for (const group of failed) needsYou.push(item(group.id, groupFiles(group.migrations, []), group.migrations.find((migration: any) => migration.outcome?.reason)?.outcome.reason));
+      if (unnamed.length) needsYou.push(item(null, unnamed.map((artifact: any) => ({ path: artifact.path, scope: artifact.scope ?? null, source: true, target: false, into: [], points: 0, kinds: [] })), unnamed.find((artifact: any) => artifact.outcome?.reason)?.outcome.reason));
     } else if (run.status === "waiting-for-host") {
-      watch.push({ type: "migration-waiting", ...base, reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
+      watch.push({ type: "migration-waiting", ...base, files: run.set.artifacts.map((artifact: any) => ({ path: artifact.path, scope: artifact.scope ?? null })), reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
     }
   }
   return { needsYou, watch };
+}
+
+const fileKey = (artifact: any) => JSON.stringify([artifact?.scope?.label ?? null, artifact?.path ?? null]);
+
+/**
+ * The files of a group of linked migrations, in the order its migrations were proposed, each target before its source:
+ * [{ path, scope, source, target, into, points, kinds }], where source and target say how the group uses the file, into lists the other files
+ * that its text moves into, and points and kinds count the given open points at the file and name their kinds.
+ */
+function groupFiles(migrations: any[], points: any[]) {
+  const files = new Map<string, any>();
+  const entry = (artifact: any) => {
+    const key = fileKey(artifact);
+    if (!files.has(key)) files.set(key, { path: artifact.path, scope: artifact.scope ?? null, source: false, target: false, into: [], points: 0, kinds: [] });
+    return files.get(key);
+  };
+  for (const migration of migrations) {
+    entry(migration.target).target = true;
+    const source = entry(migration.source);
+    source.source = true;
+    if (fileKey(migration.source) !== fileKey(migration.target) && !source.into.includes(migration.target.path)) source.into.push(migration.target.path);
+  }
+  for (const point of points) {
+    const file = point.artifact ? files.get(fileKey(point.artifact)) : null;
+    const at = file ?? entry(migrations.find((migration: any) => migration.id === point.migration)?.target ?? point.artifact);
+    at.points += 1;
+    if (!at.kinds.includes(point.kind)) at.kinds.push(point.kind);
+  }
+  return [...files.values()];
 }
 
 // The points of a run's question that still wait for an answer, in the order it asked them.
@@ -1173,97 +1205,9 @@ const openPoints = (run: any) => questionPoints(run).filter((entry: any) => entr
 
 // The format labels as Attention names each format.
 const FORMAT_LABELS: Readonly<Record<string, string>> = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
-const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// ---- Format migration runs ----
-
-// The Attention page that lists a run in its state, which the run's trail passes through.
-const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "partly-applied": "failed", "waiting-for-host": "problems" });
-
-/** A run's name as its page, its tab, its Attention item, and its launched session read it: Format migration with the type's label. */
+/** A run's name as its launched session reads it: Format migration with the type's label. */
 export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
-
-async function migrationRunContext(projectRoot: string, ref: string, id: string) {
-  const record = await readRun(projectRoot, id).catch(() => null);
-  // A run that holds an open point is a question while it asks or continues, so its trail leads through the questions page.
-  const page = record ? takesAnswers(record) && openPoints(record).length ? "questions" : RUN_ATTENTION_PAGES[record.status] : null;
-  const trail = [placeCrumb("attention", "attention"), ...(page ? [{ ref: `attention:${page}`, label: PLACE_PAGE_LABELS.attention[page] }] : []), { ref, label: record ? migrationRunTitle(record) : "Format migration" }];
-  return { trail, scope: { kind: "global" }, place: "attention" };
-}
-
-// A point as the run's page shows it: its kind and detail, its place in the question counted across the run, Prism's recommendation, the option it recommends, and how it was settled or answered.
-function runPoint(point: any, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines, open, history }: any) {
-  const { id, kind, settled, asked, ...detail } = point;
-  const recommendation = asked?.recommendation ?? null;
-  const extra: any = {};
-  if (kind === "leftover") extra.sourceLine = sourceLines?.get(id) ?? null;
-  if (kind === "entry") {
-    extra.sourceText = sourceEntries.find((entry: any) => entry.id === point.entry)?.text ?? null;
-    extra.targetText = contentEntries.find((entry: any) => entry.id === point.entry)?.text ?? null;
-  }
-  if (kind === "conflict") {
-    const conflict = conflicts.find((entry: any) => entry.entry === point.entry);
-    extra.sourceText = conflict?.source ?? null;
-    extra.targetText = conflict?.target ?? null;
-  }
-  return {
-    id, kind, ...detail, ...extra, number: number ?? null,
-    settled: settled ? { reason: settled.reason } : null,
-    asked: asked ? { recommendation, recommended: recommendedChoice(kind, recommendation) } : null,
-    answer: answers?.[id] ?? null,
-    ...(asked ? { open: open.has(id), history: history.filter((entry: any) => entry.point === id) } : {})
-  };
-}
-
-/**
- * A format migration run as its page shows it: its status, cause, and times, each artifact of its set with its current findings, and for each migration
- * its source and target, its group and outcome, its summary, its statement map, and its points numbered across the run, with each answer,
- * each artifact's outcome, and whether a later run follows a failed or partly applied one.
- * An id that names no run is refused as a missing item.
- */
-async function loadMigrationRunView(projectRoot: string, id: string) {
-  const record = await readRun(projectRoot, id);
-  if (!record) throw Object.assign(new Error("The format migration run no longer exists in this project."), { code: "ENOENT" });
-  const shown = await shownRun(projectRoot, record);
-  const answers = record.answers ?? null;
-  const asked = record.migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked));
-  const numbers = new Map(asked.map((point: any, index: number) => [point.id, index + 1]));
-  const groups = new Map<string, any>(shown.migrations.map((migration: any) => [migration.id, { group: migration.group, outcome: migration.outcome }]));
-  // The open points and the replaced answers, oldest first, while the run takes answers; a run that ended keeps its answers' history but holds no open point.
-  const open = new Set<string>(takesAnswers(record) ? openPoints(record).map((point: any) => point.id) : []);
-  const history = Array.isArray(record.answerHistory) ? record.answerHistory.filter((entry: any) => isRecord(entry)) : [];
-  const migrations = record.migrations.map((migration: any) => {
-    const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
-    const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
-    const map = statementMap(migration, { answers: answers ?? {} });
-    // A leftover point names its statement only, so its source line comes from the same split of the source that the statement map shows.
-    // A leftover that spans several of the map's statements shows the line of its first one, where it starts, as the map does.
-    const sourceLines = new Map();
-    for (const statement of map?.statements ?? []) if (statement.landed?.kind === "leftover" && statement.landed.point && !sourceLines.has(statement.landed.point)) sourceLines.set(statement.landed.point, statement.line);
-    return {
-      id: migration.id, type: migration.type, source: migration.source, target: migration.target, separateSource: migration.separateSource, summary: migration.summary,
-      status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null, continuingAt: migration.continuingAt ?? null,
-      group: groups.get(migration.id)?.group ?? migration.id, outcome: groups.get(migration.id)?.outcome ?? null,
-      map,
-      points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines, open, history }))
-    };
-  });
-  const ended = record.status === "failed" || record.status === "partly-applied";
-  const runs = ended ? await allRuns(projectRoot).catch((): any[] => []) : [];
-  const answered = answers ? Object.values<any>(answers).find((answer) => answer?.by) ?? null : null;
-  return {
-    id: record.id, title: migrationRunTitle(record), type: record.set.type, typeLabel: FORMAT_LABELS[record.set.type] ?? record.set.type, scope: record.set.scope ?? null, formatVersion: record.set.formatVersion ?? null,
-    cause: record.cause, status: record.status, startedAt: record.startedAt ?? null, endedAt: record.endedAt ?? null, reason: typeof record.reason === "string" ? record.reason : null,
-    failure: record.failure ?? null, launch: record.launch ?? null, rerunOf: record.rerunOf ?? null, by: record.by ?? null,
-    followedBy: ended ? followingRun(runs, record)?.id ?? null : null,
-    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings, outcome }: any) => ({ path: file, scope: scope ?? null, version, findings, outcome: outcome ?? null })),
-    askedAt: record.question?.askedAt ?? null, points: asked.length, open: open.size, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
-    migrations
-  };
-}
-
-// The Status: line of a migrated file, or null.
-const headerStatus = (text: any) => typeof text === "string" ? /^Status:\s*(\S.*?)\s*$/m.exec(text.split(/\n## /)[0] ?? "")?.[1] ?? null : null;
 
 /**
  * Attention's format entries, one per format: every artifact that breaks it, and how many of them conform to an earlier format;
@@ -2101,7 +2045,6 @@ export async function entityContext(projectRoot: string, ref: any) {
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
-  if (parsed?.kind === "migration-run") return migrationRunContext(projectRoot, ref, parsed.id);
   if (typeof ref !== "string" || !ref) throw new Error("A tab reference is required.");
   const prefixed = /^(attention|knowledge):(.+)$/.exec(ref);
   if (prefixed) {
@@ -2198,9 +2141,6 @@ export function parseEntityRef(ref: any): any {
   if (match) return { kind: "initiative", id: match[1] };
   match = /^slice:([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "slice", id: match[1], slug: match[2] };
-  // A format migration run's page, which Attention, the Agents page, and a migrated document's note open.
-  match = /^migration-run:(.+)$/.exec(ref ?? "");
-  if (match && RUN_ID.test(match[1])) return { kind: "migration-run", id: match[1] };
   return null;
 }
 
@@ -2208,7 +2148,6 @@ export async function entityExists(projectRoot: string, ref: any) {
   const parsed = parseEntityRef(ref);
   if (!parsed) return false;
   if (SECTION_REFS.includes(parsed.kind) || parsed.kind === "knowledge") return true;
-  if (parsed.kind === "migration-run") return (await readRun(projectRoot, parsed.id).catch(() => null)) !== null;
   if (parsed.kind === "initiative") {
     const roadmap = await loadRoadmapView(projectRoot);
     if (roadmap.items.some((item: any) => item.id === parsed.id) || roadmap.unlisted.includes(parsed.id)) return true;
@@ -2231,7 +2170,6 @@ async function initiativeCode(projectRoot: string, view: any) {
 export async function loadEntity(projectRoot: string, ref: any, options: any = {}) {
   const parsed = parseEntityRef(ref);
   if (!parsed) throw new Error(`Unknown entity reference: ${ref}`);
-  if (parsed.kind === "migration-run") return { ref, kind: "migration-run", data: await loadMigrationRunView(projectRoot, parsed.id) };
   if (parsed.kind === "attention") return { ref, kind: "attention", data: parsed.page ? await attentionPage(projectRoot, parsed.page) : await loadAttentionView(projectRoot) };
   if (parsed.kind === "roadmap") return { ref, kind: "roadmap", data: await loadRoadmapView(projectRoot) };
   if (parsed.kind === "requirements" || parsed.kind === "decisions") return { ref, kind: parsed.kind, data: await loadLibrary(projectRoot, parsed.kind) };

@@ -3553,26 +3553,36 @@ prism-doc img {
   border-radius: var(--prism-radius-md);
 }
 
-/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside. */
-prism-doc > [data-diff] {
+/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside.
+   An item of a top-level list is a block of its own, so an added or removed bullet takes the same marks inside its list. */
+prism-doc > [data-diff],
+prism-doc > :is(ul, ol) > li[data-diff] {
   padding-inline-start: var(--prism-space-4);
   border-inline-start: var(--prism-stroke-strong) solid var(--diff-edge);
   border-radius: 0 var(--prism-radius-xs) var(--prism-radius-xs) 0;
   background: var(--diff-fill);
 }
 
-prism-doc > [data-diff="added"] {
+prism-doc > :is(ul, ol) > li[data-diff] {
+  padding-inline-start: var(--prism-space-2);
+}
+
+prism-doc [data-diff="added"] {
   --diff-edge: var(--prism-color-diff-added);
   --diff-fill: var(--prism-color-diff-added-soft);
 }
 
-prism-doc > [data-diff="removed"] {
+prism-doc [data-diff="removed"] {
   --diff-edge: var(--prism-color-diff-removed);
   --diff-fill: var(--prism-color-diff-removed-soft);
+}
+
+prism-doc > [data-diff="removed"],
+prism-doc > :is(ul, ol) > li[data-diff="removed"] {
   text-decoration: line-through;
 }
 
-prism-doc > [data-diff="changed"] {
+prism-doc [data-diff="changed"] {
   --diff-edge: var(--prism-color-warning);
   --diff-fill: transparent;
 }

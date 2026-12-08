@@ -187,11 +187,11 @@ function titleHtml(entry: any) {
   return `<prism-icon class="prism-lib-kind" name="${icon}" size="sm" aria-hidden="true"></prism-icon><span class="prism-lib-title-text"><span class="prism-lib-name">${escapeHtml(agentName(entry))}</span>${facts ? `<span class="prism-lib-cell is-detail">${escapeHtml(facts)}</span>` : ""}</span>`;
 }
 
-// What an entry works on: a link to its work item, a format migration run's for its session and else its initiative's, and under it how a
+// What an entry works on: a link to its initiative, or for a format migration run's session its name as text, since a run has no page, and under it how a
 // failed launch ended, the activity with a link to the slice, or a launch's reason.
 function workHtml(entry: any, ctx: any, now: number) {
   const migration = entry.kind === "launch" && entry.launch?.migrationRun;
-  const item = migration ? artifactLink(`migration-run:${migration}`, entry.name, ctx) : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
+  const item = migration ? `<span>${escapeHtml(entry.name)}</span>` : artifactLink(entry.initiative?.id ? `initiative:${entry.initiative.id}` : null, entry.initiative?.title ?? entry.name, ctx);
   let detail = "";
   if (entry.kind === "launch" && entry.state === "failed") detail = escapeHtml(workText(entry, now));
   else if (entry.slice) detail = [entry.activity ? escapeHtml(entry.activity) : "", entry.slice.title ? artifactLink(entry.slice.ref, entry.slice.title, ctx) : ""].filter(Boolean).join(" · ");
