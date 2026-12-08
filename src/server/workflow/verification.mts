@@ -14,7 +14,7 @@ import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
-import { readGateAnswer } from "./gate-answers.mjs";
+import { readGateAnswer, sameShown, shownQuestion } from "./gate-answers.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { markImplementer, sliceTestCommand } from "./test-commands.mjs";
@@ -238,13 +238,29 @@ function approvalQuestion(command: string, folder: string, declaredFolder: any, 
 
 // An allow counts only from the record that the Prism process serving the review page wrote in this machine's application folder, outside the project,
 // because the coordination state may live in the project, where a sandboxed agent can write an answer itself.
+// The record must also hold the question exactly as Prism asked it, which Prism keeps with the request in its plugin data, because the agent can reword the gate
+// or swap its options' labels in the coordination state that the page reads, so that a person who reads Decline picks the allow option.
 const UNRECORDED_ALLOW = Symbol("unrecorded allow");
 const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.";
+const MISMATCHED_ANSWER = Symbol("mismatched answer");
+const MISMATCHED_ANSWER_REASON = "No answer in this machine's review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
 
-/** The person's answer to an approval gate: its record when this machine's review app wrote one, a decline or note from the coordination state as before, or UNRECORDED_ALLOW for an allow that only the coordination state holds. */
-async function personAnswer(root: string, initiative: string, gate: string, stated: any) {
-  const recorded = await readGateAnswer({ projectRoot: root, initiative, gate });
-  if (recorded) return recorded;
+/** The question of an approval gate as Prism asks it, which the request keeps outside the project to compare with what the review page showed. */
+const askedQuestion = (operation: any) => shownQuestion(operation);
+
+/**
+ * The person's answer to an approval gate: its record when this machine's review app wrote one for the question exactly as Prism asked it,
+ * MISMATCHED_ANSWER when the page showed another question or option, a decline or note from the coordination state as before,
+ * or UNRECORDED_ALLOW for an allow that only the coordination state holds.
+ * An allow also needs the chosen option to be Prism's own allow option as it asked it, label and consequence included.
+ */
+async function personAnswer(request: any, gate: string, stated: any) {
+  const recorded = await readGateAnswer({ initiative: request.initiative, gate });
+  if (recorded) {
+    if (!sameShown(recorded.shown, request.asked)) return MISMATCHED_ANSWER;
+    if (recorded.choice === ALLOW && !sameShown(recorded.chosen, request.asked.options.find((item: any) => item.id === ALLOW))) return MISMATCHED_ANSWER;
+    return recorded;
+  }
   return stated.choice === ALLOW ? UNRECORDED_ALLOW : stated;
 }
 
@@ -267,12 +283,12 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
     if (requested) {
       const request = store.requests[requested];
       const gate = await pendingGate(root, request.initiative, requested);
-      const answer = gate?.answer ? await personAnswer(root, request.initiative, requested, gate.answer) : null;
+      const answer = gate?.answer ? await personAnswer(request, requested, gate.answer) : null;
       if (!gate) {
         delete store.requests[requested];
-      } else if (answer === UNRECORDED_ALLOW) {
+      } else if (answer === UNRECORDED_ALLOW || answer === MISMATCHED_ANSWER) {
         delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: UNRECORDED_ALLOW_REASON }] }).catch(() => {});
+        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: answer === UNRECORDED_ALLOW ? UNRECORDED_ALLOW_REASON : MISMATCHED_ANSWER_REASON }] }).catch(() => {});
       } else if (answer?.choice === ALLOW) {
         store.approved[key] = { root, folder, command, approvedAt: answer.answeredAt, gate: requested };
         delete store.requests[requested];
@@ -294,12 +310,13 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
         return { approved: false, key, status: "approval_needed", gateId: requested };
       }
     }
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: `${APPROVAL_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [".prism/workflow.md"], options: [
+    const ask = { op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: `${APPROVAL_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification that uses this exact command in this folder." },
       { id: DECLINE, label: "Decline", consequence: "Prism does not run it, and the slice stays unverified until the command changes or you allow it." }
-    ], recommended: APPROVAL_RECOMMENDATION }] });
+    ], recommended: APPROVAL_RECOMMENDATION };
+    const opened = await gateChange(root, initiative, { gateOperations: [ask] });
     const gateId = opened.openedGates[0].id;
-    store.requests[gateId] = { key, initiative, askedAt: new Date().toISOString() };
+    store.requests[gateId] = { key, initiative, askedAt: new Date().toISOString(), asked: askedQuestion(ask) };
     return { approved: false, key, status: "approval_needed", gateId };
   });
 }
@@ -736,12 +753,12 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
         for (const item of request.pairs) store.approved[item.key] ??= { root, folder: item.folder, command: item.command, approvedAt, gate: requested, ...extra };
         delete store.requests[requested];
       };
-      const answer = gate?.answer ? await personAnswer(root, request.initiative, requested, gate.answer) : null;
+      const answer = gate?.answer ? await personAnswer(request, requested, gate.answer) : null;
       if (!gate) {
         delete store.requests[requested];
-      } else if (answer === UNRECORDED_ALLOW) {
+      } else if (answer === UNRECORDED_ALLOW || answer === MISMATCHED_ANSWER) {
         delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: UNRECORDED_ALLOW_REASON }] }).catch(() => {});
+        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: answer === UNRECORDED_ALLOW ? UNRECORDED_ALLOW_REASON : MISMATCHED_ANSWER_REASON }] }).catch(() => {});
       } else if (answer?.choice === ALLOW) {
         allowAll(answer.answeredAt);
         await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {});
@@ -762,12 +779,13 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       }
     }
     const key = digest(pending.map((pair: any) => pair.key).sort().join("\n"));
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const ask = { op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there." },
       { id: DECLINE, label: "Decline", consequence: "Prism runs none of them, and the components they test block shipping until a later run passes." }
-    ], recommended: APPROVAL_RECOMMENDATION }] });
+    ], recommended: APPROVAL_RECOMMENDATION };
+    const opened = await gateChange(root, initiative, { gateOperations: [ask] });
     const gateId = opened.openedGates[0].id;
-    store.requests[gateId] = { kind: "dependents", initiative, scope, pairs: pending.map(({ key: pairKey, command, folder }: { key: any; command: string; folder: string }) => ({ key: pairKey, command, folder })), askedAt: new Date().toISOString() };
+    store.requests[gateId] = { kind: "dependents", initiative, scope, pairs: pending.map(({ key: pairKey, command, folder }: { key: any; command: string; folder: string }) => ({ key: pairKey, command, folder })), askedAt: new Date().toISOString(), asked: askedQuestion(ask) };
     return { approved: false, status: "approval_needed", gateId, pending };
   });
 }

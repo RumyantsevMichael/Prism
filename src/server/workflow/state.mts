@@ -1310,8 +1310,8 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
-    // The answer's record in this machine's application folder comes first, so the coordination state never holds a person's answer that the record lacks.
-    await writeGateAnswer({ projectRoot, initiative, gate: id, choice, note: normalizedNote, answeredAt, env });
+    // The answer's record in this machine's application folder comes first, with the gate as the page showed it, so the coordination state never holds a person's answer that the record lacks.
+    await writeGateAnswer({ projectRoot, initiative, gate, choice, note: normalizedNote, answeredAt, env });
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
@@ -1378,8 +1378,8 @@ export async function recordPersonAction({ projectRoot, initiative, prepare, env
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
-    // The answer's record in this machine's application folder comes first, so the coordination state never holds a person's answer that the record lacks.
-    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: answer.id, choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
+    // The answer's record in this machine's application folder comes first, with the gate as the page showed it, so the coordination state never holds a person's answer that the record lacks.
+    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: before.pending.find((item: any) => isRecord(item) && item.id === answer.id), choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));

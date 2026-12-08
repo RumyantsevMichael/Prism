@@ -177,6 +177,7 @@ Attention lists the questions that an agent recorded for you, with the artifacts
 The newest question comes first, and so does the newest answer that still waits for the agent.
 Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention.
 When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
+That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
 A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
