@@ -606,7 +606,7 @@ export async function readSliceTestCommand(projectRoot: string, initiative: stri
 const sliceContents = (value: any) => `${JSON.stringify({ component: value.component, entry: value.entry, command: value.command, folder: value.folder, chosenBy: value.chosenBy, from: value.from, manifests: value.manifests, recordedAt: value.recordedAt }, null, 2)}\n`;
 
 // The earliest other slice of any initiative whose record holds the same entry, or the slice that one reuses its command from, else null, since a component's record is shared across initiatives.
-async function reusedFrom(projectRoot: string, initiative: string, slice: string, entry: string | null, slices: string[]) {
+export async function reusedFrom(projectRoot: string, initiative: string, slice: string, entry: string | null, slices: string[]) {
   if (entry === null) return null;
   const initiatives = new Set([initiative, ...await listInitiatives(projectRoot).catch(() => [])]);
   let earliest: any = null;

@@ -415,11 +415,17 @@ A scope inside one component runs them too, while a leaf without a component, a 
 When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and nothing is recorded.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 
-Each dependent runs its own `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none, and each distinct command and folder runs once.
+Each dependent runs the command of its component's latest confirmed or decided test command record entry whose manifest files have not changed since, in that entry's folder, and a component without entries runs its configured `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none.
+Each distinct command and folder runs once.
 The commands run in dependency order, each in the place of the first dependent that uses it.
-Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order that has no command, a missing folder, or a folder that leads outside the project.
+While a dependent has no command, one that waits for your confirmation, one you rejected, one whose needs are missing, or one whose manifest files changed, Prism asks nothing and runs nothing, and the result is `test_command_needed` with `scope` and `components`, one `{ component, state, gate, changedManifests, missing }` per such dependent.
+An agent other than the implementer then discovers each one's command and records it with `record_test_command`, naming the done scope as `slice`, and once you confirm it or autonomy decides it the next dependents' run runs it.
+A dependent whose component is recorded as having no tests runs nothing, is listed with status `no_tests`, and blocks nothing, neither the run nor `ship`.
+Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order whose folder is missing or leads outside the project.
 
-One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
+Each command of a result and of the run record carries `testCommand` `{ command, folder, component, chosenBy, gate, from }` as a slice's verification does, naming the first component that uses it, and `sandbox` `{ state, harness, source, kept }` for the calling harness.
+Where the harness runs its agent without a sandbox, or the Prism server runs inside that sandbox, the commands run without a question.
+Otherwise one approval question lists every command and folder that you have not allowed yet, with the components each one tests and why Prism asks, and the result is `approval_needed` with `commands`, each `{ command, folder, components, testCommand, sandbox }`, where `sandbox.kept` is `null` and `sandbox.reason` is `sandboxed` or `unknown`.
 In a cloud session the chat question names the same commands and folders, because Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
 Allowing it allows each listed command in its folder, as a slice's approval does, so later runs ask only about new commands or folders.
 An allow counts only from this machine's review page, as for a slice's approval, so an allow that only the coordination state holds closes that question and asks a new one.
@@ -430,7 +436,8 @@ A repeated call with the gate of a finished run that declined commands returns t
 A call with the gate of a finished run whose commands were all allowed runs the dependents again, and any call with another gate or none forgets the declined run, so a later call with its gate asks or runs instead of returning it.
 
 The run is recorded on the scope, and its result has `status` `passed` when every dependent passed and `failed` otherwise, with `components` in run order as `{ name, folder, command, status }`, `blocked` naming each dependent that failed or was declined, and `run`, the record of the run.
-A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
+An allowed command that ran carries `sandbox.kept` `approved`, one that needed no question `none` or `inherited`, and a declined one `null` with its reason.
+A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent that has tests.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 
 `update_roadmap` refuses to `ship` the initiative with `dependents_blocked` while a scope has dependents, by the current declaration, whose latest dependents' run did not pass or did not run each of them.
