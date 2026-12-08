@@ -182,6 +182,12 @@ export async function nameOfWorkspace(view: any, env = process.env) {
   return workspaceTitle({ workspaceName, identity: view.identity, root: view.root });
 }
 
+// A folder counts as gone only when nothing is at its path or the path is no folder, as when it was deleted or its drive is not mounted;
+// a folder that is there but cannot be read now is not gone.
+export async function folderGone(root: string) {
+  return stat(root).then((info) => !info.isDirectory(), (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR");
+}
+
 const byText = (left: any, right: any) => (left < right ? -1 : left > right ? 1 : 0);
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -189,12 +195,15 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
  * The review app's workspace entries, live workspaces first, then by most recent use, then by name.
  * Each view is { id, kind, identity, urls, root, members, live, lastSeen, added }: members lists its registered checkouts as { root, repository }, root is the checkout it reads records through or null for an added workspace without one,
  * and added is whether a person added it from its store URL.
+ * Each entry's missingCheckouts lists, in order, its registered checkouts whose folder is gone, and missing is whether it has registered checkouts and every one is gone
+ * while no person added it, since an added workspace reads through its store's clone; such an entry lists as before once a folder is back.
  * urlOf(id) gives the absolute URL of the workspace's page; no field of an entry names a URL of a checkout, repository, or component.
  */
 export async function listWorkspaces(views: any, { urlOf, env = process.env }: any = {}) {
   const machine = await listMachineCheckouts(env).catch(() => []);
   const entries = await Promise.all(views.map(async (view: any) => {
     const registered = view.members.map((member: any) => member.root);
+    const gone = (await Promise.all(registered.map(async (root: string) => (await folderGone(root)) ? root : null))).filter(Boolean);
     const byRepository = new Map();
     const note = (name: string, root: any) => {
       if (!name) return;
@@ -218,6 +227,8 @@ export async function listWorkspaces(views: any, { urlOf, env = process.env }: a
         name: await nameOfWorkspace(view, env),
         kind: view.kind,
         added: view.added === true,
+        missing: view.added !== true && registered.length > 0 && gone.length === registered.length,
+        missingCheckouts: gone,
         live: view.live,
         gates: await gateCount(view.root),
         store,
