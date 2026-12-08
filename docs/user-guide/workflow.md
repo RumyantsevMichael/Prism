@@ -230,7 +230,10 @@ The root component, and a slice accepted before components existed, run the `Tes
 Each result names the command, the folder it runs in, as a project-relative path that is empty for the project root, and the slice's component.
 The folder is where the command really runs once symbolic links are followed, so a component folder that is a link to `lib/billing` runs, and is named, in `lib/billing`.
 
-The first run of a command in a folder asks you in the review browser to allow that exact command in that folder, and a changed command, or the same command in another folder, asks again.
+Prism runs no sandbox of its own: the command always runs directly under the Prism server, with your rights.
+Where the agent's harness runs its commands without a sandbox, the command runs without a question, and where the Prism server itself already runs inside the harness's sandbox, the command runs there as it is.
+Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you in the review browser to allow that exact command in that folder, because it would run outside that sandbox, and a changed command, or the same command in another folder, asks again.
+Prism reads the harness's sandbox from `PRISM_HARNESS_SANDBOX` in the server's environment (`none`, `sandboxed`, or `inherited`), from the sandbox policy that Codex reports, or from Claude Code's `sandbox.enabled` setting, and each result carries it as `sandbox`.
 The question, in the review browser and in a cloud session's chat alike, names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
 An approval you gave before components existed still allows that command in the project root.
 Approvals stay in Prism's local plugin data, never in your repository.
