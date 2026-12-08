@@ -300,7 +300,8 @@ A teammate's question offers no **Goes to**: your answer is only recorded, the c
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
 
-Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a continuation that woke, resumed, or started a session.
+Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a read of the answer by the session that a continuation woke, resumed, or started.
+A continuation alone takes nothing, so an answer that woke, resumed, or started a session keeps its spinner under **Answered** until that session reads it, and its **Taken by** group then says, for example, `Prism resumed the session that asked, and it read the answer.`
 Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
 An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
 An answer stays under **Answered** for 7 days.
