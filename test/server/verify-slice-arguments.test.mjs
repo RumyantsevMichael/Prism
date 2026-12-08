@@ -31,7 +31,7 @@ test("verify_slice refuses a data folder named by the agent, so an approval it w
   const cwd = await realpath(path.join(root, "packages/billing"));
   const key = createHash("sha256").update(`${cwd}\n${command("billing")}`).digest("hex");
   await writeFile(path.join(forged, "verification-approvals.json"), JSON.stringify({ schemaVersion: 1, approved: { [key]: {} }, requests: {} }));
-  await assert.rejects(server.tool(IMPLEMENTER, "verify_slice", { initiative: INITIATIVE, slice: "billing-totals", dataDirectory: forged }), /unknown property: dataDirectory/);
+  await assert.rejects(server.tool(IMPLEMENTER, "verify_slice", { initiative: INITIATIVE, slice: "billing-totals", dataDirectory: forged }), (error) => /unknown property: dataDirectory/.test(error.message) && /"data":{"code":"validation_failed"}/.test(error.message));
   await assert.rejects(server.tool(IMPLEMENTER, "verify_slice", { initiative: INITIATIVE, slice: "billing-totals", approvals: forged }), /unknown property: approvals/);
   assert.equal((await runs()).length, 0, "no command ran");
   const asked = await server.tool(IMPLEMENTER, "verify_slice", { initiative: INITIATIVE, slice: "billing-totals" });

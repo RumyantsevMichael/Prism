@@ -1534,7 +1534,8 @@ const VERIFY_EARLY_RETURN_MS = 45000;
 
 async function callVerifySlice(argumentsValue: any, metadata: any, requestId: any) {
   // Only the listed arguments reach verification: the folder that holds approvals and logs is this server's own, never one the calling agent names.
-  assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments");
+  try { assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments"); }
+  catch (error) { error.code = "validation_failed"; throw error; }
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const controller = new AbortController();
   if (requestId !== undefined) pendingWaits.set(requestId, controller);
