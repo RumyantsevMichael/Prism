@@ -309,7 +309,7 @@ test("clause 35: the roadmap and the review browser show an initiative ready to 
   assert.equal(notRun.browserReady, false);
   assert.equal(notRun.label, false, "the browser shows no ready to ship label");
 
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/shared\n" }));
+  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/\n" }));
   const invalid = await readiness(root);
   assert.equal(invalid.item.readyToShip, false, "the read is not refused");
   assert.ok(invalid.item.diagnostics.some((entry) => entry.code === "component_overlap" && typeof entry.message === "string"), JSON.stringify(invalid.item.diagnostics));
