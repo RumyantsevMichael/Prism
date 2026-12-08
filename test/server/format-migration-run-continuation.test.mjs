@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 
 async function served(context, options = {}) {
@@ -45,7 +44,7 @@ async function asking(call) {
 
 const unknownAnswers = (points) => Object.fromEntries(points.map((point) => [point.id, "unknown"]));
 
-test("an answer whose continuation cannot start leaves no run asking and no question, and the answer still succeeds", { skip: posixOnly }, async (context) => {
+test("an answer whose continuation cannot start leaves no run asking and no question, and the answer still succeeds", async (context) => {
   const { root, call, hosts, base, headers, questions } = await served(context, { plans: { claude: [{ hold: 2000 }, { hold: "forever" }] } });
   const { run, points } = await asking(call);
   const { listLaunches } = await import("../../dist/server/session/launched-sessions.mjs");
@@ -66,7 +65,7 @@ test("an answer whose continuation cannot start leaves no run asking and no ques
   assert.equal((await questions()).some((entry) => entry.type === "migration-question" && entry.run === run), false, "the answered run is no question on Attention");
 });
 
-test("an answer recorded by a process that ends before continuing leaves the run continuing, not asking", { skip: posixOnly }, async (context) => {
+test("an answer recorded by a process that ends before continuing leaves the run continuing, not asking", async (context) => {
   const { root, call, questions } = await served(context);
   const { run, points } = await asking(call);
   const { answerMigrationRun } = await import("../../dist/server/workflow/migration-runs.mjs");

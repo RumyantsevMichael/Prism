@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const BILLING = "docs/requirements/billing.md";
 const BILLING_SOURCE = AUDIT_SOURCE.replace("# Audit log", "# Billing log");
@@ -51,7 +50,7 @@ async function served(context) {
   return { call, questions, view, act, run, record, audit: pointsOf(AUDIT), billing: pointsOf(BILLING) };
 }
 
-test("clause 25: Attention counts only the open points, and keeps the run a question while one file continues and another asks", { skip: posixOnly }, async (context) => {
+test("clause 25: Attention counts only the open points, and keeps the run a question while one file continues and another asks", async (context) => {
   const { call, questions, act, run, record, audit, billing } = await served(context);
   const total = audit.length + billing.length;
   assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "unknown" })).status, 200);
@@ -71,7 +70,7 @@ test("clause 25: Attention counts only the open points, and keeps the run a ques
   assert.equal((await questions()).some((entry) => entry.type === "migration-question" && entry.run === run), false, "a run with no open point is no question");
 });
 
-test("clause 26: the run's page data marks each open point, each replaced answer, each continuing file, and counts the open points", { skip: posixOnly }, async (context) => {
+test("clause 26: the run's page data marks each open point, each replaced answer, each continuing file, and counts the open points", async (context) => {
   const { view, act, run, audit, billing } = await served(context);
   assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "unknown" })).status, 200);
   assert.equal((await act(run, "migration-run.answer", { [audit[0].id]: "Retained for a year." })).status, 200);

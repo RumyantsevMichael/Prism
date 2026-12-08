@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { CONFORMING, PATHS } from "./fixtures/artifact-formats.mjs";
 import { runCheckout, runFor } from "./fixtures/format-migration-runs.mjs";
-import { launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // A leftover point on an asking run's page shows, beneath its quoted statement, the line of the source where that statement starts.
@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const skip = noBrowser || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 const TERMS = "docs/requirements/terms.md";
 const PURPOSE = "Terms used by the payments team.";
 

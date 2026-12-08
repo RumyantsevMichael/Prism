@@ -232,7 +232,8 @@ async function temporary(context, prefix) {
   return directory;
 }
 
-async function settledEnd(pids, timeout = 5000) {
+/** Waits until none of the processes runs any more, or 5 seconds at most. */
+export async function settledEnd(pids, timeout = 5000) {
   const deadline = Date.now() + timeout;
   while (pids.some(alive) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
 }
@@ -246,14 +247,31 @@ export function controlledPath(bin, inherited = "") {
   return [bin, ...kept].join(path.delimiter);
 }
 
+// On Windows a stub is a CommonJS script beside an npm command shim that runs it, as npm installs claude and codex there,
+// since Prism starts a host there only from an .exe or from the script that an npm shim names, by Node's own path.
+// A name with its own extension, such as codex.exe, is written as it is.
+const shimmed = (name) => process.platform === "win32" && !path.extname(name);
+const npmShim = (name) => `@ECHO off\r\n"${process.execPath}" "%~dp0\\${name}.cjs" %*\r\n`;
+
+/** The file that holds the script of the stub program `name` in `bin`: `name` itself on POSIX, and `name.cjs` beside its shim on Windows. */
+export const stubScript = (bin, name) => path.join(bin, shimmed(name) ? `${name}.cjs` : name);
+
+/** The executable that a launch finds for the stub program `name` in `bin`: `name` itself on POSIX, and its `name.cmd` shim on Windows. */
+export const stubExecutable = (bin, name) => path.join(bin, shimmed(name) ? `${name}.cmd` : name);
+
+/** Writes the stub program `name` in `bin` that runs the Node script `source`, so a launch finds and starts it on every system, and returns its executable. */
+export async function writeStub(bin, name, source) {
+  const script = stubScript(bin, name);
+  await writeFile(script, source);
+  if (shimmed(name)) await writeFile(stubExecutable(bin, name), npmShim(name));
+  else chmodSync(script, 0o755);
+  return stubExecutable(bin, name);
+}
+
 /** A folder of stub host executables: claude and codex by default, or only the names given. */
 export async function stubBin(context, hosts = ["claude", "codex"]) {
   const bin = await temporary(context, "prism-launch-bin-");
-  for (const name of hosts) {
-    const file = path.join(bin, name);
-    await writeFile(file, STUB);
-    chmodSync(file, 0o755);
-  }
+  for (const name of hosts) await writeStub(bin, name, STUB);
   return bin;
 }
 
@@ -339,17 +357,30 @@ export async function launchFixture(context, { hosts = ["claude", "codex"], plan
   };
   ending = () => {
     const ended = [];
-    if (process.platform !== "win32") {
-      // Every supervisor names its launch in its process title, and every stub its file in bin, on its command line.
-      ended.push(...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin));
-    }
+    // Every supervisor names its launch in its process title, and every stub its file in bin, on its command line;
+    // Windows has no ps, so there the supervisors are the ones that the launch records name.
+    if (process.platform !== "win32") ended.push(...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin));
+    else ended.push(...recordedSupervisors(app));
     for (const run of runs()) ended.push(run.pid, ...run.children.map((child) => child.pid));
     for (const pid of ended) if (pid !== process.pid && alive(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
     // A killed supervisor may still be writing its launch folder for a moment, so the folders are removed only once every
     // process has ended, or after 5 seconds.
     return settledEnd(ended.filter((pid) => pid !== process.pid));
   };
-  return { root, gateIds, app, bin, log, env, setPlans, release, runs, inputs, closed, alive, dialogs, setDialog, useAsProcessEnv };
+  /** The process ids of the supervisors of one launch: by process title on POSIX, and as its record names them on Windows, which has no ps. */
+  const supervisors = (id) => process.platform === "win32" ? recordedSupervisors(app, id) : supervisorsOf(id);
+  return { root, gateIds, app, bin, log, env, setPlans, release, runs, inputs, closed, alive, dialogs, setDialog, useAsProcessEnv, supervisors };
+}
+
+/** The process ids of the supervisors that the launch records in a review app folder name, of every launch or of the one given. */
+export function recordedSupervisors(app, id = null) {
+  const launches = path.join(app, "launches");
+  const ids = id ? [id] : existsSync(launches) ? readdirSync(launches) : [];
+  return ids.flatMap((launch) => {
+    let record;
+    try { record = JSON.parse(readFileSync(path.join(launches, launch, "launch.json"), "utf8")); } catch { return []; }
+    return [record.starting?.supervisorPid, ...(record.runs ?? []).map((run) => run.supervisorPid)].filter(Number.isInteger);
+  });
 }
 
 /** The process ids of the supervisors of one launch, which name the launch's id in their process title in place of their command line. */

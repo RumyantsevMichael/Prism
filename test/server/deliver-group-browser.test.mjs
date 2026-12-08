@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLOUD_ENV, LOCAL_ENV, askGate, askedGate, askerFixture, askerServer, card, claudeConfig } from "./fixtures/answer-continues.mjs";
 import { TEAMMATE_ACCOUNT, TEAMMATE_NOTE, folderOf, waiting, writeComputer } from "./fixtures/answer-targets.mjs";
-import { contrastFailures, escapes, launch, openPage, shownTooltip, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { contrastFailures, escapes, launch, openPage, shownTooltip, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
@@ -12,7 +12,6 @@ import { startActionReview } from "./fixtures/review-actions.mjs";
 // The card's Deliver group holds Goes to, with the kit's menu picker of where the answer can go, and Withdraw and Send answer
 // together at its right, with Withdraw's explanation only in its tooltip and no hint.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const SHEET = ".attention-sheet:not([hidden])";
 const WITHDRAW_EFFECT = "Closes the question without an answer and removes it from Attention; no session starts.";
 

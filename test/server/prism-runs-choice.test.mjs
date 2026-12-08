@@ -7,7 +7,6 @@ import { actionOf, apply, listing, runOptionsReview } from "./fixtures/run-optio
 // Requirements: docs/requirements/launched-sessions.md §24, and docs/requirements/launch-run-configuration.md §16.
 // The host and model of Prism's own runs, such as migration runs: one choice per computer, kept in the review app folder, made
 // through the same host reports as a launch, and read by the code that starts those runs.
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const TARGET = "machine:prism-runs";
 const ACTION = "machine.prismRuns";
 
@@ -20,7 +19,7 @@ const prismRunLaunch = async (s) => {
   return read({ checkout: s.root, env: s.env });
 };
 
-test("clause 1: this computer lists one action for Prism's own runs, with the host, the provider, and the model and effort, starting on any available host", { skip: posixOnly }, async (t) => {
+test("clause 1: this computer lists one action for Prism's own runs, with the host, the provider, and the model and effort, starting on any available host", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const action = await current(s);
   assert.ok(action, "the action is listed for machine:prism-runs");
@@ -44,7 +43,7 @@ test("clause 1: this computer lists one action for Prism's own runs, with the ho
   assert.equal(listed.includes(ACTION), false, "an initiative does not list it");
 });
 
-test("clause 2: a choice is stored in the review app folder, readable only by the person, and shows when listed again", { skip: posixOnly }, async (t) => {
+test("clause 2: a choice is stored in the review app folder, readable only by the person, and shows when listed again", async (t) => {
   const s = await runOptionsReview(t);
   const before = (await current(s)).revision;
   const applied = await send(s, choice({ run: { model: "fable", effort: "high", typed: false } }));
@@ -54,7 +53,8 @@ test("clause 2: a choice is stored in the review app folder, readable only by th
   assert.deepEqual({ host: stored.host, provider: stored.provider, model: stored.model, effort: stored.effort, typed: stored.typed }, { host: "claude-code", provider: null, model: "fable", effort: "high", typed: false });
   assert.match(stored.at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(typeof stored.by, "string");
-  assert.equal((await stat(choiceFile(s))).mode & 0o777, 0o600);
+  // Windows keeps no POSIX file mode, so there only the folder's own access settings keep the file private.
+  if (process.platform !== "win32") assert.equal((await stat(choiceFile(s))).mode & 0o777, 0o600);
   const after = await current(s);
   assert.notEqual(after.revision, before, "the revision follows the stored choice");
   assert.deepEqual(after.value, { host: "claude-code", provider: null, run: { model: "fable", effort: "high", typed: false } });
@@ -66,7 +66,7 @@ test("clause 2: a choice is stored in the review app folder, readable only by th
   assert.equal(stale.json.code, "stale_revision");
 });
 
-test("clause 3: a choice takes only what the chosen host reports, or a model typed as such, and a host this computer lacks is refused", { skip: posixOnly }, async (t) => {
+test("clause 3: a choice takes only what the chosen host reports, or a model typed as such, and a host this computer lacks is refused", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const cases = [
     [choice({ host: "codex" }), "host", "Codex was not found: no codex executable on PATH."],
@@ -89,7 +89,7 @@ test("clause 3: a choice takes only what the chosen host reports, or a model typ
   assert.equal(typed.status, 200, JSON.stringify(typed.json));
 });
 
-test("clause 4: only the page's write session changes the choice", { skip: posixOnly }, async (t) => {
+test("clause 4: only the page's write session changes the choice", async (t) => {
   const s = await runOptionsReview(t);
   const refused = await send(s, choice({}), {});
   assert.equal(refused.status, 403);
@@ -97,7 +97,7 @@ test("clause 4: only the page's write session changes the choice", { skip: posix
   await assert.rejects(readFile(choiceFile(s)));
 });
 
-test("clause 5: the code that starts Prism's own runs reads the chosen host and model", { skip: posixOnly }, async (t) => {
+test("clause 5: the code that starts Prism's own runs reads the chosen host and model", async (t) => {
   const s = await runOptionsReview(t);
   await send(s, choice({ host: "codex", provider: "openai", run: { model: "gpt-6-luna", effort: "minimal", typed: false } }));
   assert.deepEqual(await prismRunLaunch(s), { host: "codex", coordinator: { provider: "openai", model: "gpt-6-luna", effort: "minimal", typed: false }, reason: null });
@@ -105,7 +105,7 @@ test("clause 5: the code that starts Prism's own runs reads the chosen host and 
   assert.deepEqual(await prismRunLaunch(s), { host: "claude-code", coordinator: { provider: null, model: "my-proxy-model", effort: null, typed: true }, reason: null });
 });
 
-test("clause 6: without a choice, or when the chosen host is gone, a run starts on the first available host with its defaults, and with no host it starts nowhere", { skip: posixOnly }, async (t) => {
+test("clause 6: without a choice, or when the chosen host is gone, a run starts on the first available host with its defaults, and with no host it starts nowhere", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["codex"] });
   const defaults = { provider: null, model: null, effort: null, typed: false };
   assert.deepEqual(await prismRunLaunch(s), { host: "codex", coordinator: defaults, reason: null }, "no choice reads as any available host");
@@ -115,12 +115,12 @@ test("clause 6: without a choice, or when the chosen host is gone, a run starts 
   assert.deepEqual(await prismRunLaunch(s), { host: "codex", coordinator: defaults, reason: "The choice for Prism's own runs could not be read, so the first available host runs it with its default model." });
 });
 
-test("clause 6: with no supported host on this computer, Prism's own runs start nowhere", { skip: posixOnly }, async (t) => {
+test("clause 6: with no supported host on this computer, Prism's own runs start nowhere", async (t) => {
   const s = await runOptionsReview(t, { hosts: [] });
   assert.equal(await prismRunLaunch(s), null);
 });
 
-test("clause 7: a stored choice that breaks a name rule is never passed on", { skip: posixOnly }, async (t) => {
+test("clause 7: a stored choice that breaks a name rule is never passed on", async (t) => {
   const s = await runOptionsReview(t);
   await writeFile(choiceFile(s), JSON.stringify({ host: "claude-code", provider: null, model: "--dangerously-skip-permissions", effort: "high; rm -rf ~", typed: true, at: new Date().toISOString(), by: "someone" }), { mode: 0o600 });
   const launch = await prismRunLaunch(s);

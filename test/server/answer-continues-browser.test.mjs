@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CLOUD_ENV, MACHINE, answerNow, askedGate, card } from "./fixtures/answer-continues.mjs";
-import { contrastFailures, escapes, launch, openPage, reviewUrl, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { contrastFailures, escapes, launch, openPage, reviewUrl, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §25, §32, §33.
@@ -9,7 +9,6 @@ import { settled } from "./fixtures/wait.mjs";
 // The card of an answered gate says what continued its work and when, or why it did not continue with Try again, in both themes
 // and inside its card.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const REFUSAL = "Error: session cse_01LateGateCloudSession7 belongs to another account";
 
 async function continued(t, wake) {

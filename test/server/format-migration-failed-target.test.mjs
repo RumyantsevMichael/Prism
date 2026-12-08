@@ -5,7 +5,6 @@ import test from "node:test";
 import { CONFORMING, checked, entryOf, read } from "./fixtures/artifact-formats.mjs";
 import { auditContent, readRun, runCheckout, waitFor } from "./fixtures/format-migration-runs.mjs";
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 // A set artifact that fails in a format migration run fails every group that writes, removes, or takes text from it,
 // so a failed target keeps its text and the separate source migrated into it stays, and a failed target takes no proposal of another source.
@@ -48,7 +47,7 @@ async function assertNothingApplied(root, record) {
   assert.equal(await exists(root, EXTRA), true, "the separate source migrated into the failed audit log stays");
 }
 
-test("failing the target of another proposal fails that proposal's group too", { skip: posixOnly }, async (context) => {
+test("failing the target of another proposal fails that proposal's group too", async (context) => {
   const { root, call, run } = await mergingRun(context);
   const proposed = await proposeIntoAudit(call, run);
   assert.equal(proposed.refused, false, proposed.text);
@@ -57,7 +56,7 @@ test("failing the target of another proposal fails that proposal's group too", {
   await assertNothingApplied(root, await readRun(call, run));
 });
 
-test("a run's session that ends with a target unproposed fails the group that writes it", { skip: posixOnly }, async (context) => {
+test("a run's session that ends with a target unproposed fails the group that writes it", async (context) => {
   const { root, call, run } = await mergingRun(context);
   const proposed = await proposeIntoAudit(call, run);
   assert.equal(proposed.refused, false, proposed.text);
@@ -66,7 +65,7 @@ test("a run's session that ends with a target unproposed fails the group that wr
   await assertNothingApplied(root, await readRun(call, run));
 });
 
-test("a target that already failed in the run takes no proposal of another source", { skip: posixOnly }, async (context) => {
+test("a target that already failed in the run takes no proposal of another source", async (context) => {
   const { root, call, run } = await mergingRun(context);
   const failed = await call("fail_migration_run", { run, reason: "The audit log cannot be migrated.", artifacts: [AUDIT] });
   assert.equal(failed.refused, false, failed.text);

@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { CONFORMING, PATHS, REQUIREMENT, formatProject } from "./fixtures/artifact-formats.mjs";
 import { entryFor, readRun, runFor, serve, stubHosts, waitFor } from "./fixtures/format-migration-runs.mjs";
+import { writeStub } from "./fixtures/launched-sessions.mjs";
 
 // While no host and model are chosen for Prism's own runs, a format migration run starts with Codex and its GPT-6 Luna model where Codex lists it,
 // and otherwise on the first available host with a small model it lists, Claude Code's Haiku, or the host's default model when it lists none.
 // The run's Prism server, which the host starts, keeps the review app folder and state folders of the Prism that launched the run.
 // Every host here is a stub on a PATH that holds no real Claude Code or Codex.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const BROKEN = { ...CONFORMING, [PATHS.requirements]: REQUIREMENT.replace('<a id="2"></a>\n', "") };
 const SERVER_ENV = ["LOCALAPPDATA", "NODE_USE_ENV_PROXY", "PRISM_LAUNCH", "PRISM_MIGRATION_PROJECT", "PRISM_MIGRATION_RUN", "PRISM_REVIEW_APP_DIR", "XDG_STATE_HOME"];
 
@@ -69,8 +68,7 @@ async function checkoutWith(context, { claude = true, models = null, choice = nu
   if (models) {
     const catalog = path.join(scratch, "codex-models.json");
     await writeFile(catalog, JSON.stringify(models));
-    await writeFile(path.join(hosts.bin, "codex"), CODEX);
-    chmodSync(path.join(hosts.bin, "codex"), 0o755);
+    await writeStub(hosts.bin, "codex", CODEX);
     hosts.env.PRISM_STUB_CODEX_CATALOG = catalog;
   }
   const state = path.join(scratch, "state");
@@ -103,7 +101,7 @@ const threads = (hosts) => hosts.runs("codex").filter((run) => hosts.inputs(run.
 const claudeRun = (hosts) => waitFor(() => hosts.runs("claude")[0] ?? null, { what: "the Claude Code stub to start" });
 const optionValue = (argv, flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : null);
 
-test("clauses 1, 2, 6: with no choice and Codex listing gpt-6-luna, the run starts Codex with that model though Claude Code comes first, and its Prism server keeps the launching Prism's folders", { skip: posixOnly }, async (context) => {
+test("clauses 1, 2, 6: with no choice and Codex listing gpt-6-luna, the run starts Codex with that model though Claude Code comes first, and its Prism server keeps the launching Prism's folders", async (context) => {
   const { call, hosts, state, local } = await checkoutWith(context, { models: LUNA });
   const run = await runFor(call, PATHS.requirements);
   const record = await launched(call, run);
@@ -124,7 +122,7 @@ test("clauses 1, 2, 6: with no choice and Codex listing gpt-6-luna, the run star
   assert.equal((await entryFor(call, PATHS.requirements)).migration.reason, null, "a run on the default host and model needs no reason");
 });
 
-test("clauses 3, 6: with no choice and Codex listing no gpt-6-luna, the run starts Claude Code with --model haiku, and its Prism server keeps the launching Prism's folders", { skip: posixOnly }, async (context) => {
+test("clauses 3, 6: with no choice and Codex listing no gpt-6-luna, the run starts Claude Code with --model haiku, and its Prism server keeps the launching Prism's folders", async (context) => {
   const { call, hosts, state, local } = await checkoutWith(context, { models: SMALL });
   const run = await runFor(call, PATHS.requirements);
   const record = await launched(call, run);
@@ -142,14 +140,14 @@ test("clauses 3, 6: with no choice and Codex listing no gpt-6-luna, the run star
   assert.equal(server.env.LOCALAPPDATA, local);
 });
 
-test("clause 3: with no choice and Claude Code alone, the run starts Claude Code with --model haiku", { skip: posixOnly }, async (context) => {
+test("clause 3: with no choice and Claude Code alone, the run starts Claude Code with --model haiku", async (context) => {
   const { call, hosts } = await checkoutWith(context);
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "claude-code");
   assert.equal(optionValue((await claudeRun(hosts)).argv, "--model"), "haiku");
 });
 
-test("clause 3: with no choice and Codex alone without gpt-6-luna, the run starts Codex with the first model it lists whose name ends in -luna or -mini", { skip: posixOnly }, async (context) => {
+test("clause 3: with no choice and Codex alone without gpt-6-luna, the run starts Codex with the first model it lists whose name ends in -luna or -mini", async (context) => {
   const { call, hosts } = await checkoutWith(context, { claude: false, models: SMALL });
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "codex");
@@ -157,7 +155,7 @@ test("clause 3: with no choice and Codex alone without gpt-6-luna, the run start
   assert.equal(thread.params.model, "gpt-5.6-luna");
 });
 
-test("clause 3: with no choice and Codex alone listing no small model, the run starts Codex with its own default model", { skip: posixOnly }, async (context) => {
+test("clause 3: with no choice and Codex alone listing no small model, the run starts Codex with its own default model", async (context) => {
   const { call, hosts } = await checkoutWith(context, { claude: false, models: LARGE });
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "codex");
@@ -165,14 +163,14 @@ test("clause 3: with no choice and Codex alone listing no small model, the run s
   assert.equal("model" in thread.params, false, "Codex's own default model");
 });
 
-test("clause 4: a stored choice of Any available host starts the run as no choice does", { skip: posixOnly }, async (context) => {
+test("clause 4: a stored choice of Any available host starts the run as no choice does", async (context) => {
   const { call, hosts } = await checkoutWith(context, { models: LUNA, choice: { host: "automatic" } });
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "codex");
   assert.equal((await codexThread(hosts)).thread.params.model, "gpt-6-luna");
 });
 
-test("clause 5: a chosen host that is found wins with its own model choice, and Prism reads no Codex model list for it", { skip: posixOnly }, async (context) => {
+test("clause 5: a chosen host that is found wins with its own model choice, and Prism reads no Codex model list for it", async (context) => {
   const { call, hosts } = await checkoutWith(context, { models: LUNA, choice: { host: "claude-code" } });
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "claude-code");
@@ -180,7 +178,7 @@ test("clause 5: a chosen host that is found wins with its own model choice, and 
   assert.equal(hosts.runs("codex").length, 0, "Codex is not started, not even to list its models");
 });
 
-test("clause 5: a chosen Codex model wins over gpt-6-luna", { skip: posixOnly }, async (context) => {
+test("clause 5: a chosen Codex model wins over gpt-6-luna", async (context) => {
   const { call, hosts } = await checkoutWith(context, { models: LUNA, choice: { host: "codex", model: "gpt-6-sol" } });
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await launched(call, run)).launch.host, "codex");
@@ -188,7 +186,7 @@ test("clause 5: a chosen Codex model wins over gpt-6-luna", { skip: posixOnly },
   assert.equal(hosts.runs("codex").length, 1, "only the run's own app server starts");
 });
 
-test("clause 7: Settings says what Any available host starts, and refuses a model for it in those words", { skip: posixOnly }, async (context) => {
+test("clause 7: Settings says what Any available host starts, and refuses a model for it in those words", async (context) => {
   const { actionOf, apply, listing, runOptionsReview } = await import("./fixtures/run-options-hosts.mjs");
   const s = await runOptionsReview(context, { hosts: ["claude"] });
   const current = async () => actionOf(await listing(s.base, "machine:prism-runs", s.headers), "machine.prismRuns");

@@ -8,7 +8,6 @@ import { readRun, runCheckout, runFor } from "./fixtures/format-migration-runs.m
 // The requirement templates never renamed a section, so only the ADR format declares these.
 // Every host here is a stub on a PATH that holds no real Claude Code or Codex.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const { corresponds } = await import("../../dist/server/workflow/artifact-formats.mjs");
 
 const DECLARED_ADR = [
@@ -128,7 +127,7 @@ test("clause 2: corresponds maps the earlier ADR template's sections to the form
   assert.equal(corresponds("requirements", "Problem Statement", "Problem"), false, "the requirement templates never had a Problem Statement");
 });
 
-test("clause 3: a migration of an ADR in the earlier template's shape moves its statements into the format's sections and is refused only for what the person must answer", { skip: posixOnly }, async (context) => {
+test("clause 3: a migration of an ADR in the earlier template's shape moves its statements into the format's sections and is refused only for what the person must answer", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [OLD_ADR]: OLD_SOURCE });
   const run = await runFor(call, OLD_ADR);
   const bare = await call("propose_migration", proposal(run, migrated()));
@@ -141,7 +140,7 @@ test("clause 3: a migration of an ADR in the earlier template's shape moves its 
   assert.equal((await readRun(call, run)).status, "running", "the run goes on");
 });
 
-test("clause 3: a statement of the earlier template's Goals that moves to the Decision is still misplaced", { skip: posixOnly }, async (context) => {
+test("clause 3: a statement of the earlier template's Goals that moves to the Decision is still misplaced", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [OLD_ADR]: OLD_SOURCE });
   const run = await runFor(call, OLD_ADR);
   const content = migrated({ problem: ["Settings change without a trace.", "", "- Trace what a user who is no administrator does."], decision: ["Every administrative action MUST be logged.", "", "- Trace every administrative action to its administrator."] });
