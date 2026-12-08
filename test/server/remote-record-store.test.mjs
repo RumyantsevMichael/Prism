@@ -428,7 +428,7 @@ test("a remote store syncs by default and Store sync off never commits", async (
   await writeRecord(off, { kind: "state", initiative: "reports" }, "{}\n");
   assert.equal(git(quiet.clone, "rev-parse", "HEAD"), head);
   assert.equal(await recordSyncStatus(off), null);
-  assert.equal(await exists(path.join(quiet.clone, ".prism-sync")), false);
+  assert.deepEqual(await readdir(path.join(quiet.clone, ".prism-sync")), ["own-writes"], "only the records of Prism's own writes, kept for a later sync");
   assert.equal(git(quiet.remote, "rev-parse", "main"), head);
 });
 

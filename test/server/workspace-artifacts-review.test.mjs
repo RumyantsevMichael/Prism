@@ -521,12 +521,14 @@ async function rawStores(context, files) {
   git(parent, "clone", "-q", remote, "b");
   return { remote, a, b: path.join(parent, "b") };
 }
+// Write files by hand; on this machine, b, they are then taken in as this machine's change, while the other machine, a, commits its own with Git.
 async function put(root, files) {
   for (const [file, contents] of Object.entries(files)) {
     if (contents === null) { await rm(path.join(root, file), { force: true }); continue; }
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), contents);
   }
+  if (path.basename(root) === "b") await (await import("../../dist/server/workflow/record-store-sync.mjs")).takeHandChanges(root, Object.keys(files));
 }
 function push(root, message, first = false) {
   git(root, "add", "-A");
@@ -546,7 +548,7 @@ async function laterNotes(context, store, options = {}) {
 }
 
 test("clause 42: a comment whose placement at a moved artifact's location would exceed the store's path bounds is saved and named, and every other one is placed", async (context) => {
-  const { syncRecordStoreNow, unsafeStoreEntry } = await import("../../dist/server/workflow/record-store-sync.mjs");
+  const { syncRecordStoreNow, takeHandChanges, unsafeStoreEntry } = await import("../../dist/server/workflow/record-store-sync.mjs");
   const name = (letter) => letter.repeat(150);
   // A location of 470 characters: its artifact and identity paths fit 512 bytes, and a comment's path below it does not.
   const deep = `plans/${name("a")}/${name("b")}/${name("c")}/`;
@@ -568,6 +570,7 @@ test("clause 42: a comment whose placement at a moved artifact's location would 
   // This machine commented on each artifact at its old location.
   await placeComment(path.join(b, "artifact-comments", "plans", "foo", "slice.md"), commentName(1), syncedComment({ location: "plans/foo/slice.md", text: "On foo." }));
   await placeComment(path.join(b, "artifact-comments", "plans", "bar", "slice.md"), commentName(2), syncedComment({ location: "plans/bar/slice.md", text: "On bar." }));
+  await takeHandChanges(b, [`artifact-comments/plans/foo/slice.md/${commentName(1)}`, `artifact-comments/plans/bar/slice.md/${commentName(2)}`]);
   const first = await syncRecordStoreNow(b);
   assert.notEqual(first.state, "merge_failed", first.message);
   assert.equal(await unsafeStoreEntry(b, "HEAD"), null, "the merge holds no path that a store cannot share");

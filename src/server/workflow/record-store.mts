@@ -372,9 +372,8 @@ type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unk
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const store = await locateStore(projectRootPath);
-  // Every write of Prism to the shared files of an external store that syncs is recorded first, so the store's sync commits only those;
-  // a store whose sync is off is never committed by Prism, so its writes leave no record behind.
-  if (store.external && store.sync) registerOwnWriteStore(store.base);
+  // Every write of Prism to an external store's shared files is recorded first, also while its sync is off, so a later sync commits only those.
+  if (store.external) registerOwnWriteStore(store.base);
   return store;
 }
 
