@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const ALL_OR_NONE = /together, or none|or none of them/i;
 
@@ -36,7 +35,7 @@ async function served(context) {
   return { root, call, base, headers, kindPage, view, run };
 }
 
-test("clauses 20, 22, 23: a partly applied run is a failed item on Attention that names the files that did not apply, its view shows each file's outcome, and it offers the rerun", { skip: posixOnly }, async (context) => {
+test("clauses 20, 22, 23: a partly applied run is a failed item on Attention that names the files that did not apply, its view shows each file's outcome, and it offers the rerun", async (context) => {
   const { call, base, headers, kindPage, view, run } = await served(context);
   assert.equal((await call("fail_migration_run", { run, reason: "The audit file mixes two decisions.", artifacts: [AUDIT] })).refused, false);
   assert.equal((await readRun(call, run)).status, "partly-applied");
@@ -60,7 +59,7 @@ test("clauses 20, 22, 23: a partly applied run is a failed item on Attention tha
   assert.ok(!rerun.unavailable, `the rerun is available: ${JSON.stringify(rerun)}`);
 });
 
-test("clause 21: the answer action says each file applies once its last point is answered, never every file together or none", { skip: posixOnly }, async (context) => {
+test("clause 21: the answer action says each file applies once its last point is answered, never every file together or none", async (context) => {
   const { call, base, headers, run } = await served(context);
   const bare = await call("propose_migration", auditProposal(run));
   const asked = bare.value.points.map((point) => ({ point, recommendation: "Leave it unknown until the team decides." }));

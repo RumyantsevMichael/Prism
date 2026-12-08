@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CONFORMING, formatProject } from "./artifact-formats.mjs";
 import { COMPONENTS, STORE_PATHS } from "./artifact-formats-store.mjs";
 import { isolatedEnv } from "./isolated-env.mjs";
-import { controlledPath, launchSupervisors, processesNaming, stubBin, waitFor } from "./launched-sessions.mjs";
+import { controlledPath, launchSupervisors, processesNaming, recordedSupervisors, settledEnd, stubBin, waitFor } from "./launched-sessions.mjs";
 import { prismServer } from "./repository-checkouts.mjs";
 import { removeLast } from "./teardown.mjs";
 import { checkout, isolateGit, workspace } from "./workspace-artifacts.mjs";
@@ -127,9 +127,11 @@ export async function stubHosts(context, { hosts = ["claude"], plans = { claude:
   const runs = (host = null) => entries().filter((entry) => entry.kind === "run" && (!host || entry.host === host));
   const inputs = (pid) => entries().filter((entry) => entry.kind === "input" && entry.pid === pid).map((entry) => entry.message);
   ending = () => {
-    const ended = process.platform === "win32" ? [] : [...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin)];
+    const ended = process.platform === "win32" ? recordedSupervisors(app) : [...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin)];
     for (const run of runs()) ended.push(run.pid, ...(run.children ?? []).map((child) => child.pid));
     for (const pid of ended) if (pid !== process.pid) try { process.kill(pid, "SIGKILL"); } catch {}
+    // Windows removes no folder that a process still holds, and a killed process lets go of it only once it has ended.
+    if (process.platform === "win32") return settledEnd(ended.filter((pid) => pid !== process.pid));
   };
   return { app, bin, env, runs, inputs };
 }

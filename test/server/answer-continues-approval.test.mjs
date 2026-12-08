@@ -10,7 +10,6 @@ import { answeredApproval } from "./fixtures/approval-askers.mjs";
 // Answering a requirement's approval continues its work as an initiative's gate does: the answer resumes the session that asked
 // for it, such as the ideate agent, with the same press and no confirmation outside the page, which this computer could not show.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -20,7 +19,7 @@ const cardOf = async (review, gate) => {
   return [...data.needsYou, ...data.answered].find((item) => item.id === gate);
 };
 
-test("clauses 1, 2, 6, 8: answering an approval of a Claude Code session that is not open resumes it with the same press", { skip: posixOnly }, async (t) => {
+test("clauses 1, 2, 6, 8: answering an approval of a Claude Code session that is not open resumes it with the same press", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION }, answer: false });
   const answered = await answer(review, gate);
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
@@ -29,14 +28,14 @@ test("clauses 1, 2, 6, 8: answering an approval of a Claude Code session that is
   assert.ok(launches.some((item) => item.id === answered.body.continuation.launch && item.host === "claude-code"), "the resumed asker is a launched session");
 });
 
-test("clauses 1, 6: an approval that names no initiative still resumes the session that asked for it", { skip: posixOnly }, async (t) => {
+test("clauses 1, 6: an approval that names no initiative still resumes the session that asked for it", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION }, initiative: null, answer: false });
   const answered = await answer(review, gate);
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
   assert.deepEqual([answered.body.continuation.kind, answered.body.continuation.state], ["resume", "started"]);
 });
 
-test("clauses 8, 11: a continued approval lists under Answered with what continued it", { skip: posixOnly }, async (t) => {
+test("clauses 8, 11: a continued approval lists under Answered with what continued it", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION }, answer: false });
   assert.equal((await answer(review, gate)).status, 200);
   const shown = await eventually(async () => (await cardOf(review, gate))?.continuation, 30000, "the approval shows its continuation");

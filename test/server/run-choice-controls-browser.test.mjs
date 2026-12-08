@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { escapes, launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
+import { stubExecutable, stubScript } from "./fixtures/launched-sessions.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 import { INITIATIVE, runOptionsFixture } from "./fixtures/run-options-hosts.mjs";
 import { settled } from "./fixtures/wait.mjs";
@@ -15,7 +16,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-r
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 
 const TARGET = `initiative:${INITIATIVE}`;
 const KINDS = ["Coordinator", "Design and implementation", "Code review", "Security review", "Design gate summary"];
@@ -82,7 +82,7 @@ const applyAll = async (s) => {
   await settled(() => s.dialog.isVisible(), false);
 };
 
-test("clause 1: Settings shows the host as one choice of every supported host, with one this computer lacks disabled and its reason", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 1: Settings shows the host as one choice of every supported host, with one this computer lacks disabled and its reason", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, { hosts: ["claude"] });
   const host = s.dialog.getByRole("radiogroup", { name: "Host" });
   assert.equal(await host.count(), 1, "one Host choice, which the Models section follows");
@@ -94,7 +94,7 @@ test("clause 1: Settings shows the host as one choice of every supported host, w
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 2: the Models section shows the coordinator and each kind of agent as a picker with its hint, reading Host default until one is chosen", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 2: the Models section shows the coordinator and each kind of agent as a picker with its hint, reading Host default until one is chosen", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t);
   const models = s.dialog.locator("[data-run-choices]");
   assert.equal(await models.count(), 1);
@@ -111,7 +111,7 @@ test("clause 2: the Models section shows the coordinator and each kind of agent 
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 3: each picker shows that it reads while the host's options are read, and a failed read names its reason and still offers the host default and a typed model", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 3: each picker shows that it reads while the host's options are read, and a failed read names its reason and still offers the host default and a typed model", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, {
     hosts: ["claude"],
     before: async (fixture) => {
@@ -131,7 +131,7 @@ test("clause 3: each picker shows that it reads while the host's options are rea
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 4: the coordinator's picker lists the host's models in its order between Host default and Other model, with the effort levels of the chosen model", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 4: the coordinator's picker lists the host's models in its order between Host default and Other model, with the effort levels of the chosen model", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t);
   const popover = await openPicker(s.page, s.dialog, "Coordinator");
   assert.equal(await popover.getByRole("searchbox", { name: "Filter models" }).count(), 1);
@@ -148,7 +148,7 @@ test("clause 4: the coordinator's picker lists the host's models in its order be
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 5: choosing a model offers its own effort levels, and an effort it does not take shows as not offered", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 5: choosing a model offers its own effort levels, and an effort it does not take shows as not offered", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t);
   const popover = await openPicker(s.page, s.dialog, "Coordinator");
   await popover.getByRole("option", { name: /^Fable 5\.2/ }).click();
@@ -165,7 +165,7 @@ test("clause 5: choosing a model offers its own effort levels, and an effort it 
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 6: model choices wait for Apply, which stores them for the shown host, and the dialog shows them when opened again", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 6: model choices wait for Apply, which stores them for the shown host, and the dialog shows them when opened again", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t);
   const coordinator = await openPicker(s.page, s.dialog, "Coordinator");
   await coordinator.getByRole("option", { name: /^Fable 5\.2/ }).click();
@@ -185,7 +185,7 @@ test("clause 6: model choices wait for Apply, which stores them for the shown ho
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 7: switching the host shows the choices kept for that host and its provider, and switching back shows the first host's unchanged", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 7: switching the host shows the choices kept for that host and its provider, and switching back shows the first host's unchanged", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, {
     before: (fixture) => writeSettings(fixture.root, { host: "claude-code", models: {
       "claude-code": { coordinator: { model: "fable", effort: "high" } },
@@ -206,7 +206,7 @@ test("clause 7: switching the host shows the choices kept for that host and its 
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 8: a saved choice that the host no longer offers shows as not offered with its reason", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: a saved choice that the host no longer offers shows as not offered with its reason", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, {
     before: (fixture) => writeSettings(fixture.root, { models: { "claude-code": { coordinator: { model: "claude-opus-3", effort: "high" } } } })
   });
@@ -223,7 +223,7 @@ test("clause 8: a saved choice that the host no longer offers shows as not offer
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 8: an earlier model name shows as not offered from the saved value, and Apply sends it back unchanged until the person chooses", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: an earlier model name shows as not offered from the saved value, and Apply sends it back unchanged until the person chooses", { skip, timeout: 90000 }, async (t) => {
   const earlier = { "claude-code": { designImplementation: { earlier: "Claude Opus 4.1" } }, codex: { codeReview: { earlier: "GPT 5 (work)" } } };
   const s = await settingsDialog(t, { before: (fixture) => writeSettings(fixture.root, { models: earlier }) });
   const requests = [];
@@ -263,7 +263,7 @@ test("clause 8: an earlier model name shows as not offered from the saved value,
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 9: Other model takes a typed name, which shows that Prism cannot check it and is stored as typed, and a name that breaks the rule is not taken", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 9: Other model takes a typed name, which shows that Prism cannot check it and is stored as typed, and a name that breaks the rule is not taken", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t);
   const popover = await openPicker(s.page, s.dialog, "Coordinator");
   await popover.getByRole("option", { name: /^Other model…/ }).click();
@@ -284,7 +284,7 @@ test("clause 9: Other model takes a typed name, which shows that Prism cannot ch
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 10: a provider that reports no models says so and offers the host default and a typed name", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 10: a provider that reports no models says so and offers the host default and a typed name", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, { before: (fixture) => writeSettings(fixture.root, { host: "codex" }) });
   const providers = await openPicker(s.page, s.dialog, "Provider", "Provider");
   assert.deepEqual(await optionNames(providers), ["Host default", "OpenAI", "Local server"], "a provider is chosen from the host's list only");
@@ -296,7 +296,7 @@ test("clause 10: a provider that reports no models says so and offers the host d
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 11: on a phone-wide window the Models section and an open picker stay inside the window", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 11: on a phone-wide window the Models section and an open picker stay inside the window", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, { viewport: { width: 390, height: 844 } });
   await ready(s.dialog, "Design gate summary");
   const popover = await openPicker(s.page, s.dialog, "Coordinator");
@@ -307,7 +307,7 @@ test("clause 11: on a phone-wide window the Models section and an open picker st
   assert.deepEqual(s.page.errors, []);
 });
 
-test("the Models section and each model picker name the program, version, and path their list came from, and a long path stays inside a phone-wide window", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("the Models section and each model picker name the program, version, and path their list came from, and a long path stays inside a phone-wide window", { skip, timeout: 90000 }, async (t) => {
   // A deep folder first on PATH, as an installation inside a version manager is, holds the claude stub the review app finds first.
   let deep = null;
   const s = await settingsDialog(t, {
@@ -316,11 +316,11 @@ test("the Models section and each model picker name the program, version, and pa
     before: async (fixture) => {
       deep = path.join(fixture.bin, "versions", "node-v22.11.0-with-a-long-folder-name", "lib", "node_modules", "@anthropic-ai", "claude-code", "bin");
       await mkdir(deep, { recursive: true });
-      await copyFile(path.join(fixture.bin, "claude"), path.join(deep, "claude"));
+      for (const file of new Set([stubScript, stubExecutable].map((at) => path.basename(at(fixture.bin, "claude"))))) await copyFile(path.join(fixture.bin, file), path.join(deep, file));
       process.env.PATH = `${deep}${path.delimiter}${process.env.PATH}`;
     }
   });
-  const source = `Listed by Claude Code 2.1.327 at ${path.join(deep, "claude")}.`;
+  const source = `Listed by Claude Code 2.1.327 at ${stubExecutable(deep, "claude")}.`;
   const models = s.dialog.locator("[data-run-choices]");
   await ready(s.dialog, "Coordinator");
   await settled(() => models.locator(".prism-run-choices-source").innerText(), source);
@@ -331,7 +331,7 @@ test("the Models section and each model picker name the program, version, and pa
   assert.deepEqual(s.page.errors, []);
 });
 
-test("a saved choice that a failed read cannot check shows the read's reason, never as a model the host does not offer", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("a saved choice that a failed read cannot check shows the read's reason, never as a model the host does not offer", { skip, timeout: 90000 }, async (t) => {
   const s = await settingsDialog(t, {
     hosts: ["claude"],
     before: async (fixture) => {

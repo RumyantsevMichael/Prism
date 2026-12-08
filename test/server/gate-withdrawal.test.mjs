@@ -9,7 +9,6 @@ import { settled } from "./fixtures/wait.mjs";
 // The person withdraws a question whose asker is gone: it closes without an answer, leaves Attention, starts nothing, and a session
 // that comes back to it learns that it was withdrawn.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const target = (id) => `gate:${INITIATIVE}/${id}`;
 const withdrawAction = async (review, id) => actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw");
 const withdraw = async (review, id) => apply(review.base, { action: "gate.withdraw", target: target(id), input: {}, revision: (await withdrawAction(review, id)).revision }, review.headers);
@@ -23,7 +22,7 @@ async function asked(t) {
   return { s, server, id, review };
 }
 
-test("clause 10: a gate whose asker is not running lists Withdraw with its effect", { skip: posixOnly }, async (t) => {
+test("clause 10: a gate whose asker is not running lists Withdraw with its effect", async (t) => {
   const { id, review } = await asked(t);
   const action = await withdrawAction(review, id);
   assert.deepEqual({ ...action, revision: undefined }, {
@@ -33,7 +32,7 @@ test("clause 10: a gate whose asker is not running lists Withdraw with its effec
   });
 });
 
-test("clause 10: Withdraw is unavailable while a session waits on the gate, while its asker is open, and once it is answered", { skip: posixOnly }, async (t) => {
+test("clause 10: Withdraw is unavailable while a session waits on the gate, while its asker is open, and once it is answered", async (t) => {
   const { s, server, id, review } = await asked(t);
   const wait = server.start("wait_for_user_gate", { initiative: INITIATIVE, gateId: id, maxWaitMinutes: 5 });
   await settled(async () => (await card(review, id))?.asker?.state, "waiting");
@@ -50,7 +49,7 @@ test("clause 10: Withdraw is unavailable while a session waits on the gate, whil
   assert.equal((await withdrawAction(review, id)).reason, "The question already has an answer.");
 });
 
-test("clauses 10, 11: a gate with an unknown asker can be withdrawn", { skip: posixOnly }, async (t) => {
+test("clauses 10, 11: a gate with an unknown asker can be withdrawn", async (t) => {
   const s = await askerFixture(t);
   const { updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
   const created = await updateCoordinationState({ projectRoot: s.root, initiative: INITIATIVE, expectedRevision: null, changes: { gateOperations: [{ op: "ask", kind: "assistance", question: "Install the signing key.", context: "Signing needs a key that only you can add.", artifacts: [] }] } });
@@ -60,7 +59,7 @@ test("clauses 10, 11: a gate with an unknown asker can be withdrawn", { skip: po
   assert.equal((await withdraw(review, id)).status, 200);
 });
 
-test("clause 11: withdrawing closes the gate without an answer, records who and when, removes its card, and starts nothing", { skip: posixOnly }, async (t) => {
+test("clause 11: withdrawing closes the gate without an answer, records who and when, removes its card, and starts nothing", async (t) => {
   const { s, server, id, review } = await asked(t);
   const before = Date.now();
   const applied = await withdraw(review, id);
@@ -80,7 +79,7 @@ test("clause 11: withdrawing closes the gate without an answer, records who and 
   assert.deepEqual((await (await fetch(`${review.base}/api/launches`)).json()).launches, [], "no launched session exists");
 });
 
-test("clause 12: a wait on a withdrawn gate returns withdrawn, and a session that waits on it later is told so", { skip: posixOnly }, async (t) => {
+test("clause 12: a wait on a withdrawn gate returns withdrawn, and a session that waits on it later is told so", async (t) => {
   const { id, review, server } = await asked(t);
   assert.equal((await withdraw(review, id)).status, 200);
   const waited = result(await server.call("wait_for_user_gate", { initiative: INITIATIVE, gateId: id, maxWaitMinutes: 1 }));

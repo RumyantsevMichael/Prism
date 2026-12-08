@@ -17,7 +17,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 // An unknown point's recommendation is the value itself, one its field accepts, as the migrate-artifact skill gives it: a pattern for the Pattern field.
 const PATTERN = "Event-driven";
@@ -80,7 +79,7 @@ async function bothAsking(call, { audit = (run) => auditProposal(run), auditPatt
 
 const one = (point, value = "unknown") => ({ [point.id]: value });
 
-test("clauses 2, 3, 4: each point is answered on its own, records who answered and when, and leaves the other points open", { skip: posixOnly }, async (context) => {
+test("clauses 2, 3, 4: each point is answered on its own, records who answered and when, and leaves the other points open", async (context) => {
   const { root, call, actions, act } = await served(context);
   const { run, audit, billing } = await bothAsking(call);
   const action = actionOf(await actions(run), "migration-run.answer");
@@ -105,7 +104,7 @@ test("clauses 2, 3, 4: each point is answered on its own, records who answered a
   assert.equal(codeOf(stale), "stale_revision", stale.text);
 });
 
-test("clauses 2, 3: a separate source's removal is a point of its own that takes only remove", { skip: posixOnly }, async (context) => {
+test("clauses 2, 3: a separate source's removal is a point of its own that takes only remove", async (context) => {
   const terms = "docs/requirements/terms.md";
   const glossary = CONFORMING["docs/Glossary.md"];
   const { call, actions, act } = await served(context, { ...CONFORMING, [terms]: "# Payment terms\n\nTerms used by the payments team.\n\n| Term | Definition |\n| --- | --- |\n| Backoff | The wait between two attempts. |\n" });
@@ -126,7 +125,7 @@ test("clauses 2, 3: a separate source's removal is a point of its own that takes
   assert.equal(typeof migrationOf(record, terms).continuingAt, "string", "the removal was the file's last point, so the file continues");
 });
 
-test("clauses 1, 5: the last answer of a file starts its continuation, and the run's other file keeps asking", { skip: posixOnly }, async (context) => {
+test("clauses 1, 5: the last answer of a file starts its continuation, and the run's other file keeps asking", async (context) => {
   const { call, act } = await served(context);
   const { run, audit, billing } = await bothAsking(call);
   for (const point of audit) assert.equal((await act(run, "migration-run.answer", one(point))).status, 200);
@@ -139,7 +138,7 @@ test("clauses 1, 5: the last answer of a file starts its continuation, and the r
   assert.equal(billed.status, 200, "a point of a file that still asks is answered while another file continues");
 });
 
-test("clause 6: a point answered again before its file continues takes the new answer and keeps the replaced one in the run's history", { skip: posixOnly }, async (context) => {
+test("clause 6: a point answered again before its file continues takes the new answer and keeps the replaced one in the run's history", async (context) => {
   const { call, act } = await served(context);
   const { run, audit } = await bothAsking(call);
   assert.equal((await act(run, "migration-run.answer", one(audit[0], "unknown"))).status, 200);
@@ -156,7 +155,7 @@ test("clause 6: a point answered again before its file continues takes the new a
   assert.equal(typeof replaced.replacedAt, "string");
 });
 
-test("clause 7: an answer to a point whose file already continues is refused, keeps the recorded answer, and names who gave it", { skip: posixOnly }, async (context) => {
+test("clause 7: an answer to a point whose file already continues is refused, keeps the recorded answer, and names who gave it", async (context) => {
   const { root, call, act } = await served(context);
   const { run, audit } = await bothAsking(call);
   for (const point of audit) assert.equal((await act(run, "migration-run.answer", one(point))).status, 200);
@@ -170,7 +169,7 @@ test("clause 7: an answer to a point whose file already continues is refused, ke
   assert.deepEqual(after.answerHistory, []);
 });
 
-test("clauses 11, 12, 14: accepting Prism's recommendations for a file answers each of its open points in one step and keeps the answered ones", { skip: posixOnly }, async (context) => {
+test("clauses 11, 12, 14: accepting Prism's recommendations for a file answers each of its open points in one step and keeps the answered ones", async (context) => {
   const { root, call, actions, act } = await served(context);
   const { run, audit, billing } = await bothAsking(call);
   const accept = actionOf(await actions(run), "migration-run.accept");
@@ -198,7 +197,7 @@ test("clauses 11, 12, 14: accepting Prism's recommendations for a file answers e
   assert.equal(codeOf(again), "answer_closed", again.text);
 });
 
-test("clause 13: a recommendation that cannot stand as the answer refuses the accept step and records nothing", { skip: posixOnly }, async (context) => {
+test("clause 13: a recommendation that cannot stand as the answer refuses the accept step and records nothing", async (context) => {
   const { call, act } = await served(context, { ...CONFORMING, [LOG_ADR]: LOG_ADR_SOURCE });
   const run = await runFor(call, LOG_ADR);
   const proposal = { run, type: "adr", source: LOG_ADR, target: LOG_ADR, content: logAdrContent(), summary: "Adds the format's sections around the decision.", leftovers: [] };
@@ -209,7 +208,7 @@ test("clause 13: a recommendation that cannot stand as the answer refuses the ac
   assert.equal((await readRun(call, run)).answers ?? null, null, "nothing is recorded");
 });
 
-test("clauses 8, 10: the answer and accept actions say what they do, ask no confirmation, and refuse a run that does not ask", { skip: posixOnly }, async (context) => {
+test("clauses 8, 10: the answer and accept actions say what they do, ask no confirmation, and refuse a run that does not ask", async (context) => {
   const { call, actions, base, headers } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE, [LOG_ADR]: LOG_ADR_SOURCE });
   const run = await runFor(call, AUDIT);
   await proposeAsked(call, auditProposal(run));
@@ -231,7 +230,7 @@ test("clauses 8, 10: the answer and accept actions say what they do, ask no conf
   }
 });
 
-test("clauses 16, 17, 19: finishing applies the file that continues, leaves the asking file asked, and refuses a proposal of the asking file", { skip: posixOnly }, async (context) => {
+test("clauses 16, 17, 19: finishing applies the file that continues, leaves the asking file asked, and refuses a proposal of the asking file", async (context) => {
   const { root, call, act } = await served(context);
   const { run, billing } = await bothAsking(call);
   const auditId = migrationOf(await readRun(call, run), AUDIT).id;
@@ -256,7 +255,7 @@ test("clauses 16, 17, 19: finishing applies the file that continues, leaves the 
   assert.equal((await readRun(call, run)).status, "applied");
 });
 
-test("clause 16: a file with an answered leftover applies only once the run's session proposed it again after it started to continue", { skip: posixOnly }, async (context) => {
+test("clause 16: a file with an answered leftover applies only once the run's session proposed it again after it started to continue", async (context) => {
   const { call, act } = await served(context);
   const dropped = (run) => auditProposal(run, { content: auditContent({ problem: "unknown" }), leftovers: [{ statement: PURPOSE, home: "Problem" }] });
   const { run } = await bothAsking(call, { audit: dropped });
@@ -276,7 +275,7 @@ test("clause 16: a file with an answered leftover applies only once the run's se
   assert.equal(record.status, "asking");
 });
 
-test("clause 18: a file whose continuation finds a point the person was not asked fails alone, and the other file keeps asking", { skip: posixOnly }, async (context) => {
+test("clause 18: a file whose continuation finds a point the person was not asked fails alone, and the other file keeps asking", async (context) => {
   const { root, call, act } = await served(context);
   const { run } = await bothAsking(call);
   const auditId = migrationOf(await readRun(call, run), AUDIT).id;
@@ -294,7 +293,7 @@ test("clause 18: a file whose continuation finds a point the person was not aske
   assert.equal(await readFile(path.join(root, AUDIT), "utf8"), AUDIT_SOURCE);
 });
 
-test("clause 16: a file whose answered value its field does not accept fails alone with the format's reason when it continues, and the other file keeps asking", { skip: posixOnly }, async (context) => {
+test("clause 16: a file whose answered value its field does not accept fails alone with the format's reason when it continues, and the other file keeps asking", async (context) => {
   const { root, call, act } = await served(context);
   const { run } = await bothAsking(call, { auditPattern: RECOMMENDATION });
   const auditId = migrationOf(await readRun(call, run), AUDIT).id;
@@ -308,7 +307,7 @@ test("clause 16: a file whose answered value its field does not accept fails alo
   assert.equal(await readFile(path.join(root, AUDIT), "utf8"), AUDIT_SOURCE);
 });
 
-test("clause 21: a continuation that cannot start fails only the file that continues, and the run asks again about the other", { skip: posixOnly }, async (context) => {
+test("clause 21: a continuation that cannot start fails only the file that continues, and the run asks again about the other", async (context) => {
   const { root, call, act } = await served(context);
   const { run } = await bothAsking(call);
   const auditId = migrationOf(await readRun(call, run), AUDIT).id;

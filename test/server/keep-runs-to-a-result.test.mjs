@@ -16,7 +16,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-t
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 const hookModule = () => import("../../dist/hooks/keep-runs-to-a-result.mjs");
 const stateModule = () => import("../../dist/server/workflow/state.mjs");
@@ -36,7 +35,7 @@ async function decide(environment, input) {
   return keepRunsToAResult({ input: Readable.from([JSON.stringify(input)]), environment });
 }
 
-test("§11 a launched Claude Code run that ends its turn without a result is kept going once with the turn check's reason", { skip: posixOnly }, async (t) => {
+test("§11 a launched Claude Code run that ends its turn without a result is kept going once with the turn check's reason", async (t) => {
   const { fixture, id, sessionId } = await running(t);
   const { TURN_CHECK_REASON } = await hookModule();
   for (const phrase of ["no person reads", "update_coordination_state", "wait_for_user_gate", "checkpoint_pause", "continue"]) assert.ok(TURN_CHECK_REASON.includes(phrase), `the reason names ${phrase}`);
@@ -44,7 +43,7 @@ test("§11 a launched Claude Code run that ends its turn without a result is kep
   assert.deepEqual(output, { decision: "block", reason: TURN_CHECK_REASON });
 });
 
-test("§11 the turn ends while the run has a result: an open gate of the initiative or a pause the run recorded", { skip: posixOnly }, async (t) => {
+test("§11 the turn ends while the run has a result: an open gate of the initiative or a pause the run recorded", async (t) => {
   const { fixture, id, sessionId } = await running(t);
   // The pause is written as the run's own server writes it, with this fixture's machine folders as its environment.
   fixture.useAsProcessEnv();
@@ -64,7 +63,7 @@ test("§11 the turn ends while the run has a result: an open gate of the initiat
   assert.equal(await decide({ ...gated.fixture.env, PRISM_LAUNCH: gated.id }, stop(gated.sessionId, gated.fixture.root)), null, "an open gate is a result");
 });
 
-test("§12 a stop directly after a block, a stop while a background task runs, and a stop of a session that is not this launch's all end", { skip: posixOnly }, async (t) => {
+test("§12 a stop directly after a block, a stop while a background task runs, and a stop of a session that is not this launch's all end", async (t) => {
   const { fixture, id, sessionId } = await running(t);
   const env = { ...fixture.env, PRISM_REVIEW_APP: "off", PRISM_LAUNCH: id };
   assert.equal(await decide(env, stop(sessionId, fixture.root, { stop_hook_active: true })), null, "one reminder only");
@@ -75,12 +74,12 @@ test("§12 a stop directly after a block, a stop while a background task runs, a
   assert.deepEqual(Object.keys(await decide(env, stop(sessionId, fixture.root, { background_tasks: [{ id: "t1", type: "local_bash", status: "completed" }] })) ?? {}), ["decision", "reason"], "an ended task does not count");
 });
 
-test("§12 a launched Codex session is never kept going", { skip: posixOnly }, async (t) => {
+test("§12 a launched Codex session is never kept going", async (t) => {
   const { fixture, id, sessionId } = await running(t, "codex");
   assert.equal(await decide({ ...fixture.env, PRISM_LAUNCH: id }, stop(sessionId, fixture.root)), null);
 });
 
-test("§11 §12 the hook is registered for Stop in the plugin's hooks, writes the block as JSON, and writes nothing for bad input", { skip: posixOnly }, async (t) => {
+test("§11 §12 the hook is registered for Stop in the plugin's hooks, writes the block as JSON, and writes nothing for bad input", async (t) => {
   const hooks = JSON.parse(await readFile(path.join(ROOT, "hooks/hooks.json"), "utf8"));
   const commands = hooks.hooks.Stop.flatMap((entry) => entry.hooks.map((hook) => hook.command));
   assert.ok(commands.some((command) => command.includes("dist/hooks/keep-runs-to-a-result.mjs")));

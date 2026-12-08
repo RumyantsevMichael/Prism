@@ -8,7 +8,6 @@ import { runCheckout, runFor } from "./fixtures/format-migration-runs.mjs";
 // the split section keeps its number, title, and first requirement, and only a split-out section may take a pattern the source never states.
 // Every host here is a stub on a PATH that holds no real Claude Code or Codex.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 test("requirements.shall counts sentences that say shall, not abbreviations, code spans, or quoted endings", () => {
   const count = (value) => requirementsIn(value).length;
@@ -74,28 +73,28 @@ async function propose(context, source, content) {
   return call("propose_migration", { run, type: "requirements", source: BOUNDS, target: BOUNDS, content, summary: "Splits the first section's requirements.", leftovers: [] });
 }
 
-test("a split that moves a section's first requirement out of it into a new section is misplaced", { skip: posixOnly }, async (context) => {
+test("a split that moves a section's first requirement out of it into a new section is misplaced", async (context) => {
   const content = APPROVED + section(1, "Bound each request", "Event-driven", [CAP]) + second() + section(3, "Bound each request", "Event-driven", [START], "[bounds.md§1](#1), [bounds.md§2](#2)");
   const refused = await propose(context, SOURCE(APPROVED), content);
   assert.equal(refused.value?.code, "migration_misplaced", refused.text);
   assert.ok(refused.value.statements.some((statement) => statement.text === START), refused.text);
 });
 
-test("a section renumbered under its own title into a number the source does not use is misplaced", { skip: posixOnly }, async (context) => {
+test("a section renumbered under its own title into a number the source does not use is misplaced", async (context) => {
   const content = DRAFT + section(1, "Bound each request", "Event-driven", [START]) + second(3) + section(4, "Bound each request", "Ubiquitous", [CAP], "[bounds.md§1](#1), [bounds.md§3](#3)");
   const refused = await propose(context, SOURCE(DRAFT), content);
   assert.equal(refused.value?.code, "migration_misplaced", refused.text);
   assert.ok(refused.value.statements.some((statement) => statement.from === "2. Report a timeout" && statement.to === "3. Report a timeout"), refused.text);
 });
 
-test("a pattern the source never states in a section whose number the source uses is invented", { skip: posixOnly }, async (context) => {
+test("a pattern the source never states in a section whose number the source uses is invented", async (context) => {
   const content = APPROVED + section(1, "Bound each request", "Optional feature", [START]) + second() + section(3, "Bound each request", "Event-driven", [CAP], "[bounds.md§1](#1), [bounds.md§2](#2)");
   const refused = await propose(context, SOURCE(APPROVED), content);
   assert.equal(refused.value?.code, "migration_invented", refused.text);
   assert.match(refused.text, /Optional feature/);
 });
 
-test("a split that keeps the section's number, title, pattern, and first requirement passes", { skip: posixOnly }, async (context) => {
+test("a split that keeps the section's number, title, pattern, and first requirement passes", async (context) => {
   const content = APPROVED + section(1, "Bound each request", "Event-driven", [START]) + second() + section(3, "Bound each request", "Ubiquitous", [CAP], "[bounds.md§1](#1), [bounds.md§2](#2)");
   const proposed = await propose(context, SOURCE(APPROVED), content);
   assert.equal(proposed.refused, false, proposed.text);

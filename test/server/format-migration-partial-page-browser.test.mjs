@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs";
 import { AUDIT, AUDIT_SOURCE, auditProposal, readRun, runCheckout, runFor } from "./fixtures/format-migration-runs.mjs";
-import { escapes, launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { escapes, launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // A format migration run's page and Attention show which files of the run already applied and which did not,
@@ -16,7 +16,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const skip = noBrowser || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const ALL_OR_NONE = /together, or none|or none of them|apply together with the rest|nothing of the run was applied/i;
 

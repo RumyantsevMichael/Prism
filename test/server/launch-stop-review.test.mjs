@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { hostConversation } from "../../dist/server/session/launch-hosts.mjs";
-import { CODEX_THREAD, INITIATIVE, alive, launchFixture, waitFor } from "./fixtures/launched-sessions.mjs";
+import { CODEX_THREAD, INITIATIVE, alive, launchFixture, waitFor, writeStub } from "./fixtures/launched-sessions.mjs";
 
 // Stopping a launched session whose host already ended on its own while its supervisor still drains the host's output,
 // and the interrupt that a run's conversation sends its host for a stop.
@@ -13,7 +12,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-l
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const module = () => import("../../dist/server/session/launched-sessions.mjs");
 
 // A claude stub that starts a child holding its standard output open for a few seconds, reports its session, writes a reason, and exits with code 1.
@@ -38,11 +36,9 @@ async function viewOf(fixture, id) {
 }
 
 // Clause 15.1: a run is stopped only when it ended after a stop request, so a host that failed on its own keeps its failed state.
-test("a stop asked after the host ended on its own, while its output still drains, keeps the run's failed state", { skip: posixOnly }, async (t) => {
+test("a stop asked after the host ended on its own, while its output still drains, keeps the run's failed state", async (t) => {
   const fixture = await launchFixture(t, { hosts: ["claude"] });
-  const host = path.join(fixture.bin, "claude");
-  await writeFile(host, FAILING_HOST);
-  chmodSync(host, 0o755);
+  await writeStub(fixture.bin, "claude", FAILING_HOST);
   const { startLaunch, stopLaunch } = await module();
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
   const [run] = await waitFor(() => fixture.runs("claude").length ? fixture.runs("claude") : null, { what: "the stub to start" });

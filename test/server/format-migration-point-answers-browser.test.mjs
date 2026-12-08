@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { CONFORMING } from "./fixtures/artifact-formats.mjs";
 import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, readRun, runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
-import { escapes, launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { escapes, launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
 // A format migration run's page offers a send for each point and an accept of Prism's recommendations for each file, shows who answered
@@ -16,7 +16,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const skip = noBrowser || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const BILLING = "docs/requirements/billing.md";
 const BILLING_SOURCE = AUDIT_SOURCE.replace("# Audit log", "# Billing log");

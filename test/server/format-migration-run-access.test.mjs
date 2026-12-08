@@ -13,7 +13,6 @@ import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 // A format migration run's session works outside the checkout, so its scoped Prism server serves the run's checkout sources,
 // the project's paths, and the sources' Git history, takes its project from the launch, and reads no other checkout file.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const SECRET = "TOKEN=do-not-move-me\n";
 const RUN_TOOLS = ["fail_migration_run", "finish_migration_run", "get_artifact", "get_migration_run", "propose_migration"];
@@ -58,7 +57,7 @@ async function waitingRun(context) {
   return { root, run: await runFor(call, PATHS.requirements) };
 }
 
-test("clauses 17, 18: the run's server takes its project from the launch, reads the run's checkout source without a store, and refuses every other checkout file", { skip: posixOnly }, async (context) => {
+test("clauses 17, 18: the run's server takes its project from the launch, reads the run's checkout source without a store, and refuses every other checkout file", async (context) => {
   const { root, run } = await waitingRun(context);
   const scoped = await scopedServer(context, root, run);
   assert.deepEqual(await scoped.list(), RUN_TOOLS);
@@ -79,7 +78,7 @@ test("clauses 17, 18: the run's server takes its project from the launch, reads 
   assert.equal(elsewhere.value?.code, "migration_scope", elsewhere.text);
 });
 
-test("clause 19: get_migration_run gives the project's paths, whether a store is configured, and each source's Git history", { skip: posixOnly }, async (context) => {
+test("clause 19: get_migration_run gives the project's paths, whether a store is configured, and each source's Git history", async (context) => {
   const { root, run } = await waitingRun(context);
   const scoped = await scopedServer(context, root, run);
   const { value } = await scoped.call("get_migration_run", { run });

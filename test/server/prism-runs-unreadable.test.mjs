@@ -6,7 +6,6 @@ import { actionOf, apply, listing, runOptionsReview } from "./fixtures/run-optio
 
 // The choice of Prism's own runs when its stored file cannot be read: the page can store a readable choice over it, even the
 // default of any available host, and a file Prism must not replace is refused with its reason.
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const TARGET = "machine:prism-runs";
 const ACTION = "machine.prismRuns";
 const AUTOMATIC = { host: "automatic", provider: null, run: null };
@@ -17,7 +16,7 @@ const current = async (s) => actionOf(await listing(s.base, TARGET, s.headers), 
 const send = async (s, input) => apply(s.base, { action: ACTION, target: TARGET, input, revision: (await current(s)).revision }, s.headers);
 const launch = async (s) => (await import("../../dist/server/session/prism-runs.mjs")).prismRunLaunch({ checkout: s.root, env: s.env });
 
-test("any available host applied over an unreadable choice stores a readable one", { skip: posixOnly }, async (t) => {
+test("any available host applied over an unreadable choice stores a readable one", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   await writeFile(choiceFile(s), "{ not json", { mode: 0o600 });
   const shown = await current(s);
@@ -34,7 +33,7 @@ test("any available host applied over an unreadable choice stores a readable one
   assert.equal((await send(s, AUTOMATIC)).json.applied, null, "a stored any available host is no change");
 });
 
-test("any available host with no stored choice records nothing", { skip: posixOnly }, async (t) => {
+test("any available host with no stored choice records nothing", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const applied = await send(s, AUTOMATIC);
   assert.equal(applied.status, 200);
@@ -42,7 +41,7 @@ test("any available host with no stored choice records nothing", { skip: posixOn
   await assert.rejects(readFile(choiceFile(s)), "nothing is stored");
 });
 
-test("a link or a folder in place of the stored choice is refused with its reason and left alone", { skip: posixOnly }, async (t) => {
+test("a link or a folder in place of the stored choice is refused with its reason and left alone", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const elsewhere = path.join(s.app, "elsewhere.json");
   await writeFile(elsewhere, "kept\n");
