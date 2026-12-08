@@ -115,22 +115,21 @@ function inCloud(context) {
   context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
 }
 
-test("in a cloud session the agent records the user's chat approval with their words", async (context) => {
+// The ask to run a test command outside a sandbox takes only the person's answer in a review app, in a cloud session as in any other.
+const ONLY_REVIEW_APP = "The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, on this or any machine that shares the records; call verify_slice without chatApproval and wait for the answer with wait_for_user_gate.";
+
+test("in a cloud session the ask offers no chat path and a chat approval is refused", async (context) => {
   const root = await project(context);
   await accept(root);
   inCloud(context);
   const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
   assert.equal(asked.status, "approval_needed");
-  assert.equal(asked.chatApproval, true);
-  assert.match(asked.message, /cannot open the review browser/);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", chatApproval: { quote: "Yes, run it." } }), /pass that gate's id as approvalGate/);
-  const passed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } });
-  assert.equal(passed.status, "passed");
+  assert.equal(asked.chatApproval, undefined);
+  assert.match(asked.message, /in a review app/);
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP);
   const state = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
-  assert.equal(state.pending.length, 0);
-  assert.match(state.closed.find((item) => item.id === asked.gateId).reason, /in chat.*"Yes, run it\."/);
-  const approvals = JSON.parse(await readFile(path.join(privateData, "verification-approvals.json"), "utf8"));
-  assert.ok(Object.values(approvals.approved).some((item) => item.gate === asked.gateId && item.via === "chat" && item.quote === "Yes, run it."));
+  assert.ok(state.pending.some((item) => item.id === asked.gateId), "the ask stays open");
+  await assert.rejects(readFile(path.join(privateData, "verification-approvals.json"), "utf8"), { code: "ENOENT" });
 });
 
 test("a session that can open the review browser refuses chat approval", async (context) => {
@@ -138,7 +137,7 @@ test("a session that can open the review browser refuses chat approval", async (
   await accept(root);
   const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
   assert.equal(asked.chatApproval, undefined);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes." } }), (error) => error.code === "chat_approval_unavailable");
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP);
 });
 
 test("an approval answer with a note and no choice neither allows nor declines", async (context) => {

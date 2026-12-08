@@ -1,0 +1,141 @@
+import { mkdir, readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { hostLabel } from "../review/workspace-identity.mjs";
+import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { askingName, gateResolution, LOWEST_STRENGTH, resolutionTarget, withWords } from "./gate-resolutions.mjs";
+import { RECORD_DIRECTORY, readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { readCoordinationState } from "./state.mjs";
+import { parseStoreJson } from "./store-json.mjs";
+
+// The ask to run a test command outside a harness's sandbox is a decision gate whose asking's resolution record says it is a sandbox-exit gate,
+// which only the person's answer in a review app allows. An allow counts only on the machine whose verification asked: this machine's review app folder
+// keeps its asks in sandbox-asks.json, readable only by its owner, and a sandbox-exit resolution that a store sync brings for an asking this file does not name allows nothing here.
+// The approval file that verification kept before this change is read and never written, so every approval it holds still counts, and Prism keeps no approval store of its own.
+
+const ASKS_FILE = "sandbox-asks.json";
+const EARLIER_APPROVALS_FILE = "verification-approvals.json";
+const SCHEMA_VERSION = 1;
+export const SANDBOX_EXIT = "sandbox-exit";
+const ALLOW = "allow";
+
+const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * One ask of this machine: { gate, initiative, askedAt, root, scope?, commands: [{ key, command, cwd, folder }], allowedBy? },
+ * where askedAt is the gate's askedAt, cwd each command's real working folder, scope the finished scope of a dependents' run,
+ * and allowedBy the resolution that allowed it once verification counted it.
+ */
+export type SandboxAsk = { gate: string; initiative: string; askedAt: string; root: string; scope?: string; commands: { key: string; command: string; cwd: string; folder: string }[]; allowedBy?: any };
+
+/** The plugin data folder that verification read its approvals from before this change, where its log folder stays too. */
+export function dataDirectoryOf(dataDirectory: any) {
+  return dataDirectory || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), RECORD_DIRECTORY);
+}
+
+async function exists(folder: string) {
+  try { return (await stat(folder)).isDirectory(); } catch { return false; }
+}
+
+/**
+ * Run an action on this machine's asks under the file's lock, and write them back, readable only by their owner, when the action changed them.
+ * An ask none of whose folders exists any more can run nothing, so it is dropped; the same folder made again asks again.
+ */
+export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Promise<T>, makeError?: any): Promise<T> {
+  const directory = reviewAppDirectory();
+  await mkdir(directory, { recursive: true });
+  const target = path.join(directory, ASKS_FILE);
+  return withArtifactLock(target, () => withFileLock(target, async () => {
+    let stored: any;
+    try { stored = parseStoreJson(await readFile(target, "utf8")); } catch { stored = null; }
+    const read: SandboxAsk[] = isRecord(stored) && stored.schemaVersion === SCHEMA_VERSION && Array.isArray(stored.asks) ? stored.asks.filter(isAsk) : [];
+    const asks: SandboxAsk[] = [];
+    for (const ask of read) if ((await Promise.all(ask.commands.map((item) => exists(item.cwd)))).some(Boolean)) asks.push(ask);
+    const before = JSON.stringify(read);
+    const result = await action(asks);
+    if (JSON.stringify(asks) !== before) await writeAtomically(target, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, asks }, null, 2)}\n`, { mode: 0o600 });
+    return result;
+  }, makeError));
+}
+
+function isAsk(value: any): value is SandboxAsk {
+  return isRecord(value) && typeof value.gate === "string" && typeof value.initiative === "string" && typeof value.askedAt === "string" && typeof value.root === "string"
+    && Array.isArray(value.commands) && value.commands.length > 0
+    && value.commands.every((item: any) => isRecord(item) && typeof item.key === "string" && typeof item.command === "string" && typeof item.cwd === "string" && typeof item.folder === "string");
+}
+
+/** The earlier approval file as verification left it, { approved, requests }, read only; a missing or unreadable file approves and asks nothing. */
+export async function readEarlierApprovals(dataDirectory: any) {
+  try {
+    const stored = parseStoreJson(await readFile(path.join(dataDirectoryOf(dataDirectory), EARLIER_APPROVALS_FILE), "utf8"));
+    if (isRecord(stored) && stored.schemaVersion === 1 && isRecord(stored.approved) && isRecord(stored.requests)) return { approved: stored.approved, requests: stored.requests };
+  } catch { /* A missing or unreadable file approves nothing. */ }
+  return { approved: {} as Record<string, any>, requests: {} as Record<string, any> };
+}
+
+/**
+ * An approval of the earlier file read as the resolution that allowed its command: the review app's with a null entry,
+ * or a quoted answer with its quote where the agent recorded it from the chat, with recorded false and this machine as the recording machine.
+ */
+export function earlierResolution(entry: any) {
+  const gate = typeof entry?.gate === "string" ? entry.gate : null;
+  const quoted = entry?.via === "chat";
+  return withWords({
+    gate,
+    askedAt: null,
+    target: null,
+    kind: SANDBOX_EXIT,
+    outcome: "answered",
+    choice: ALLOW,
+    note: null,
+    resolver: quoted ? "quoted-answer" : "review-app",
+    evidence: quoted ? { quote: typeof entry.quote === "string" ? entry.quote : "" } : { entry: null, by: null },
+    strength: LOWEST_STRENGTH,
+    identity: null,
+    recordedBy: { machine: hostLabel(), harness: null, checkout: null },
+    at: typeof entry?.approvedAt === "string" ? entry.approvedAt : null
+  }, false);
+}
+
+/** The resolution that already allows a command in a folder on this machine, by its key: an ask this machine counted, or the earlier file's approval, or null. */
+export function allowedResolution(asks: SandboxAsk[], earlier: { approved: Record<string, any> }, key: string) {
+  const counted = asks.find((ask) => ask.allowedBy && ask.commands.some((item) => item.key === key));
+  if (counted) return counted.allowedBy;
+  const approved = earlier.approved[key];
+  return isRecord(approved) ? earlierResolution(approved) : null;
+}
+
+/**
+ * Records beside the gate that its asking is a sandbox exit, with the commands it allows and their project-relative folders, and no resolution yet.
+ * A record already at the asking's path, such as the person's answer that arrived first, stays as it is.
+ */
+export async function recordSandboxAsk(root: string, initiative: string, gate: { id: string; askedAt: string }, allows: { command: string; folder: string }[]) {
+  const key = { kind: "resolution", initiative, gate: gate.id, asking: askingName(gate.askedAt) };
+  await withRecordLock(root, key, async () => {
+    const { bytes } = await readRecord(root, key);
+    if (bytes !== null) return;
+    const record = { schemaVersion: SCHEMA_VERSION, gate: gate.id, askedAt: gate.askedAt, target: resolutionTarget({ initiative, gate: gate.id }), kind: SANDBOX_EXIT, allows: allows.map(({ command, folder }) => ({ command, folder })) };
+    await writeRecord(root, key, `${JSON.stringify(record, null, 2)}\n`);
+  });
+}
+
+/** A gate of an initiative's coordination state, pending or closed, with whether it is pending, or null when the state holds no such gate. */
+export async function stateGate(root: string, initiative: string, id: string) {
+  const state = (await readCoordinationState({ projectRoot: root, initiative }).catch(() => null))?.state;
+  const pending = (state?.pending ?? []).find((item: any) => isRecord(item) && item.id === id);
+  if (pending) return { gate: pending, pending: true, history: state?.history ?? [] };
+  const closed = [...(state?.closed ?? [])].reverse().find((item: any) => isRecord(item) && item.id === id);
+  return closed ? { gate: closed, pending: false, history: state?.history ?? [] } : null;
+}
+
+/** The resolution of an ask's own asking, by its gate and ask time: the record of that asking, or what the gate in the state reads as, or null while nobody answered. */
+export async function askResolution(root: string, ask: { gate: string; initiative: string; askedAt: string }) {
+  const found = await stateGate(root, ask.initiative, ask.gate);
+  // A gate whose state names another asking is not this ask's gate, so only the record of this ask's asking reads for it.
+  const gate = found && found.gate.askedAt === ask.askedAt ? found.gate : null;
+  return gateResolution(root, { initiative: ask.initiative, gate: ask.gate, askedAt: ask.askedAt }, gate, { kind: SANDBOX_EXIT, history: gate ? found!.history : [] });
+}
+
+/** Whether a resolution allows: only the person's answer in a review app with the choice allow does. */
+export const allows = (resolution: any) => resolution?.resolver === "review-app" && resolution.outcome === "answered" && resolution.choice === ALLOW;

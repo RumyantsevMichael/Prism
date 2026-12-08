@@ -64,7 +64,7 @@ async function ship(root) {
 
 const BILLING_WEB = ["## Components", "- shared: packages/shared", `  - Test command: ${command("shared")}`, "- billing: packages/billing", `  - Test command: ${command("billing")}`, "  - Depends on: shared", "- web: apps/web", "  - Depends on: billing", ""].join("\n");
 
-test("a chat answer allows only the pairs that the chat question named", async (context) => {
+test("a review app allow allows only the pairs that its question named, and a chat answer allows none", async (context) => {
   const root = await sharedScope(context, BILLING_WEB);
   process.env.CLAUDE_CODE_REMOTE = "true";
   try {
@@ -76,9 +76,12 @@ test("a chat answer allows only the pairs that the chat question named", async (
     assert.equal(second.status, "approval_needed");
     assert.notEqual(second.gateId, first.gateId);
     assert.deepEqual(second.commands.map((item) => item.folder), ["packages/billing"]);
-    assert.ok(!second.message.includes(`${command("root", 0)} in the project root`), "the chat question names only billing");
-    assert.equal((await verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId, chatApproval: { quote: `Yes, run ${command("billing")} in packages/billing.` } })).status, "passed");
-    // web depends on billing again, and its root command in the project root was never named in an answered chat question.
+    assert.ok(!second.message.includes(`${command("root", 0)} in the project root`), "the question names only billing");
+    assert.equal(second.chatApproval, undefined, "a cloud session's ask offers no chat path");
+    await assert.rejects(verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId, chatApproval: { quote: `Yes, run ${command("billing")} in packages/billing.` } }), (error) => error.code === "resolution_not_accepted");
+    await allow(root, second.gateId);
+    assert.equal((await verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId })).status, "passed");
+    // web depends on billing again, and its root command in the project root was never named in an answered question.
     await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: BILLING_WEB }));
     const third = await verify(root, INITIATIVE, { dependents: true });
     assert.equal(third.status, "approval_needed");
