@@ -1576,6 +1576,11 @@ async function recordReviewAppResolution(projectRoot: string, initiative: string
   const key = askingKey(initiative, gate);
   const kind = gateKindOf(gate, { workItems: await workItemGates(projectRoot, initiative), record: await readResolutionRecord(projectRoot, key) });
   await recordResolution(projectRoot, key, reviewAppResolution({ kind, answer, entry }));
+  // This machine's ask of a sandbox exit keeps the question and option as this page showed them, which verification compares with the question Prism asked.
+  if (kind === "sandbox-exit" && answer) {
+    const { recordShownAnswer } = await import("./sandbox-asks.mjs");
+    await recordShownAnswer(initiative, gate, answer.choice).catch(() => {});
+  }
 }
 
 // The recovery note is a human document, so it sits in the slice's plans folder beside slice.md, in the record store when the project names one.

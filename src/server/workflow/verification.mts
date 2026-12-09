@@ -15,8 +15,8 @@ import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design
 import { readCoordinationState, updateCoordinationState } from "./state.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
-import { KIND_ACCEPTS, shownDigest } from "./gate-resolutions.mjs";
-import { allowedResolution, allows as allowsCommand, askResolution, dataDirectoryOf, readEarlierApprovals, recordSandboxAsk, SANDBOX_EXIT, stateGate, withSandboxAsks, type SandboxAsk } from "./sandbox-asks.mjs";
+import { KIND_ACCEPTS } from "./gate-resolutions.mjs";
+import { allowedResolution, allows as allowsCommand, askResolution, chosenOption, dataDirectoryOf, readEarlierApprovals, recordSandboxAsk, sameShown, SANDBOX_EXIT, shownQuestion, stateGate, withSandboxAsks, type SandboxAsk } from "./sandbox-asks.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
@@ -212,20 +212,20 @@ async function earlierAsk(root: string, id: string, request: any): Promise<Sandb
  * An answer ends the ask, so its gate is resolved, and a counted allow stays in this machine's asks.
  */
 async function askStanding(root: string, ask: SandboxAsk) {
-  // An answer counts only for the words verification asked with: a gate whose question, context, options, or recommendation changed since then,
-  // or that its state no longer holds, ends this ask without counting its answer, and verification asks again.
-  if (ask.shown !== undefined) {
-    const found = await stateGate(root, ask.initiative, ask.gate);
-    if (!found || found.gate.askedAt !== ask.askedAt || shownDigest(found.gate) !== ask.shown) {
-      if (found?.pending) await gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate, ...(found.gate.answer ? {} : { reason: CHANGED_ASK }) }] }).catch(() => {});
-      return null;
-    }
+  // An answer counts only for the question exactly as Prism asked it: what this machine's review page showed when the person answered, or else the gate as its state holds it,
+  // must match Prism's own copy, and an allow must pick Prism's own allow option; otherwise the gate closes, this ask ends without counting, and verification asks again.
+  const found = ask.asked ? await stateGate(root, ask.initiative, ask.gate) : null;
+  const mismatched = () => (found?.pending ? gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate, reason: MISMATCHED_ANSWER_REASON }] }).catch(() => {}) : Promise.resolve()).then(() => null);
+  if (ask.asked) {
+    const stated = found && found.gate.askedAt === ask.askedAt ? shownQuestion(found.gate) : null;
+    if (!sameShown(stated, ask.asked) || (ask.answered && !sameShown(ask.answered.shown, ask.asked))) return mismatched();
   }
   const resolution = await askResolution(root, ask);
   if (!resolution) return (await stateGate(root, ask.initiative, ask.gate))?.pending ? { status: "approval_needed" } : null;
   const resolve = () => gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate }] }).catch(() => {});
   const pending = (await stateGate(root, ask.initiative, ask.gate))?.pending;
   if (allowsCommand(resolution)) {
+    if (ask.asked && ask.answered && !sameShown(ask.answered.chosen, chosenOption(ask.asked, ALLOW))) return mismatched();
     if (pending) await resolve();
     return { allowedBy: resolution };
   }
@@ -237,14 +237,7 @@ async function askStanding(root: string, ask: SandboxAsk) {
   return null;
 }
 
-const CHANGED_ASK = "The question no longer showed the test command that verification asked about, so verification asked again with a new question.";
-
-// What the gate that an ask opened shows the person, as its coordination state holds it.
-async function shownOf(root: string, initiative: string, id: string) {
-  const found = await stateGate(root, initiative, id);
-  if (!found) throw fail("invalid_state", `The ask ${id} is not in the coordination state, so Prism cannot keep it.`);
-  return shownDigest(found.gate);
-}
+const MISMATCHED_ANSWER_REASON = "No answer in a review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
 
 // Only the person's answer in a review app allows a command, and only on the machine whose verification asked: this machine's asks, or the earlier approval file, which Prism never writes.
 // An approval is keyed by the real working folder and the command text, so an approval given before components existed, keyed by the project root, still allows that command there.
@@ -280,14 +273,15 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
       if (own) asks.splice(asks.indexOf(ask), 1);
       if (standing) return { approved: false, key, status: standing.status, gateId: ask.gate, note: standing.note };
     }
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: APPROVAL_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const operation = { op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: APPROVAL_CONTEXT, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification on this machine that uses this exact command in this folder." },
       { id: DECLINE, label: "Decline", consequence: "Prism does not run it, and the slice stays unverified until the command changes or you allow it." }
-    ], recommended: APPROVAL_RECOMMENDATION }] });
+    ], recommended: APPROVAL_RECOMMENDATION };
+    const opened = await gateChange(root, initiative, { gateOperations: [operation] });
     const gate = opened.openedGates[0];
     const askedAt = await askedAtOf(root, initiative, gate);
     await recordSandboxAsk(root, initiative, { id: gate.id, askedAt }, [{ command, folder }]);
-    asks.push({ gate: gate.id, initiative, askedAt, root, shown: await shownOf(root, initiative, gate.id), commands: [{ key, command, cwd, folder }] });
+    asks.push({ gate: gate.id, initiative, askedAt, root, asked: shownQuestion(operation), commands: [{ key, command, cwd, folder }] });
     return { approved: false, key, status: "approval_needed", gateId: gate.id };
   });
 }
@@ -783,14 +777,15 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       if (standing) return { approved: false, status: "approval_unclear", gateId: ask.gate, pending, note: standing.note };
     }
     const key = digest(pending.map((pair: any) => pair.key).sort().join("\n"));
-    const opened = await gateChange(root, initiative, { gateOperations: [{ op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
+    const operation = { op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there on this machine." },
       { id: DECLINE, label: "Decline", consequence: "Prism runs none of them, and the components they test block shipping until a later run passes." }
-    ], recommended: APPROVAL_RECOMMENDATION }] });
+    ], recommended: APPROVAL_RECOMMENDATION };
+    const opened = await gateChange(root, initiative, { gateOperations: [operation] });
     const gate = opened.openedGates[0];
     const askedAt = await askedAtOf(root, initiative, gate);
     await recordSandboxAsk(root, initiative, { id: gate.id, askedAt }, pending.map(({ command, folder }: { command: string; folder: string }) => ({ command, folder })));
-    asks.push({ gate: gate.id, initiative, askedAt, root, scope, shown: await shownOf(root, initiative, gate.id), commands: pending.map(({ key: pairKey, command, cwd, folder }: any) => ({ key: pairKey, command, cwd, folder })) });
+    asks.push({ gate: gate.id, initiative, askedAt, root, scope, asked: shownQuestion(operation), commands: pending.map(({ key: pairKey, command, cwd, folder }: any) => ({ key: pairKey, command, cwd, folder })) });
     return { approved: false, status: "approval_needed", gateId: gate.id, pending };
   });
 }

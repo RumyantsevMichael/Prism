@@ -23,11 +23,50 @@ const ALLOW = "allow";
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /**
- * One ask of this machine: { gate, initiative, askedAt, root, scope?, shown?, commands: [{ key, command, cwd, folder }], allowedBy? },
+ * One ask of this machine: { gate, initiative, askedAt, root, scope?, asked?, answered?, commands: [{ key, command, cwd, folder }], allowedBy? },
  * where askedAt is the gate's askedAt, cwd each command's real working folder, scope the finished scope of a dependents' run,
- * shown the digest of what the gate showed the person when verification asked, and allowedBy the resolution that allowed it once verification counted it.
+ * asked Prism's own copy of the question as verification asked it, answered the question and chosen option as this machine's review page showed them when the person answered,
+ * and allowedBy the resolution that allowed it once verification counted it.
  */
-export type SandboxAsk = { gate: string; initiative: string; askedAt: string; root: string; scope?: string; shown?: string; commands: { key: string; command: string; cwd: string; folder: string }[]; allowedBy?: any };
+export type SandboxAsk = { gate: string; initiative: string; askedAt: string; root: string; scope?: string; asked?: ShownQuestion; answered?: { shown: ShownQuestion; chosen: ShownOption | null }; commands: { key: string; command: string; cwd: string; folder: string }[]; allowedBy?: any };
+
+export interface ShownOption { id: string | null; label: string | null; consequence: string | null }
+export interface ShownQuestion { kind: string | null; question: string | null; context: string | null; options: ShownOption[]; recommended: { option: string | null; reason: string | null } | null }
+
+const textOrNull = (value: any) => (typeof value === "string" ? value : null);
+const optionOf = (item: any): ShownOption => ({ id: textOrNull(item?.id), label: textOrNull(item?.label), consequence: textOrNull(item?.consequence) });
+
+// The agent may reword a gate or swap its options' labels in the coordination state that the review page reads, so that a person who reads Decline picks allow:
+// verification keeps its own copy of the question it asked here, outside the project, and counts an answer only when what the page showed matches it exactly.
+
+/** A gate's question as a review page shows it: its kind, question, context, options with their labels and consequences, and recommendation. */
+export function shownQuestion(gate: any): ShownQuestion {
+  const recommended = isRecord(gate?.recommended) ? { option: textOrNull(gate.recommended.option), reason: textOrNull(gate.recommended.reason) } : null;
+  return { kind: textOrNull(gate?.kind), question: textOrNull(gate?.question), context: textOrNull(gate?.context), options: Array.isArray(gate?.options) ? gate.options.map(optionOf) : [], recommended };
+}
+
+/** The option of a shown question whose id is the choice, or null. */
+export function chosenOption(shown: ShownQuestion, choice: any): ShownOption | null {
+  return typeof choice === "string" ? shown.options.find((item) => item.id === choice) ?? null : null;
+}
+
+const canonical = (value: any): string => JSON.stringify(value, (_key, item) => (isRecord(item) ? Object.fromEntries(Object.keys(item).sort().map((name) => [name, item[name]])) : item));
+
+/** Whether two shown questions, or two options, are the same, field by field. */
+export const sameShown = (left: any, right: any) => left != null && right != null && canonical(left) === canonical(right);
+
+/**
+ * Keeps, beside this machine's ask of the gate's asking, the question and the chosen option as this machine's review page showed them when the person answered,
+ * so verification compares what the person saw, not what the coordination state holds later. An answer to a gate this machine did not ask changes nothing.
+ */
+export async function recordShownAnswer(initiative: string, gate: any, choice: any) {
+  await withSandboxAsks((asks) => {
+    const position = asks.findIndex((ask) => ask.initiative === initiative && ask.gate === gate?.id && ask.askedAt === gate?.askedAt && !ask.allowedBy);
+    if (position === -1) return;
+    const shown = shownQuestion(gate);
+    asks.splice(position, 1, { ...asks[position], answered: { shown, chosen: chosenOption(shown, choice) } });
+  });
+}
 
 /** The plugin data folder that verification read its approvals from before this change, where its log folder stays too. */
 export function dataDirectoryOf(dataDirectory: any) {
@@ -57,7 +96,7 @@ export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Pro
 
 function isAsk(value: any): value is SandboxAsk {
   return isRecord(value) && typeof value.gate === "string" && typeof value.initiative === "string" && typeof value.askedAt === "string" && typeof value.root === "string"
-    && (value.shown === undefined || typeof value.shown === "string") && Array.isArray(value.commands) && value.commands.length > 0
+    && (value.asked === undefined || isRecord(value.asked)) && (value.answered === undefined || (isRecord(value.answered) && isRecord(value.answered.shown))) && Array.isArray(value.commands) && value.commands.length > 0
     && value.commands.every((item: any) => isRecord(item) && typeof item.key === "string" && typeof item.command === "string" && typeof item.cwd === "string" && typeof item.folder === "string");
 }
 

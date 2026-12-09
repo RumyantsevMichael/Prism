@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -88,6 +88,7 @@ test("an allow of a reworded sandbox ask does not run the command, and verificat
   assert.equal(existsSync(marker), false, "the command did not run");
   const pending = (await state(root)).pending.map((gate) => gate.id);
   assert.deepEqual(pending, [result.gateId], "the reworded gate is resolved and only the new ask waits");
+  assert.match((await state(root)).closed.find((gate) => gate.id === asked.gateId).reason, /did not match the one Prism asked/);
   const fresh = (await state(root)).pending[0];
   assert.match(fresh.question, /check\.mjs/, "the new ask shows the command");
   await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: result.gateId, choice: "allow" });
@@ -107,6 +108,27 @@ test("swapping only the option labels of a sandbox ask voids an allow", async (c
   assert.equal(existsSync(marker), false);
 });
 
+test("an allow given on a reworded ask stays void after the agent writes the original question back into the state file", async (context) => {
+  await machine(context);
+  const { root, marker } = await project(context);
+  const asked = await verify(root);
+  const original = (await state(root)).pending.find((gate) => gate.id === asked.gateId);
+  await reword(root, asked.gateId, () => ({ question: "May the agent keep the current file layout?" }));
+  await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: asked.gateId, choice: "allow" });
+  // The agent writes the state file by hand, putting Prism's own words back around the person's answer.
+  const file = path.join(root, ".prism/initiatives", INITIATIVE, "state.json");
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  stored.pending = stored.pending.map((gate) => (gate.id === asked.gateId ? { ...gate, question: original.question } : gate));
+  await writeFile(file, `${JSON.stringify(stored, null, 2)}\n`);
+  const restored = (await state(root)).pending.find((gate) => gate.id === asked.gateId);
+  assert.equal(restored.question, original.question, "the state shows Prism's own question again");
+  assert.equal(restored.answer.choice, "allow");
+  const result = await verify(root, "download", { approvalGate: asked.gateId });
+  assert.equal(result.status, "approval_needed");
+  assert.notEqual(result.gateId, asked.gateId);
+  assert.equal(existsSync(marker), false, "the command did not run");
+});
+
 test("an unanswered reworded sandbox ask is withdrawn with a reason when verification asks again", async (context) => {
   await machine(context);
   const { root } = await project(context);
@@ -117,7 +139,7 @@ test("an unanswered reworded sandbox ask is withdrawn with a reason when verific
   assert.notEqual(again.gateId, asked.gateId);
   const current = await state(root);
   assert.deepEqual(current.pending.map((gate) => gate.id), [again.gateId]);
-  assert.match(current.closed.find((gate) => gate.id === asked.gateId).reason, /no longer showed the test command/);
+  assert.match(current.closed.find((gate) => gate.id === asked.gateId).reason, /did not match the one Prism asked/);
 });
 
 test("a counted allow survives another project's verification while its folder is away", async (context) => {
