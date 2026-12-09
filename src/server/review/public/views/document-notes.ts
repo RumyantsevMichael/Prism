@@ -740,11 +740,13 @@ class Controller {
   }
 
   // The live region that announces the message about a selection across blocks: it is in the page, empty, before any message, so assistive technology announces the text it gets.
-  // It sits at the end of the page's body rather than in the document, so a drawing of the document again does not replace it and it never joins a selection there.
+  // It sits right after the notes' root rather than in it, so a drawing of the document again does not replace it and it never joins a selection there.
+  // It stays in the same container as the document, so it is exposed wherever the document is, also in the phone's modal bottom sheet, which makes the rest of the page inert.
   mountCrossLive() {
     this.crossLive?.remove();
     this.crossLive = make("div", { class: "sr-only", role: "status", "data-note-cross-live": this.place });
-    document.body.append(this.crossLive);
+    if (this.options.root.parentElement) this.options.root.after(this.crossLive);
+    else document.body.append(this.crossLive);
   }
 
   // In the narrow layout a selection across blocks says so in the flow, right after the block where it starts, and opens no composer.

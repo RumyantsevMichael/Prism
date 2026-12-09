@@ -4,7 +4,7 @@ import test from "node:test";
 import { isolateGit, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
-import { INDEX, openInPanel, panel, project, selectInPanel, tab } from "./fixtures/side-panel-notes.mjs";
+import { INDEX, openInPanel, panel, project, selectInPage, selectInPanel, tab } from "./fixtures/side-panel-notes.mjs";
 
 // Where notes in the side panel draw around the document: a heading the panel scrolls to stops below the sticky document toolbar,
 // and the message about a selection across two blocks stays out of that selection and reaches assistive technology through a live region.
@@ -72,3 +72,36 @@ test("the message about a selection across two blocks is not part of that select
   assert.equal((await live.textContent()).trim(), "", "the live region empties with the message");
   assert.deepEqual(page.errors, []);
 });
+
+// The live region is exposed to assistive technology wherever the panel is: beside the page on a wide window, and inside the modal bottom sheet on a phone, which makes the rest of the page inert.
+for (const width of [1440, 390]) {
+  test(`at ${width} px the panel's live region is in the accessibility tree with the message about a selection across two blocks`, { skip: noBrowser, timeout: 180000 }, async (context) => {
+    const { review } = await project(context);
+    const page = await tab(context, review, INDEX, { width });
+    await openInPanel(page, "the billing plan");
+    const live = page.locator("[role='status'][data-note-cross-live='panel']");
+    assert.equal(await live.count(), 1, "the panel's live region is in the page before any selection");
+    if (width <= 720) assert.equal(await live.evaluate((element) => Boolean(element.closest("#side-panel-sheet"))), true, "on a phone the live region is inside the bottom sheet");
+    assert.equal(await live.evaluate((element) => Boolean(element.closest("#side-panel-body, #artifact"))), false, "the live region is outside the documents");
+    await selectInPage(page, "#side-panel-body", 2, "payer waits", 3, "First item.");
+    await panel(page).locator("[data-note-cross]").waitFor({ timeout: 15000 });
+    await settled(() => live.textContent(), (text) => text.includes("A note covers words within one block."));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Accessibility.enable");
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "document.querySelector(\"[data-note-cross-live='panel']\")" });
+    const { nodes: [region] } = await cdp.send("Accessibility.getPartialAXTree", { objectId: result.objectId, fetchRelatives: false });
+    assert.equal(region.ignored, false, `the live region is not ignored (${JSON.stringify(region.ignoredReasons ?? [])})`);
+    assert.equal(region.role?.value, "status");
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    const names = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (!node.ignored && node.name?.value) names.push(node.name.value);
+      for (const child of node.childIds ?? []) walk(byId.get(child));
+    };
+    walk(byId.get(region.nodeId));
+    assert.ok(names.some((name) => name.includes("A note covers words within one block.")), `the live region exposes the message (${JSON.stringify(names)})`);
+    assert.deepEqual(page.errors, []);
+  });
+}
