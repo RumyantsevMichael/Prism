@@ -201,9 +201,12 @@ const noReviewApp = () => reviewAppReach().reachable === "unreachable";
 export const CHAT_ELSEWHERE = "chatApproval answers only an ask that this machine's verification made and keeps; call verify_slice without approvalGate and chatApproval to ask again.";
 const QUOTE_DID_NOT_COUNT = "The person's chat answer did not count: this gate no longer shows the question Prism asked, so Prism closed it and asks again.";
 
-/** This machine's own open ask that a chat answer names by its gate: one that keeps Prism's copy of its question and has not counted an allow, or a validation_failed refusal. */
-function ownChatAsk(asks: SandboxAsk[], approvalGate: any) {
-  const ask = approvalGate ? asks.find((item) => item.gate === approvalGate && !item.allowedBy && item.asked) : undefined;
+/**
+ * This machine's own open ask that a chat answer names by its gate, of this project and initiative and of this dependents' scope or of no scope: one that keeps Prism's copy of its question
+ * and has not counted an allow, or a validation_failed refusal. Gate ids are unique only within an initiative, so the project, initiative, and scope keep another initiative's ask out.
+ */
+function ownChatAsk(asks: SandboxAsk[], approvalGate: any, root: string, initiative: string, scope?: string) {
+  const ask = approvalGate ? asks.find((item) => item.gate === approvalGate && item.root === root && item.initiative === initiative && item.scope === scope && !item.allowedBy && item.asked) : undefined;
   if (!ask) throw fail("validation_failed", CHAT_ELSEWHERE);
   return ask;
 }
@@ -275,7 +278,7 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
     let ask: SandboxAsk | null = null;
     let chatEnded = false;
     if (chatApproval) {
-      const own = ownChatAsk(asks, approvalGate);
+      const own = ownChatAsk(asks, approvalGate, root, initiative);
       if (asksOther(own)) throw mismatch();
       const allowedBy = await chatAllow(root, own, chatApproval.quote);
       if (allowedBy) {
@@ -287,7 +290,7 @@ async function approval({ root, initiative, slice, command, folder, declaredFold
     }
     const allowedBy = allowedResolution(asks, earlier, key);
     if (allowedBy) return { approved: true, key, allowedBy };
-    const named = approvalGate && !chatEnded ? asks.find((item) => item.gate === approvalGate && !item.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    const named = approvalGate && !chatEnded ? asks.find((item) => item.gate === approvalGate && item.initiative === initiative && !item.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
     if (named && asksOther(named)) throw mismatch();
     ask = named ?? asks.find((item) => !item.allowedBy && item.scope === undefined && item.initiative === initiative && item.commands.length === 1 && item.commands[0].key === key) ?? null;
     if (!ask) {
@@ -791,7 +794,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
     const placedCommands = (ask: SandboxAsk) => ask.commands.map((item) => { const pair = pairs.find((candidate: any) => candidate.key === item.key); return pair ? { key: pair.key, command: pair.command, cwd: pair.cwd, folder: pair.folder } : item; }).filter((item) => item.cwd);
     let chatEnded = false;
     if (chatApproval) {
-      const own = ownChatAsk(asks, approvalGate);
+      const own = ownChatAsk(asks, approvalGate, root, initiative, scope);
       if (!covers(own)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
       const quoted = await chatAllow(root, own, chatApproval.quote);
       if (quoted) {
@@ -804,7 +807,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       pending = allowedNow();
     }
     if (!pending.length) return { approved: true, declined: new Set(), gateId: null, allowedBy };
-    const named = approvalGate && !chatEnded ? asks.find((ask) => ask.gate === approvalGate && !ask.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    const named = approvalGate && !chatEnded ? asks.find((ask) => ask.gate === approvalGate && ask.initiative === initiative && !ask.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
     if (named && !covers(named)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
     let ask: SandboxAsk | null = named ?? asks.find((item) => covers(item)) ?? null;
     if (!ask) {
