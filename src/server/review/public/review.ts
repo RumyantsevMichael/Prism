@@ -4247,12 +4247,18 @@ async function initialize() {
       });
     },
     closeNotes: () => closeDocumentNotes("panel"),
+    // The panel's own view state of each document, which keeps whether its changes show apart from the page's choice, for as long as the page stays loaded.
+    viewState: (ref: any) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      return panelStates.get(ref);
+    },
     // The panel draws a diagram as the same card its page shows, without the name its header already gives, and fitted to the panel's width.
     mountDiagram: async (target: any, diagram: any) => {
       const section = diagramCard(diagram, { compact: true });
       target.appendChild(section);
       await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section, { fit: true });
     },
+    // Open as tab, and Open page to answer of an approval waiting on the document, open the document's page.
     onOpenTab: (ref: any, anchor: any) => {
       pendingAnchor = anchor ? { path: ref, anchor } : null;
       // The file moves into its page, so the panel closes rather than showing it twice.
