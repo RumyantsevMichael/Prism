@@ -9,10 +9,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { splitEvidence } from "./fixtures/split-evidence.mjs";
 
-// Requirements: docs/requirements/gate-resolution.md §9, §10, §11, §21, §24.
-// Contract: docs/plans/shared-gate-resolution/slice.md clauses 25 to 30 and 34.
-// The ask to run a test command outside a harness's sandbox is answered only in a review app, counts only on the machine whose
-// verification asked, keeps every approval of the earlier approval file without writing it, and keeps no approval store of its own.
+// Requirements: docs/requirements/gate-resolution.md §9, §11, §21, §24, §27.
+// Contract: docs/plans/shared-gate-resolution/slice.md clauses 7, 25 to 30, and 34.
+// The ask to run a test command outside a harness's sandbox is answered in a review app, or, only where no review app is reachable, by the person's
+// chat answer that the agent quotes for this machine's own ask while it still reads as the question Prism asked; an allow counts only on the machine
+// whose verification asked, every approval of the earlier approval file still counts without that file being written, and no approval store of its own is kept.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-sandbox-ask-data-")));
 process.env.PLUGIN_DATA = privateData;
@@ -113,28 +114,109 @@ test("clauses 27, 30: the person's review app allow runs the command, and every 
   assert.equal(existsSync(APPROVALS), false, "no approval file is written");
 });
 
-test("clause 26: chatApproval is refused, and a cloud session's ask offers no chat path", async (context) => {
+// The session reads a review app as reachable, unreachable, or unknown through clause 15's sources, set here for one test.
+function reach(context, value) {
+  delete process.env.CLAUDE_CODE_REMOTE;
+  delete process.env.PRISM_REVIEW_APP_REACHABLE;
+  if (value === "unreachable") process.env.CLAUDE_CODE_REMOTE = "true";
+  if (value === "reachable") process.env.PRISM_REVIEW_APP_REACHABLE = "yes";
+  context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; delete process.env.PRISM_REVIEW_APP_REACHABLE; });
+}
+const coordination = async (root) => (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
+// An agent's pending replacement that keeps the gate's id, askedAt, and kind but changes what the person sees.
+async function reword(root, id, question) {
+  const current = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
+  const pending = current.state.pending.map((gate) => (gate.id === id ? { ...gate, question } : gate));
+  await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: current.revision, changes: { pending } });
+}
+const QUOTE = "ok, go ahead and run that one";
+const CHAT_ELSEWHERE = "chatApproval answers only an ask that this machine's verification made and keeps; call verify_slice without approvalGate and chatApproval to ask again.";
+
+test("clause 26: where a review app is reachable, or Prism cannot tell, chatApproval is refused and the ask offers no chat path", async (context) => {
   await machine(context);
-  const root = await project(context);
-  process.env.CLAUDE_CODE_REMOTE = "true";
-  context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
-  const asked = await verify(root);
-  assert.equal(asked.status, "approval_needed");
-  assert.equal(asked.chatApproval, undefined);
-  await assert.rejects(verify(root, "download", { approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP);
-  assert.ok((await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.some((item) => item.id === asked.gateId), "the ask stays open");
+  for (const value of ["reachable", "unknown"]) {
+    reach(context, value);
+    const root = await project(context);
+    const asked = await verify(root);
+    assert.equal(asked.status, "approval_needed");
+    assert.equal(asked.chatApproval, undefined, `a ${value} review app offers no chat path`);
+    await assert.rejects(verify(root, "download", { approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP && error.kind === "sandbox-exit" && error.resolver === "quoted-answer");
+    assert.ok((await coordination(root)).pending.some((item) => item.id === asked.gateId), "the ask stays open");
+    assert.equal(readJson(resolutionFile(root, asked.gateId)).resolver, undefined, "no resolution is recorded");
+  }
 });
 
-test("clauses 7, 9: an agent cannot quote the person's allow into the ask, even where no review app is reachable", async (context) => {
+test("clauses 26, 27, 30: where no review app is reachable, the person's quoted chat answer to this machine's ask allows the command here as a quoted answer", async (context) => {
+  await machine(context);
+  reach(context, "unreachable");
+  const root = await project(context);
+  const asked = await verify(root);
+  assert.equal(asked.status, "approval_needed");
+  assert.equal(asked.chatApproval, true, "a session that reaches no review app is offered the chat path");
+  assert.ok(asked.message.includes(COMMAND), "the message names the exact command to ask the person about");
+  const passed = await verify(root, "download", { approvalGate: asked.gateId, chatApproval: { quote: QUOTE } });
+  assert.equal(passed.status, "passed", "any wording of the person's answer counts");
+  assert.deepEqual([passed.allowedBy.gate, passed.allowedBy.kind, passed.allowedBy.resolver, passed.allowedBy.outcome, passed.allowedBy.choice, passed.allowedBy.strength], [asked.gateId, "sandbox-exit", "quoted-answer", "answered", "allow", "recorder-word"]);
+  assert.deepEqual(passed.allowedBy.evidence, { quote: QUOTE }, "the quote is kept exactly as passed");
+  assert.equal(passed.allowedBy.recordedBy.machine, MACHINE);
+  const record = readJson(resolutionFile(root, asked.gateId));
+  assert.deepEqual([record.kind, record.resolver, record.choice, record.evidence], ["sandbox-exit", "quoted-answer", "allow", { quote: QUOTE }]);
+  const closed = (await coordination(root)).closed.find((item) => item.id === asked.gateId);
+  assert.deepEqual([closed?.choice, closed?.reason], ["allow", `The person answered in the conversation, as the agent quoted: "${QUOTE}"`]);
+  assert.equal((await latestRun(root)).allowedBy.resolver, "quoted-answer", "the run entry names the quoted answer");
+  const other = await verify(root, "audit");
+  assert.equal(other.status, "passed", "the same command in the same folder runs on this machine without asking again");
+  assert.deepEqual([other.allowedBy.gate, other.allowedBy.resolver], [asked.gateId, "quoted-answer"]);
+  assert.equal(existsSync(APPROVALS), false, "no approval file is written");
+});
+
+test("clause 26: a quote counts for nothing once the gate no longer reads as the question Prism asked", async (context) => {
+  await machine(context);
+  reach(context, "unreachable");
+  const root = await project(context);
+  const asked = await verify(root);
+  await reword(root, asked.gateId, "May the agent keep the current file layout for the download slice?");
+  const after = await verify(root, "download", { approvalGate: asked.gateId, chatApproval: { quote: "Yes, keep it." } });
+  assert.equal(after.status, "approval_needed", "the command does not run");
+  assert.notEqual(after.gateId, asked.gateId, "verification asks again with a new gate");
+  const state = await coordination(root);
+  assert.equal(state.pending.some((item) => item.id === asked.gateId), false, "the reworded gate is closed");
+  assert.notEqual(readJson(resolutionFile(root, asked.gateId)).resolver, "quoted-answer", "no quoted answer is recorded for the reworded gate");
+  assert.equal((await verify(root)).status, "approval_needed", "nothing was allowed");
+});
+
+test("clauses 7, 9, 26: an agent cannot quote the person's allow into the ask through a gate operation, even where no review app is reachable", async (context) => {
   await machine(context);
   const root = await project(context);
   const asked = await verify(root);
-  process.env.CLAUDE_CODE_REMOTE = "true";
-  context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
+  reach(context, "unreachable");
   const current = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
-  await assert.rejects(updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: current.revision, changes: { gateOperations: [{ op: "resolve", id: asked.gateId, quote: "Yes, run npm test.", choice: "allow" }] } }), (error) => error.code === "resolution_not_accepted" && error.kind === "sandbox-exit");
-  delete process.env.CLAUDE_CODE_REMOTE;
+  await assert.rejects(updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: current.revision, changes: { gateOperations: [{ op: "resolve", id: asked.gateId, quote: "Yes, run npm test.", choice: "allow" }] } }), (error) => error.code === "resolution_not_accepted" && error.kind === "sandbox-exit" && JSON.stringify(error.accepts) === JSON.stringify(["review-app", "quoted-answer", "agent"]));
+  reach(context, "unknown");
   assert.equal((await verify(root)).status, "approval_needed", "the command still waits for the person");
+});
+
+test("clauses 26, 28: a quoted answer counts only for the asking machine's own ask, never on another machine", async (context) => {
+  await machine(context);
+  reach(context, "unreachable");
+  const root = await project(context);
+  const open = await verify(root);
+  // A teammate's machine, which shares the records but never asked, cannot answer the first machine's open ask from its chat.
+  await machine(context);
+  await assert.rejects(verify(root, "audit", { approvalGate: open.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "validation_failed" && error.message === CHAT_ELSEWHERE);
+  assert.ok((await coordination(root)).pending.some((item) => item.id === open.gateId), "the first machine's ask stays open");
+  assert.equal(readJson(resolutionFile(root, open.gateId)).resolver, undefined, "no resolution is recorded");
+  await assert.rejects(verify(root, "audit", { chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "validation_failed", "a quote without the gate it answers is refused");
+  // An ask that this machine made and the person allowed in chat allows nothing on the next machine.
+  const asked = await verify(root);
+  assert.equal(asked.status, "approval_needed");
+  assert.equal((await verify(root, "download", { approvalGate: asked.gateId, chatApproval: { quote: QUOTE } })).status, "passed");
+  await machine(context);
+  const there = await verify(root, "audit");
+  assert.equal(there.status, "approval_needed", "the quoted allow reaches the teammate's machine through the records and allows nothing there");
+  assert.notEqual(there.gateId, asked.gateId);
+  const reused = await verify(root, "audit", { approvalGate: asked.gateId, chatApproval: { quote: QUOTE } }).catch((error) => ({ status: error.code }));
+  assert.notEqual(reused.status, "passed", "naming the other machine's quoted gate does not run the command here");
 });
 
 test("clause 28: an allow that reaches another machine through the shared records allows nothing there", async (context) => {
@@ -185,8 +267,14 @@ test("clause 27: an ask that the earlier release left open counts as this machin
   assert.equal(await readFile(APPROVALS, "utf8"), bytes, "the earlier file stays exactly as it was");
 });
 
-test("clause 34: implementation and orchestration no longer pass a chat approval", () => {
-  assert.doesNotMatch(skill("implement"), /chatApproval/);
-  assert.doesNotMatch(skill("orchestrate"), /chatApproval/);
+test("clause 34: implementation and orchestration pass a chat approval only where the ask offers the chat path, with the person's words", () => {
+  for (const name of ["implement", "orchestrate"]) {
+    const text = skill(name);
+    for (const line of text.split("\n").filter((item) => /chatApproval/.test(item))) {
+      assert.match(line, /`chatApproval: true`/, `${name} ties chatApproval to an ask that offers the chat path: ${line}`);
+      assert.match(line, /word for word|verbatim/, `${name} passes the person's message word for word: ${line}`);
+    }
+    assert.match(text, /`chatApproval: true`/, `${name} says when it may pass chatApproval`);
+  }
   assert.match(skill("workflow"), /`sandbox-exit`/);
 });
