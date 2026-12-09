@@ -469,6 +469,8 @@ body {
   overflow: auto;
   padding: var(--prism-doc-toolbar-inset-block) var(--prism-doc-toolbar-inset-inline) var(--prism-space-5);
   border-top: var(--prism-stroke) solid var(--prism-color-line);
+  /* A heading the panel scrolls to, or a control brought into view, stops below the document toolbar, whose height the toolbar sets while it is in the body. */
+  scroll-padding-top: calc(var(--prism-doc-toolbar-height, 0px) + var(--prism-space-7));
 }
 
 /* In the phone's bottom sheet the panel takes the sheet's whole height and its body scrolls, so the panel's head and the document toolbar stay in view. */

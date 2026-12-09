@@ -140,7 +140,13 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
       const end = Number(range[2] ?? range[1]);
       for (let line = target; line && Number(line.id.slice(HEADING_PREFIX.length + 1)) <= end; line = line.nextElementSibling) line.classList.add("in-range");
     }
-    body!.scrollTop += target.getBoundingClientRect().top - body!.getBoundingClientRect().top - 24;
+    body!.scrollTop += target.getBoundingClientRect().top - body!.getBoundingClientRect().top - clearance();
+  }
+
+  // How far below the body's top edge a target stops: the body's scroll padding, which keeps it below the document toolbar, measured now because the toolbar's start was just filled.
+  function clearance() {
+    (body!.querySelector(":scope > prism-doc-toolbar") as any)?.measure?.();
+    return Number.parseFloat(getComputedStyle(body!).scrollPaddingTop) || 0;
   }
 
   // A diagram file and the diagrams a document links are drawn after the text, as its tab draws them.
