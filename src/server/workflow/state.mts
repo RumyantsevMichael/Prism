@@ -1261,7 +1261,7 @@ function takeClosingsOf(loaded: any): string[] {
   return record.from;
 }
 
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, settledTakes = false): Promise<any> {
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null): Promise<any> {
     const current = await loadState(resolved.path);
     // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
     const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
@@ -1278,12 +1278,12 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
         return { ...publicStateResult(resolved, current), created: false, changedFields: [], previousRevision: current.revision, completions: [], openedGates: [], alreadyClosed };
       }
       // A resolve that the take already settled is left out, so the rest of the change applies under its own revision rule.
-      const result: any = await applyStateChange(resolved, expectedRevision, others, standing, true);
+      const result: any = await applyStateChange(resolved, expectedRevision, others, standing);
       return { ...result, alreadyClosed };
     }
-    // A change that resolves a gate a take closed, made at a revision that only take closings moved past, loses nothing by applying to the current
-    // state; a change that replaces the pending list could bring a taken gate back, so it never counts.
-    const pastTakes = settledTakes && changes.pending === undefined && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
+    // A change made at a revision that only take closings moved past, such as a continuation session's write after its own read took the answer,
+    // loses nothing by applying to the current state; a change that replaces the pending list could bring a taken gate back, so it never counts.
+    const pastTakes = changes.pending === undefined && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
     if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !pastTakes) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }

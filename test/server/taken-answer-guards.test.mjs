@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing, result } from "./fixtures/gate-askers.mjs";
-import { ACCOUNT, CLOUD_ENV, IN_CLOUD, askedGate, continuationRecord, posixOnly, target } from "./fixtures/answer-continues.mjs";
+import { ACCOUNT, CLOUD_ENV, IN_CLOUD, answerNow, askedGate, continuationRecord, posixOnly, target } from "./fixtures/answer-continues.mjs";
 import { computers, continuationFile, goesTo, machineOf, otherComputer } from "./fixtures/answer-targets.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
@@ -128,14 +128,58 @@ test("clause 7: a change made before a take still applies once the closed list i
   assert.equal("takeClosings" in JSON.parse(readFileSync(stateFile(s.root), "utf8")), false, "a write other than a take clears the record");
 });
 
-test("clause 7: a stale change still conflicts after another writer kept the record of take closings, and without a resolve of a taken gate", { skip: posixOnly, timeout: 120000 }, async (t) => {
+test("clause 7: a change that resolves no taken gate, made at a revision that only take closings moved past, applies", { skip: posixOnly, timeout: 120000 }, async (t) => {
   const s = await askerFixture(t);
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
   const id = await askGate(server);
   const stale = result(await server.call("get_coordination_state", { initiative: INITIATIVE })).revision;
   await takeElsewhere(s.root, id);
-  const unrelated = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { next: ["Draft the export notes."] } });
-  assert.throws(() => result(unrelated), /revision/i, "a change that resolves no taken gate keeps its revision rule");
+  const changed = result(await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { next: ["Draft the export notes."], gateOperations: [ASK] } }));
+  assert.deepEqual(changed.state.next, ["Draft the export notes."]);
+  assert.equal(changed.openedGates.length, 1, "a new question asked at the read revision opens");
+  const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
+  assert.deepEqual(state.closed.filter((gate) => gate.reason === TAKEN_REASON).map((gate) => gate.id), [id], "the take's closing stays");
+  assert.equal("takeClosings" in state, false, "a write other than a take clears the record");
+  const replaced = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { next: ["Another step."] } });
+  assert.throws(() => result(replaced), /revision/i, "the write since that was not a take keeps the revision conflict");
+});
+
+test("clause 7: a continuation session's write at the revision its own read returned applies after the read took the answer", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, id, review } = await askedGate(t);
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.equal(answered.json.continuation.kind, "resume");
+  const resumed = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, PRISM_LAUNCH: answered.json.continuation.launch } });
+  const read = result(await resumed.call("get_coordination_state", { initiative: INITIATIVE }));
+  assert.ok(read.state.pending.find((gate) => gate.id === id)?.answer, "the read shows the gate pending with its answer");
+  assert.equal(JSON.parse(readFileSync(stateFile(s.root), "utf8")).closed.find((gate) => gate.id === id)?.reason, TAKEN_REASON, "the read took the answer");
+
+  const changed = result(await resumed.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: read.revision, changes: { next: ["Act on the answer."], gateOperations: [ASK] } }));
+  assert.deepEqual(changed.state.next, ["Act on the answer."]);
+  assert.equal(changed.openedGates.length, 1);
+  assert.equal(changed.state.pending.some((gate) => gate.id === id), false, "the taken gate stays closed");
+  const replacing = await resumed.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: read.revision, changes: { pending: [] } });
+  assert.throws(() => result(replacing), /revision/i, "a change since, and a change that replaces pending, still conflict");
+});
+
+test("clause 7: a change that replaces pending at a revision that only take closings moved past still conflicts", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const id = await askGate(server);
+  const stale = result(await server.call("get_coordination_state", { initiative: INITIATIVE })).revision;
+  await takeElsewhere(s.root, id);
+  const bytes = readFileSync(stateFile(s.root), "utf8");
+  const refused = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { pending: [] } });
+  assert.throws(() => result(refused), /revision/i, "a replaced pending list could bring a taken gate back");
+  assert.equal(readFileSync(stateFile(s.root), "utf8"), bytes, "the state record is not written");
+});
+
+test("clause 7: a stale change still conflicts after another writer kept the record of take closings", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const id = await askGate(server);
+  const stale = result(await server.call("get_coordination_state", { initiative: INITIATIVE })).revision;
+  await takeElsewhere(s.root, id);
   // An earlier release's write keeps fields it does not manage, so the record of take closings stays beside its change.
   const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
   assert.ok(state.takeClosings, "the take recorded the revision it moved past");
