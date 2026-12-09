@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
@@ -22,8 +22,9 @@ const HOOK_NOTE = "Prism closed each of these gates as it gave you the answer, s
 const TAKEN_NOTE = "Prism closed each answered gate as it gave you the answer, so none needs a resolve operation.";
 
 const stateOf = (root) => JSON.parse(readFileSync(path.join(root, ".prism", "initiatives", INITIATIVE, "state.json"), "utf8"));
+const askerFile = (root, id) => path.join(root, ".prism", "initiatives", INITIATIVE, "askers", `${id}.json`);
 const takenOf = (root, id) => {
-  const file = path.join(root, ".prism", "initiatives", INITIATIVE, "askers", `${id}.json`);
+  const file = askerFile(root, id);
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).taken ?? null : null;
 };
 const answeredItem = async (review, id) => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((item) => item.id === id);
@@ -108,4 +109,34 @@ test("clauses 5, 6: a resume that started takes nothing, and the resumed session
   assert.deepEqual([taken.via, taken.continuation, taken.harness, taken.machine, taken.launched], ["hook", "resume", "Claude Code", MACHINE, true]);
   assert.equal(stateOf(s.root).closed.find((gate) => gate.id === id).reason, TAKEN_REASON);
   assert.ok(await answeredItem(review, id), "the taken gate lists under Answered");
+});
+
+test("clauses 1, 2, 5: a take leaves a shared asker record it cannot read as it is, and still closes the gate", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const newer = await askGate(server, { question: "Keep the old export layout?" });
+  const broken = await askGate(server, { question: "Sign the exports?" });
+  const unknownVia = await askGate(server, { question: "Rotate the keys?" });
+  const review = await s.page();
+  await s.setAgentsOpen([CLAUDE_SESSION]);
+  for (const id of [newer, broken, unknownVia]) {
+    await settled(async () => (await card(review, id))?.asker?.state, "open");
+    await answer(review, id, "keep");
+  }
+  // A later release wrote one record in a schema this release does not know, a sync conflict left one that does not parse,
+  // and a later release recorded a take of the third by a way of taking that this release does not know.
+  const record = (id) => JSON.parse(readFileSync(askerFile(s.root, id), "utf8"));
+  const written = {
+    [newer]: `${JSON.stringify({ ...record(newer), schemaVersion: 2, sessionKind: "terminal" }, null, 2)}\n`,
+    [broken]: "{\"schemaVersion\": 1, \"harness\": \"Claude Code\",\n<<<<<<< ours\n",
+    [unknownVia]: `${JSON.stringify({ ...record(unknownVia), taken: { harness: "Claude Code", machine: "studio", machineId: "machine-0123456789abcdef", checkout: "api/main", cloud: null, launched: false, via: "relay", continuation: null, at: "2026-12-01T10:00:00.000Z" } }, null, 2)}\n`
+  };
+  for (const [id, text] of Object.entries(written)) writeFileSync(askerFile(s.root, id), text);
+  const output = await deliverGateAnswers({ input: prompt(s.root, CLAUDE_SESSION), environment: { PRISM_REVIEW_APP_DIR: s.app }, directory: path.join(s.app, NOTICE_FOLDER) });
+  for (const id of [newer, broken, unknownVia]) assert.match(output.hookSpecificOutput.additionalContext, new RegExp(`Gate ${id} `), "the hook hands over each answer");
+  for (const [id, text] of Object.entries(written)) {
+    assert.equal(readFileSync(askerFile(s.root, id), "utf8"), text, `the take leaves the record of ${id} byte for byte as it was`);
+    const closed = stateOf(s.root).closed.find((gate) => gate.id === id);
+    assert.deepEqual([closed?.reason, closed?.answer.choice], [TAKEN_REASON, "keep"], "the gate still closes with its answer");
+  }
 });

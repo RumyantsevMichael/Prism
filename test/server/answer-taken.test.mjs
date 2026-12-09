@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, filesBelow, get, result } from "./fixtures/gate-askers.mjs";
-import { actionOf, apply, askedGate, answerNow, continuationRecord, listing, target } from "./fixtures/answer-continues.mjs";
+import { CLOUD_ENV, actionOf, apply, askedGate, answerNow, continuationRecord, listing, target } from "./fixtures/answer-continues.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §52, §53, §54, §55.
@@ -196,4 +196,55 @@ test("clause 10: a taken gate answered more than 7 days ago lists under Earlier 
   await settled(async () => listedIn(await attention(review), id), (groups) => groups.length === 1 && groups[0] === "earlier");
   assert.deepEqual(listedIn(await attention(review), id), ["earlier"], "a taken gate never lists apart as not taken");
   assert.deepEqual(listedIn(await attention(review), second), ["needsYou"]);
+});
+
+test("clauses 8, 9: a wait on a gate that a take closed but whose asker record holds no take writes no take", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, server, id, review } = await waitedGate(t);
+  const waiting = server.start("wait_for_user_gate", { initiative: INITIATIVE, gateIds: [id] });
+  await settled(async () => (await card(review, id))?.asker?.state, "waiting");
+  await answer(review, id, "keep");
+  await waiting.done;
+  // A store merge kept the closed gate but an asker record without its take.
+  const { taken: _, ...record } = askerRecord(s.root, id);
+  writeFileSync(askerFile(s.root, id), `${JSON.stringify(record, null, 2)}\n`);
+  const asker = readFileSync(askerFile(s.root, id), "utf8");
+  const state = readFileSync(stateFile(s.root), "utf8");
+  const closed = JSON.parse(state).closed.find((gate) => gate.id === id);
+  const again = await server.call("wait_for_user_gate", { initiative: INITIATIVE, gateIds: [id] });
+  assert.equal(again.result.structuredContent.status, "answered");
+  assert.deepEqual(again.result.structuredContent.answered.map((gate) => [gate.id, gate.answer.choice]), [[id, "keep"]]);
+  assert.equal(readFileSync(askerFile(s.root, id), "utf8"), asker, "the wait writes no take");
+  assert.equal(readFileSync(stateFile(s.root), "utf8"), state, "the wait changes no gate");
+  const item = await settled(async () => (await attention(review)).answered.find((entry) => entry.id === id), (entry) => entry?.taken?.known === false);
+  assert.deepEqual(item.taken, { known: false, harness: null, machine: null, checkout: null, cloud: false, session: null, via: null, continuation: null, at: closed.closedAt });
+});
+
+test("clause 10: Continue offers no continuation of a gate whose answer a take closed, and applying it starts nothing", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, server, id, review } = await waitedGate(t);
+  const waiting = server.start("wait_for_user_gate", { initiative: INITIATIVE, gateIds: [id] });
+  await settled(async () => (await card(review, id))?.asker?.state, "waiting");
+  await answer(review, id, "keep");
+  await waiting.done;
+  // The session that took the answer has ended, so nothing but the take stands in the way of a resume.
+  await s.setAgents({ stdout: "[]\n" });
+  await settled(async () => (await attention(review)).answered.find((entry) => entry.id === id)?.taken?.known, true);
+  const action = await settled(async () => actionOf(await listing(review.base, target(id), review.headers), "gate.continue"), Boolean);
+  assert.deepEqual([action.available, action.reason], [false, "A session already took this answer."]);
+  const applied = await apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision: action.revision }, review.headers);
+  assert.deepEqual([applied.status, applied.json.code], [409, "action_unavailable"]);
+  assert.deepEqual([s.runs(), s.wakes()], [[], []], "no session starts and no wake is sent");
+  assert.equal(continuationRecord(s.root, id), null, "no continuation is recorded");
+});
+
+test("clause 13: Withdraw stays unavailable for an old untaken answer whose continuation failed, which lists under Needs you", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const { s, id, review } = await askedGate(t, { env: CLOUD_ENV });
+  await s.setWake({ code: 1, stderr: "Error: session belongs to another account" });
+  const answered = await answerNow(review, id);
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["wake", "failed"]);
+  answeredDaysAgo(s.root, id, 8);
+  await settled(async () => listedIn(await attention(review), id), (groups) => groups.length === 1 && groups[0] === "needsYou");
+  assert.deepEqual(listedIn(await attention(review), id), ["needsYou"], "a failed continuation keeps the card in Needs you, not under Not taken");
+  const action = actionOf(await listing(review.base, target(id), review.headers), "gate.withdraw");
+  assert.deepEqual([action.available, action.reason], [false, "The question already has an answer."]);
 });

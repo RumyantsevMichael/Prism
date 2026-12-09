@@ -113,3 +113,17 @@ test("clause 11: an answer that a resumed session read says Prism resumed the se
   assert.match(await shownText(section), /Prism resumed the session that asked, and it read the answer\./);
   assert.deepEqual(page.errors, []);
 });
+
+test("clause 11: an untaken answer whose resume started keeps its spinner and does not say that the work continued", { skip, timeout: 150000 }, async (t) => {
+  const { id, review } = await askedGate(t);
+  const answered = await answerNow(review, id);
+  assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["resume", "started"]);
+  await settled(async () => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((entry) => entry.id === id)?.continuation?.state, "started");
+  const page = await openPage(await launch(t), reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
+  await waitForView(page);
+  const row = page.locator(`prism-inbox-item[value="answered:${id}"]`);
+  await settled(() => row.count(), 1);
+  assert.equal(await row.locator("prism-spinner").count(), 1, "the row keeps its spinner until the resumed session reads the answer");
+  assert.doesNotMatch(await shownText(row.locator('[slot="description"]')), /the work continued|taken by/, "the row does not say the work continued before a session took the answer");
+  assert.deepEqual(page.errors, []);
+});
