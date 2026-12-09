@@ -47,6 +47,7 @@ import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
 import { onRecordStoreSynced, onStoreFilesChanged } from "../workflow/record-store-sync.mjs";
+import { storeReads } from "../workflow/store-reads.mjs";
 import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1143,9 +1144,19 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   const inFlight = sharedRequests();
   // GETs share a table of their own, which readsChanged empties whenever the server writes, a sync or another process changes the records, or the page
   // reads another checkout, so a GET that arrives after that never takes the answer of a computation that began before it.
-  const inFlightReads = sharedRequests();
+  // In a project with a record store they share through the store read layer, whose table is keyed by the store's revision, so a write or sync there ends the sharing too.
+  // The layer's table is shared by every review of the store in this process, so each key also names this review, by an id made for it, and never matches another review's.
+  const reviewId = randomBytes(16).toString("hex");
+  let readsGeneration = 0;
+  const inFlightLocal = sharedRequests();
+  const inFlightReads = sharedRequests(async (key, compute) => {
+    const shared = `${reviewId}\0${readsGeneration}\0${projectRoot}\0${key}`;
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    return store?.external ? storeReads(store.base).shared(shared, compute) : inFlightLocal.run(shared, compute);
+  });
   function readsChanged() {
-    inFlightReads.forget();
+    readsGeneration += 1;
+    inFlightLocal.forget();
   }
   // Every write this process makes drops its computed views and the GETs in flight together.
   function forgetViews() {

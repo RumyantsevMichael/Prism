@@ -10,6 +10,7 @@ import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
 import type { Block, BlockKind, Placement, WrittenBlock, Words } from "../review/public/views/document-blocks.js";
+import { storeFileOf } from "./store-reads.mjs";
 
 // Notes on a store artifact: each change to a note is one file of its own below artifact-notes/<the artifact's location>/<note id>/,
 // so changes that two machines make never change the same file and a store sync brings each one as it is.
@@ -179,6 +180,12 @@ export function storedChange(name: string, bytes: any) {
 
 /** The bytes of a regular note file of at most NOTE_FILE_MAX bytes, or null: opened without following a link and without blocking. */
 async function readNoteFile(target: string) {
+  // A file of a known store is read through its read layer, which answers a file it already read while the file is the one it read.
+  const kept = storeFileOf(target);
+  if (kept) {
+    const file = await kept.layer.file(kept.relative, NOTE_FILE_MAX).catch(() => null);
+    return file?.bytes ?? null;
+  }
   if (!constants.O_NOFOLLOW && !(await lstat(target).catch(() => null))?.isFile()) return null;
   let handle;
   try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }

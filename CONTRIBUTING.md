@@ -247,6 +247,22 @@ A new process takes several milliseconds, and on Windows far longer.
 Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
 Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
 
+### Reading and writing the store
+
+Server code reads and writes the files of a record store's clone only through the store read layer, `storeReads(base)` in `src/server/workflow/store-reads.mts`.
+The layer keeps, in memory only, a revision of each store, the bytes and versions of the files it read, the folder checks on their paths, and values derived from them.
+Every Prism process on the machine shares the clone, so the revision also moves when another process writes there or syncs it: each `write`, `remove`, and `changed` replaces a write token outside the store, and the layer compares a stamp of that token and of the store's HEAD at most once per read scope, by `lstat` alone, before it answers.
+`current()` answers the revision after that check, and a HEAD that another process moved drops the entries of the paths Git lists as changed since the HEAD the layer last saw, or every entry when Git cannot list them.
+`file(relative, max)` answers a file it already read without opening it again, while a look at the file itself, which never follows a link, finds the file it read, and gives each caller a copy of the bytes.
+`write(relative, bytes)` and `remove(relative)` change a file and move the store to a new revision, and `changed(relatives)` does the same for a change made another way.
+An atomic write through `writeAtomically` to a file of a known store, and each sync that moves the store's HEAD, tell the layer the paths that changed, and a sync whose changes Git cannot list drops everything the layer kept of that store.
+`derived(key, compute)` keeps one value per key per revision, so a scan or parse over many store files, such as a note or link scan, runs once until the next write or sync.
+Put every input of a derived value that does not come from the store, such as the checkout's configured paths, into its key.
+`shared(key, compute)` gives identical computations in flight one result, and the review server shares identical GET requests through it.
+A hand edit of a file in the clone shows after the next sync that changes the file, or after the server restarts.
+Git's own data under `.git/` and the sync's state under `.prism-sync/` stay outside the layer, and so does the Git work of `src/server/workflow/record-store-sync.mts`.
+`scripts/store-access-known.json` counts the direct file system calls that each module which locates the store still makes, and a change may lower a count but never raise one.
+
 ### Review app design values
 
 Every design value of the review app, such as a color, size, radius, shadow, blur, layer, font, or motion duration, lives in `src/server/review/public/kit/tokens.css`.

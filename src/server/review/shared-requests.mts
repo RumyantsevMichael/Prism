@@ -62,12 +62,19 @@ function replay(response: any, answer: Answer) {
   response.end(answer.body);
 }
 
-/** A table of in-flight computations keyed by a request's identity, whose entry ends when its computation settles. */
-export function sharedRequests() {
+/** Shares one computation among identical keys in flight, as the store read layer's shared does. */
+export type SharedRunner = <T>(key: string, compute: () => Promise<T> | T) => Promise<T>;
+
+/**
+ * A table of in-flight computations keyed by a request's identity, whose entry ends when its computation settles.
+ * With runner, such as one that shares through the store read layer, an answer's computation is shared through it, and forget() leaves to the runner's owner what it shares.
+ */
+export function sharedRequests(runner: SharedRunner | null = null) {
   const inFlight = new Map<string, Promise<any>>();
 
   /** The in-flight computation of key, or a new one of compute while none runs. */
   function run<T>(key: string, compute: () => Promise<T> | T): Promise<T> {
+    if (runner) return runner(key, compute);
     const found = inFlight.get(key);
     if (found) return found;
     const running: Promise<T> = Promise.resolve().then(compute).finally(() => {

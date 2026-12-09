@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { configureStoreGit, storeSynced } from "./store-reads.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -840,19 +841,31 @@ export function onStoreFilesChanged(listener: (base: string, relatives: string[]
 }
 
 // The paths that changed between the HEAD before a sync and the HEAD after it, reported to each listener; nothing when HEAD did not move.
+// The store read layer hears first, so a listener that reads the store reads it as the sync left it.
 async function reportChangedFiles(base: string, before: string | null) {
-  if (!changeListeners.size) return;
   const after = await headOf(base).catch(() => null);
   if (after === before) return;
-  let relatives: string[] | null = null;
-  if (before !== null && after !== null) {
-    const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", before, after]).catch(() => null);
-    if (diff?.ok) relatives = diff.stdout.toString("utf8").split("\0").filter(Boolean);
-  }
-  notifyFilesChanged(base, relatives);
+  const relatives = before !== null && after !== null ? await changedBetween(base, before, after) : null;
+  // The layer also learns the HEAD the sync left, so it compares a later HEAD, moved by another process, against it.
+  await storeSynced(base, relatives, { before, after }).catch(() => {});
+  notifyListeners(base, relatives);
 }
 
+// The store-relative paths that differ between two commits, or null when Git cannot list them.
+async function changedBetween(base: string, from: string, to: string): Promise<string[] | null> {
+  const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to]).catch(() => null);
+  return diff?.ok ? diff.stdout.toString("utf8").split("\0").filter(Boolean) : null;
+}
+
+// The store read layer runs Git through the sync's own settings, at a read that finds the store's HEAD moved by another process.
+configureStoreGit({ head: (base) => headOf(base), changes: (base, from, to) => changedBetween(base, from, to) });
+
 function notifyFilesChanged(base: string, relatives: string[] | null) {
+  storeSynced(base, relatives).catch(() => {});
+  notifyListeners(base, relatives);
+}
+
+function notifyListeners(base: string, relatives: string[] | null) {
   for (const listener of changeListeners) {
     try { listener(base, relatives); } catch {}
   }
@@ -1121,11 +1134,15 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
 export async function prepareStoreFiles(base: string) {
   if (!(migrated.has(base) || await rawFilesRecorded(base))) {
     await mkdir(syncPath(base), { recursive: true });
-    await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+    // A migration rewrites files on disk without moving HEAD, so the store read layer drops every file it kept of the store.
+    try { await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs }); }
+    finally { if (migrated.has(base)) storeSynced(base, null); }
   }
   if (adopted.has(base)) return;
   await mkdir(syncPath(base), { recursive: true });
-  await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
+  // An adoption writes files back from the branch without moving HEAD, so the layer drops every file it kept of the store too.
+  try { await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs }); }
+  finally { if (adopted.has(base)) storeSynced(base, null); }
 }
 
 // The clones this process adopted, or found a disk record of its own version in, so it checks each once,
