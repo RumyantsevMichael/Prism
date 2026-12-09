@@ -105,6 +105,16 @@ function menuPickerOf({ label = "Goes to", heading = "Your answer goes to", valu
   return `<prism-menu-picker label="${html(label)}" heading="${html(heading)}"${value ? ` value="${html(value)}"` : ""}${placeholder ? ` placeholder="${html(placeholder)}"` : ""}${disabled ? " disabled" : ""}>${icon}${groups}</prism-menu-picker>`;
 }
 
+// A Goes to line with targets as Prism lists them for an answer.
+const GOES_TO_TARGETS = [
+  { value: "resume@vm", label: "Claude Code in api/main", display: "Claude Code · vm", detail: "Resumes it now on this computer", reason: null, group: "asker", consequence: "Resumes the session that asked with your answer." },
+  { value: "new-session@vm", label: "On this computer · vm", display: "New session · this computer", detail: "Starts Claude Code with the initiative's models", reason: null, group: "new-session", consequence: "Starts a new orchestration session with your answer." },
+  { value: "new-session@studio", label: "On studio", display: "New session · studio", detail: "Offline", reason: "studio is offline.", group: "new-session", consequence: "Starts a new orchestration session with your answer." }
+];
+const goesToOf = (targets: any[], extra = "") => `<prism-goes-to targets="${html(JSON.stringify(targets))}"${extra}></prism-goes-to>`;
+// A single choice of chips: the options in order, one of them chosen, and Recommended after one.
+const chipChoiceOf = (options: string[], { value = "", recommended = -1, label = "Answer options" }: any = {}) => `<prism-chip-choice label="${html(label)}"${value ? ` value="${html(value)}"` : ""}>${options.map((option, index) => `<prism-chip value="o${index}">${html(option)}${index === recommended ? `<span slot="meta">Recommended</span>` : ""}</prism-chip>`).join("")}</prism-chip-choice>`;
+
 // A kit button that shows a message in the page's toast.
 function toastButton(caption: any, message: any, tone: any) {
   return `<prism-button data-toast="${html(message)}" data-tone="${tone}">${html(caption)}</prism-button>`;
@@ -397,6 +407,14 @@ const SPECIMENS: Record<string, any> = {
     "long-text": choiceOf(`<prism-choice-option value="a">${LONG}</prism-choice-option>`),
     "unbroken-name": choiceOf(`<prism-choice-option value="a">${UNBROKEN}</prism-choice-option>`)
   },
+  "prism-chip-choice": {
+    default: chipChoiceOf(["Yes", "No"]),
+    chosen: chipChoiceOf(["Yes", "No"], { value: "o1" }),
+    meta: chipChoiceOf(["Stop at the end of the first day", "Retry until the month closes"], { value: "o1", recommended: 1 }),
+    wrap: `<div class="catalog-narrow">${chipChoiceOf(["Keep the export", "Drop the export", "Ask support first", "Decide at the next review"], { value: "o2" })}</div>`,
+    "long-text": `<div class="catalog-narrow">${chipChoiceOf([LONG, "No"], { value: "o0", recommended: 0 })}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${chipChoiceOf([UNBROKEN, "No"])}</div>`
+  },
   "prism-segmented": {
     default: `<prism-segmented label="View"><span value="board">Board</span><span value="list">List</span><span value="graph">Graph</span></prism-segmented>`,
     chosen: `<prism-segmented label="View" value="list"><span value="board">Board</span><span value="list">List</span><span value="graph">Graph</span></prism-segmented>`,
@@ -578,6 +596,13 @@ const SPECIMENS: Record<string, any> = {
     disabled: menuPickerOf({ disabled: true }),
     "long-text": menuPickerOf({ label: LONG, heading: LONG, value: "long", groups: `<prism-menu-group label="${LONG}"><prism-menu-item type="radio" value="long" data-display="${LONG}">${LONG}<span slot="detail">${LONG}</span></prism-menu-item></prism-menu-group>` }),
     "unbroken-name": menuPickerOf({ label: UNBROKEN, heading: UNBROKEN, value: "u", groups: `<prism-menu-group label="${UNBROKEN}"><prism-menu-item type="radio" value="u">${UNBROKEN}<span slot="detail">${UNBROKEN}</span></prism-menu-item></prism-menu-group>` })
+  },
+  "prism-goes-to": {
+    several: goesToOf(GOES_TO_TARGETS),
+    one: goesToOf(GOES_TO_TARGETS.slice(0, 1)),
+    unavailable: goesToOf([GOES_TO_TARGETS[2], { ...GOES_TO_TARGETS[1], value: "new-session@mini", display: "New session · mini", label: "On mini", reason: "mini is offline.", detail: "Offline" }]),
+    "long-text": `<div class="catalog-narrow">${goesToOf([{ ...GOES_TO_TARGETS[0], display: LONG, label: LONG, detail: LONG }, GOES_TO_TARGETS[1]], ` label="${LONG}"`)}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${goesToOf([{ ...GOES_TO_TARGETS[0], display: UNBROKEN, label: UNBROKEN }])}</div>`
   },
   "prism-disclosure": {
     closed: `<prism-disclosure summary="Earlier runs"><p>Three runs.</p></prism-disclosure>`,
@@ -864,6 +889,7 @@ const third = 3;</code></pre></prism-code>`,
     gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on “<s>Scheduled exports</s>”</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
     addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,
     collapsed: `<prism-note type="comment" state="addressed" collapsed>${noteAuthor("Dana Okafor-Lindqvist")}<p>${LONG}</p>${noteThread(2)}</prism-note>`,
+    answered: `<prism-note type="question" state="addressed" answered="Retry until the month closes" collapsed>${noteAuthor("Claude", { agent: true, item: "Billing on time" })}<p>Should a failed send keep retrying past the first day?</p><ol slot="thread"><li data-answer><strong>Dana Okafor</strong> Retry until the month closes</li><li><strong>Claude</strong> Resumed with the answer.</li></ol></prism-note>`,
     thread: `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(3)}${noteActions()}<div slot="composer">${composerOf("")}</div></prism-note>`,
     "long-text": `<prism-note type="question" state="open" changed>${noteAuthor(LONG, { agent: true, item: LONG })}<p slot="on">Written on “${LONG}”</p><blockquote slot="earlier">${LONG}</blockquote><p>${LONG} ${LONG}</p>${noteThread(1)}${noteActions(true)}</prism-note>`,
     "unbroken-name": `<prism-note type="comment" state="addressed" collapsed>${noteAuthor(UNBROKEN, { agent: true, item: UNBROKEN })}<p>${UNBROKEN}</p>${noteThread(1)}</prism-note>`

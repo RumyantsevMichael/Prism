@@ -7,6 +7,8 @@ import { PrismButton } from "./elements/prism-button.js";
 import { PrismIcon } from "./elements/prism-icon.js";
 import { PrismChip } from "./elements/prism-chip.js";
 import { PrismChipList } from "./elements/prism-chip-list.js";
+import { PrismChipChoice } from "./elements/prism-chip-choice.js";
+import { PrismGoesTo } from "./elements/prism-goes-to.js";
 import { PrismBadge } from "./elements/prism-badge.js";
 import { PrismTab } from "./elements/prism-tab.js";
 import { PrismTabs } from "./elements/prism-tabs.js";
@@ -112,6 +114,7 @@ export const KIT_ELEMENTS = [
   PrismChoice,
   PrismChoiceOption,
   PrismSegmented,
+  PrismChipChoice,
   PrismMaximize,
   PrismPanel,
   PrismTree,
@@ -126,6 +129,7 @@ export const KIT_ELEMENTS = [
   PrismHoverCard,
   PrismPicker,
   PrismMenuPicker,
+  PrismGoesTo,
   PrismDisclosure,
   PrismEmptyState,
   PrismBanner,

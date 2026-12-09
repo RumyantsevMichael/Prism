@@ -29,7 +29,7 @@ export type PersonsComputer = ComputerRecord & { online: boolean };
 export interface GoesToOption {
   value: string;
   label: string;
-  consequence: null;
+  consequence: string;
   reason: string | null;
   group: "asker" | "new-session";
   kind: "wake" | "resume" | "new-session";
@@ -65,6 +65,13 @@ export interface TargetsHere {
   newSessionHost: string;
 }
 
+/** What each kind of target does with the answer, which a composer shows as its send hint. */
+export const CONSEQUENCES = {
+  resume: "Resumes the session that asked with your answer.",
+  wake: "Wakes the cloud session that asked with your answer.",
+  "new-session": "Starts a new orchestration session with your answer."
+} as const;
+
 const harnessOf = (asker: TargetAsker) => asker.harness ?? "The session that asked";
 const askerLabel = (asker: TargetAsker) => (asker.checkout ? `${harnessOf(asker)} in ${asker.checkout}` : harnessOf(asker));
 
@@ -77,38 +84,37 @@ export function answerTargets(asker: TargetAsker, here: TargetsHere, computers: 
   const self = { id: here.machine.id, host: here.machine.host, thisMachine: true };
   const elsewhere = (record: ComputerRecord) => ({ id: record.machine.id, host: record.machine.host, thisMachine: false });
   const options: GoesToOption[] = [];
-  const base = { consequence: null } as const;
   if (asker.known && asker.cloud) {
     const display = `${harnessOf(asker)} · cloud`;
     // Another computer wakes only a cloud session of the person's own account, which the computers listed here are signed in to, or one
     // whose record names no account, which Claude Code itself refuses when another account started it.
     const waker = here.account !== null && (asker.cloudAccount === null || asker.cloudAccount === here.account) ? persons.find((record) => record.online && record.can.wake) : undefined;
-    if (here.wakeReason === null) options.push({ ...base, value: `wake@${self.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: self, online: true, seenAt: null, display, detail: "Cloud session · wakes it now" });
-    else if (waker) options.push({ ...base, value: `wake@${waker.machine.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: elsewhere(waker), online: true, seenAt: waker.seenAt, display, detail: `Cloud session · ${waker.machine.host} wakes it` });
-    else options.push({ ...base, value: "wake@none", label: askerLabel(asker), reason: here.remote ? NO_WAKER : here.wakeReason, group: "asker", kind: "wake", machine: null, online: false, seenAt: null, display, detail: "Cloud session" });
+    if (here.wakeReason === null) options.push({ consequence: CONSEQUENCES.wake, value: `wake@${self.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: self, online: true, seenAt: null, display, detail: "Cloud session · wakes it now" });
+    else if (waker) options.push({ consequence: CONSEQUENCES.wake, value: `wake@${waker.machine.id}`, label: askerLabel(asker), reason: null, group: "asker", kind: "wake", machine: elsewhere(waker), online: true, seenAt: waker.seenAt, display, detail: `Cloud session · ${waker.machine.host} wakes it` });
+    else options.push({ consequence: CONSEQUENCES.wake, value: "wake@none", label: askerLabel(asker), reason: here.remote ? NO_WAKER : here.wakeReason, group: "asker", kind: "wake", machine: null, online: false, seenAt: null, display, detail: "Cloud session" });
   } else if (asker.known) {
     const resumable = RESUMABLE_HARNESSES.has(asker.harness ?? "");
     const onThis = asker.machineId === here.machine.id || (asker.machineId === null && asker.kept);
     if (onThis) {
       const reason = resumable ? here.resumeReason : `${harnessOf(asker)} does not let Prism resume a session by its id.`;
-      options.push({ ...base, value: `resume@${self.id}`, label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: self, online: true, seenAt: null, display: `${harnessOf(asker)} · ${self.host}`, detail: "Resumes it now on this computer" });
+      options.push({ consequence: CONSEQUENCES.resume, value: `resume@${self.id}`, label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: self, online: true, seenAt: null, display: `${harnessOf(asker)} · ${self.host}`, detail: "Resumes it now on this computer" });
     } else if (asker.machineId === null) {
       const reason = resumable ? UNKNOWN_COMPUTER : `${harnessOf(asker)} does not let Prism resume a session by its id.`;
       const host = asker.machine ?? "another computer";
-      options.push({ ...base, value: "resume@none", label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: null, online: false, seenAt: null, display: `${harnessOf(asker)} · ${host}`, detail: `Resumes it on ${host}` });
+      options.push({ consequence: CONSEQUENCES.resume, value: "resume@none", label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: null, online: false, seenAt: null, display: `${harnessOf(asker)} · ${host}`, detail: `Resumes it on ${host}` });
     } else {
       const record = computers.get(asker.machineId) ?? null;
       const host = record?.machine.host ?? asker.machine ?? "another computer";
       const online = record !== null && computerOnline(record);
       const reason = !resumable ? `${harnessOf(asker)} does not let Prism resume a session by its id.` : online ? null : offline(host);
-      options.push({ ...base, value: `resume@${asker.machineId}`, label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: { id: asker.machineId, host, thisMachine: false }, online, seenAt: record?.seenAt ?? null, display: `${harnessOf(asker)} · ${host}`, detail: `Resumes it on ${host}` });
+      options.push({ consequence: CONSEQUENCES.resume, value: `resume@${asker.machineId}`, label: askerLabel(asker), reason, group: "asker", kind: "resume", machine: { id: asker.machineId, host, thisMachine: false }, online, seenAt: record?.seenAt ?? null, display: `${harnessOf(asker)} · ${host}`, detail: `Resumes it on ${host}` });
     }
   }
-  options.push({ ...base, value: `new-session@${self.id}`, label: `On this computer · ${self.host}`, reason: here.newSessionReason, group: "new-session", kind: "new-session", machine: self, online: true, seenAt: null, display: "New session · this computer", detail: `Starts ${here.newSessionHost} with the initiative's models` });
+  options.push({ consequence: CONSEQUENCES["new-session"], value: `new-session@${self.id}`, label: `On this computer · ${self.host}`, reason: here.newSessionReason, group: "new-session", kind: "new-session", machine: self, online: true, seenAt: null, display: "New session · this computer", detail: `Starts ${here.newSessionHost} with the initiative's models` });
   for (const record of persons) {
     if (!record.can.newSession) continue;
     const reason = here.initiativeReason ?? (record.online ? null : offline(record.machine.host));
-    options.push({ ...base, value: `new-session@${record.machine.id}`, label: `On ${record.machine.host}`, reason, group: "new-session", kind: "new-session", machine: elsewhere(record), online: record.online, seenAt: record.seenAt, display: `New session · ${record.machine.host}`, detail: record.online ? "Online" : "Offline" });
+    options.push({ consequence: CONSEQUENCES["new-session"], value: `new-session@${record.machine.id}`, label: `On ${record.machine.host}`, reason, group: "new-session", kind: "new-session", machine: elsewhere(record), online: record.online, seenAt: record.seenAt, display: `New session · ${record.machine.host}`, detail: record.online ? "Online" : "Offline" });
   }
   return options;
 }
