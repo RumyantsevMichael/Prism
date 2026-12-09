@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import fs, { readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, result } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, INITIATIVE, MACHINE, actionOf, apply, askGate, askerFixture, askerServer, answer, card, listing, result } from "./fixtures/gate-askers.mjs";
 import { ACCOUNT, CLOUD_ENV, IN_CLOUD, askedGate, continuationRecord, posixOnly, target } from "./fixtures/answer-continues.mjs";
 import { computers, continuationFile, goesTo, machineOf, otherComputer } from "./fixtures/answer-targets.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
@@ -98,4 +99,112 @@ test("clause 7: a change made at a revision that another write than a take has s
   const refused = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { gateOperations: [{ op: "resolve", id, reason: "Acted on the answer." }, ASK] } });
   assert.throws(() => result(refused), /revision/i, "a change since that is not a take keeps the revision conflict");
   assert.equal(readFileSync(stateFile(s.root), "utf8"), bytes, "the state record is not written");
+});
+
+// Closes the gates with reasons, as an agent does, so the closed list holds them.
+async function closeGates(root, count) {
+  const { readCoordinationState, updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
+  const ask = (index) => ({ ...ASK, question: `Earlier question ${index}?` });
+  const asked = await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).revision, changes: { gateOperations: Array.from({ length: count }, (_, index) => ask(index)) } });
+  const ids = asked.openedGates.map((gate) => gate.id);
+  await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: asked.revision, changes: { gateOperations: ids.map((id) => ({ op: "resolve", id, reason: "Settled in the conversation." })) } });
+}
+
+test("clause 7: a change made before a take still applies once the closed list is at its bound, after many takes", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  await closeGates(s.root, 20);
+  const ids = [];
+  for (let index = 0; index < 8; index += 1) ids.push(await askGate(server, { question: `Question ${index}?` }));
+  const stale = result(await server.call("get_coordination_state", { initiative: INITIATIVE })).revision;
+  // Each take trims the oldest closed gate, so the state before the takes cannot be rebuilt from the state after them.
+  for (const id of ids) await takeElsewhere(s.root, id);
+  assert.equal(JSON.parse(readFileSync(stateFile(s.root), "utf8")).closed.length, 20);
+
+  const changed = result(await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { gateOperations: [{ op: "resolve", id: ids[0], reason: "Acted on the answer." }, ASK] } }));
+  assert.deepEqual(changed.alreadyClosed.map((gate) => gate.id), [ids[0]]);
+  assert.equal(changed.openedGates.length, 1, "the other operation of the change applies");
+  assert.equal("takeClosings" in changed.state, false, "the record of take closings is Prism's own and is not shown");
+  assert.equal("takeClosings" in JSON.parse(readFileSync(stateFile(s.root), "utf8")), false, "a write other than a take clears the record");
+});
+
+test("clause 7: a stale change still conflicts after another writer kept the record of take closings, and without a resolve of a taken gate", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const id = await askGate(server);
+  const stale = result(await server.call("get_coordination_state", { initiative: INITIATIVE })).revision;
+  await takeElsewhere(s.root, id);
+  const unrelated = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { next: ["Draft the export notes."] } });
+  assert.throws(() => result(unrelated), /revision/i, "a change that resolves no taken gate keeps its revision rule");
+  // An earlier release's write keeps fields it does not manage, so the record of take closings stays beside its change.
+  const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
+  assert.ok(state.takeClosings, "the take recorded the revision it moved past");
+  writeFileSync(stateFile(s.root), `${JSON.stringify({ ...state, next: ["Another writer's step."] }, null, 2)}\n`);
+  const bytes = readFileSync(stateFile(s.root), "utf8");
+  const refused = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: stale, changes: { gateOperations: [{ op: "resolve", id, reason: "Acted on the answer." }, ASK] } });
+  assert.throws(() => result(refused), /revision/i, "another writer's change since the take keeps the revision conflict");
+  assert.equal(readFileSync(stateFile(s.root), "utf8"), bytes, "the state record is not written");
+  const forged = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: null, changes: { takeClosings: { from: [stale], state: "0".repeat(64) } } });
+  assert.throws(() => result(forged), /takeClosings cannot be changed/);
+});
+
+test("clause 2: an agent's resolve cannot write the reason that only a take writes", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const id = await askGate(server);
+  const read = result(await server.call("get_coordination_state", { initiative: INITIATIVE }));
+  const bytes = readFileSync(stateFile(s.root), "utf8");
+  for (const reason of [TAKEN_REASON, `  ${TAKEN_REASON} `]) {
+    const refused = await server.call("update_coordination_state", { initiative: INITIATIVE, expectedRevision: read.revision, changes: { gateOperations: [{ op: "resolve", id, reason }] } });
+    assert.throws(() => result(refused), /invalid_changes|reason Prism records when a session takes an answer/);
+  }
+  assert.equal(readFileSync(stateFile(s.root), "utf8"), bytes, "the state record is not written");
+});
+
+// Once armed, the first write of a claim on the gate's continuation record is followed by a take that a store sync brings here at
+// that moment: the gate's state closed with the take's reason, as the claim's confirmation would pull it.
+let takeOnClaim = null;
+const originalRename = fs.promises.rename;
+fs.promises.rename = async function (from, to, ...rest) {
+  const renamed = await originalRename.call(this, from, to, ...rest);
+  if (takeOnClaim && typeof to === "string" && to === takeOnClaim.file && JSON.parse(readFileSync(to, "utf8")).state === "claimed") {
+    const run = takeOnClaim.run;
+    takeOnClaim = null;
+    run();
+  }
+  return renamed;
+};
+syncBuiltinESMExports();
+test.after(() => {
+  fs.promises.rename = originalRename;
+  syncBuiltinESMExports();
+});
+
+test("clause 10: Continue starts nothing when the claim's store sync brings a take, and leaves the continuation record as it was", { skip: posixOnly, timeout: 120000 }, async (t) => {
+  const s = await askerFixture(t);
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION } });
+  const id = await askGate(server);
+  const review = await s.page();
+  // The session that asked is open, so the answer continues nothing by itself, and then it ends, so the person can continue the work.
+  await s.setAgentsOpen([CLAUDE_SESSION]);
+  await settled(async () => (await card(review, id))?.asker?.state, "open");
+  assert.equal((await answer(review, id, "keep")).status, 200);
+  await s.setAgents({ stdout: "[]\n" });
+  const action = await settled(async () => actionOf(await listing(review.base, target(id), review.headers), "gate.continue"), (item) => item?.available === true);
+  assert.equal(action.available, true, "Continue is offered before the take arrives");
+  const file = continuationFile(s.root, id);
+  const before = (() => { try { return readFileSync(file, "utf8"); } catch { return null; } })();
+  takeOnClaim = { file, run: () => {
+    const state = JSON.parse(readFileSync(stateFile(s.root), "utf8"));
+    const gate = state.pending.find((item) => item.id === id);
+    writeFileSync(stateFile(s.root), `${JSON.stringify({ ...state, pending: state.pending.filter((item) => item.id !== id), closed: [...(state.closed ?? []), { ...gate, closedAt: new Date().toISOString(), reason: TAKEN_REASON }] }, null, 2)}\n`);
+  } };
+
+  const applied = await apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision: action.revision }, review.headers);
+  assert.equal(takeOnClaim, null, "the take arrived while Continue held its claim");
+  assert.deepEqual([applied.status, applied.json.code, applied.json.reason], [409, "action_unavailable", "A session already took this answer."]);
+  await pause(500, "a taken answer must start nothing, which no event signals");
+  assert.deepEqual([s.wakes(), s.runs()], [[], []], "no wake is sent and no session starts");
+  const after = (() => { try { return readFileSync(file, "utf8"); } catch { return null; } })();
+  assert.equal(after, before, "the continuation record stays as it was");
 });
