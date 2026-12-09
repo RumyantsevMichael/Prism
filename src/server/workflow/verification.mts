@@ -22,7 +22,7 @@ import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { execGit } from "../git.mjs";
+import { execGit, execGitAsync } from "../git.mjs";
 
 export { publicRemote };
 
@@ -95,6 +95,27 @@ async function recordedSlices(root: string, initiative: string) {
   const located = await locateRecord(root, { kind: "initiative", initiative });
   try { return parseStoreJson((await readStoreFileBytes(located.target, STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null")?.slices ?? {}; }
   catch { return {}; }
+}
+
+/**
+ * A failed answer for a slice whose component changes the configuration at HEAD does not declare, so its command does not run, or null when HEAD declares each one.
+ * The changes are written into the checkout when the slice starts, and a commit of the slice carries them, so every checkout that verifies the commit reads the same components.
+ */
+async function uncommittedComponentChanges(root: string, initiative: string, slice: string) {
+  const changes = (await recordedSlices(root, initiative))[slice]?.componentChanges;
+  if (!Array.isArray(changes) || !changes.length) return null;
+  const { undeclaredChanges } = await import("./component-changes.mjs");
+  const { workflowConfigOf } = await import("./workflow-config.mjs");
+  const at = async (file: string) => {
+    const shown = await execGitAsync(["cat-file", "blob", `HEAD:${file}`], { cwd: root, encoding: "buffer" }).catch(() => null);
+    return shown === null ? null : shown.stdout;
+  };
+  let undeclared = changes;
+  try { undeclared = undeclaredChanges(readComponents(workflowConfigOf(await at(".prism/workflow.yaml"), await at(".prism/workflow.md")).config), changes); }
+  catch { undeclared = changes; }
+  if (!undeclared.length) return null;
+  const named = undeclared.map((item: any) => item.change === "rename" ? `rename ${item.from} to ${item.component}` : item.change === "add" ? `add ${item.component} at ${item.folder}` : `remove ${item.component}`).join(", ");
+  return { status: "failed", reason: "component_change_uncommitted", slice, componentChanges: undeclared, message: `The configuration at HEAD does not declare this slice's component changes (${named}), so the command did not run. Prism wrote them into .prism/workflow.yaml when the slice started; commit that change with the slice's code, then call verify_slice again.` };
 }
 
 // The component a slice's accepted design recorded, as <repository>/<component>, or undefined for a slice accepted before components existed.
@@ -572,6 +593,8 @@ async function verifySliceAnswer({ projectRoot, initiative, slice, approvalGate,
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
   if (contractDefects) return reportContractDefects(root, initiative, slice, design, contractDefects);
+  const uncommitted = await uncommittedComponentChanges(root, initiative, slice);
+  if (uncommitted) return uncommitted;
   const target = await verificationTarget(root, initiative, slice);
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);

@@ -38,15 +38,16 @@ Every slug, folder, test, probe, and view that design creates has a [portable na
    Give each slice its own new test files, so that each file belongs to exactly one slice and lies inside its component or under a shared path; Prism keeps a slice's test files out of the work tree until the slice starts.
 7. Run the tests and confirm they build and fail because the behavior is absent, not because of setup defects; when the test command is `none yet`, put the test runner and the real `Test command` line in the first slice's **Changes** and run the tests with that runner.
 8. In **Slices**, list each slice with its slug, title, outcome, component, requirement references, dependencies, frozen test files, and review recommendation.
-9. For each slice, write `slice.md` in its slice folder, the folder named by its slug in the initiative's plans folder, with the sections in the [slice example](#slice-example).
+9. For each slice, write `slice.md` in its slice folder, the folder named by its slug in the initiative's plans folder, with the sections in the [slice example](#slice-example), except that when the plan has one slice, the scope itself is that slice, whose **Changes** go in the scope's `slice.md` with no slice folder.
    In **Changes**, list each file you expect to add, change, or remove, starting with `add`, `change`, or `remove` and one or more comma-separated paths in backticks, then a colon, the functions, types, or modules it adds or whose interface it changes, a few words on why, and, in parentheses, the Contract clauses it serves, such as `(§1, §3)`, unless it supports every clause.
    Include the files the project's own instructions require the change to update, such as docs, glossaries, or term lists, and keep every path inside the slice's component or under a shared path.
-10. Write the [views](#4-views).
-11. Recommend review `required` for a slice when an independent implementation review pays off, such as for authentication, authorization, secrets, untrusted input, or data loss risk, and `none` otherwise.
-12. When the project keeps Gherkin feature files, use `write-feature` for the scenarios and list them as frozen tests.
-13. When production code, generated code, or verification consumes a changed boundary, use `write-contracts` after reusing governing types or schemas.
-14. Use `write-adr` for each settled architectural decision that outlives the initiative, and to decide through `decide` each Draft ADR that the work item cites before you propose, since Prism refuses a design that links a Draft ADR, and link each ADR that the contract relies on from the scope's `slice.md`, because with a store a ship accepts only the Proposed ADRs that the initiative's `slice.md` files link.
-15. Commit the design when commits are on.
+10. When a planned slice adds or removes an npm, Cargo, or Go manifest outside a declared component's folder, or creates a folder without one that you judge separately testable, because it has its own tests that run apart, an entry point that other folders import, and no component of its own, state each [component change](../workflow/SKILL.md#common-terms) in a `## Component changes` section of the scope's `slice.md`, one item per change, as ``- add `cart` `packages/cart` for `checkout`: <reason>``, ``- remove `<name>` for `<slice>`: <reason>``, or ``- rename `<old>` to `<new>` for `<slice>`: <reason>``, name the added or renamed component as that slice's own, and record each call between components that no manifest or import shows, such as an HTTP request, as an entry of the `runtimeDependencies` [project setting](../workflow/SKILL.md#common-terms).
+11. Write the [views](#4-views).
+12. Recommend review `required` for a slice when an independent implementation review pays off, such as for authentication, authorization, secrets, untrusted input, or data loss risk, and `none` otherwise.
+13. When the project keeps Gherkin feature files, use `write-feature` for the scenarios and list them as frozen tests.
+14. When production code, generated code, or verification consumes a changed boundary, use `write-contracts` after reusing governing types or schemas.
+15. Use `write-adr` for each settled architectural decision that outlives the initiative, and to decide through `decide` each Draft ADR that the work item cites before you propose, since Prism refuses a design that links a Draft ADR, and link each ADR that the contract relies on from the scope's `slice.md`, because with a store a ship accepts only the Proposed ADRs that the initiative's `slice.md` files link.
+16. Commit the design when commits are on.
 
 - Don't
   - Implement production behavior.
@@ -54,7 +55,6 @@ Every slug, folder, test, probe, and view that design creates has a [portable na
   - Write in **Changes** the code to insert; it names where the code changes, not how.
   - Render a diagram or look at a rendered image.
 
-When the plan has one slice, the scope itself is that slice: put **Changes** in the scope's `slice.md` and write no slice folder.
 A done scope, which holds reported defects, is designed as one fix slice whose own folder's `slice.md` holds its **Contract** and **Changes**, and when the fix must alter a done slice's frozen test, **Changes** names that file.
 
 ### Contract example

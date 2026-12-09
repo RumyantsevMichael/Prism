@@ -51,7 +51,7 @@ A scope is the root slice, a part that a split design created, or a fix scope, a
 1. Call `update_initiative` with a `claim` operation for the scope, so no other agent starts it, and when Prism refuses the claim with `slice_claimed`, leave the scope to the holder it names and continue with another eligible scope or slice.
 2. Run `design` for the scope in a fresh child agent, passing its slug, its folder, and any reproduction that triage returned.
 3. When design returns `PROPOSED`, read the proposal with `get_initiative`.
-4. When autonomy requires the design gate, or the proposal splits the scope with `user_gate` evidence, ask the gate with the scope's `slice.md`, the views of the scope and its planned slices, and the frozen tests as artifacts, offering to mark slices for review; for a fit design, first write the design view through the [example writer](references/example-writer.md) in a fresh child agent with the `gateSummary` choice.
+4. When autonomy requires the design gate, or the proposal splits the scope with `user_gate` evidence, ask the gate with the scope's `slice.md`, the views of the scope and its planned slices, and the frozen tests as artifacts, naming in the question each of the proposal's `componentChanges` with its reason, offering to mark slices for review; for a fit design, first write the design view through the [example writer](references/example-writer.md) in a fresh child agent with the `gateSummary` choice.
 5. When the user asks for changes, return the note to design and repeat from step 3.
 6. Call `update_initiative` with one `accept_proposal` operation for the scope, the slugs whose review mark is `required`, and, for `user_gate` evidence, the gate where the person approved the split; Prism adds the review marks that the `review` setting gives.
 7. When acceptance is refused, return the refusal to design.
@@ -61,7 +61,7 @@ A scope is the root slice, a part that a split design created, or a fix scope, a
 Repeat for the next leaf that is `not-started`, has an accepted design, and whose effective dependencies are done.
 
 1. Read the slice's state with `get_initiative`.
-2. Call `update_initiative` with `set_status` `in-progress`, which puts its frozen tests in place.
+2. Call `update_initiative` with `set_status` `in-progress`, which puts its frozen tests in place and writes the slice's component changes into the checkout's `components` [project setting](../workflow/SKILL.md#common-terms), uncommitted.
 3. Run `implement` for the slice in one fresh child agent, passing the contract's `slice.md` and the slice folder; it verifies the slice through `verify_slice` itself.
 4. When it returns `DONE`, read the slice with `get_initiative`: when its review mark is `required`, review it through [review](#5-review), then call `update_initiative` with `set_status` `done`; when it is not done otherwise, call `set_status` `done`, which refuses without a fresh passing run.
 5. When the slice was the last leaf of its contract scope that was not done, call `verify_slice` with the scope as `slice` and `dependents` `true` for its dependents' run; call it again after `running`, after `approval_needed` get the user's answer as for an implementer's approval gate below and call it again with `approvalGate` and any `chatApproval`, and report a `failed` or `approval_unclear` scope to the user as blocked, with each `blocked` component.
