@@ -25,7 +25,7 @@ syncBuiltinESMExports();
 const data = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-record-checks-data-")));
 process.env.PLUGIN_DATA = data;
 delete process.env.CLAUDE_PLUGIN_DATA;
-const { forgetMigrations, locateRecord, readRecord, storePathsChanged, withRecordReads, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
+const { appendRecord, forgetMigrations, listClaimRecords, listComputerRecords, listFormatFindingRecords, listFormatMigrationRecords, listRecordEntries, locateRecord, readRecord, storePathsChanged, withRecordReads, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
 test.after(() => rm(data, { recursive: true, force: true }));
 
 const noLinks = process.platform === "win32" ? "creating a symlink needs a privilege Windows runners do not grant" : false;
@@ -93,4 +93,44 @@ test("a store record folder that is a link, also one that resolves inside the st
   await assert.rejects(read(root), refused);
   await assert.rejects(withRecordReads(() => locateRecord(root, KEY)), refused);
   await assert.rejects(readRecord(root, KEY), refused);
+});
+
+// Each listing reader of an external store, the record it lists, and how it names that record.
+const RUNS = { kind: "runs", initiative: "demo", slice: "first" };
+const LISTINGS = [
+  { name: "listRecordEntries", file: "initiatives/demo/slices/first/runs/run-1.json", add: (root) => appendRecord(root, RUNS, "run-1", { run: 1 }), list: (root) => listRecordEntries(root, RUNS), ids: (listed) => listed.map((entry) => entry.id), id: "run-1" },
+  { name: "listClaimRecords", file: "initiatives/demo/claims/first.json", add: (root) => writeRecord(root, { kind: "claim", initiative: "demo", slice: "first" }, "{}\n"), list: (root) => listClaimRecords(root, "demo"), ids: (listed) => listed.map((claim) => claim.slice), id: "first" },
+  { name: "listComputerRecords", file: "computers/machine-0123456789abcdef.json", add: (root) => writeRecord(root, { kind: "computer", id: "machine-0123456789abcdef" }, "{}\n"), list: listComputerRecords, ids: (listed) => listed.map((record) => record.id), id: "machine-0123456789abcdef" },
+  { name: "listFormatMigrationRecords", file: RECORD, add: async () => {}, list: listFormatMigrationRecords, ids: (listed) => listed.map((record) => record.id), id: "run-0123456789abcdef" },
+  { name: "listFormatFindingRecords", file: "format-findings/finding-0123456789abcdef.json", add: (root) => writeRecord(root, { kind: "format-finding", id: "finding-0123456789abcdef" }, "{}\n"), list: listFormatFindingRecords, ids: (listed) => listed.map((record) => record.id), id: "finding-0123456789abcdef" },
+];
+
+for (const listing of LISTINGS) {
+  test(`${listing.name} lists a regular store record and refuses one replaced by a symbolic link, naming the file`, { skip: noLinks }, async (context) => {
+    const { root, store } = await workspace(context);
+    await listing.add(root);
+    const leaf = path.join(store, listing.file);
+    assert.ok(fs.existsSync(leaf), `the record lies at ${listing.file}`);
+    assert.deepEqual(listing.ids(await withRecordReads(() => listing.list(root))), [listing.id]);
+    await writeFile(path.join(store, "copy.json"), await readFile(leaf));
+    await rm(leaf);
+    await symlink(path.join(store, "copy.json"), leaf);
+    const message = `The store file ${listing.file} is a symbolic link, which Prism does not follow.`;
+    await assert.rejects(withRecordReads(() => listing.list(root)), { code: "invalid_path", message });
+    await assert.rejects(listing.list(root), { code: "invalid_path", message });
+  });
+}
+
+test("a runs folder that is a link, also one that resolves inside the store, is refused naming the folder", { skip: noLinks }, async (context) => {
+  const { root, store } = await workspace(context);
+  await appendRecord(root, RUNS, "run-1", { run: 1 });
+  const folder = "initiatives/demo/slices/first/runs";
+  assert.deepEqual((await withRecordReads(() => listRecordEntries(root, RUNS))).map((entry) => entry.id), ["run-1"]);
+  await rename(path.join(store, folder), path.join(store, "elsewhere"));
+  await symlink(path.join(store, "elsewhere"), path.join(store, folder));
+  const refused = (error) => error.code === "invalid_path" && error.message.startsWith(`The store folder ${folder} `);
+  await assert.rejects(withRecordReads(() => listRecordEntries(root, RUNS)), refused);
+  await assert.rejects(listRecordEntries(root, RUNS), refused);
+  await assert.rejects(appendRecord(root, RUNS, "run-2", { run: 2 }), refused);
+  assert.ok(!fs.existsSync(path.join(store, "elsewhere", "run-2.json")), "nothing is written through the link");
 });

@@ -1218,7 +1218,8 @@ async function locate(projectRootPath: string, key: any, options?: any) {
   // A checkout's records lie in the project, whose folders a checkout or pull changes unseen, so their results last one read scope only.
   if (store.external) {
     const checks = options?.write ? null : scopedChecks(store.base);
-    await assertUnlinked(store.base, target, checks);
+    // A list key such as runs names a folder, so a link there is refused as a store folder.
+    await assertUnlinked(store.base, target, checks, { folder: key.kind === "runs" });
     await assertContained(store.contain, target, storeLabel(store), checks);
   } else await assertContained(store.contain, target, storeLabel(store));
   const located = { root: store.root, path: relative, target };
@@ -1243,7 +1244,7 @@ export async function readRecord(projectRootPath: string, key: any, { maxBytes =
   catch (error) {
     // A store record swapped for a link after its check is refused by the open, which names it as the check would.
     if (error.code === "invalid_path" && store.external && !("legacy" in located) && (await lstat(located.target).catch(() => null))?.isSymbolicLink()) {
-      throw fail("invalid_path", `The store file ${storeRelative_(store.base, located.target)} is a symbolic link, which Prism does not follow.`);
+      throw linkedStoreFile(store.base, located.target);
     }
     throw error;
   }
@@ -1284,17 +1285,32 @@ export async function removeRecord(projectRootPath: string, key: any) {
 /** The claim records of an initiative's slices: [{ slice, bytes }], in slice order. */
 export async function listClaimRecords(projectRootPath: string, initiative: string) {
   // Claims have no legacy location, so any slice's claim path names the folder in the project or the store.
-  const { located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5))).sort(); }
+  const { store, located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
+  const claims = await listedFiles(store, path.dirname(located.target), (name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5)), 64 * 1024);
+  return claims.map(({ name, bytes }) => ({ slice: name.slice(0, -5), bytes }));
+}
+
+// The files of a record folder that accept takes, [{ name, bytes }] in name order. A file that cannot be read is left out, or with strict throws.
+// In an external store a file that is a symbolic link is refused, naming it, so a listing never follows a link or hides one.
+async function listedFiles(store: RecordStore, folder: string, accept: (name: string) => boolean, max: any, { strict = false } = {}) {
+  let entries: any[] = [];
+  try { entries = (await readdir(folder, { withFileTypes: true })).filter((entry) => accept(entry.name)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0); }
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const claims = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), 64 * 1024).catch(() => null);
-    if (bytes !== null) claims.push({ slice: name.slice(0, -5), bytes });
+  const files = [];
+  for (const entry of entries) {
+    const target = path.join(folder, entry.name);
+    if (store.external && entry.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+    let bytes;
+    try { bytes = await readBytes(target, max); }
+    catch (error) {
+      // An entry swapped for a link after the folder was listed is refused by the open, which names it as the listing would.
+      if (store.external && error.code === "invalid_path" && (await lstat(target).catch(() => null))?.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+      if (strict) throw error;
+      bytes = null;
+    }
+    if (bytes !== null) files.push({ name: entry.name, bytes });
   }
-  return claims;
+  return files;
 }
 
 /** Add one immutable entry under a list key such as runs; an existing entry is never replaced. */
@@ -1316,61 +1332,30 @@ export async function appendRecord(projectRootPath: string, key: any, id: string
 
 /** The format migration records of the project, in the record store when one is configured and under .prism otherwise: [{ id, bytes }] in id order. */
 export async function listFormatMigrationRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => FORMAT_MIGRATION_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-migration"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_MIGRATION_FILE.test(name), STORE_FILE_BOUNDS["format-migration"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** The reported format finding records of the project, in the record store when one is configured and under .prism otherwise: [{ id, bytes }] in id order. */
 export async function listFormatFindingRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => FORMAT_FINDING_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-finding"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_FINDING_FILE.test(name), STORE_FILE_BOUNDS["format-finding"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** The records in which the person's computers say they can run sessions, in the record store or under .prism: [{ id, bytes }] in id order. */
 export async function listComputerRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => COMPUTER_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS.computer).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => COMPUTER_FILE.test(name), STORE_FILE_BOUNDS.computer);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** List the entries of a list key in id order. */
 export async function listRecordEntries(projectRootPath: string, key: any, { maxBytes = STORE_FILE_BOUNDS.runs } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  let names: any[] = [];
-  try { names = (await readdir(located.target)).filter((name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5))).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const entries = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(located.target, name), maxBytes);
-    if (bytes !== null) entries.push({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) });
-  }
-  return entries;
+  const { store, located } = await locate(projectRootPath, key);
+  const entries = await listedFiles(store, located.target, (name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5)), maxBytes, { strict: true });
+  return entries.map(({ name, bytes }) => ({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) }));
 }
 
 async function directoryNames(target: string) {
@@ -1552,7 +1537,7 @@ export async function repositoryScopes(seen: any, repository: string) {
 // No folder between the store and an artifact may be a symbolic link, so a link placed in the store cannot redirect a read or write elsewhere.
 // With checks, a folder above the target that one check found to be a folder is not looked at again; the target itself always is.
 // Without checks, a read scope takes them from the store's folder table, and outside one every folder is looked at.
-async function assertUnlinked(base: string, target: string, checks: FolderChecks | null | undefined = undefined) {
+async function assertUnlinked(base: string, target: string, checks: FolderChecks | null | undefined = undefined, { folder = false } = {}) {
   if (checks === undefined) checks = scopedChecks(base);
   const epoch = checks?.epoch?.n;
   const relative = path.relative(base, target);
@@ -1573,7 +1558,7 @@ async function assertUnlinked(base: string, target: string, checks: FolderChecks
     }
     // A link found by any check, such as a write's, drops what the tables kept on its path, so a later read finds it too.
     if (info.isSymbolicLink()) storePathsChanged([current]);
-    if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
+    if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above || folder ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
     // A folder whose check began before a drop on its path is not kept, since the drop may have changed it after the look.
     if (above && info.isDirectory() && checks?.epoch?.n === epoch) checks?.folders.add(current);
   }
@@ -1581,6 +1566,9 @@ async function assertUnlinked(base: string, target: string, checks: FolderChecks
 
 // A path in a store with / separators, as refusals name it.
 const storeRelative_ = (base: string, target: string) => path.relative(base, target).split(path.sep).join("/");
+
+// The refusal of a store file that is a symbolic link when it is read.
+const linkedStoreFile = (base: string, target: string) => fail("invalid_path", `The store file ${storeRelative_(base, target)} is a symbolic link, which Prism does not follow.`);
 
 /**
  * The folder table of each store, by the folder its checks start from: folders holds each folder found to be a folder and no link, and reals each folder's real path.
