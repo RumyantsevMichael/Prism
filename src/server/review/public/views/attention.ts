@@ -465,12 +465,19 @@ function detailSheet({ head = "", title, body = "", className = "" }: { head?: s
   </article>`;
 }
 
+// How an answered or closed question ended: who resolved it, on what evidence, and, as a muted note, how far that is proven.
+function howItEnded(item: any) {
+  const words = item.resolution?.words;
+  if (!words) return "";
+  return `<div class="gate-block gate-ended"><p class="label-caps">How it ended</p><p>${escapeHtml(words.resolver)}</p><p>${escapeHtml(words.evidence)}</p><p class="muted">${escapeHtml(words.strength)}</p></div>`;
+}
+
 function answeredDetail(item: any, ctx: any) {
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `${gateAsker(item)}<p class="gate-given">${given(item)}</p>${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`
+    body: `${gateAsker(item)}<p class="gate-given">${given(item)}</p>${howItEnded(item)}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`
   });
 }
 
@@ -501,14 +508,18 @@ export const continueFormOptions = {
   unavailable: (action: any) => (action.fields?.[0]?.options ?? []).filter((option: any) => option.reason).map((option: any) => `<p class="action-reason">${escapeHtml(`${option.label}: ${option.reason}`)}</p>`).join("")
 };
 
-// A closed question shows the browser answer, the person's withdrawal, or the reason the agent gave when it resolved the question without one.
+// A closed question shows the browser answer, the choice an agent recorded from the person's quoted words or a policy settled,
+// the person's withdrawal, or the reason the agent gave when it resolved the question without one, and then how it ended.
 function closedDetail(item: any, ctx: any) {
-  const outcome = item.answer ? given(item) : badge(item.reason === "The person withdrew this question without an answer." ? "Withdrawn" : "Closed by the agent");
+  const choice = item.resolution?.outcome === "answered" ? item.resolution.choice ?? null : null;
+  const outcome = item.answer ? given(item)
+    : choice ? badge(choiceLabel(item, choice), "success")
+    : badge(item.reason === "The person withdrew this question without an answer." ? "Withdrawn" : "Closed by the agent");
   return detailSheet({
     className: `is-closed gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.closedAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `<p class="gate-given">${outcome}</p>${item.reason ? `<p class="muted">${escapeHtml(item.reason)}</p>` : ""}`
+    body: `<p class="gate-given">${outcome}${item.reason ? ` <span class="muted">${escapeHtml(item.reason)}</span>` : ""}</p>${howItEnded(item)}`
   });
 }
 
@@ -1141,7 +1152,7 @@ export function render(container: any, entity: any, ctx: any) {
   ];
   const closed = earlier.map((item: any) => ({
     key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : item.resolution?.outcome === "answered" && item.resolution.choice ? choiceLabel(item, item.resolution.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
     detail: closedDetail(item, ctx)
   }));
   const history = [{
