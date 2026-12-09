@@ -159,8 +159,8 @@ export async function waitForUserGates(input: any) {
 
 // Each answered or withdrawn gate of an initiative's wait carries its resolution, recorded or derived; a read that fails leaves the result as it was.
 async function withResolutions(input: any, result: any) {
-  if (typeof input.artifact === "string" && input.artifact) return result;
   if (result.status !== "answered" && result.status !== "withdrawn") return result;
+  if (typeof input.artifact === "string" && input.artifact) return withApprovalResolutions(input, result);
   try {
     const read = await readCoordinationState({ projectRoot: input.projectRoot, initiative: input.initiative });
     const state = read.state ?? {};
@@ -179,6 +179,19 @@ async function withResolutions(input: any, result: any) {
       return { ...rest, status: "resolved" };
     }
     return { ...result, withdrawn };
+  } catch {
+    return result;
+  }
+}
+
+// Each answered or withdrawn approval gate of an artifact's wait carries its resolution, recorded or derived; a read that fails leaves the result as it was.
+async function withApprovalResolutions(input: any, result: any) {
+  try {
+    const { artifactApprovalResolutions } = await import("./store-artifacts.mjs");
+    const listed = result.status === "answered" ? result.answered : result.withdrawn;
+    const resolutions = await artifactApprovalResolutions(input.projectRoot, input.artifact, input.scope, listed.map((gate: any) => gate.id));
+    const carried = listed.map((gate: any) => (resolutions[gate.id] ? { ...gate, resolution: resolutions[gate.id] } : gate));
+    return result.status === "answered" ? { ...result, answered: carried } : { ...result, withdrawn: carried };
   } catch {
     return result;
   }

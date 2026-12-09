@@ -550,6 +550,11 @@ When two machines that share the record store each recorded how the same asking 
 An agent cannot close a question whose own asking already holds your answer from another machine, which the sync may bring before the question shows it.
 Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
 The ask to run a test command outside a sandbox takes your quoted answer only through `verify_slice`, as [verification](#verification) describes.
+An approval of a requirement or ADR ends the same way and keeps its record beside the approval in the store.
+Your answer or withdrawal in the review app records the review app with its history entry and your name.
+A newer approval of the same file closes the earlier open one as an agent's closing that names the newer approval, and a ship that closes an open approval records an agent's closing that says the initiative shipped.
+`get_artifact` gives the latest answer's record in `latestAnswer.resolution`, and a wait on the file's approvals gives each answered or withdrawn approval its record.
+An approval answered before Prism recorded these reads the same way from the file's status record, and reading it writes nothing.
 
 ### Answering in the conversation
 

@@ -5,6 +5,7 @@ import { canonicalJson, MergeConflict, parseVersions } from "./record-merge.mjs"
 import { listResolutionAskings, readRecord, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { checkoutParts, readAutonomyEntries, settingResolutionOf } from "./setting-resolutions.mjs";
+import { derivedApprovalResolution } from "./artifact-status.mjs";
 
 // How a gate ended: one resolution in a record of its own beside the gate, never a field of the gate, a closed gate, or a history entry,
 // because earlier releases refuse a gate record that holds a field they do not know. Each resolution ends one asking of its gate, the gate's id with the
@@ -490,5 +491,34 @@ export function mergeResolutionRecord(versions: any) {
     return { contents: `${JSON.stringify(kept(local, upstream), null, 2)}\n` };
   } catch (caught) {
     return { conflict: caught instanceof MergeConflict ? caught.message : `The resolution record versions could not be merged: ${caught.message}` };
+  }
+}
+
+/**
+ * An approval gate's resolution as a tool result gives it: the record of its own asking, unless the gate's answer contradicts it,
+ * else as its status record reads, or null for an open gate. It only reads, so an approval answered before resolutions existed stays without a record.
+ */
+export async function approvalResolution(projectRoot: string, gate: any, statusRecord: any) {
+  if (!isRecord(gate) || typeof gate.id !== "string") return null;
+  const key: ResolutionKey = { gate: gate.id, askedAt: text(gate.askedAt) };
+  const own = typeof key.askedAt === "string" ? await readResolutionRecord(projectRoot, key) : null;
+  if (hasResolution(own) && !contradictedByAnswer(own, gate)) {
+    const { schemaVersion: _, ...resolution } = own!;
+    return withWords({ ...resolution, askedAt: resolution.askedAt ?? null }, true);
+  }
+  const derived = derivedApprovalResolution(gate, statusRecord);
+  if (!derived) return null;
+  const { recorded: __, ...resolution } = derived;
+  return withWords(resolution, false);
+}
+
+/**
+ * Records how approval gates ended, once per asking, after the status record that ended them was written: { gate, ...fields } each, with fields as recordResolution takes them.
+ * The status record already keeps each ending, from which a gate without a record reads, so a record that cannot be written never fails the change.
+ */
+export async function recordApprovalResolutions(projectRoot: string, ended: any[]) {
+  for (const { gate, ...fields } of ended) {
+    if (!isRecord(gate) || typeof gate.id !== "string") continue;
+    await recordResolution(projectRoot, { gate: gate.id, askedAt: text(gate.askedAt) }, { kind: "approval", ...fields });
   }
 }
