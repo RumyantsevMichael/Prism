@@ -57,6 +57,9 @@ function fileBody(data: any, { renderMarkdown, notes = false }: { renderMarkdown
   return notes ? `${note}${wholeBlock(code)}` : `${note}${code}`;
 }
 
+// What a check compares of a store document's notes: the notes and the version they are read against.
+const notesOf = (data: any) => JSON.stringify(data.artifact ? [data.artifact.version ?? null, data.artifact.notes ?? []] : null);
+
 const NARROW = "(max-width: 720px)";
 
 /**
@@ -192,7 +195,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     const ticket = ++request;
     const source = url ?? `./api/artifact?path=${encodeURIComponent(path)}`;
     const same = current?.ref === path && current?.url === source;
-    current = { ref: path, url: source, fromUrl: Boolean(url), tab, anchor, content: same ? current.content : null, diagrams: same ? current.diagrams : null, folds: same ? current.folds : new Set() };
+    current = { ref: path, url: source, fromUrl: Boolean(url), tab, anchor, content: same ? current.content : null, diagrams: same ? current.diagrams : null, notes: same ? current.notes : null, folds: same ? current.folds : new Set() };
     const named = describe(path);
     const range = anchor ? (anchor as any).match(LINE_RANGE) : null;
     const where = anchor ? (range ? (range[2] ? `lines ${(anchor as any).slice(1).replace("-", "–")}` : `line ${range[1]}`) : `#${anchor}`) : "";
@@ -209,6 +212,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
       if (ticket !== request) return;
       current.content = data.content;
       current.diagrams = JSON.stringify(data.diagrams ?? []);
+      current.notes = notesOf(data);
       render(data, anchor);
     } catch (error) {
       if (ticket !== request) return;
@@ -243,17 +247,21 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     if (inSheet() && !root!.hidden) close();
   });
 
-  // A changed file or linked diagram re-renders in place and keeps the reader's scroll position; an unchanged one is left alone,
+  // A changed file, linked diagram, or note re-renders in place and keeps the reader's scroll position, open composers, and expanded notes; an unchanged one is left alone,
   // unless force asks for it, as after a note action in the panel.
   async function refresh({ force = false }: { force?: boolean } = {}) {
     if (!current?.ref || current.custom || current.content === null) return;
     const ticket = request;
     try {
       const data = await (current.fromUrl ? fetchJson(current.url) : fetchArtifact(current.ref));
+      // Reads of the notes that a change between them made disagree leave the panel as it is until the next check.
+      if (!force && data.artifact?.nextNoteOffset != null) return;
       const diagrams = JSON.stringify(data.diagrams ?? []);
-      if (ticket !== request || !current || (!force && data.content === current.content && diagrams === current.diagrams)) return;
+      const notes = notesOf(data);
+      if (ticket !== request || !current || (!force && data.content === current.content && diagrams === current.diagrams && notes === current.notes)) return;
       current.content = data.content;
       current.diagrams = diagrams;
+      current.notes = notes;
       render(data, current.anchor, { keepScroll: true });
     } catch {
     }

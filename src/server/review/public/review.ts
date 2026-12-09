@@ -262,6 +262,15 @@ let agentsMenu: any;
 const viewStates = new Map();
 // The side panel's own view state per document, apart from its tab's, so each keeps its open notes, composers, and unsent text.
 const panelStates = new Map();
+// The store document whose notes each place shows, so a note action in one place draws the other again at once when both show the same document.
+const notesShown: { page: string | null; panel: string | null } = { page: null, panel: null };
+
+// After a note action applied in the tab or the panel, the other place reads the document again when it shows the same one, without waiting for the next check;
+// each read draws again only when the document or its notes changed.
+function noteChanged(from: "page" | "panel", path: string) {
+  if (from === "panel" && notesShown.page === path && selectedPath === path) void showArtifact(path);
+  if (from === "page" && notesShown.panel === path && sidePanel?.isOpen()) void sidePanel.refresh();
+}
 const treeToggles = new Map();
 
 // Every request has a deadline, so a request the browser holds back for want of a free connection fails and shows the connection banner instead of freezing the page.
@@ -3555,17 +3564,20 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   if (view) bindViewLinks(memory.stage, openClause);
   mountArtifactReview(memory.stage, state);
   if (data.artifact) {
-    memory.afterSwap = () => mountDocumentNotes({
-      path: data.path,
-      data,
-      root: artifact!,
-      actionApi,
-      state,
-      refresh: () => { lastSnapshot = ""; void showArtifact(data.path); },
-      fetchJson,
-      openRef: (ref: string) => openRef(ref),
-      mentionSessions: () => actionApi.mentionSessions()
-    });
+    memory.afterSwap = () => {
+      notesShown.page = data.path;
+      return mountDocumentNotes({
+        path: data.path,
+        data,
+        root: artifact!,
+        actionApi,
+        state,
+        refresh: () => { lastSnapshot = ""; void showArtifact(data.path); noteChanged("page", data.path); },
+        fetchJson,
+        openRef: (ref: string) => openRef(ref),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    };
   }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
@@ -4120,6 +4132,7 @@ async function initialize() {
     // and apply the review app's note actions as the tab does; the panel reads them again after each one.
     mountNotes: ({ root, data, ref, refresh }: any) => {
       if (!panelStates.has(ref)) panelStates.set(ref, {});
+      notesShown.panel = data.path;
       return mountDocumentNotes({
         path: data.path,
         data,
@@ -4129,13 +4142,16 @@ async function initialize() {
         place: "panel",
         layout: "narrow",
         scroller: root,
-        refresh: () => { void refresh(); },
+        refresh: () => { void refresh(); noteChanged("panel", data.path); },
         fetchJson,
         openRef: (target: string) => openRef(target),
         mentionSessions: () => actionApi.mentionSessions()
       });
     },
-    closeNotes: () => closeDocumentNotes("panel"),
+    closeNotes: () => {
+      notesShown.panel = null;
+      closeDocumentNotes("panel");
+    },
     // The panel draws a diagram as the same card its page shows, without the name its header already gives, and fitted to the panel's width.
     mountDiagram: async (target: any, diagram: any) => {
       const section = diagramCard(diagram, { compact: true });
