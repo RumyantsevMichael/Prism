@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="A prism refracting a beam of white light into a spectrum" width="640">
+  <img src="assets/banner.png" alt="Prism by unhumankind: the Prism mark beside the name" width="100%">
 </p>
 
 # Prism
