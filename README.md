@@ -27,6 +27,14 @@ Spin turns the whole mark 120° per loop, clockwise or counterclockwise.
 "Hold the hole's angle while animating" turns the mark against θ so the hole keeps its angle while the pieces open and close.
 A piece is left out when its inset no longer fits inside it, which keeps slivers from showing near θ = 0° and 60°.
 
+## End frame
+
+Open `end-frame-lab.html` to lay out the lockup that ends the launch video and serves as the GitHub banner: the mark turned 39°, so its right edge stands nearly upright, "Prism" beside that edge, and "by unhumankind" below it.
+With "Follow the edge's lean" on, the house line starts where the edge is at its height, so it sits slightly left of the name.
+Drag either caption or use the sliders, then Copy settings gives the `logo` block that the video project reads.
+The unhumankind mark and wordmark come from the unhumankind website repository, and the fonts are Geist and Outfit, both under the SIL Open Font License.
+`references/end-frame.png` is the frame with the settings chosen on 9 December 2026.
+
 ## References
 
 - `references/draft-concept.png` is the first concept image, with the right idea and broken geometry.
