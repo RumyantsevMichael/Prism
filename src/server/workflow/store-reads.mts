@@ -63,7 +63,8 @@ export function onStoreEntriesDropped(listener: (base: string, relatives: string
   return () => { dropListeners.delete(listener); };
 }
 
-type Stamp = { git: string; token: string };
+// git is null while the store's HEAD is unknown, which no later stamp equals.
+type Stamp = { git: string | null; token: string };
 const bigStamp = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint } | null) => info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` : "missing";
 const statOf = (target: string) => lstat(target, { bigint: true }).catch(() => null);
 
@@ -127,20 +128,31 @@ class Layer implements StoreReads {
     return next;
   }
 
-  // The stamp of the store's HEAD, its branch's ref, and the packed refs, by lstat, reading the HEAD file only when it changed.
-  async #gitStamp(): Promise<string> {
-    const dir = path.join(this.base, ".git");
-    const dirInfo = await statOf(dir);
-    if (!dirInfo?.isDirectory()) return `dir:${bigStamp(dirInfo)}`;
-    const headStamp = bigStamp(await statOf(path.join(dir, "HEAD")));
+  // The stamp of the store's HEAD, its branch's ref, and the packed refs, by lstat, reading the HEAD file only when it changed,
+  // in the Git directory that .git is or that a gitdir file there names, as in a worktree or submodule;
+  // null while HEAD is unknown, such as a link, a special file, or a file too large to be Git's, which is never opened.
+  async #gitStamp(): Promise<string | null> {
+    const dot = path.join(this.base, ".git");
+    const dotInfo = await statOf(dot);
+    if (!dotInfo) return "missing";
+    const dir = dotInfo.isDirectory() ? dot : dotInfo.isFile() ? await gitDirOf(this.base, dot, "gitdir") : null;
+    if (dir === null) return null;
+    // A worktree keeps its HEAD in its own Git directory and its branches in the common one.
+    const common = dir === dot ? dot : (await statOf(path.join(dir, "commondir")) ? await gitDirOf(dir, path.join(dir, "commondir"), null) : dir);
+    if (common === null) return null;
+    const headInfo = await statOf(path.join(dir, "HEAD"));
+    if (!headInfo) return "missing";
+    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return null;
+    const headStamp = `${dir}:${bigStamp(headInfo)}`;
     if (this.#headFile?.stamp !== headStamp) {
-      const text = await readText(path.join(dir, "HEAD"), "utf8").catch(() => "");
+      const text = await readGitFile(path.join(dir, "HEAD"));
+      if (text === null) return null;
       const ref = /^ref: (refs\/[^\s]+)\s*$/.exec(text)?.[1] ?? null;
       this.#headFile = { stamp: headStamp, ref: ref && !ref.split("/").includes("..") ? ref : null };
     }
     const ref = this.#headFile.ref;
-    const refStamp = ref ? bigStamp(await statOf(path.join(dir, ...ref.split("/")))) : "detached";
-    return `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(dir, "packed-refs")))}`;
+    const refStamp = ref ? bigStamp(await statOf(path.join(common, ...ref.split("/")))) : "detached";
+    return `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}`;
   }
 
   async #stamp(): Promise<Stamp> {
@@ -162,16 +174,17 @@ class Layer implements StoreReads {
   async #check(): Promise<string> {
     const stamp = await this.#stamp();
     const seen = this.#seen;
-    if (seen && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
+    if (seen && seen.git !== null && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
     return this.#queue(async () => {
       // The stamp is taken again in turn, so a check queued behind a sync or another check compares against what that one saw.
       const stamp = await this.#stamp();
       const seen = this.#seen;
-      if (seen && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
+      if (seen && seen.git !== null && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
       // A token that this process wrote itself already moved its revision.
       let moved = seen !== null && seen.token !== stamp.token && stamp.token !== this.#ownToken;
-      if (seen === null || seen.git !== stamp.git) {
-        const head = await this.#headNow();
+      if (seen === null || seen.git === null || seen.git !== stamp.git) {
+        // An unknown HEAD is not asked of Git, which would read the same file, and drops every entry.
+        const head = stamp.git === null ? null : await this.#headNow();
         if (head !== this.#head || head === null) {
           // At the first look nothing was kept from before it, unless a read ran around the check, whose entries are dropped.
           if (this.#head !== undefined || this.#kept()) {
@@ -319,6 +332,37 @@ class Layer implements StoreReads {
 }
 
 const notRegular = (name: string) => new StoreReadError("invalid_path", `The store file ${name} is not a regular file, such as a folder, pipe, or device, which Prism does not open as a file.`);
+
+// Git's HEAD, gitdir, and commondir files hold one line, far below this bound.
+const GIT_FILE_BOUND = 4096;
+
+// A small Git file read only when it is a regular file within the bound, opened without following a link or blocking, or null when it is not.
+async function readGitFile(target: string): Promise<string | null> {
+  const info = await statOf(target);
+  if (!info?.isFile() || info.size > BigInt(GIT_FILE_BOUND)) return null;
+  let handle;
+  try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }
+  catch { return null; }
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size > GIT_FILE_BOUND) return null;
+    const buffer = Buffer.alloc(GIT_FILE_BOUND + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return bytesRead > GIT_FILE_BOUND ? null : buffer.subarray(0, bytesRead).toString("utf8");
+  } catch { return null; } finally { await handle.close().catch(() => {}); }
+}
+
+// The Git directory that a gitdir file (prefix "gitdir") or a commondir file (no prefix) names, resolved from from, when it is a folder and no link, or null.
+async function gitDirOf(from: string, file: string, prefix: string | null): Promise<string | null> {
+  const text = await readGitFile(file);
+  if (text === null) return null;
+  const line = text.replace(/\r?\n$/, "");
+  if (/[\r\n\0]/.test(line)) return null;
+  const named = prefix === null ? line : /^gitdir: (.+)$/.exec(line)?.[1];
+  if (!named) return null;
+  const dir = path.resolve(from, named);
+  return (await statOf(dir))?.isDirectory() ? dir : null;
+}
 
 // A file opened without following a link or blocking on a special file, its size checked from the opened file before any byte is read.
 async function readFile(target: string, name: string, max: number, hash: boolean): Promise<Kept | null> {
