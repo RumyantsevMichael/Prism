@@ -12,6 +12,8 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 // Claude Code sets this in a cloud session; each test sets it only where it checks chat approval.
 delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
+delete process.env.PRISM_REVIEW_APP_REACHABLE;
 const { getInitiative, initiativeAcknowledgement, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 const { failingTests, runningVerifications, verificationBrief, verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { checkSliceGate } = await import("../../dist/server/workflow/slice-gate.mjs");
@@ -115,20 +117,22 @@ function inCloud(context) {
   context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
 }
 
-// The ask to run a test command outside a sandbox takes only the person's answer in a review app, in a cloud session as in any other.
+// Where a review app is reachable, or Prism cannot tell, the ask to run a test command outside a sandbox takes only the person's answer there.
 const ONLY_REVIEW_APP = "The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, on this or any machine that shares the records; call verify_slice without chatApproval and wait for the answer with wait_for_user_gate.";
 
-test("in a cloud session the ask offers no chat path and a chat approval is refused", async (context) => {
+test("in a cloud session the ask offers the chat path, and the person's quoted answer runs the command as a quoted answer", async (context) => {
   const root = await project(context);
   await accept(root);
   inCloud(context);
   const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
   assert.equal(asked.status, "approval_needed");
-  assert.equal(asked.chatApproval, undefined);
-  assert.match(asked.message, /in a review app/);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP);
+  assert.equal(asked.chatApproval, true);
+  assert.match(asked.message, /in the conversation/);
+  const passed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } });
+  assert.equal(passed.status, "passed");
+  assert.deepEqual([passed.allowedBy.resolver, passed.allowedBy.evidence], ["quoted-answer", { quote: "Yes, run it." }]);
   const state = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
-  assert.ok(state.pending.some((item) => item.id === asked.gateId), "the ask stays open");
+  assert.equal(state.pending.some((item) => item.id === asked.gateId), false, "the ask is answered");
   await assert.rejects(readFile(path.join(privateData, "verification-approvals.json"), "utf8"), { code: "ENOENT" });
 });
 

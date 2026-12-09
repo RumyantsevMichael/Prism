@@ -14,6 +14,8 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-d
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
+delete process.env.PRISM_REVIEW_APP_REACHABLE;
 const { verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { answerUserGate, readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
 const { getRoadmap, updateRoadmap } = await import("../../dist/server/workflow/roadmap.mjs");
@@ -64,7 +66,7 @@ async function ship(root) {
 
 const BILLING_WEB = ["## Components", "- shared: packages/shared", `  - Test command: ${command("shared")}`, "- billing: packages/billing", `  - Test command: ${command("billing")}`, "  - Depends on: shared", "- web: apps/web", "  - Depends on: billing", ""].join("\n");
 
-test("a review app allow allows only the pairs that its question named, and a chat answer allows none", async (context) => {
+test("a review app allow allows only the pairs that its question named, and a chat answer only for the ask this machine made", async (context) => {
   const root = await sharedScope(context, BILLING_WEB);
   process.env.CLAUDE_CODE_REMOTE = "true";
   try {
@@ -77,10 +79,11 @@ test("a review app allow allows only the pairs that its question named, and a ch
     assert.notEqual(second.gateId, first.gateId);
     assert.deepEqual(second.commands.map((item) => item.folder), ["packages/billing"]);
     assert.ok(!second.message.includes(`${command("root", 0)} in the project root`), "the question names only billing");
-    assert.equal(second.chatApproval, undefined, "a cloud session's ask offers no chat path");
-    await assert.rejects(verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId, chatApproval: { quote: `Yes, run ${command("billing")} in packages/billing.` } }), (error) => error.code === "resolution_not_accepted");
-    await allow(root, second.gateId);
-    assert.equal((await verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId })).status, "passed");
+    assert.equal(second.chatApproval, true, "a cloud session's ask offers the chat path");
+    await assert.rejects(verify(root, INITIATIVE, { dependents: true, approvalGate: first.gateId, chatApproval: { quote: "Yes, run them." } }), (error) => error.code === "approval_mismatch", "the gate that also asks about web's pair does not cover the pairs this run needs");
+    const quoted = await verify(root, INITIATIVE, { dependents: true, approvalGate: second.gateId, chatApproval: { quote: `Yes, run ${command("billing")} in packages/billing.` } });
+    assert.equal(quoted.status, "passed");
+    assert.deepEqual(quoted.commands.map((item) => item.allowedBy?.resolver), ["quoted-answer"]);
     // web depends on billing again, and its root command in the project root was never named in an answered question.
     await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: BILLING_WEB }));
     const third = await verify(root, INITIATIVE, { dependents: true });
