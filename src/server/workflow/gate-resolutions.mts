@@ -344,10 +344,26 @@ export function resolutionWords(resolution: any, { autonomyEntries = [] }: { aut
     resolver = `An agent${where} closed this without an answer.`;
     because = text(evidence.reason) ? `Reason: ${evidence.reason}` : "The agent gave no reason.";
   }
-  const strength = resolution.strength === "signed-in" && isRecord(resolution.identity)
+  return { resolver, evidence: because, strength: strengthWords(resolution) };
+}
+
+// How far a resolution or an autonomy entry is proven: by a sign-in, or only by the word of whatever recorded it.
+function strengthWords(resolution: any) {
+  return resolution.strength === "signed-in" && isRecord(resolution.identity)
     ? `Proven by the sign-in of ${text(resolution.identity.name) ?? "an unnamed person"} through ${text(resolution.identity.signIn) ?? "an unnamed sign-in"}.`
-    : `Not proven: this rests on the word of ${resolution.resolver === "review-app" ? "the review app" : "the agent"}${where}.`;
-  return { resolver, evidence: because, strength };
+    : `Not proven: this rests on the word of ${resolution.resolver === "review-app" ? "the review app" : "the agent"}${on(resolution?.recordedBy?.machine)}.`;
+}
+
+/** The sentences a person reads under Autonomy for who set it: the setter, the evidence a policy resolution names, and the strength; no record stores them. */
+export function settingWords(setting: any) {
+  const where = on(setting?.recordedBy?.machine);
+  const evidence = isRecord(setting?.evidence) ? setting.evidence : {};
+  const setter = setting?.resolver === "review-app"
+    ? `Set by ${text(evidence.by?.name) ?? "a person"} in the review app${where}.`
+    : setting?.resolver === "quoted-answer"
+      ? `Set by the person's words that an agent${where} quoted: “${String(evidence.quote ?? "")}”`
+      : `Set by an agent${where}; no person's answer stands behind it.`;
+  return { setter, evidence: `${setterWords(setting)} set autonomy to ${text(setting?.value) ?? "conservative"}.`, strength: strengthWords(setting) };
 }
 
 /** A resolution as a tool result gives it: recorded or derived, with its words. */

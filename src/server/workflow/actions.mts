@@ -22,7 +22,8 @@ import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { checkoutLabel, hostLabel as machineLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
-import { appendAutonomyEntry, reviewAppAutonomyEntry } from "./setting-resolutions.mjs";
+import { appendAutonomyEntry, readAutonomyEntries, reviewAppAutonomyEntry, settingResolutionOf } from "./setting-resolutions.mjs";
+import { settingWords } from "./gate-resolutions.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
@@ -253,6 +254,7 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
   if (parsed.kind === "initiative" && !(await initiativeExists(projectRoot, parsed.initiative, record))) throw unknownTarget(parsed.reference);
   // The host setting names each host this computer lacks, and the models setting checks a change against its host's report.
   if (parsed.kind === "initiative" || parsed.kind === "slice") {
+    context.autonomyEntries = await readAutonomyEntries(projectRoot, parsed.initiative);
     context.hosts = await hostAvailability({ env });
     context.readOptions = readOptions ?? runOptionsReader(projectRoot, env);
   }
@@ -304,8 +306,9 @@ const settingsOf = (context: any) => (context.coordination.valid ? context.coord
 
 // A setting's fields may follow the target, such as the hosts this computer finds; stored, when given, is the value a change is
 // compared with, for a setting that shows a value it has not stored.
-function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values: any) => values.value, ignores = () => [] }: { name: string; label: string; fields: any; effect: any; confirm?: any; value: any; stored?: any; after?: any; ignores?: any }) {
+function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values: any) => values.value, ignores = () => [], setBy = null }: { name: string; label: string; fields: any; effect: any; confirm?: any; value: any; stored?: any; after?: any; ignores?: any; setBy?: any }) {
   return {
+    ...(setBy ? { setBy } : {}),
     id: `initiative.${name}`,
     kinds: ["initiative", "slice"],
     label,
@@ -328,6 +331,12 @@ function setting({ name, label, fields, effect, confirm = null, value, stored = 
 
 const NEXT_AGENT = "Applies to agents started after the change.";
 const autonomyOf = (context: any) => settingsOf(context).autonomy ?? "conservative";
+
+// Who set the initiative's autonomy, as get_coordination_state's settingResolutions.autonomy gives it, with the words shown under Autonomy, or null for the default.
+function autonomySetBy(context: any) {
+  const setting = context.coordination.valid ? settingResolutionOf(context.coordination.state, context.autonomyEntries ?? []) : null;
+  return setting ? { ...setting, words: settingWords(setting) } : null;
+}
 
 // ---- Host and models ----
 
@@ -487,7 +496,8 @@ const SETTING_DEFINITIONS = [
     ], { required: true })],
     effect: "Decides which later gates wait for you; a gate already open keeps waiting for you.",
     confirm: { field: "value", values: ["full"], message: "Agents will accept every design and resolve internal decisions without you." },
-    value: autonomyOf
+    value: autonomyOf,
+    setBy: autonomySetBy
   }),
   setting({
     name: "commit",
@@ -1226,7 +1236,8 @@ function view(definition: any, context: any) {
     available: reason === null,
     reason,
     confirm: definition.confirm(context),
-    revision: definition.revision(context)
+    revision: definition.revision(context),
+    ...(definition.setBy ? { setBy: definition.setBy(context) } : {})
   };
 }
 

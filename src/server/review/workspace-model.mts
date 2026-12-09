@@ -21,6 +21,7 @@ import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
 import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
+import { resolutionsOf } from "../workflow/gate-resolutions.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
@@ -1251,6 +1252,9 @@ async function computeAttention(projectRoot: string) {
     if (state?.exists && !state.valid) {
       watch.push({ type: "record-problem", initiative, path: await recordFile(projectRoot, { kind: "state", initiative: id }), message: state.errors.join(" ") });
     }
+    // How each answered or closed gate ended, with the words its card shows under How it ended; an open gate has not ended and has none.
+    const ended = state?.valid ? [...(state.state?.pending ?? []).filter((gate: any) => gate && typeof gate === "object" && gate.answer), ...(state.state?.closed ?? [])] : [];
+    const resolutions: Record<string, any> = ended.length ? await resolutionsOf(projectRoot, id, ended, state?.state).catch(() => ({})) : {};
     for (const entry of state?.state?.pending ?? []) {
       if (entry && typeof entry === "object") {
         const artifacts = [];
@@ -1262,6 +1266,7 @@ async function computeAttention(projectRoot: string) {
           artifacts.push({ path: current, available, ...(available ? { record: await describeRecord(projectRoot, config, current, key, snapshot) } : {}) });
         }
         const gate: any = { type: "gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, answer: entry.answer ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null, phase: entry.slice && claimed && Object.hasOwn(claimed, entry.slice) ? slicePhase(claimed[entry.slice]) : null, claim: entry.slice ? holdingClaim(claimed, entry.slice) : null, artifacts, unavailable: shipped ? shippedActionReason(shipped) : null };
+        if (gate.answer) gate.resolution = resolutions[entry.id] ?? null;
         // A question whose every attached file is gone was likely overtaken by later work, so the page says it may no longer apply.
         if (!gate.answer && artifacts.length && artifacts.every((artifact) => !artifact.available)) gate.stale = true;
         (gate.answer ? answered : gate.unavailable ? shippedGates : needsYou).push(gate);
@@ -1270,7 +1275,7 @@ async function computeAttention(projectRoot: string) {
       }
     }
     for (const entry of state?.valid ? state.state?.closed ?? [] : []) {
-      earlier.push({ type: "closed-gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, closedAt: entry.closedAt, answer: entry.answer ?? null, reason: entry.reason ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null });
+      earlier.push({ type: "closed-gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, closedAt: entry.closedAt, answer: entry.answer ?? null, reason: entry.reason ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null, resolution: resolutions[entry.id] ?? null });
     }
     if (snapshot.record.exists && !snapshot.record.valid) {
       watch.push({ type: "record-problem", initiative, path: await recordFile(projectRoot, { kind: "initiative", initiative: id }), message: snapshot.record.errors.join(" ") });
@@ -1361,7 +1366,7 @@ async function answeredApprovals(projectRoot: string) {
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
       askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
-      workItem: await workItem(servedWorkItem(gate))
+      workItem: await workItem(servedWorkItem(gate)), resolution: gate.resolution ?? null
     };
   }));
   return items.filter(Boolean);
@@ -1415,7 +1420,7 @@ function recentlyAnswered(answered: any, closed: any) {
   // The list loses its oldest entry once that entry is a week old.
   for (const { at } of entries) validUntil(Date.parse(at) + WEEK_MS);
   entries.sort((left, right) => newestFirst(left.at, right.at));
-  return entries.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, at }));
+  return entries.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at }));
 }
 
 // Attention's kinds in the sidebar's order, each item of the page under one kind; a claim, an agent at work, and an answered question are none of them.

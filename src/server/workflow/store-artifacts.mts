@@ -1840,7 +1840,7 @@ export async function answeredApprovalGates(projectRoot: string, now = Date.now(
       const current = record.closed.filter((gate: any) => gate.answer && asked(gate) === latest && now - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS);
       if (!current.length) continue;
       const stored = await readStored(entry.target).catch(() => null);
-      for (const gate of current) gates.push({ ...gate, artifact: { path: entry.path, scope: entry.scope, kind: entry.kind, title: documentTitle(stored) }, recorded: record.status, current: stored?.version ?? null, changed: stored?.version !== gate.version });
+      for (const gate of current) gates.push({ ...gate, artifact: { path: entry.path, scope: entry.scope, kind: entry.kind, title: documentTitle(stored) }, recorded: record.status, current: stored?.version ?? null, changed: stored?.version !== gate.version, resolution: await approvalResolution(seen.root, gate, record).catch(() => null) });
     }
     return gates.sort((left: any, right: any) => (Date.parse(right.answer.answeredAt) || 0) - (Date.parse(left.answer.answeredAt) || 0));
   });
