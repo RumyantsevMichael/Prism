@@ -1510,7 +1510,7 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
   return true;
 }
 
-export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any }) {
+export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord, env = process.env }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any; env?: NodeJS.ProcessEnv }) {
   await refuseShipped(projectRoot, initiative);
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
@@ -1548,7 +1548,7 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
   }, error));
-  await keepShownAnswer(shown);
+  await keepShownAnswer(shown, env);
   return answered;
 }
 
@@ -1558,7 +1558,7 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
  * or { entry, setting?: { name, value }, answer?: { id, choice, note }, withdraw?: { id, reason } }: a setting is stored and marked in personSettings, an answer is recorded on its gate with its author and entry,
  * a withdrawal closes its unanswered gate without an answer and with its reason, and the entry joins history at its place, in the same write.
  */
-export async function recordPersonAction({ projectRoot, initiative, prepare }: { projectRoot: string; initiative: string; prepare: any }) {
+export async function recordPersonAction({ projectRoot, initiative, prepare, env = process.env }: { projectRoot: string; initiative: string; prepare: any; env?: NodeJS.ProcessEnv }) {
   const decide = async (resolved: any, current: any) => {
     const change = await prepare({ exists: current.exists, revision: current.revision, state: current.state, valid: current.valid });
     if (change !== null && current.exists && !current.valid) {
@@ -1619,7 +1619,7 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
     if (ended) shown = await recordReviewAppResolution(resolved.root, resolved.initiative, before.pending.find((item: any) => isRecord(item) && item.id === ended.id), { answer: answer ? { choice: answer.choice, note: answer.note } : null, entry });
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));
-  await keepShownAnswer(shown);
+  await keepShownAnswer(shown, env);
   return recorded;
 }
 
@@ -1639,10 +1639,10 @@ async function recordReviewAppResolution(projectRoot: string, initiative: string
  * Keeps the question and option of this machine's ask of a sandbox exit as the review page showed them, which verification compares with the question Prism asked.
  * It runs after the state's lock is released, because verification holds this machine's asks' lock while it takes the state's lock, and one lock order keeps the two from waiting on each other.
  */
-async function keepShownAnswer(shown: ShownAnswer) {
+async function keepShownAnswer(shown: ShownAnswer, env: NodeJS.ProcessEnv) {
   if (!shown) return;
   const { recordShownAnswer } = await import("./sandbox-asks.mjs");
-  await recordShownAnswer(shown.initiative, shown.gate, shown.choice).catch(() => {});
+  await recordShownAnswer(shown.initiative, shown.gate, shown.choice, env).catch(() => {});
 }
 
 // The recovery note is a human document, so it sits in the slice's plans folder beside slice.md, in the record store when the project names one.

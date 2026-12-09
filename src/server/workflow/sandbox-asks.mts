@@ -59,14 +59,15 @@ export const sameShown = (left: any, right: any) => left != null && right != nul
 /**
  * Keeps, beside this machine's ask of the gate's asking, the question and the chosen option as this machine's review page showed them when the person answered,
  * so verification compares what the person saw, not what the coordination state holds later. An answer to a gate this machine did not ask changes nothing.
+ * env names the application folder of the process that served the page.
  */
-export async function recordShownAnswer(initiative: string, gate: any, choice: any) {
+export async function recordShownAnswer(initiative: string, gate: any, choice: any, env: NodeJS.ProcessEnv = process.env) {
   await withSandboxAsks((asks) => {
     const position = asks.findIndex((ask) => ask.initiative === initiative && ask.gate === gate?.id && ask.askedAt === gate?.askedAt && !ask.allowedBy);
     if (position === -1) return;
     const shown = shownQuestion(gate);
     asks.splice(position, 1, { ...asks[position], answered: { shown, chosen: chosenOption(shown, choice) } });
-  });
+  }, undefined, env);
 }
 
 /** The plugin data folder that verification read its approvals from before this change, where its log folder stays too. */
@@ -79,8 +80,8 @@ export function dataDirectoryOf(dataDirectory: any) {
  * No ask is dropped because its folder is missing, since a folder can be away only for a while, as on a branch switch or an unmounted drive:
  * an ask leaves only when it ends without an allow, and a counted allow stays as long as the file does.
  */
-export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Promise<T>, makeError?: any): Promise<T> {
-  const directory = reviewAppDirectory();
+export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Promise<T>, makeError?: any, env: NodeJS.ProcessEnv = process.env): Promise<T> {
+  const directory = reviewAppDirectory(env);
   await mkdir(directory, { recursive: true });
   const target = path.join(directory, ASKS_FILE);
   return withArtifactLock(target, () => withFileLock(target, async () => {
