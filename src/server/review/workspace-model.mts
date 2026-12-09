@@ -9,7 +9,7 @@ import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
 import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
+import { DISPLAY_BANDS, readRoadmap, SHIP_BLOCKER_CODES, withWorkItems } from "../workflow/roadmap.mjs";
 import { getWorkItemFacts } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState, TAKEN_REASON } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
@@ -394,7 +394,9 @@ async function computeRoadmapView(projectRoot: string) {
         readyToShip: facts.readyToShip,
         progress: facts.progress,
         active: facts.active,
-        diagnostics: facts.diagnostics,
+        // Work that keeps an item from shipping, such as a question still open while it is shaped, is not a problem with its records.
+        diagnostics: facts.diagnostics.filter((diagnostic: any) => !SHIP_BLOCKER_CODES.has(diagnostic.code)),
+        shipBlockers: facts.diagnostics.filter((diagnostic: any) => SHIP_BLOCKER_CODES.has(diagnostic.code)),
         requirements: item.requirements,
         requires: item.requires,
         requiredBy: record.initiatives.filter((other: any) => other.requires.includes(item.id)).map((other: any) => other.id),
