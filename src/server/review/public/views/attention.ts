@@ -570,6 +570,12 @@ function noResultDetail(item: any, ctx: any) {
   </article>`;
 }
 
+// The reason a gate closes with when the person withdraws it; a gate withdrawn after an answer that no session took keeps that answer.
+const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
+const isWithdrawn = (item: any) => item.reason === WITHDRAWN_REASON;
+// The answer that a withdrawn gate kept, as secondary context beside its Withdrawn badge.
+const keptAnswer = (item: any) => item.answer ? `Earlier answer, never taken: ${choiceLabel(item, item.answer.choice)}` : "";
+
 function given(item: any) {
   const negative = item.answer.choice === "request-changes";
   return `${badge(choiceLabel(item, item.answer.choice), negative ? "danger" : "success")}${item.answer.note ? ` <span>${escapeHtml(item.answer.note)}</span>` : ""}`;
@@ -688,9 +694,12 @@ export const continueFormOptions = {
   wording: (action: any) => ({ submit: { label: action.label, variant: "primary", tip: action.effect }, ready: true })
 };
 
-// A closed question shows the browser answer, the person's withdrawal, or the reason the agent gave when it resolved the question without one.
+// A closed question shows the person's withdrawal, with any answer it kept as context, the browser answer, or the reason the agent gave when it
+// resolved the question without one.
 function closedDetail(item: any, ctx: any) {
-  const outcome = item.answer ? given(item) : badge(item.reason === "The person withdrew this question without an answer." ? "Withdrawn" : "Closed by the agent");
+  const outcome = isWithdrawn(item)
+    ? `${badge("Withdrawn")}${item.answer ? ` <span>${escapeHtml(keptAnswer(item))}</span>` : ""}`
+    : item.answer ? given(item) : badge("Closed by the agent");
   return detailSheet({
     className: `is-closed gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.closedAt, "attention-time gate-time")}`,
@@ -1306,9 +1315,13 @@ function renderAnswered(container: any, answered: any, ctx: any) {
   }
   container.innerHTML = `<div class="prism-rows" role="list" aria-label="Answered in the last 7 days">${answered.map((item: any) => {
     const place = [item.initiative ? artifactLink(`initiative:${item.initiative.id}`, ctx, item.initiative.title) : "", item.slice && item.initiative ? artifactLink(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title) : ""].filter(Boolean).join(" · ");
-    const outcome = item.answer ? `${given(item)}${item.taken ? ` <span>${escapeHtml(`Taken by ${takenName(item.taken)}`)}</span>` : ""}` : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
-    const tone = item.answer ? (item.answer.choice === "request-changes" ? "danger" : "success") : "neutral";
-    return `<prism-row wrap icon="${item.answer ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${item.answer ? "success" : "neutral"}">${item.answer ? "Answered" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
+    const withdrawn = isWithdrawn(item);
+    const answered = Boolean(item.answer) && !withdrawn;
+    const outcome = withdrawn
+      ? `${badge("Withdrawn")} <span>${escapeHtml([item.reason, keptAnswer(item)].filter(Boolean).join(" "))}</span>`
+      : answered ? `${given(item)}${item.taken ? ` <span>${escapeHtml(`Taken by ${takenName(item.taken)}`)}</span>` : ""}` : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
+    const tone = answered ? (item.answer.choice === "request-changes" ? "danger" : "success") : "neutral";
+    return `<prism-row wrap icon="${answered ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${answered ? "success" : "neutral"}">${answered ? "Answered" : withdrawn ? "Withdrawn" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
   }).join("")}</div>`;
   bindLinks(container, ctx);
 }
@@ -1438,7 +1451,7 @@ export function render(container: any, entity: any, ctx: any) {
   ];
   const closed = earlier.map((item: any) => ({
     key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
     detail: closedDetail(item, ctx)
   }));
   const history = [{
