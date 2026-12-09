@@ -96,6 +96,38 @@ test("a sync keeps a record whose write reaches the disk only after the sync rea
   assert.deepEqual(await ownWriteFiles(mine), [], "a record whose write the push holds goes");
 });
 
+test("a sync keeps a young record whose write a writer holding no lock has not made yet, so the next sync pushes that write", async (context) => {
+  const { remote, mine } = await stores(context);
+  const written = rec({ initiatives: [{ slug: "late" }] });
+  // The writer records its write, and a whole sync runs before the write reaches the disk, with no lock held in between.
+  await ownWriteRecord(mine, [{ path: ROADMAP, sha256: sha256(written) }]);
+  const between = await syncRecordStoreNow(mine);
+  assert.equal(between.state, "ok", between.message);
+  assert.equal((await ownWriteFiles(mine)).length, 1, "the record of a write still on its way stays");
+  await put(mine, { [ROADMAP]: written });
+  const after = await syncRecordStoreNow(mine);
+  assert.equal(after.state, "ok", after.message);
+  assert.equal(after.setAside, undefined, JSON.stringify(after.setAside));
+  assert.equal(await readFile(path.join(mine, ROADMAP), "utf8"), written);
+  assert.equal(remoteText(remote, ROADMAP), written);
+  assert.deepEqual(await ownWriteFiles(mine), []);
+});
+
+test("a sync that sets aside a hand change made before a young record keeps that record, so the write that follows is pushed", async (context) => {
+  const { remote, mine } = await stores(context);
+  await put(mine, { [ROADMAP]: rec({ initiatives: [{ slug: "by hand" }] }) });
+  const written = rec({ initiatives: [{ slug: "late" }] });
+  await ownWriteRecord(mine, [{ path: ROADMAP, sha256: sha256(written) }], new Date(Date.now() + 1000));
+  const between = await syncRecordStoreNow(mine);
+  assert.equal(between.state, "ok", between.message);
+  assert.deepEqual(between.setAside?.map((item) => item.path), [ROADMAP]);
+  assert.equal((await ownWriteFiles(mine)).length, 1);
+  await put(mine, { [ROADMAP]: written });
+  const after = await syncRecordStoreNow(mine);
+  assert.equal(after.setAside, undefined, JSON.stringify(after.setAside));
+  assert.equal(remoteText(remote, ROADMAP), written);
+});
+
 test("a sync removes an older record whose write neither the disk nor any commit holds", async (context) => {
   const { mine } = await stores(context);
   await ownWriteRecord(mine, [{ path: ROADMAP, sha256: sha256("superseded\n") }], new Date(Date.now() - 3600000));

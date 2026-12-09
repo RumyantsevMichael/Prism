@@ -232,14 +232,14 @@ export async function diskHolds(base: string, entry: { path: string; sha256: str
 }
 
 /**
- * Settle the records that a sync read, by their store-relative names: an entry stays while consumed says that no commit holds it and holds says that the disk holds its state,
- * as a file that the commit withheld or a write that reached the disk after the sync read the files does; a record left with no entry is removed,
+ * Settle the records that a sync read, by their store-relative names: an entry stays while consumed says that no commit holds it and holds says that it may still be needed,
+ * as a file that the commit withheld, a write that reached the disk after the sync read the files, or a write still on its way does; a record left with no entry is removed,
  * and one that lost entries is written again under its own name. A record written since the read is never touched.
  */
-export async function settleOwnWriteRecords(base: string, records: { name: string; files: { path: string; sha256: string | null }[] }[], consumed: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean, holds: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean = (entry) => diskHolds(base, entry)) {
+export async function settleOwnWriteRecords(base: string, records: { name: string; files: { path: string; sha256: string | null }[]; at: number }[], consumed: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean, holds: (entry: { path: string; sha256: string | null }, record: { at: number }) => Promise<boolean> | boolean = (entry) => diskHolds(base, entry)) {
   for (const record of records) {
     const kept = [];
-    for (const entry of record.files) if (!(await consumed(entry)) && await holds(entry)) kept.push(entry);
+    for (const entry of record.files) if (!(await consumed(entry)) && await holds(entry, record)) kept.push(entry);
     const target = path.join(base, ...record.name.split("/"));
     if (!kept.length) await rm(target, { force: true }).catch(() => {});
     else if (kept.length < record.files.length) await placeRecord(path.dirname(target), path.basename(target), kept).catch(() => {});

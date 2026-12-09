@@ -16,7 +16,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
 import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage, StoreFormatError } from "./store-format.mjs";
-import { compactOwnWrites, diskHolds, fileSha256, readOwnWrites, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
+import { compactOwnWrites, diskHolds, fileSha256, OWN_WRITES_YOUNG_MS, readOwnWrites, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
@@ -1347,6 +1347,9 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
     await mkdir(path.dirname(target), { recursive: true });
     await holdLocks([target], action).catch((error: any) => { if (error.code !== "lock_timeout") throw error; });
   };
+  // When the disk's bytes of each file set aside were last changed, so a record of a write to it that those bytes overwrote is let go.
+  run.setAsideChanged ??= new Map<string, number>();
+  const changedAt = (file: string, time: number | undefined) => { if (time !== undefined) run.setAsideChanged.set(file, Math.max(time, run.setAsideChanged.get(file) ?? time)); };
   const prune = async (target: string) => {
     for (let folder = path.dirname(target); folder !== base && folder.startsWith(base); folder = path.dirname(folder)) if (!(await rmdir(folder).then(() => true, () => false))) break;
   };
@@ -1359,6 +1362,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
     if (cannot) { notSetAside.push({ path: file, reason: cannot }); run.heldBack.set(file, entry); continue; }
     await guarded(file, async () => {
       if (!(await holdsBlob(base, file, entry))) return;
+      const changed = (await lstat(target).catch(() => null))?.mtimeMs;
       const copy = path.join(stage, ...file.split("/"));
       try {
         await mkdir(path.dirname(copy), { recursive: true });
@@ -1371,6 +1375,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
       }
       if (next) await writeAtomically(target, next);
       else { await rm(target, { force: true }); await prune(target); }
+      changedAt(file, changed);
       saved.push(file);
     });
   }
@@ -1381,6 +1386,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
     if (cannot) { notSetAside.push({ path: file, reason: cannot }); withheld.delete(file); continue; }
     await guarded(file, async () => {
       if (!(await sameDiskFile(target, identity))) return;
+      const changed = (await lstat(target).catch(() => null))?.mtimeMs;
       const copy = path.join(stage, ...file.split("/"));
       try {
         await mkdir(path.dirname(copy), { recursive: true });
@@ -1396,6 +1402,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
       keepBranch(file);
       if (next) await writeAtomically(target, next);
       else await prune(target);
+      changedAt(file, changed);
       saved.push(file);
     });
   }
@@ -2148,13 +2155,16 @@ async function sync(base: string, options: any) {
   const run: any = { ownWritesRead: new Map() };
   const report = (status: any) => writeStatus(base, settledIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run));
   // A sync that ends with its branch pushed, or with no upstream to push to, removes the records of own writes it read, whose writes its commits now hold; a record written since stays for the next sync.
-  // An entry whose write no commit of the branch holds, such as a file that the commit withheld or a write that reached the disk after the sync read the files, stays while the disk holds it.
-  // A file outside the artifact lock, which the commit held as it read the records, is checked under its own write lock, so a write whose record the sync read has reached the disk, and one whose lock stays busy keeps its entry.
+  // An entry whose write no commit of the branch holds stays while the disk holds it, as a file that the commit withheld or a write that reached the disk after the sync read the files does,
+  // and, whatever the disk holds, while its record is younger than OWN_WRITES_YOUNG_MS, since its write may still be on its way: a writer need hold no lock from its record to its write.
+  // Only a young entry whose file the sync set aside with bytes written after the record goes, since a later change overwrote that write.
   const done = async (status: any) => {
-    const holds = async (entry: any) => {
-      if (isGuardedFile(entry.path) || await outsideStore(base, entry.path).catch(() => true)) return diskHolds(base, entry);
-      const target = path.join(base, ...entry.path.split("/"));
-      return holdLocks([target], () => diskHolds(base, entry)).catch((error: any) => error.code === "lock_timeout" || diskHolds(base, entry));
+    const now = Date.now();
+    const holds = async (entry: any, record: { at: number }) => {
+      if (await diskHolds(base, entry)) return true;
+      if (now - record.at >= OWN_WRITES_YOUNG_MS) return false;
+      const changed = run.setAsideChanged?.get(entry.path);
+      return changed === undefined || changed < record.at;
     };
     await settleOwnWriteRecords(base, [...run.ownWritesRead.values()], await committedState(base), holds);
     return report(status);

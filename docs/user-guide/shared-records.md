@@ -207,6 +207,7 @@ Before Prism writes, removes, or moves a file that the store shares, from any se
 Prism writes these records also while the store's sync is off, so a sync turned on later commits those changes; with sync off, they stay under `.prism-sync/own-writes/` and nothing is committed.
 Once the folder holds more than 64 records, the next write merges them into as few records as their entries need, and drops each entry older than ten minutes whose bytes the file no longer holds, so the folder stays small while no sync empties it.
 A sync removes each record it read once its commits hold the record's writes, and keeps an entry whose write no commit holds while the file on disk still holds it, as a write that reached the disk while the sync ran does.
+It also keeps such an entry for ten minutes after its record whatever the file holds, since the write may still be on its way, unless the sync set the file aside with bytes changed after the record.
 The files that a sync's merge writes are recorded the same way until the sync moves the branch, so a sync that stops in between, as when its host closes, leaves them for the next sync to commit rather than set aside.
 A record holds `{"schemaVersion":1,"files":[{"path":"<store path>","sha256":"<hash of the bytes written>"}]}`, with `sha256` null for a removal, and a move records its source as removed and its target with its bytes.
 A sync commits a file whose state on disk differs from the store's branch only when a record names that file with the hash of the bytes it holds, or names its removal while the disk lacks it.
