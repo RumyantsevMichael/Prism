@@ -16,7 +16,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
 import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage, StoreFormatError } from "./store-format.mjs";
-import { compactOwnWrites, diskHolds, fileSha256, ownWriteNeeded, readOwnWrites, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
+import { compactOwnWrites, diskHolds, fileSha256, ownWriteNeeded, readOwnWrites, recordBytes, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 
 // A record store that is a Git checkout exchanges its records with its upstream.
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
@@ -26,6 +26,7 @@ const SETTINGS: Record<string, any> = { debounceMs: 5000, pullIntervalMs: 30000,
 // A short-lived process, such as a hook, reads the clone as it is: a pull it starts would outlive its host's time limit and be killed partway.
 let pullOnRead = true;
 const PUSH_ATTEMPTS = 3;
+const BRANCH_MOVED = (attempts: number) => `The store's branch moved ${attempts} times while it was synced, as commits made outside a sync move it, so it was not pushed; the next sync tries again.`;
 // The trailers that end the message of every commit a sync makes, which say that a release that pushes only its own writes made it.
 const TRAILERS = () => ["-m", `Prism-Writes: own\nPrism-Release: ${RELEASE}`];
 const COMMIT_LIST = 20;
@@ -1161,26 +1162,36 @@ async function settleOwnCommits(base: string) {
 async function takeOffHandCommits(base: string, run: any, remote: string) {
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (!head.ok || !head.text) return false;
+  const target = await handCommitsTarget(base, head.text, remote);
+  if (!target) return false;
+  await moveBranch(base, target, head.text, "prism: take off commits made outside a sync");
+  run.made = null;
+  await settleOwnCommits(base);
+  return true;
+}
+
+// The commit to which takeOffHandCommits moves a branch whose tip is tip, or null where every commit of tip that the upstream lacks stays, so it also answers whether tip holds a commit that no push may send.
+async function handCommitsTarget(base: string, tip: string, remote: string) {
   const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
   const fetched = upstream.ok && upstream.text ? upstream.text : null;
   const known = fetched ? [fetched] : await knownCommits(base, remote);
-  if (!known.length) return false;
+  if (!known.length) return null;
   let fallback: string | null = null;
   if (fetched) {
-    const shared = await git(base, ["merge-base", head.text, fetched]);
-    if (!shared.ok || !shared.text) return false;
+    const shared = await git(base, ["merge-base", tip, fetched]);
+    if (!shared.ok || !shared.text) return null;
     fallback = shared.text;
   }
   const held = await readSyncNote(base, HELD_FILE);
   const heldHead = commitId(held?.head);
   const isAncestor = async (ancestor: string, of: string) => (await git(base, ["merge-base", "--is-ancestor", ancestor, of])).ok;
-  if (fallback && heldHead && heldHead !== fallback && await isAncestor(heldHead, head.text) && await isAncestor(fallback, heldHead)) fallback = heldHead;
+  if (fallback && heldHead && heldHead !== fallback && await isAncestor(heldHead, tip) && await isAncestor(fallback, heldHead)) fallback = heldHead;
   const own = new Set(await readOwnCommits(base));
   // The commits that the upstream lacks, parents first, each with its parents; a commit is taken off when it, or one of those that it holds, is neither listed nor named.
   const parents = new Map<string, string[]>();
   const off = new Set<string>();
   const listed = await gitRecords(base, ["rev-list", "--topo-order", "--reverse", "--parents", "--stdin"], {
-    separator: 10, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 4096, input: `${head.text}\n${known.map((commit) => `^${commit}\n`).join("")}${heldHead ? `^${heldHead}\n` : ""}`,
+    separator: 10, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 4096, input: `${tip}\n${known.map((commit) => `^${commit}\n`).join("")}${heldHead ? `^${heldHead}\n` : ""}`,
     take: (line: Buffer) => {
       const [commit, ...of] = line.toString("latin1").trim().split(" ");
       parents.set(commit, of);
@@ -1192,19 +1203,15 @@ async function takeOffHandCommits(base: string, run: any, remote: string) {
   let target = fallback;
   // A listing past its bounds is a history that only commits made by hand grow so large, so the branch moves back to the merge base.
   if (!listed.over && !listed.long) {
-    if (!off.size) return false;
-    let commit: string | undefined = head.text;
+    if (!off.size) return null;
+    let commit: string | undefined = tip;
     for (; commit && parents.has(commit); commit = parents.get(commit)![0]) {
       if (!off.has(commit)) { target = commit; break; }
     }
     // Without the upstream, the walk ends at the first commit along first parents that the remote's machines share.
     if (!fallback && target === null) target = commit ?? null;
   }
-  if (!target || target === head.text) return false;
-  await moveBranch(base, target, head.text, "prism: take off commits made outside a sync");
-  run.made = null;
-  await settleOwnCommits(base);
-  return true;
+  return target && target !== tip ? target : null;
 }
 
 // The sync folder's record that a clone's files hold their blobs' bytes, which the line-ending migration writes once it has run.
@@ -2214,18 +2221,22 @@ const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * The push of the branch to one branch of a remote that every sync runs: the refspec names the branch on both sides, and the push sends no tag, as push.followTags would, and no submodule, as push.recurseSubmodules would,
  * so it sends only the objects of the branch's history, which the push check walked; remote.<name>.push is never read when a refspec is given.
  * A push that names a local repository by its path leaves the remote-tracking branch and the upstream as they were, so they are set as a push to the remote sets them.
+ * The push sends commit, the one that the take-off and the push checks passed, by its id, and only while the branch still points at it, since a commit made by hand meanwhile takes no lock:
+ * a branch that moved is pushed nowhere further and the result has moved true, so the sync starts its attempt over.
  * Returns Git's result for the first push that failed, or for the last one.
  */
-async function pushBranch(base: string, remote: any, destination: string, { setUpstream }: { setUpstream?: string } = {}): Promise<any> {
+async function pushBranch(base: string, remote: any, destination: string, commit: string, { setUpstream }: { setUpstream?: string } = {}): Promise<any> {
   const { targets, missing } = await remoteTargets(base, remote, "--receive-pack");
   if (missing) return { ok: false, stderr: missing };
   const byName = targets.length === 1 && targets[0].target === remote;
   const named = (await git(base, ["remote", "get-url", remote])).ok;
-  const pushed = (await required(base, ["rev-parse", "--verify", "HEAD"])).text;
+  const pushed = commit;
   let result;
   for (const { target, helper } of targets) {
+    const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (!head.ok || head.text !== pushed) return { ok: false, moved: true, stderr: "The store's branch moved while it was synced, as a commit made outside a sync moves it, so it was not pushed." };
     result = await git(base, ["-c", "push.followTags=false", ...(REMOTE_NAME.test(remote) ? ["-c", `remote.${remote}.mirror=false`] : []),
-      "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules", ...helper, ...(setUpstream && byName ? ["--set-upstream"] : []), target, `HEAD:${destination}`]);
+      "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules", ...helper, ...(setUpstream && byName ? ["--set-upstream"] : []), target, `${pushed}:${destination}`]);
     if (!result.ok) return result;
     if (!byName && named && destination.startsWith("refs/heads/")) await required(base, ["update-ref", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}`, pushed]);
   }
@@ -2307,6 +2318,7 @@ async function sync(base: string, options: any) {
   // The branch's new commits pass the push checks now, before the fetch, so a store whose fetches or pushes fail for a long time checks each sync's commits once rather than all of them at every sync.
   await advanceChecked(base, upstream.remote);
   let busy = false;
+  let moved = false;
   for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
     // A merge left unapplied keeps the branch where it was, so files it replaced and local writes are committed and merged again.
     if (attempt > 1) await commitLocal(base, author, run);
@@ -2334,20 +2346,31 @@ async function sync(base: string, options: any) {
     // The held changes that this merge saved, and those whose local version it kept or combined once it applied, stay recorded for the sync that pushes them, which may be a later one.
     await noteHeldMerge(base, run, merged.conflicts, merged.applied ? run.reached ?? [] : []);
     busy = !merged.applied;
+    moved = false;
     if (busy) continue;
     const { ahead } = await counts(base);
     if (!ahead && !(await unpublished(base))) return done(await heldIn(base, run, conflicts, settled([])));
-    const refused = await unpushable(base, upstream.remote);
+    // The push sends the commit that these checks read, and a commit made by hand since the take-off, which takes no lock, starts the attempt over, whose take-off takes it off.
+    const tip = (await required(base, ["rev-parse", "--verify", "HEAD^{commit}"])).text;
+    moved = Boolean(await handCommitsTarget(base, tip, upstream.remote));
+    if (moved) continue;
+    const refused = await unpushable(base, upstream.remote, { tip });
     if (refused) return report({ state: "merge_failed", message: refused, ...await counts(base) });
     await options.beforePush?.();
-    const pushed = await pushBranch(base, upstream.remote, upstream.merge);
+    const pushed = await pushBranch(base, upstream.remote, upstream.merge, tip);
     if (pushed.ok) return done(await heldIn(base, run, conflicts, { ...settled([]), ...await counts(base) }));
+    moved = Boolean(pushed.moved);
+    if (moved) continue;
     // Only a push that lost a race to another push tries again; a remote that refused it for another reason, such as a checked-out branch, says why.
     if (!/\[rejected\]|fetch first|non-fast-forward|cannot lock ref|incorrect old value/i.test(pushed.stderr)) return report({ state: "push_rejected", message: pushed.stderr, ...await counts(base) });
   }
   if (busy) {
     scheduleRecordSync(base);
     return report({ state: "merge_failed", message: "Record files changed or stayed locked while the upstream was merged, so the store kept its branch and the next sync merges again.", ...await counts(base) });
+  }
+  if (moved) {
+    scheduleRecordSync(base);
+    return report({ state: "push_rejected", message: BRANCH_MOVED(PUSH_ATTEMPTS), ...await counts(base) });
   }
   return report({ state: "push_rejected", message: `The push was rejected ${PUSH_ATTEMPTS} times because others pushed first.`, ...await counts(base) });
 }
@@ -2361,7 +2384,13 @@ const HELD_IN_NAMED = "held-in-named.json";
 const UPSTREAM_CHANGED = "the upstream changed the same record";
 const MERGED_INVALID = "the merged record would be invalid";
 
-const readSyncNote = (base: string, file: string) => readFile(syncPath(base, file), "utf8").then(parseStoreJson).catch(() => null);
+// A note of the sync folder is read as a record of own writes is, without following a link, without waiting on a pipe, and within SYNC_NOTE_MAX bytes, so no file put there holds the sync up; a note refused so reads as a missing one.
+const SYNC_NOTE_MAX = 16 * 1024 * 1024;
+const readSyncNote = async (base: string, file: string) => {
+  const bytes = await recordBytes(syncPath(base, file), SYNC_NOTE_MAX);
+  if (bytes === null || bytes === "gone") return null;
+  try { return parseStoreJson(bytes.text); } catch { return null; }
+};
 const writeSyncNote = async (base: string, file: string, value: any) => { await mkdir(syncPath(base), { recursive: true }); await writeAtomically(syncPath(base, file), `${JSON.stringify(value, null, 2)}\n`); };
 const commitId = (value: any) => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value) ? value : null;
 const savedEntry = (entry: any) => typeof entry?.path === "string" && typeof entry.savedAs === "string" && typeof entry.reason === "string";
@@ -2576,12 +2605,19 @@ async function publishBranch(base: string, author: any, options: any, run: any, 
   }
   if (!head.ok) return { status: { state: "ok", message: "The store and its remote are still empty, so there is nothing to sync yet." } };
   await alignWithUpstream(base, author, head.text, null);
-  const refused = await unpushable(base, "origin", { upstream: false });
-  if (refused) return { status: { state: "merge_failed", message: refused } };
-  await options.beforePush?.();
-  const pushed = await pushBranch(base, "origin", `refs/heads/${branch}`, { setUpstream: branch });
-  if (!pushed.ok) return { status: { state: "push_rejected", message: pushed.stderr } };
-  return { upstream: await upstreamOf(base) };
+  // The first publish sends the commit that its checks read, and a commit made by hand meanwhile is checked in its turn.
+  for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
+    const tip = (await required(base, ["rev-parse", "--verify", "HEAD^{commit}"])).text;
+    const refused = await unpushable(base, "origin", { upstream: false, tip });
+    if (refused) return { status: { state: "merge_failed", message: refused } };
+    await options.beforePush?.();
+    const pushed = await pushBranch(base, "origin", `refs/heads/${branch}`, tip, { setUpstream: branch });
+    if (pushed.moved) continue;
+    if (!pushed.ok) return { status: { state: "push_rejected", message: pushed.stderr } };
+    return { upstream: await upstreamOf(base) };
+  }
+  scheduleRecordSync(base);
+  return { status: { state: "push_rejected", message: BRANCH_MOVED(PUSH_ATTEMPTS) } };
 }
 
 // Merge the fetched upstream without touching the working tree, then replace changed files one by one atomically.
@@ -3716,27 +3752,27 @@ async function refuseUnsafeTree(base: string, commit: string) {
  * whose commits that the remote's branches lack hold a file above its kind's bound, or whose objects that the remote's branches lack fail the check
  * that every other machine's fetch and first clone apply, as a .gitattributes with a line over 2048 bytes does; null when the push is safe.
  * Such an object stays in the remote's history once pushed, so no later commit could undo it for the machines that refuse it.
- * upstream says whether the branch has an upstream, to whose tip the refusal tells the person to move the branch back once the remote holds it.
+ * upstream says whether the branch has an upstream, to whose tip the refusal tells the person to move the branch back once the remote holds it; tip names the commit that the push sends, which every check reads.
  */
-async function unpushable(base: string, remote: any, { upstream = true } = {}) {
-  const unsafe = await unsafeStoreEntry(base, "HEAD");
+async function unpushable(base: string, remote: any, { upstream = true, tip = "HEAD" }: { upstream?: boolean; tip?: string } = {}) {
+  const unsafe = await unsafeStoreEntry(base, tip);
   if (unsafe?.files || unsafe?.long) return wideBranchRefusal(base, remote, { upstream, sent: "pushed", unsafe });
   if (unsafe) return `The store's branch holds ${describeUnsafeEntry(unsafe)}, so it was not pushed. Remove that path from the remote's branch or from this store.`;
   const known = await knownCommits(base, remote);
   // The history that an earlier check passed is walked no more, so the checks walk only the commits after the last checked one; the advice below still keeps every commit that other machines share.
-  const head = (await required(base, ["rev-parse", "--verify", "HEAD"])).text;
+  const head = (await required(base, ["rev-parse", "--verify", `${tip}^{commit}`])).text;
   const checked = await checkedTip(base);
   const walked = [...known, ...(checked ? [checked] : [])];
   // Git's object check runs first, since a tree that it refuses, such as one nested deeper than Git walks, is one that no listing of the branch's files could read.
   const refused = await refusedObjects(base, head, walked);
   if (refused) {
     const places = [...new Set([...refused.places.values()].flat())];
-    const named = places.length ? places : [...await treeFiles(base, "HEAD")].filter(([, entry]) => refused.objects.includes(entry.object)).map(([file]) => file);
+    const named = places.length ? places : [...await treeFiles(base, head)].filter(([, entry]) => refused.objects.includes(entry.object)).map(([file]) => file);
     const fix = await takeOffAdvice(base, { upstream, known, paths: named, holds: (_file: any, { object }: { object: any }) => refused.objects.includes(object), until: "each such file until it is fixed",
       instead: `fix each such file in the store as Git's reason says, and take it out of every commit of the store's branch that no other machine holds yet while keeping every commit that other machines share, such as by making those commits again without it; the next sync then pushes the branch` });
     return `The store's branch holds ${named.length ? named.map(shownPath).join(" and ") : "an object"} that Git's object check refuses (${refused.message}), so it was not pushed, since every other machine's fetch and first clone would then refuse the remote for good. ${fix}`;
   }
-  const over = await oversizedStoreEntry(base, "HEAD");
+  const over = await oversizedStoreEntry(base, head);
   const before = over ? null : await oversizedHistory(base, walked, head);
   const found = over ?? before;
   if (!found) {

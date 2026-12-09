@@ -197,9 +197,9 @@ export async function readOwnWrites(base: string) {
   return { names: read, records, explains, unreadable };
 }
 
-// A record file's text and modification time, read without following a link and without waiting on a pipe, or null for one that is no regular file or holds more than OWN_WRITES_FILE_MAX bytes,
+// A record file's text and modification time, read without following a link and without waiting on a pipe, or null for one that is no regular file or holds more than max bytes,
 // and "gone" for one removed since the folder was listed. Where the platform has no O_NOFOLLOW, a check of the entry before the open stands in for it.
-async function recordBytes(target: string): Promise<{ text: string; mtime: number } | null | "gone"> {
+export async function recordBytes(target: string, max = OWN_WRITES_FILE_MAX): Promise<{ text: string; mtime: number } | null | "gone"> {
   const gone = (error: any) => ["ENOENT", "ENOTDIR"].includes(error?.code);
   if (!constants.O_NOFOLLOW) {
     const info = await lstat(target).catch((error) => gone(error) ? "gone" as const : null);
@@ -211,7 +211,7 @@ async function recordBytes(target: string): Promise<{ text: string; mtime: numbe
   catch (error) { return gone(error) ? "gone" : null; }
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > OWN_WRITES_FILE_MAX) return null;
+    if (!info.isFile() || info.size > max) return null;
     // One byte more than the size, so a file that grew after the check is refused rather than read past the bound.
     const buffer = Buffer.alloc(info.size + 1);
     let filled = 0;
