@@ -20,7 +20,12 @@ test.after(() => rm(privateData, { recursive: true, force: true }));
 const BILLING = ["## Components", "- shared: packages/shared", `  - Test command: ${command("shared")}`, "- billing: packages/billing", `  - Test command: ${command("billing")}`, ""].join("\n");
 // billing uses shared through its package.json at the tested commit.
 const MANIFESTS = { "packages/shared/package.json": `${JSON.stringify({ name: "shared" })}\n`, "packages/billing/package.json": `${JSON.stringify({ name: "billing", dependencies: { shared: "*" } })}\n` };
-const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, slice, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  return answer;
+};
 
 async function finish(root, slug) {
   await update(root, [{ op: "set_status", slug, status: "in-progress" }]);

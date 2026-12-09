@@ -4,6 +4,8 @@ import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { componentOf, listComponents, listsComponents, readComponents } from "../workflow/components.mjs";
 import { NativeRepositoryIntelligence, RepositoryScan } from "./native-repository-intelligence.mjs";
 import { semanticError } from "./native-semantic-runtime.mjs";
+import { commitSources } from "./commit-source.mjs";
+import type { TreeEntry } from "./commit-source.mjs";
 import { FUSION_OFFSET, fusionWeights } from "../../native-runtime/fusion.mjs";
 import type { ComponentRuntime, ComponentState, Diagnostic, IndexMetadata, NativeSource, Preparation, PrepareOptions, PreparedIndex, SearchResult, SourceSnapshot } from "./repository-unit-types.mjs";
 
@@ -41,6 +43,17 @@ export function componentSources(root: string, declaration: Declaration, options
   const scan = new RepositoryScan();
   return declaration.components.map(component => ({ component: component.identity, name: component.name, folder: component.folder, scan,
     source: new NativeRepositoryIntelligence(root, { ...options, scan, filter: (file: string) => componentOf(declaration, file).identity === component.identity }) as unknown as NativeSource }));
+}
+
+/**
+ * One source per component in component order over the files of a commit rather than the work tree, each holding the files that the given declaration says the component owns;
+ * `directory` is a private folder outside the project that keeps the files' bytes for the native build to copy.
+ * Prepared with structure only, as prepareComponents prepares siblings, such sources give each component's structure at that commit.
+ */
+export async function commitComponentSources(root: string, commit: string, declaration: Declaration, directory: string, { entries, accepts = () => true }: { entries?: TreeEntry[]; accepts?: (file: string) => boolean } = {}): Promise<ComponentSource[]> {
+  const groups = new Map(declaration.components.map(component => [component.identity, (file: string) => accepts(file) && componentOf(declaration, file).identity === component.identity]));
+  const sources = await commitSources(root, commit, groups, directory, entries);
+  return declaration.components.map(component => ({ component: component.identity, name: component.name, folder: component.folder, source: sources.get(component.identity)! }));
 }
 
 /** Verifies that each component's files are unchanged since its snapshot, listing the repository once for all of them. */

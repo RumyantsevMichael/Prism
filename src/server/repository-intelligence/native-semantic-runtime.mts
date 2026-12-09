@@ -408,8 +408,8 @@ export class NativeSemanticRuntime implements ComponentRuntime {
       if (typeof projectRoot === "string" && !fingerprints.has(projectRoot)) fingerprints.set(projectRoot, gitFingerprint(projectRoot));
       const fingerprint = typeof projectRoot === "string" ? await fingerprints.get(projectRoot)! : null;
       const read = ++this.reads, snapshot = await source.snapshot(), location = await this.location(snapshot.root, component);
-      // A retained baseline is not the working tree, so its index records no freshness.
-      const live = (snapshot as { enumerator?: string }).enumerator !== "retained";
+      // A retained baseline or a commit's files are not the working tree, so their index records no freshness and supersedes no build of the work tree.
+      const live = !["retained", "commit"].includes((snapshot as { enumerator?: string }).enumerator ?? "");
       if (expectedSnapshot && expectedSnapshot !== snapshot.sourceFingerprint) throw semanticError("stale_snapshot", "The expected repository snapshot has changed. Repeat the reuse search.");
       const generationKey = `${location.directory}\0${snapshot.sourceFingerprint}\0${manifest.identity}`;
       if (retryLimited && this.limited.get(generationKey)?.status === "degraded") this.limited.delete(generationKey);

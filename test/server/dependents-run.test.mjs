@@ -44,7 +44,12 @@ const MANIFESTS = {
 const FILES = { ...MANIFESTS, "apps/admin/index.mjs": "export const admin = 1;\n", "apps/admin/test/admin.test.mjs": "// frozen admin test\n", "handbook/test/guide.test.mjs": "// frozen guide test\n" };
 
 const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
-const dependents = (root, scope, extra = {}) => verify(root, scope, { dependents: true, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const dependents = async (root, scope, extra = {}) => {
+  let answer = await verify(root, scope, { dependents: true, ...extra });
+  while (answer?.status === "running") answer = await verify(root, scope, { dependents: true, ...extra });
+  return answer;
+};
 const allow = (root, id, choice = "allow", note = null) => answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, ...(choice === null ? {} : { choice }), note });
 
 // Start a slice and verify it, allowing its command when Prism asks, so a slice marked review none is done.

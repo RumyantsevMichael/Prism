@@ -1,12 +1,19 @@
 import path from "node:path";
+import os from "node:os";
 import { execGitAsync } from "../git.mjs";
+import { blobBytes, treeEntries } from "../repository-intelligence/commit-source.mjs";
+import type { TreeEntry } from "../repository-intelligence/commit-source.mjs";
+import type { ComponentRuntime, Preparation } from "../repository-intelligence/repository-unit-types.mjs";
+import { importLanguage, pythonRoots, resolveImport } from "./code-references.mjs";
+import type { CodeRepository } from "./code-references.mjs";
 import { componentOf, findComponent, readComponents } from "./components.mjs";
 import type { Component, ComponentDeclaration } from "./components.mjs";
 import { readCargoManifest, readGoManifest, readPackageManifest, Unreadable } from "./workspace-manifests.mjs";
 import { workflowConfigOf } from "./workflow-config.mjs";
 
 // The dependencies between a repository's components, derived afresh from the content of one commit: its configuration, which says who owns each file,
-// and its package.json, Cargo.toml, and go.mod manifests outside node_modules and dot folders.
+// its package.json, Cargo.toml, and go.mod manifests outside node_modules and dot folders, and, when a native runtime is given, the imports that each
+// component's structure index of that commit's files names.
 // Nothing here reads the work tree, the hand-written dependencies the configuration may still hold, earlier runs, or any per-checkout state,
 // so the same commit gives the same dependencies on every machine and checkout.
 
@@ -24,49 +31,13 @@ export type DerivedDependencies = {
 
 const MANIFESTS = new Set(["package.json", "Cargo.toml", "go.mod"]);
 const MANIFEST_MAX_BYTES = 1024 * 1024;
-const BATCH_BYTES_MAX = 48 * 1024 * 1024;
 const EVIDENCE_PER_KIND = 5;
 const KIND_ORDER = ["manifest", "code", "runtime"];
 const CONFIG_FILES = [".prism/workflow.yaml", ".prism/workflow.md"];
 const byCodePoint = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 const excluded = (file: string) => file.split("/").slice(0, -1).some((segment) => segment === "node_modules" || segment.startsWith("."));
 
-type Entry = { mode: string; type: string; object: string; size: number; path: string };
-
-// Every file of a commit's tree as Git lists it, with its size.
-async function treeEntries(root: string, commit: string) {
-  const { stdout } = await execGitAsync(["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit], { cwd: root, maxBuffer: 256 * 1024 * 1024 });
-  return stdout.split("\0").filter(Boolean).map((line): Entry => {
-    const tab = line.indexOf("\t");
-    const [mode, type, object, size] = line.slice(0, tab).split(/\s+/);
-    return { mode, type, object, size: Number(size), path: line.slice(tab + 1) };
-  });
-}
-
-// The bytes of blobs by object id, read through one git cat-file --batch for each 48 MiB of them, so the number of Git commands stays bounded however many manifests a commit holds;
-// a blob that Git does not print is left out.
-async function blobBytes(root: string, entries: Entry[]) {
-  const found = new Map<string, Buffer>();
-  const objects = [...new Map(entries.map((entry) => [entry.object, entry.size])).entries()];
-  for (let first = 0; first < objects.length;) {
-    let last = first;
-    let bytes = 0;
-    while (last < objects.length && (last === first || bytes + objects[last][1] <= BATCH_BYTES_MAX)) bytes += objects[last++][1];
-    const batch = objects.slice(first, last);
-    const { stdout } = await execGitAsync(["cat-file", "--batch"], { cwd: root, encoding: "buffer", input: batch.map(([object]) => `${object}\n`).join(""), maxBuffer: bytes + batch.length * 128 + 1024 });
-    for (let at = 0; at < stdout.length;) {
-      const end = stdout.indexOf(10, at);
-      if (end === -1) break;
-      const header = /^([0-9a-f]{40,64}) (\S+) (\d+)$/.exec(stdout.subarray(at, end).toString("latin1"));
-      if (!header) { at = end + 1; continue; }
-      const size = Number(header[3]);
-      if (header[2] === "blob") found.set(header[1], stdout.subarray(end + 1, end + 1 + size));
-      at = end + 1 + size + 1;
-    }
-    first = last;
-  }
-  return found;
-}
+type Entry = TreeEntry;
 
 // The components a commit's configuration declares; a commit that holds no configuration declares none, so its root component owns every file.
 // The checkout's configuration is never read in its place, so the same commit gives the same ownership in every checkout.
@@ -94,8 +65,11 @@ export async function resolveCommit(root: string, revision = "HEAD") {
  * dependencies lists every derived dependency as { component, dependsOn, evidence, omitted } sorted by component and then by dependency in declaration order,
  * evidence lists { kind, file, detail } ordered by kind, file, and detail, at most 5 of each kind, omitted counting those left out,
  * and skipped lists each manifest Prism could not read as { path, reason }, which gives no dependency.
+ * With `code`, each component that owns a JavaScript, TypeScript, Go, Rust, or Python file also depends on every other component that an import of such a file resolves into,
+ * read from the component's structure index of the commit's files, which `code.runtime` prepares within `code.waitMs`; unreadCode lists each component whose index failed,
+ * was not ready within the wait, or could not be started, as { component, reason }, and the dependencies its code would give are left out.
  */
-export async function deriveDependencies({ root, commit }: { root: string; commit: string; declaration?: ComponentDeclaration }): Promise<DerivedDependencies> {
+export async function deriveDependencies({ root, commit, code = null }: { root: string; commit: string; declaration?: ComponentDeclaration; code?: CodeOptions | null }): Promise<DerivedDependencies> {
   const entries = await treeEntries(root, commit);
   const owned = await declarationAt(root, commit, entries);
   const skipped: Skipped[] = [];
@@ -169,6 +143,23 @@ export async function deriveDependencies({ root, commit }: { root: string; commi
     }
   }
 
+  let unreadCode: DerivedDependencies["unreadCode"] = [];
+  if (code) {
+    const repository: CodeRepository = {
+      files: new Set(entries.map((entry) => entry.path)),
+      packages: packages.flatMap((item) => item.name === null ? [] : [{ file: item.file, name: item.name }]),
+      modules: modules.flatMap((item) => item.module === null ? [] : [{ file: item.file, folder: path.posix.dirname(item.file) === "." ? "" : path.posix.dirname(item.file), module: item.module }]),
+      crates: crates.flatMap((item) => item.name === null ? [] : [{ file: item.file, name: item.name }]),
+      pythonRoots: pythonRoots(entries.filter((entry) => !excluded(entry.path)).map((entry) => entry.path))
+    };
+    const read = await readImports(root, commit, owned, entries, code);
+    unreadCode = read.unread;
+    for (const { file, specifier } of read.imports) {
+      const target = resolveImport(file, specifier, repository);
+      if (target !== null) add(componentOf(owned, file), componentOf(owned, target), { kind: "code", file, detail: specifier });
+    }
+  }
+
   const position = new Map(owned.components.map((component, index) => [component.identity, index]));
   const dependencies: Dependency[] = [];
   for (const component of [...found.keys()].sort(byCodePoint)) {
@@ -177,7 +168,70 @@ export async function deriveDependencies({ root, commit }: { root: string; commi
       dependencies.push({ component, dependsOn, ...limitedEvidence([...targets.get(dependsOn)!.values()]) });
     }
   }
-  return { commit, declaration: owned, dependencies, skipped, unreadCode: [], droppedRuntime: [] };
+  return { commit, declaration: owned, dependencies, skipped, unreadCode, droppedRuntime: [] };
+}
+
+/** The native runtime that prepares each component's structure index of a commit, and how long a run waits for all of them in milliseconds. */
+export type CodeOptions = { runtime: ComponentRuntime; waitMs: number };
+
+/** How long a dependents' run waits for the components' code graphs: PRISM_DEPENDENTS_GRAPH_WAIT_MINUTES minutes, from 1 through 1440, else 10. */
+export function graphWaitPeriod(minutes = process.env.PRISM_DEPENDENTS_GRAPH_WAIT_MINUTES) {
+  const value = Number(minutes);
+  return (Number.isFinite(value) && value >= 1 && value <= 1440 ? value : 10) * 60 * 1000;
+}
+
+const minutesOf = (ms: number) => {
+  const minutes = ms / 60000;
+  return minutes >= 1 ? String(Math.round(minutes * 100) / 100) : String(Number(minutes.toPrecision(2)));
+};
+
+/**
+ * The import units of each component's structure index of a commit's files, as { file, specifier }, and the components whose index could not be read as { component, reason } in declaration order.
+ * Only a component that owns a file whose imports resolve is prepared. Every component is queued at once with structure only, and the wait for all of them ends at the bound;
+ * a component whose preparation fails is not asked for again in the same wait, since a failed build would start anew.
+ */
+async function readImports(root: string, commit: string, owned: ComponentDeclaration, entries: Entry[], { runtime, waitMs }: CodeOptions) {
+  const { commitComponentSources, prepareComponents } = await import("../repository-intelligence/component-indexes.mjs");
+  const deadline = Date.now() + waitMs;
+  const directory = path.join((runtime as { directory?: string }).directory ?? path.join(os.tmpdir(), "prism-native-intelligence"), "commit-files");
+  const reasons = new Map<string, string>();
+  const imports: { file: string; specifier: string }[] = [];
+  let sources: Awaited<ReturnType<typeof commitComponentSources>>;
+  try {
+    sources = await commitComponentSources(root, commit, owned as never, directory, { entries, accepts: (file) => importLanguage(file) !== null && !excluded(file) });
+  } catch (error) {
+    const reason = (error as Error).message || "Prism could not read the commit's files.";
+    return { imports, unread: owned.components.map((component) => ({ component: component.identity, reason })) };
+  }
+  const held: typeof sources = [];
+  for (const entry of sources) if ((await entry.source.snapshot()).files.length) held.push(entry);
+  let pending = held;
+  while (pending.length) {
+    let preparations: Preparation[];
+    try {
+      preparations = await prepareComponents(runtime, pending, Math.max(0, deadline - Date.now()), { siblings: pending, structure: true, structureSuffices: true });
+    } catch (error) {
+      for (const entry of pending) reasons.set(entry.component, (error as Error).message || "Its code graph could not be started.");
+      pending = [];
+      break;
+    }
+    pending = pending.filter((entry, index) => {
+      const preparation = preparations[index];
+      if (preparation.status === "ready" && preparation.prepared) {
+        for (const unit of preparation.prepared.index.units) if (unit.kind === "import" && typeof unit.name === "string") imports.push({ file: unit.file, specifier: unit.name });
+        return false;
+      }
+      if (preparation.status === "degraded") {
+        reasons.set(entry.component, preparation.failure?.message ?? preparation.diagnostics[0]?.message ?? "Its code graph could not be prepared.");
+        return false;
+      }
+      return true;
+    });
+    if (Date.now() >= deadline) break;
+  }
+  for (const entry of pending) reasons.set(entry.component, `Its code graph was not ready within ${minutesOf(waitMs)} minutes.`);
+  const unread = owned.components.filter((component) => reasons.has(component.identity)).map((component) => ({ component: component.identity, reason: reasons.get(component.identity)! }));
+  return { imports, unread };
 }
 
 // Evidence ordered by kind, file, and detail, keeping at most 5 items of each kind and counting the rest.

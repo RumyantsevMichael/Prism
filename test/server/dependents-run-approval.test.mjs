@@ -28,7 +28,12 @@ const DECLARATION = [
 const manifest = (name, dependencies = []) => `${JSON.stringify({ name, dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) })}\n`;
 const MANIFESTS = { "packages/shared/package.json": manifest("shared"), "packages/billing/package.json": manifest("billing", ["shared"]), "apps/web/package.json": manifest("web", ["billing"]) };
 
-const verify = (root, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+  return answer;
+};
 
 // A one-slice scope in shared whose slice passed, so billing and web depend on it.
 async function finishedScope(context) {

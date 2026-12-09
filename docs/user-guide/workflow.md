@@ -442,7 +442,7 @@ The dependents are every component of this repository that depends, directly or 
 A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none.
 
 Prism works out the dependencies afresh each time a dependents' run starts, from the content of the commit at `HEAD`, never from the work tree, from hand-written `Depends on` items, or from earlier runs, so the same commit gives the same dependencies on every machine and checkout.
-Commit your changes before the run, because an uncommitted manifest is not read.
+Commit your changes before the run, because an uncommitted manifest or import is not read.
 A commit without a configuration declares no components, so its root component owns every file and nothing depends on anything, even when the checkout holds an uncommitted configuration.
 The commit's configuration says which component owns each file, and its manifests say which component uses which:
 
@@ -452,6 +452,25 @@ The commit's configuration says which component owns each file, and its manifest
 
 Prism reads the manifests outside `node_modules` and folders whose names start with a dot, and a manifest it cannot read gives no dependency and is listed under `skipped` as `{ path, reason }` while the run goes on.
 A manifest larger than 1 MiB, or a `Cargo.toml` whose arrays and inline tables nest deeper than 64 levels, is one Prism cannot read.
+
+Prism also reads code references, the imports of each component's JavaScript, TypeScript, Go, Rust, and Python files at that commit:
+
+- In a JavaScript or TypeScript file, an import starting `./` or `../` leads to that path from the importing file's folder, and one that leaves the repository leads nowhere.
+- In a JavaScript or TypeScript file, an import equal to a `package.json` `name`, or starting with that name and `/`, leads to the component that owns that `package.json`.
+- In a Go file, an import equal to a `go.mod` `module` path, or starting with it and `/`, leads into that `go.mod`'s folder joined with the rest of the import, the longest module path winning.
+- In a Rust file, a path whose first `::` segment is the `[package] name` of a `Cargo.toml`, with `-` read as `_`, leads to the component that owns that `Cargo.toml`.
+- In a Python file, an import of leading dots climbs from the importing file's folder, one folder for each dot after the first, with the dotted rest as folders, and any other import leads to its longest dotted prefix that names a `.py` file, or a folder holding `__init__.py`, under the repository root, a folder holding `pyproject.toml`, `setup.py`, or `setup.cfg`, or that folder's `src` folder.
+
+A component depends on another when an import of a file it owns leads into the other, with the evidence `{ kind: "code", file, detail }` naming the importing file and the import as written.
+An import that leads into the importing file's own component, or nowhere, such as a library or the platform, gives no dependency, and so do the files of other languages.
+To read them, the run prepares each component's structure index from that component's files at the tested commit, starting any build that is missing, one component at a time in declaration order and the root component last.
+While it waits for them, `verify_slice` answers `running`, and calling it again with the same arguments keeps waiting.
+The run waits at most 10 minutes for all of them; set `PRISM_DEPENDENTS_GRAPH_WAIT_MINUTES` to a number of minutes from 1 through 1440 to change that, and Prism ignores any other value.
+A build that is not ready within the wait leaves every build queued behind it not ready too.
+Another machine prepares its own indexes the same way from the same commit.
+A component whose index failed, was not ready within the wait, or could not be started is listed in `unreadCode` as `{ component, reason }`, with the reason `Its code graph was not ready within <n> minutes.` or the failure's message, and the result's `message` names it and says that the dependencies its imports would give are left out.
+The run goes on with every other dependency, and nothing stands in for the unread component's imports, so a component that reaches the scope only through them is not a dependent of that run, and a run left with none is `no_dependents` with the same `unreadCode` and message.
+
 The members of a dependency cycle depend on each other, and nothing refuses a cycle.
 Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
 Which components run is the commit's to say, while each one's test command comes from the configuration in your checkout, as a slice's own command does.
@@ -474,7 +493,7 @@ A call with the gate of a finished run whose commands were all allowed runs the 
 The run is recorded on the scope, and its result has `status` `passed` when every dependent passed and `failed` otherwise, with `components` in run order as `{ name, folder, command, status }`, `blocked` naming each dependent that failed or was declined, and `run`, the record of the run.
 Every finished result, `no_dependents` included, and its record also name the tested commit as `commit` and list `dependencies`, `skipped`, `unreadCode`, and `droppedRuntime`.
 `dependencies` lists every dependency Prism found in the repository as `{ component, dependsOn, evidence, omitted }`, where `evidence` gives the proof as `{ kind, file, detail }`, such as `{ kind: "manifest", file: "apps/web/package.json", detail: "@shop/billing" }`, at most 5 items of each kind, and `omitted` counts the items left out.
-Reading code references and recorded runtime calls is Planned, so `unreadCode` and `droppedRuntime` are empty.
+Reading recorded runtime calls is Planned, so `droppedRuntime` is empty.
 A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 

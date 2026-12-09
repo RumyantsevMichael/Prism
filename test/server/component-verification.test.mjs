@@ -20,7 +20,12 @@ const { verificationBrief, verifySlice } = await import("../../dist/server/workf
 const { answerUserGate, readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, slice, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  return answer;
+};
 const start = (root, slug) => update(root, [{ op: "set_status", slug, status: "in-progress" }]);
 
 // Verify a slice, allowing its command in the review browser when Prism asks.

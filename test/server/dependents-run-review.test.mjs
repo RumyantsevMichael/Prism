@@ -131,7 +131,9 @@ test("after a decline, calling again with the same arguments joins the running d
   const gates = await pendingGates(root);
   const again = await verify(root, INITIATIVE, arguments_);
   assert.equal(again.status, "running", "the same arguments join the running run");
-  const finished = await verify(root, INITIATIVE, { ...arguments_, maxWaitMs: 10000 });
+  // The run first prepares the components' code graphs, so a call that still answers running is made again.
+  let finished = await verify(root, INITIATIVE, { ...arguments_, maxWaitMs: 10000 });
+  while (finished.status === "running") finished = await verify(root, INITIATIVE, { ...arguments_, maxWaitMs: 10000 });
   assert.equal(finished.status, "failed");
   assert.deepEqual(finished.components.map(({ name, status }) => ({ name, status })), [{ name: "root/billing", status: "declined" }, { name: "root/admin", status: "passed" }]);
   // Once the run finished, the same arguments still return that run.

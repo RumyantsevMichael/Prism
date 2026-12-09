@@ -7,8 +7,9 @@ import path from "node:path";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
-import { deriveDependencies, resolveCommit } from "./component-dependencies.mjs";
+import { deriveDependencies, graphWaitPeriod, resolveCommit } from "./component-dependencies.mjs";
 import type { DerivedDependencies } from "./component-dependencies.mjs";
+import type { ComponentRuntime } from "../repository-intelligence/repository-unit-types.mjs";
 import { dependencyNotice } from "./dependency-notices.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
@@ -549,7 +550,9 @@ function resultOf(run: any) {
 }
 
 /** Run the approved test command of a slice with an accepted design in its working folder, after checking its frozen tests and, for a slice with a component, its component boundary, and record the run. */
-export async function verifySlice(input: { projectRoot: string; initiative: string; slice: string; approvalGate?: any; chatApproval?: any; contractDefects?: any; dependents?: any; dataDirectory?: any; signal?: any; onProgress?: any; maxWaitMs?: any }) {
+// `runtime` and `graphWaitMs` name the native runtime that prepares the components' code graphs of a dependents' run and how long the run waits for them,
+// as the report tools' providers take `runtime` and `waitMs`; the shared native runtime and PRISM_DEPENDENTS_GRAPH_WAIT_MINUTES apply when they are left out.
+export async function verifySlice(input: { projectRoot: string; initiative: string; slice: string; approvalGate?: any; chatApproval?: any; contractDefects?: any; dependents?: any; dataDirectory?: any; signal?: any; onProgress?: any; maxWaitMs?: any; runtime?: ComponentRuntime; graphWaitMs?: number }) {
   const result: any = await verifySliceAnswer(input as any);
   // The first answer since the server started, or since they changed, names the hand-written dependencies that the configuration lists and Prism ignores.
   let declaration = null;
@@ -558,13 +561,13 @@ export async function verifySlice(input: { projectRoot: string; initiative: stri
   return notices.length && result && typeof result === "object" ? { ...result, notices } : result;
 }
 
-async function verifySliceAnswer({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any }) {
+async function verifySliceAnswer({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity, runtime, graphWaitMs }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any; runtime?: ComponentRuntime; graphWaitMs?: number }) {
   try { assertInput(VERIFY_SLICE_SCHEMA, { projectRoot, initiative, slice, ...(approvalGate ? { approvalGate } : {}), ...(chatApproval ? { chatApproval } : {}), ...(contractDefects ? { contractDefects } : {}), ...(dependents === undefined ? {} : { dependents }) }); }
   catch (error) { throw fail("validation_failed", `The verification arguments are invalid: ${describeErrors(error.errors)}`, { errors: error.errors }); }
   const root = await realpath(projectRoot);
   // A shipped initiative's verification is history, so nothing runs and no contract defect or dependents' run is recorded.
   await refuseShipped(root, initiative);
-  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs });
+  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, runtime, graphWaitMs });
   const design = await acceptedDesign(root, initiative, slice);
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
@@ -789,7 +792,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
  * Each distinct pair of command and working folder runs once, in dependency order, after one approval gate for the pairs not yet allowed, and the run is recorded on the scope.
  * A dependency on another repository's component never runs here.
  */
-async function dependentsRun({ root, initiative, scope, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs }: { root: string; initiative: string; scope: any; approvalGate: any; chatApproval: any; contractDefects: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs: any }) {
+async function dependentsRun({ root, initiative, scope, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, runtime, graphWaitMs }: { root: string; initiative: string; scope: any; approvalGate: any; chatApproval: any; contractDefects: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs: any; runtime?: ComponentRuntime; graphWaitMs?: number }) {
   if (contractDefects) throw fail("validation_failed", "A dependents' run takes no contract defects. Report a wrong contract clause with verify_slice on the slice whose contract it is, without dependents.");
   const { fitScopes, readInitiative, scopeDependents, scopeLeaves } = await import("./initiative.mjs");
   const { loaded } = await readInitiative(root, initiative);
@@ -808,11 +811,13 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   settledDependents.delete(jobKey);
   const config = await readWorkflowConfig(root);
   // The dependencies are derived afresh from the commit the run tests, HEAD when it starts, never from the work tree or an earlier run.
-  const startedAt = new Date().toISOString();
   const commit = await resolveCommit(root).catch(() => "");
   if (!commit) throw fail("validation_failed", `The checkout has no commit at HEAD, so Prism cannot derive the dependents of ${scope}. Commit the scope's work first.`, { scope });
   const checkout = readComponents(config);
-  const derived = await deriveDependencies({ root, commit });
+  const derivation = await awaitDerivation(jobKey, root, commit, { runtime, graphWaitMs }, { signal, maxWaitMs });
+  if (derivation.running && signal?.aborted) return { status: "cancelled", scope };
+  if (derivation.running) return { status: "running", scope, commands: [], startedAt: derivation.startedAt, message: "The dependents' run prepares the code graphs of the commit it tests in the Prism server before it picks the dependents. Call verify_slice again with the same arguments to keep waiting for its result." };
+  const { derived, startedAt } = derivation;
   const dependents = scopeDependents(record, scope, derived);
   if (!dependents.length) return dependentsResult(await recordNoDependents({ root, initiative, scope, startedAt, derived }));
   // Every dependent's command and folder is checked, in run order, before anything is asked or run.
@@ -855,6 +860,40 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
 function dependentsWaited(waited: any, scope: any, signal: any) {
   if (waited.running) return { status: "running", scope, commands: waited.info.commands, startedAt: waited.startedAt, message: "The dependents' run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled", scope } : dependentsResult(waited.finished);
+}
+
+// The derivation that each scope's dependents' run starts with, while it waits for the components' code graphs, by the run's job key: { commit, startedAt, promise }.
+// A call that finds it finished takes its result, so the next run derives afresh.
+const derivations = new Map<string, { commit: string; startedAt: string; promise: Promise<DerivedDependencies> }>();
+
+async function awaitDerivation(jobKey: string, root: string, commit: string, { runtime, graphWaitMs }: { runtime?: ComponentRuntime; graphWaitMs?: number }, { signal, maxWaitMs }: { signal: any; maxWaitMs: any }) {
+  let entry = derivations.get(jobKey);
+  if (!entry || entry.commit !== commit) {
+    const code = { runtime: runtime ?? (await import("../repository-intelligence/native-semantic-runtime.mjs")).nativeSemanticRuntime as unknown as ComponentRuntime,
+      waitMs: Number.isFinite(graphWaitMs) && graphWaitMs! >= 0 ? graphWaitMs! : graphWaitPeriod() };
+    const started = { commit, startedAt: new Date().toISOString(), promise: deriveDependencies({ root, commit, code }) };
+    started.promise.catch(() => {});
+    derivations.set(jobKey, started);
+    entry = started;
+  }
+  let timer;
+  let abort: (() => void) | undefined;
+  const early = Number.isFinite(maxWaitMs) ? new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), maxWaitMs); }) : new Promise<null>(() => {});
+  const aborted = new Promise<null>((resolve) => { abort = () => resolve(null); signal?.addEventListener("abort", abort, { once: true }); });
+  // A finished or failed derivation is taken once, so the next run derives afresh.
+  const taken = () => { if (derivations.get(jobKey) === entry) derivations.delete(jobKey); };
+  try {
+    const derived = await Promise.race([entry.promise, early, aborted]);
+    if (derived === null) return { running: true as const, startedAt: entry.startedAt };
+    taken();
+    return { running: false as const, derived, startedAt: entry.startedAt };
+  } catch (error) {
+    taken();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+  }
 }
 
 // The latest finished dependents' run of each scope whose approval gate was declined, with that gate's id, until a call with another gate or none.
@@ -929,10 +968,17 @@ const DEPENDENTS_REASONS: Record<string, string> = {
 // A run with declined pairs is returned again for its gate, so its message says how to ask again.
 const ASK_AGAIN = "The user declined some of these commands, so calling with the same approvalGate returns this run again; call verify_slice with dependents and without approvalGate to ask and run again.";
 
+// The sentence that names each component whose code a run could not read, with why, or nothing when it read every component's code.
+function unreadSentence(unreadCode: { component: string; reason: string }[] | undefined) {
+  if (!unreadCode?.length) return "";
+  return ` Prism could not read the code of ${unreadCode.map((item) => `${item.component} (${item.reason.replace(/\.$/, "")})`).join(", ")}, so the dependencies its imports would give are left out; the run used the dependencies it derived from everything else.`;
+}
+
 function dependentsResult(run: any) {
   const derived = { commit: run.commit, dependencies: run.dependencies, skipped: run.skipped, unreadCode: run.unreadCode, droppedRuntime: run.droppedRuntime };
-  if (run.noDependents) return { status: "no_dependents", scope: run.scope, components: [], message: `No component of this repository depends on the components of ${run.scope} at ${run.commit}, so nothing ran; the run is recorded as passed.`, run: run.path, ...derived, kind: "dependents" };
-  const base = DEPENDENTS_REASONS[run.reason] ?? (run.passed ? `Every dependent of ${run.scope} passed.` : `The scope ${run.scope} is blocked by ${run.blocked.join(", ")}: a dependent whose tests failed or were declined blocks shipping until a later dependents' run passes.`);
+  const unread = unreadSentence(run.unreadCode);
+  if (run.noDependents) return { status: "no_dependents", scope: run.scope, components: [], message: `No component of this repository depends on the components of ${run.scope} at ${run.commit}, so nothing ran; the run is recorded as passed.${unread}`, run: run.path, ...derived, kind: "dependents" };
+  const base = `${DEPENDENTS_REASONS[run.reason] ?? (run.passed ? `Every dependent of ${run.scope} passed.` : `The scope ${run.scope} is blocked by ${run.blocked.join(", ")}: a dependent whose tests failed or were declined blocks shipping until a later dependents' run passes.`)}${unread}`;
   const message = run.commands.some((item: any) => item.status === "declined") ? `${base} ${ASK_AGAIN}` : base;
   return { status: run.passed ? "passed" : "failed", scope: run.scope, ...(run.reason ? { reason: run.reason } : {}), message, components: run.components, blocked: run.blocked, commands: run.commands, durationMs: run.durationMs, run: run.path, ...(run.checkout ? { code: run.checkout } : {}), ...derived, kind: "dependents" };
 }
