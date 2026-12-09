@@ -1174,6 +1174,8 @@ A store document opened in the side panel, such as a requirement, ADR, glossary,
 The toolbar at the top of the panel counts its open notes, steps through them with Previous open note and Next open note, scrolling only the panel, and counts the addressed notes; it stays in view while the document scrolls.
 In the panel you write, reply to, edit, address, and reopen notes, mention work items and sessions, and answer a question, as on the document's page, and Escape in a note's box keeps the panel open and your text.
 A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
+When the panel and the selected tab show the same document, a note you write, reply to, edit, address, or reopen in one shows in the other at once.
+A note that an agent, another window, or a store sync changes shows in the open panel at the page's next check, and the panel keeps its scroll position, your unsent text, and the notes you expanded.
 
 A requirement, ADR, glossary, or plan file in the side panel also names, at the end of that toolbar, the version its page compares it with, in the page's words, such as `Compared with the accepted version`.
 When and by whom that version was decided, and the note of a request for changes, show as the words' tooltip.
