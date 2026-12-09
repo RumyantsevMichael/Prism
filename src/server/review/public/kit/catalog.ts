@@ -845,6 +845,7 @@ const third = 3;</code></pre></prism-code>`,
   "prism-doc-toolbar": {
     navigator: `<div class="catalog-document">${docToolbar()}</div>`,
     "with-end": `<div class="catalog-document">${docToolbar(true)}</div>`,
+    wide: `<div class="catalog-document">${docToolbar(true)}</div>`,
     narrow: `<div class="catalog-narrow">${docToolbar(true)}</div>`,
     "long-text": `<div class="catalog-narrow">${docToolbar(true, LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${docToolbar(true, UNBROKEN)}</div>`

@@ -18,7 +18,7 @@ export class PrismDocToolbar extends Base {
       { name: "--prism-doc-toolbar-inset-inline", values: ["length"], default: "0", description: "Set on the box that scrolls the document: its side padding, so the toolbar spans the box's whole width and the document scrolls under it." },
       { name: "--prism-doc-toolbar-height", values: ["length"], default: "", description: "Set by the toolbar on the box that scrolls the document while it is in that box: its own height as drawn, so the box's scroll-padding-top can keep a heading or control scrolled into view below the toolbar." }
     ],
-    states: ["navigator", "with-end", "narrow"],
+    states: ["navigator", "with-end", "wide", "narrow"],
     keyboard: ["The controls in the toolbar are reached by Tab in their order, the start first."]
   };
 
