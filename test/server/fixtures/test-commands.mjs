@@ -98,7 +98,17 @@ export async function prismServer(context, root, { clientInfo = CODEX, env = {},
     waiting.get(message.id)(message);
     waiting.delete(message.id);
   });
-  defer(context, () => new Promise((resolve) => { child.once("exit", resolve); child.stdin.end(); }));
+  // A process that the server started and that outlives it may still hold the server's output pipes, which would keep this test process
+  // running until its file times out; so once the server exited, or failed to within 30 s and was killed, its pipes are closed here.
+  defer(context, async () => {
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      const timer = setTimeout(() => child.kill(), 30000);
+      child.once("exit", () => { clearTimeout(timer); resolve(); });
+      child.stdin.end();
+    });
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
+  });
   let id = 0;
   const send = (method, params) => new Promise((resolve) => {
     id += 1;

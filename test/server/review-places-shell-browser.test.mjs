@@ -206,6 +206,8 @@ test("clauses 14, 15, 16: [ and the head's button hide the sidebar and keep the 
   assert.equal(await rail(page).isVisible(), true, "the rail stays");
   const mainLeft = async () => (await page.locator("#main").boundingBox()).x;
   const hiddenLeft = await mainLeft();
+  // The page stores the choice in the review app after it hides the sidebar, so the reload waits until the app holds it.
+  await settled(async () => (await (await fetch(`${base}/api/preferences`)).json())["sidebar.collapsed"], true);
   await page.reload();
   assert.equal(await shownPlace(page), "Work", "the reload kept the place");
   assert.equal(await sidebar(page).isVisible(), false, "the hidden sidebar stays hidden after a reload");

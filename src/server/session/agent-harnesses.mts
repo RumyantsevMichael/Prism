@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { renameWhenFree } from "../workflow/artifact-store.mjs";
 import { hostDefinition } from "./launch-hosts.mjs";
 
 // The harness an agent runs in, taken only from facts Prism checks: Prism's own Claude Code hook saw the call's tool use, Prism's session-facts
@@ -52,7 +53,8 @@ export async function writeCodexSession({ holder, directory = codexSessionDirect
   const file = noteFile(directory, holder);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ at: new Date(now).toISOString() })}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  // A server reads the note while a session's hook replaces it, and Windows refuses to replace a file that another process holds open.
+  await renameWhenFree(temporary, file).catch(async (error) => { await rm(temporary, { force: true }); throw error; });
   return true;
 }
 
