@@ -21,17 +21,18 @@ const DECLARATION = [
   `  - Test command: ${command("shared")}`,
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   "- web: apps/web",
-  "  - Depends on: billing",
   ""
 ].join("\n");
+// billing uses shared and web uses billing through their package.json files at the tested commit.
+const manifest = (name, dependencies = []) => `${JSON.stringify({ name, dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) })}\n`;
+const MANIFESTS = { "packages/shared/package.json": manifest("shared"), "packages/billing/package.json": manifest("billing", ["shared"]), "apps/web/package.json": manifest("web", ["billing"]) };
 
 const verify = (root, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
 
 // A one-slice scope in shared whose slice passed, so billing and web depend on it.
 async function finishedScope(context) {
-  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), requirements: ["r.md#2"] });
+  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), files: MANIFESTS, requirements: ["r.md#2"] });
   await writeFile(path.join(root, `docs/plans/${INITIATIVE}/slice.md`), "# Work\n\n## Contract\n1. Shared values.\n\n## Changes\n- change `packages/shared/index.mjs`: `shared` (§1)\n");
   await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "accept_design", slug: INITIATIVE, frozenTests: ["packages/shared/test/shared.test.mjs"], review: "none", component: "shared" }] }]);
   await update(root, [{ op: "accept_proposal", slug: INITIATIVE, reviewRequired: [] }]);

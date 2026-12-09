@@ -439,10 +439,21 @@ A scope is the slice whose design accepted the slice plan, or a leaf that is a s
 Prism refuses a slice that is not a scope with `validation_failed`, and a scope with a leaf that is not done with `scope_unfinished`, listing the leaves it waits for in `waiting`.
 
 The dependents are every component of this repository that depends, directly or through other components, on a component that one of the scope's leaves records, a component of the scope included when it depends on another one of them.
-A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none, for the run and for `ship` alike.
-Deriving dependencies from the repository is Planned; until then the dependents' run still reads the ignored `Depends on` items and `dependsOn` keys that name a component of this repository, bare or as `<repository>/<component>`, and skips every other entry.
+A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none.
+
+Prism works out the dependencies afresh each time a dependents' run starts, from the content of the commit at `HEAD`, never from the work tree, from hand-written `Depends on` items, or from earlier runs, so the same commit gives the same dependencies on every machine and checkout.
+Commit your changes before the run, because an uncommitted manifest is not read.
+The commit's configuration says which component owns each file, and its manifests say which component uses which:
+
+- A component depends on another when a `package.json` it owns lists, in `dependencies`, `devDependencies`, `peerDependencies`, or `optionalDependencies`, the `name` of a `package.json` the other owns.
+- A component depends on another when a `Cargo.toml` it owns has an entry in `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, or the same tables under a `[target.*]` table, whose `path` leads to the folder of a `Cargo.toml` the other owns, or whose key, or `package` value when given, is the `[package] name` of a `Cargo.toml` the other owns.
+- A component depends on another when a `go.mod` it owns requires the `module` path of a `go.mod` the other owns.
+
+Prism reads the manifests outside `node_modules` and folders whose names start with a dot, and a manifest it cannot read gives no dependency and is listed under `skipped` as `{ path, reason }` while the run goes on.
+The members of a dependency cycle depend on each other, and nothing refuses a cycle.
 Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
-When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and nothing is recorded.
+Which components run is the commit's to say, while each one's test command comes from the configuration in your checkout, as a slice's own command does.
+When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and the run is still recorded on the scope as passed, with `run` naming its record.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 
 Each dependent runs its own `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none, and each distinct command and folder runs once.
@@ -459,13 +470,18 @@ A repeated call with the gate of a finished run that declined commands returns t
 A call with the gate of a finished run whose commands were all allowed runs the dependents again, and any call with another gate or none forgets the declined run, so a later call with its gate asks or runs instead of returning it.
 
 The run is recorded on the scope, and its result has `status` `passed` when every dependent passed and `failed` otherwise, with `components` in run order as `{ name, folder, command, status }`, `blocked` naming each dependent that failed or was declined, and `run`, the record of the run.
+Every finished result, `no_dependents` included, and its record also name the tested commit as `commit` and list `dependencies`, `skipped`, `unreadCode`, and `droppedRuntime`.
+`dependencies` lists every dependency Prism found in the repository as `{ component, dependsOn, evidence, omitted }`, where `evidence` gives the proof as `{ kind, file, detail }`, such as `{ kind: "manifest", file: "apps/web/package.json", detail: "@shop/billing" }`, at most 5 items of each kind, and `omitted` counts the items left out.
+Reading code references and recorded runtime calls is Planned, so `unreadCode` and `droppedRuntime` are empty.
 A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 
-`update_roadmap` refuses to `ship` the initiative with `dependents_blocked` while a scope has dependents, by the current declaration, whose latest dependents' run did not pass or did not run each of them.
-Its `scopes` lists each such scope as `{ scope, blocked, reason }`, where `reason` is `failed` when that run failed or declined one of them and `not_run` when none ran or a dependent was declared after it.
-When that latest run started before a leaf of the scope last passed `verify_slice`, as after a fix slice changed the scope, `reason` is `stale` for every dependent and `run` names the stale run's record path, so run the dependents again.
-A later passing run of those dependents lets it ship, and an initiative of a repository that declares no components ships as before.
+In a repository that declares at least one component, every finished scope whose leaves record a component needs a dependents' run before `ship`, also one that nothing depends on.
+`update_roadmap` refuses to `ship` the initiative with `dependents_blocked` while such a scope has no recorded dependents' run, or its latest run did not pass.
+Its `scopes` lists each such scope as `{ scope, blocked, reason }`, where `reason` is `not_run` with an empty `blocked` when no run is recorded, and `failed` with `blocked` naming the dependents that the run failed or declined.
+When that latest run started before a leaf of the scope last passed `verify_slice`, as after a fix slice changed the scope, `reason` is `stale`, `blocked` names that run's dependents, and `run` names the stale run's record path, so run the dependents again.
+`ship` reads only the recorded runs and works out no dependencies itself, so a dependency committed after a passing run does not block it.
+A later passing run lets it ship, and an initiative of a repository that declares no components ships without a dependents' run.
 A leaf that is not done still refuses `ship` with `gate_blocked` first, and an invalid declaration refuses it with its own code.
 `get_roadmap` reports such an initiative with `readyToShip` `false` and a `diagnostics` entry, `dependents_blocked` with the same `scopes`, or the code and message of the invalid declaration, so the review browser shows an initiative as ready to ship only once no slice, declaration, or dependent stops it.
 

@@ -7,6 +7,8 @@ import path from "node:path";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { findComponent, readComponents } from "./components.mjs";
+import { deriveDependencies, resolveCommit } from "./component-dependencies.mjs";
+import type { DerivedDependencies } from "./component-dependencies.mjs";
 import { dependencyNotice } from "./dependency-notices.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
@@ -805,15 +807,22 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   if (settled && approvalGate && settled.gate === approvalGate) return dependentsResult(settled.run);
   settledDependents.delete(jobKey);
   const config = await readWorkflowConfig(root);
-  const declaration = readComponents(config);
-  const dependents = scopeDependents(record, scope, declaration);
-  if (!dependents.length) return { status: "no_dependents", scope, components: [], message: `No component of this repository depends on the components of ${scope}, so nothing ran and nothing was recorded.` };
+  // The dependencies are derived afresh from the commit the run tests, HEAD when it starts, never from the work tree or an earlier run.
+  const startedAt = new Date().toISOString();
+  const commit = await resolveCommit(root).catch(() => "");
+  if (!commit) throw fail("validation_failed", `The checkout has no commit at HEAD, so Prism cannot derive the dependents of ${scope}. Commit the scope's work first.`, { scope });
+  const checkout = readComponents(config);
+  const derived = await deriveDependencies({ root, commit, declaration: checkout });
+  const dependents = scopeDependents(record, scope, derived);
+  if (!dependents.length) return dependentsResult(await recordNoDependents({ root, initiative, scope, startedAt, derived }));
   // Every dependent's command and folder is checked, in run order, before anything is asked or run.
   const pairs: any[] = [];
   const byKey = new Map();
   const placed: any[] = [];
   for (const component of dependents) {
-    const target = await componentTarget(root, declaration, component);
+    // Which components depend is the commit's to say, while each one's test command runs as the checkout's configuration gives it, as a slice's own command does.
+    const current = findComponent(checkout, component.identity);
+    const target = current ? await componentTarget(root, checkout, current) : await componentTarget(root, derived.declaration, component);
     const key = approvalKey(target.cwd, target.command);
     let pair = byKey.get(key);
     if (!pair) {
@@ -835,7 +844,7 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   const declined = allowed.declined;
   const gate = allowed.gateId ?? approvalGate ?? null;
   const signature = pairs.map((pair) => `${pair.key}${declined.has(pair.key) ? "-" : "+"}`).join(",");
-  const start = (jobSignal: any, progress: any) => inWorkTree(root, () => dependentsExecution({ root, initiative, scope, config, pairs, placed, declined, dataDirectory, signal: jobSignal, onProgress: progress }))
+  const start = (jobSignal: any, progress: any) => inWorkTree(root, () => dependentsExecution({ root, initiative, scope, config, derived, pairs, placed, declined, dataDirectory, signal: jobSignal, onProgress: progress }))
     .then((run: any) => {
       if (gate && declined.size) settledDependents.set(jobKey, { gate, run });
       return run;
@@ -861,7 +870,7 @@ function inWorkTree(root: string, action: any) {
   return run;
 }
 
-async function dependentsExecution({ root, initiative, scope, config, pairs, placed, declined, dataDirectory, signal, onProgress }: { root: string; initiative: string; scope: any; config: any; pairs: any; placed: any; declined: any; dataDirectory: any; signal: any; onProgress: any }) {
+async function dependentsExecution({ root, initiative, scope, config, derived, pairs, placed, declined, dataDirectory, signal, onProgress }: { root: string; initiative: string; scope: any; config: any; derived: DerivedDependencies; pairs: any; placed: any; declined: any; dataDirectory: any; signal: any; onProgress: any }) {
   const startedAt = new Date().toISOString();
   const started = Date.now();
   const id = `dependents-${String(started).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
@@ -893,11 +902,23 @@ async function dependentsExecution({ root, initiative, scope, config, pairs, pla
   // Commands that changed project files leave no single tested state, so every dependent is blocked, as is every one a cancelled run did not finish.
   const reason = cancelled ? "cancelled" : after !== before ? "tracked_files_changed" : null;
   const blocked = reason ? components.map((item: any) => item.name) : components.filter((item: any) => item.status !== "passed").map((item: any) => item.name);
-  const entry: Record<string, any> = { kind: "dependents", scope, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - started, passed: blocked.length === 0, ...(reason ? { reason } : {}), components, blocked, commands: commands.map(({ log, ...rest }) => rest), tree: before, ...(after !== before ? { treeAfter: after } : {}) };
+  const entry: Record<string, any> = { kind: "dependents", scope, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - started, passed: blocked.length === 0, ...(reason ? { reason } : {}), components, blocked, commands: commands.map(({ log, ...rest }) => rest), ...derivedFields(derived), tree: before, ...(after !== before ? { treeAfter: after } : {}) };
   entry.checkout = await checkoutOf(root, config, before).catch(() => null);
   const stored = await appendRecord(root, { kind: "runs", initiative, slice: scope }, id, entry);
   // The full output stays in local plugin data, so only the result names each command's log.
   return { id, path: stored.path, ...entry, commands };
+}
+
+// What every dependents' run record and result names of the dependencies it derived.
+const derivedFields = (derived: DerivedDependencies) => ({ commit: derived.commit, dependencies: derived.dependencies, skipped: derived.skipped, unreadCode: derived.unreadCode, droppedRuntime: derived.droppedRuntime });
+
+// A run that finds no dependents runs nothing and is recorded on the scope as passed with no components, so ship sees that the scope was checked.
+async function recordNoDependents({ root, initiative, scope, startedAt, derived }: { root: string; initiative: string; scope: any; startedAt: string; derived: DerivedDependencies }) {
+  const started = Date.parse(startedAt);
+  const id = `dependents-${String(started).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
+  const entry: Record<string, any> = { kind: "dependents", scope, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - started, passed: true, components: [], blocked: [], commands: [], noDependents: true, ...derivedFields(derived) };
+  const stored = await appendRecord(root, { kind: "runs", initiative, slice: scope }, id, entry);
+  return { id, path: stored.path, ...entry };
 }
 
 const DEPENDENTS_REASONS: Record<string, string> = {
@@ -909,9 +930,11 @@ const DEPENDENTS_REASONS: Record<string, string> = {
 const ASK_AGAIN = "The user declined some of these commands, so calling with the same approvalGate returns this run again; call verify_slice with dependents and without approvalGate to ask and run again.";
 
 function dependentsResult(run: any) {
+  const derived = { commit: run.commit, dependencies: run.dependencies, skipped: run.skipped, unreadCode: run.unreadCode, droppedRuntime: run.droppedRuntime };
+  if (run.noDependents) return { status: "no_dependents", scope: run.scope, components: [], message: `No component of this repository depends on the components of ${run.scope} at ${run.commit}, so nothing ran; the run is recorded as passed.`, run: run.path, ...derived, kind: "dependents" };
   const base = DEPENDENTS_REASONS[run.reason] ?? (run.passed ? `Every dependent of ${run.scope} passed.` : `The scope ${run.scope} is blocked by ${run.blocked.join(", ")}: a dependent whose tests failed or were declined blocks shipping until a later dependents' run passes.`);
   const message = run.commands.some((item: any) => item.status === "declined") ? `${base} ${ASK_AGAIN}` : base;
-  return { status: run.passed ? "passed" : "failed", scope: run.scope, ...(run.reason ? { reason: run.reason } : {}), message, components: run.components, blocked: run.blocked, commands: run.commands, durationMs: run.durationMs, run: run.path, ...(run.checkout ? { code: run.checkout } : {}), kind: "dependents" };
+  return { status: run.passed ? "passed" : "failed", scope: run.scope, ...(run.reason ? { reason: run.reason } : {}), message, components: run.components, blocked: run.blocked, commands: run.commands, durationMs: run.durationMs, run: run.path, ...(run.checkout ? { code: run.checkout } : {}), ...derived, kind: "dependents" };
 }
 
 // Test names a failing run reports, read from common runner formats: cargo, Node, TAP, pytest, Go, Jest, and Vitest.
@@ -953,7 +976,7 @@ export function verificationBrief(value: any) {
     // A dependents' run names every command's log, and the output tail only of the first few that failed.
     let tails = 0;
     const commands = value.commands.map(({ command, folder, components, status, reason, log, outputTail }: { command: string; folder: string; components: any; status: any; reason: string; log: any; outputTail: any }) => ({ command, folder, components, status, ...(reason ? { reason } : {}), ...(log ? { log } : {}), ...(status === "failed" && outputTail && tails++ < DEPENDENT_TAILS ? { outputTail: tail(outputTail, BRIEF_TAIL_CHARS) } : {}) }));
-    return { status: value.status, scope: value.scope, ...(value.reason ? { reason: value.reason } : {}), message: value.message, components: value.components, blocked: value.blocked, commands, durationMs: value.durationMs, run: value.run, ...(value.code ? { code: value.code } : {}) };
+    return { status: value.status, scope: value.scope, ...(value.reason ? { reason: value.reason } : {}), message: value.message, components: value.components, blocked: value.blocked, commands, durationMs: value.durationMs, run: value.run, ...(value.code ? { code: value.code } : {}), commit: value.commit, dependencies: value.dependencies, skipped: value.skipped, unreadCode: value.unreadCode, droppedRuntime: value.droppedRuntime };
   }
   // A run reads failing names from its whole output; the tail is only a fallback for a result without them.
   const failing = value.status !== "failed" ? [] : value.failing ?? failingTests(value.outputTail);

@@ -314,7 +314,7 @@ test("clause 21: a slice's boundary follows the declaration recorded when it sta
   const web = await verifyAllowed(root, "web-pages");
   assert.equal(web.status, "passed", web.outputTail);
 
-  const moved = ["## Components", "- billing: packages", `  - Test command: ${command("billing", 1)}`, "- web: apps/web", "  - Depends on: billing", "- docs: handbook", "- shared paths: package-lock.json, config/shared/", ""].join("\n");
+  const moved = ["## Components", "- billing: packages", `  - Test command: ${command("billing", 1)}`, "- web: apps/web", "- docs: handbook", "- shared paths: package-lock.json, config/shared/", ""].join("\n");
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: moved }));
   const folderLater = await verifyAllowed(root, "billing-totals");
   assert.equal(folderLater.reason, "component_boundary", "a component folder widened after the start does not apply");
@@ -430,7 +430,7 @@ test("clauses 20 and 23: a slice started while the declaration was invalid or la
 
   const lacking = await componentProject(context);
   await planAndAccept(lacking, THREE);
-  await writeFile(path.join(lacking, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(/- billing: packages\/billing\n(?: {2}- .*\n)*/, "").replace("  - Depends on: billing\n", "") }));
+  await writeFile(path.join(lacking, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(/- billing: packages\/billing\n(?: {2}- .*\n)*/, "") }));
   await start(lacking, "billing-totals");
   await writeFile(path.join(lacking, ".prism/workflow.md"), workflow());
   await write(lacking, { "packages/billing/index.mjs": "export const total = 2;\n" });

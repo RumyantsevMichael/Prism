@@ -15,7 +15,8 @@ const PACKAGE_DEPENDENCIES = ["dependencies", "devDependencies", "peerDependenci
 const CARGO_DEPENDENCIES = ["dependencies", "dev-dependencies"];
 const NAME_LIMIT = 64;
 
-class Unreadable extends Error {}
+/** A manifest Prism cannot read, with the reason after the manifest's path. */
+export class Unreadable extends Error {}
 
 // A parsed TOML table: keys to strings, booleans, arrays, and tables.
 type Toml = Record<string, any>;
@@ -47,7 +48,7 @@ async function manifestText(root: string, relative: string) {
   try { return (await readFile(file)).toString("utf8"); } catch (error) { throw new Unreadable(`could not be read: ${error.message}`); }
 }
 
-function parseJson(text: string) {
+export function parseJson(text: string) {
   let value;
   try { value = parseStoreJson(text); } catch (error) { throw new Unreadable(`is not valid JSON: ${error.message}`); }
   if (!isObject(value)) throw new Unreadable("is not a JSON object.");
@@ -277,7 +278,7 @@ const goLines = (text: string) => text.split(/\r?\n/).map((entry) => entry.repla
 const goPath = (value: string) => value.replace(/^"(.*)"$/, "$1").replace(/^`(.*)`$/, "$1");
 
 /** The arguments of each `directive` line or block of a go.work or go.mod file, as lists of words. */
-function goDirectives(text: string, directive: string) {
+export function goDirectives(text: string, directive: string) {
   const found: string[][] = [];
   let block = false;
   for (const entry of goLines(text)) {
@@ -389,6 +390,42 @@ async function workspacePatterns(root: string, skipped: Skipped[]) {
   return tools.size ? { include, exclude, tools } : null;
 }
 
+/** What a package.json gives: its name, whether it has a test script, and the names it lists in dependencies, devDependencies, peerDependencies, and optionalDependencies; an Unreadable error otherwise. */
+export function readPackageManifest(text: string) {
+  const manifest = parseJson(text);
+  const dependencies: string[] = [];
+  for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) dependencies.push(...Object.keys(manifest[field]));
+  return { name: typeof manifest.name === "string" ? manifest.name : null, testScript: isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test"), dependencies };
+}
+
+/**
+ * What a Cargo.toml in a project-relative folder gives: its [package] name and each entry of the given dependency tables, and of the same tables under any [target.*] table,
+ * as { key, crate, path }, where crate is the package value when given, else the key, and path is the entry's path resolved against the folder, or null; an Unreadable error otherwise.
+ */
+export function readCargoManifest(text: string, folder: string, tables: string[] = ["dependencies", "dev-dependencies", "build-dependencies"]) {
+  const manifest = parseToml(text);
+  const name = isObject(manifest.package) && typeof manifest.package.name === "string" ? manifest.package.name : null;
+  const sources = [manifest, ...(isObject(manifest.target) ? Object.values(manifest.target).filter(isObject) : [])];
+  const dependencies: { key: string; crate: string; path: string | null }[] = [];
+  for (const source of sources) {
+    for (const table of tables) {
+      if (!isObject(source[table])) continue;
+      for (const [key, dependency] of Object.entries(source[table])) {
+        const crate = isObject(dependency) && typeof dependency.package === "string" ? dependency.package : key;
+        const resolved = isObject(dependency) && typeof dependency.path === "string" ? path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, "") : null;
+        dependencies.push({ key, crate, path: resolved });
+      }
+    }
+  }
+  return { name, dependencies };
+}
+
+/** What a go.mod gives: its module path, or null, and the module paths it requires; an Unreadable error otherwise. */
+export function readGoManifest(text: string) {
+  const modules = goDirectives(text, "module");
+  return { module: modules.length && modules[0][0] ? modules[0][0] : null, requires: goDirectives(text, "require").map((words) => words[0]).filter(Boolean) };
+}
+
 // What one member folder's manifests give: { packageName, cargoName, module, testScript, packageDependencies, cargoPaths, requires }, or { unreadable: true }.
 async function readMember(root: string, folder: string, skipped: Skipped[]) {
   const member: Omit<Member, "folder"> = { packageName: null, cargoName: null, module: null, testScript: false, packageDependencies: [], cargoPaths: [], requires: [] };
@@ -405,25 +442,20 @@ async function readMember(root: string, folder: string, skipped: Skipped[]) {
     }
   };
   await read("package.json", (text: string) => {
-    const manifest = parseJson(text);
-    if (typeof manifest.name === "string") member.packageName = manifest.name;
-    member.testScript = isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test");
-    for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) member.packageDependencies.push(...Object.keys(manifest[field]));
+    const manifest = readPackageManifest(text);
+    member.packageName = manifest.name;
+    member.testScript = manifest.testScript;
+    member.packageDependencies.push(...manifest.dependencies);
   });
   await read("Cargo.toml", (text: string) => {
-    const manifest = parseToml(text);
-    if (isObject(manifest.package) && typeof manifest.package.name === "string") member.cargoName = manifest.package.name;
-    for (const field of CARGO_DEPENDENCIES) {
-      if (!isObject(manifest[field])) continue;
-      for (const dependency of Object.values(manifest[field])) {
-        if (isObject(dependency) && typeof dependency.path === "string") member.cargoPaths.push(path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, ""));
-      }
-    }
+    const manifest = readCargoManifest(text, folder, CARGO_DEPENDENCIES);
+    member.cargoName = manifest.name;
+    member.cargoPaths.push(...manifest.dependencies.flatMap((dependency) => dependency.path === null ? [] : [dependency.path]));
   });
   await read("go.mod", (text: string) => {
-    const modules = goDirectives(text, "module");
-    if (modules.length && modules[0][0]) member.module = modules[0][0];
-    member.requires = goDirectives(text, "require").map((words) => words[0]).filter(Boolean);
+    const manifest = readGoManifest(text);
+    member.module = manifest.module;
+    member.requires = manifest.requires;
   });
   return unreadable ? { unreadable: true } as Omit<Member, "folder"> : member;
 }

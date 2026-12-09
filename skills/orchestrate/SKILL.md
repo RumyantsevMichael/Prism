@@ -94,7 +94,7 @@ On resume, continue an `in-progress` slice with a fresh implementation session b
 ## 7. Finish or pause
 
 - When every leaf is done:
-  1. Run the dependents' run of each contract scope that has no `passed` entry in `get_initiative`'s `dependents`.
+  1. In a repository that declares components, run the dependents' run of each contract scope that has no `passed` entry in `get_initiative`'s `dependents`, also one that nothing depends on, because `ship` reads only recorded runs and a `no_dependents` run is recorded as passed.
   2. In a project with a store, ask a [correctness gate](../workflow/SKILL.md#common-terms) once the last verification run passed and the initiative's `slice.md` files and the ADRs they link no longer change, with those files as artifacts, tell the person that only an answer in the review browser confirms a ship, wait for it, and act on a request for changes before asking again, which closes each earlier correctness gate that the person answered.
   3. Call `update_roadmap` with a `ship` operation for the initiative, with that gate as `afterGate` in a project with a store, which closes that gate when the initiative ships; when it refuses with `open_work`, act on and `resolve` each listed gate, accept or revise each listed proposal, and end or wait out each listed claim, and when it refuses with `fixes_unfinished`, design and run each listed fix through sections 3 and 4, then call `ship` again.
   4. When `ship` refuses with `dependents_blocked`, run the dependents' run again of each listed scope whose `reason` is `not_run` or `stale` and call `ship` again, then report each scope whose `reason` is `failed` or whose new run did not pass to the user with its `blocked` components and stop until a later dependents' run passes.
