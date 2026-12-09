@@ -1140,6 +1140,8 @@ In a note's popover, write in **Reply** and select **Reply** to answer it, selec
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
 An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+On Attention, **Open in side panel** on a question's document opens it in the side panel with the question's block at the top, just below the panel's toolbar, and the question's note under it, expanded and focused, and the toolbar's count at that note; pressing it again brings you back to the note.
+A question whose text is gone opens at its note under Notes whose text is gone, and a question whose note the document no longer holds, or an approval's file, opens at the document's top.
 Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.

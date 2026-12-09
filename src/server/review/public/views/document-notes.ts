@@ -412,6 +412,20 @@ class Controller {
     this.openNotes([note.id]);
   }
 
+  /** Lands on a note: expands it, makes it the navigator's current note, and focuses it without scrolling, returning its element, or null when the notes hold no such note. */
+  land(id: string) {
+    const note = this.notes.find((each) => each.id === id);
+    const element = note ? this.options.root.querySelector(`prism-note[data-note="${CSS.escape(id)}"]`) as HTMLElement | null : null;
+    if (!element) return null;
+    if (!this.view.expanded.includes(id)) this.view.expanded.push(id);
+    element.removeAttribute("collapsed");
+    this.view.current = id;
+    this.drawHeaderIndex();
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    return element;
+  }
+
   // Centers an element in the notes' own scroller, which leaves the page where it is, or in the page when the notes have none.
   reveal(element: HTMLElement) {
     const scroller = this.options.scroller;

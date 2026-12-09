@@ -81,6 +81,8 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
   const resizer = document.getElementById("side-panel-resizer");
   let current: any = null;
   let request = 0;
+  // The notes controller drawn in the body, which lands on a note.
+  let notesView: any = null;
 
   const applyWidth = (value: any) => {
     // The workspace keeps most of the window; the stylesheet applies the same cap when the window shrinks later.
@@ -152,6 +154,20 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     return Number.parseFloat(getComputedStyle(body!).scrollPaddingTop) || 0;
   }
 
+  // Lands on a note: the block it is on at the top of the body, right below the document toolbar, and the note after it, expanded and focused;
+  // a note whose text is gone has no block, so the note itself comes to the top, and a note the document no longer holds leaves the body at its top.
+  function land(id: string) {
+    const element = notesView?.land?.(id) ?? null;
+    if (!element) {
+      body!.scrollTop = 0;
+      return;
+    }
+    let block = element.previousElementSibling;
+    while (block && block.tagName === "PRISM-NOTE") block = block.previousElementSibling;
+    const target = block?.hasAttribute("data-block") ? block : element;
+    body!.scrollTop += target.getBoundingClientRect().top - body!.getBoundingClientRect().top - clearance();
+  }
+
   // A diagram file and the diagrams a document links are drawn after the text, as its tab draws them.
   async function drawDiagrams(data: any, ticket: any) {
     if (!mountDiagram || data.kind) return;
@@ -174,7 +190,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     header({ eyebrow: viewKind(data.view), name: data.view.question, detail: null, ref: current.ref });
   }
 
-  function render(data: any, anchor: any, { keepScroll = false }: any = {}) {
+  function render(data: any, anchor: any, { keepScroll = false, note = null }: any = {}) {
     const top = body!.scrollTop;
     viewHeader(data);
     const notes = Boolean(mountNotes) && takesNotes(data, current);
@@ -182,16 +198,18 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     closeNotes?.();
     body!.innerHTML = (notes ? NOTES_TOOLBAR : "") + (data.view ? viewNoteHtml(data.view, "view-note side-panel-view-note") : "") + fileBody(data, { renderMarkdown, notes });
     for (const content of body!.querySelectorAll(".document-content")) decorateFolds(content, current.folds);
-    if (notes) mountNotes({ root: body, data, ref: current.ref, refresh: () => refresh({ force: true }) });
+    notesView = notes ? mountNotes({ root: body, data, ref: current.ref, refresh: () => refresh({ force: true }) }) : null;
     void drawDiagrams(data, request).then(() => {
       if (keepScroll) body!.scrollTop = top;
     });
     if (keepScroll) body!.scrollTop = top;
+    else if (note) land(note);
     else scrollTo(anchor);
   }
 
-  // A view may name where the file is read from, such as a slice's frozen test, with its own eyebrow and whether it also opens as a tab.
-  async function showFile(path: any, anchor = null, { url = null, eyebrow = null, tab = true }: { url?: string | null; eyebrow?: string | null; tab?: boolean } = {}) {
+  // A view may name where the file is read from, such as a slice's frozen test, with its own eyebrow and whether it also opens as a tab,
+  // and a note to land on, such as a question's, also when the panel already shows the document.
+  async function showFile(path: any, anchor = null, { url = null, eyebrow = null, tab = true, note = null }: { url?: string | null; eyebrow?: string | null; tab?: boolean; note?: string | null } = {}) {
     const ticket = ++request;
     const source = url ?? `./api/artifact?path=${encodeURIComponent(path)}`;
     const same = current?.ref === path && current?.url === source;
@@ -202,10 +220,12 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     header({ eyebrow: eyebrow ?? named.kind, name: named.label, detail: named.code ? [path, where].filter(Boolean).join(" · ") : where, ref: tab ? path : null, code: named.code });
     setOpen(true);
     if (same && current.content !== null) {
-      scrollTo(anchor);
+      if (note) land(note);
+      else scrollTo(anchor);
       return;
     }
     closeNotes?.();
+    notesView = null;
     body!.innerHTML = '<p class="muted side-panel-loading">Loading…</p>';
     try {
       const data = await (url ? fetchJson(url) : fetchArtifact(path));
@@ -213,7 +233,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
       current.content = data.content;
       current.diagrams = JSON.stringify(data.diagrams ?? []);
       current.notes = notesOf(data);
-      render(data, anchor);
+      render(data, anchor, { note });
     } catch (error) {
       if (ticket !== request) return;
       body!.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
@@ -226,6 +246,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     current = { ref, anchor: null, content: null, folds: new Set(), custom: true };
     header({ eyebrow, name, detail, ref });
     closeNotes?.();
+    notesView = null;
     body!.innerHTML = html;
     for (const content of body!.querySelectorAll(".document-content")) decorateFolds(content, current.folds);
     setOpen(true);
@@ -236,6 +257,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
 
   function close() {
     closeNotes?.();
+    notesView = null;
     ++request;
     current = null;
     body!.replaceChildren();
