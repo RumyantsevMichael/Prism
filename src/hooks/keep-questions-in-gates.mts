@@ -7,6 +7,7 @@ import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { sessionGates } from "./deliver-gate-answers.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_LISTED_GATES = 5;
@@ -67,17 +68,25 @@ export async function keepQuestionsInGates({ input = process.stdin, environment 
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
 
-async function main() {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await keepQuestionsInGates();
-    if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+    const output = await keepQuestionsInGates({ input });
+    if (output) written.push(`${JSON.stringify(output)}\n`);
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("keep-questions-in-gates", main);
 }

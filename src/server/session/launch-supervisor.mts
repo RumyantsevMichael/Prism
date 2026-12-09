@@ -14,7 +14,7 @@
 // After a run that exited 0, it resumes the session once when the person answered here, during the run, a gate that is still pending,
 // and otherwise records a no-result gate for a run that ended normally without a result. Once its host started, it resolves the
 // launch's unanswered no-result gate, since the session runs again.
-// The run of a format migration run's session reports its end to that run, which fails when it was still open.
+// The run of a format migration run's session reports its end to that run: when the run was still open, each artifact without a proposal fails, and the run is finished with the rest.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -26,6 +26,7 @@ import { isAcpHost } from "./acp-agents.mjs";
 import { askerResumeOf, hostArguments, hostConversation, hostEnvironment, migrationServerDefinition, MIGRATION_SERVER, redactSessionId, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import { approvalText, confirmApproval } from "./launch-confirmation.mjs";
 import { permissionBroker, shownForm } from "./permission-requests.mjs";
+import { nameProcess } from "../process-title.mjs";
 
 // The tail of a host's standard error that a run keeps in run-<n>.stderr of its launch folder, with the host session id redacted.
 const STDERR_KEEP = 64 * 1024;
@@ -366,7 +367,7 @@ export async function superviseRun({ folder, cause, token, env = process.env }: 
   }
 }
 
-// The end of a format migration run's session, as its launch view states it, reaches the run: a run that is still open fails with it.
+// The end of a format migration run's session, as its launch view states it, reaches the run as a finish: in a run that is still open, only the artifacts without a proposal fail with it.
 async function reportRunEnd(folder: any, token: any) {
   const record = await readLaunchRecord(folder);
   const run = record?.runs.find((entry: any) => entry.token === token);
@@ -381,6 +382,8 @@ async function reportRunEnd(folder: any, token: any) {
 
 const [folder, cause, token] = process.argv.slice(2);
 if (folder && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // The title names the launch the supervisor runs, by the name of its folder, since the title takes the place of the command line that named it.
+  nameProcess("run", path.basename(folder));
   // Errors are caught so a failing write never leaves an unhandled rejection behind; the launch view then shows the lost supervision.
   superviseRun({ folder, cause: ["launch", "person", "gate"].includes(cause) ? cause : "person", token: token ?? "" }).catch(() => {}).finally(() => process.exit(0));
 }

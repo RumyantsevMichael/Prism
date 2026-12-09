@@ -15,7 +15,7 @@ The [workflow terms](../workflow/SKILL.md#common-terms) define semantic units, c
 
 ## 1. Establish scope and authority
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read applicable project instructions, governing requirements, decisions, and the caller's supplied evidence.
 3. Identify the target concepts, discovery scope, permitted edits, and intended result from the request.
 4. For an analysis request, return recommendations without changing target artifacts.

@@ -137,24 +137,35 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.text::after {
+  content: "";
+  display: block;
+}
+
 :host([glyph-only]) .text {
   display: none;
 }
 
 /* A segment is the status as a short bar in its class's color, one per slice of a progress bar; an idle segment draws the strong line. */
+/* The bar is drawn inside the host, so a container can pad the host into a larger pointer target and the bar keeps its round ends. */
 :host([variant="segment"]) {
   display: block;
   flex: 1 1 0;
   min-width: 0;
+}
+
+:host([variant="segment"]) .status {
+  display: block;
   height: var(--prism-meter-height);
   border-radius: var(--prism-radius-round);
   background: var(--tone);
 }
 
-:host([variant="segment"][data-class="idle"]) {
+:host([variant="segment"][data-class="idle"]) .status {
   background: var(--prism-color-line-strong);
 }
 
-:host([variant="segment"]) .status {
+:host([variant="segment"]) :is(.glyph, .text) {
   display: none;
 }

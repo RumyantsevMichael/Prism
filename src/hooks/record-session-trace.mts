@@ -25,6 +25,7 @@ import {
 import { recordFinishedRuns } from "../server/session/run-records.mjs";
 import { readWorkflowConfig, runStatisticsCollection } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_USAGE_READ_BUDGET_MS = 1500;
@@ -987,13 +988,21 @@ export async function recordSessionTrace({
   }
 }
 
-async function main() {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
-  await recordSessionTrace();
+  await recordSessionTrace({ input });
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-session-trace", main);
 }

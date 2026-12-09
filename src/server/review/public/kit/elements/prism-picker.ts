@@ -1,5 +1,6 @@
 // prism-picker: a field-like value control in light DOM. Its label sits above one kit button that shows the chosen value and a detail,
-// and the button opens a kit popover with a filter field, the prism-list-item children as the options, and the slot="extra" content below them.
+// and the button opens a kit popover with a filter field and any slot="tools" controls beside it, the prism-list-item children as the options,
+// in prism-menu-group groups when they come grouped, and the slot="extra" content below them.
 import { Base, distribute, emit, make, setAttribute, toggleAttribute, uniqueId } from "./base.js";
 
 const NOTHING = "Nothing matches.";
@@ -25,9 +26,11 @@ export class PrismPicker extends Base {
   declare separator: any;
   declare spinner: any;
   declare textElement: any;
+  declare toolsElement: any;
+  declare barElement: any;
   declare watch: any;
   static tag = "prism-picker";
-  static observedAttributes = ["label", "value", "display", "detail", "hint", "heading", "filter-label", "invalid", "error", "busy", "disabled"];
+  static observedAttributes = ["label", "value", "display", "detail", "hint", "heading", "filter-label", "invalid", "error", "busy", "disabled", "combobox"];
   static catalog = {
     purpose: "A field-like value control: one button shows the chosen value and a detail, and opens a popover with a filter, a list of options, and extra controls such as an effort.",
     options: [
@@ -42,7 +45,10 @@ export class PrismPicker extends Base {
       { name: "error", values: ["text"], default: "", description: "The message an invalid picker shows below the button in place of its hint." },
       { name: "busy", values: ["boolean"], default: "false", description: "The picker reads its options: the button shows a spinner and its display, is exposed as aria-busy, and opens nothing." },
       { name: "disabled", values: ["boolean"], default: "false", description: "The button takes no input and opens nothing." },
+      { name: "combobox", values: ["boolean"], default: "false", description: "Exposes the button as a combobox that opens the options, for a form's choice of one value among a few fixed ones, such as a kind of issue tracker." },
       { name: "prism-list-item", values: ["children"], default: "", description: "The options; a disabled one shows but cannot be chosen." },
+      { name: "prism-menu-group", values: ["children"], default: "", description: "A named group of options under its heading; a group whose options the filter hides all hides with them." },
+      { name: "slot=\"tools\"", values: ["children"], default: "", description: "Controls beside the filter that change how the options show, such as a Group by choice; using them keeps the popover open." },
       { name: "slot=\"extra\"", values: ["children"], default: "", description: "Controls below the options, such as an effort; with them the popover stays open after a choice." },
       { name: "slot=\"empty\"", values: ["children"], default: "", description: "What the popover shows when no option is listed or none matches the filter; without it the popover says Nothing matches." }
     ],
@@ -101,11 +107,16 @@ export class PrismPicker extends Base {
     this.nothing.textContent = NOTHING;
     this.emptyElement.append(this.nothing);
     this.extraElement = make(this, "div", "prism-picker-extra");
-    this.panel.append(this.field, this.listbox, this.emptyElement, this.extraElement);
+    this.barElement = make(this, "div", "prism-picker-bar");
+    this.toolsElement = make(this, "div", "prism-picker-tools");
+    this.barElement.append(this.field, this.toolsElement);
+    this.panel.append(this.barElement, this.listbox, this.emptyElement, this.extraElement);
+    // A tool's own change, such as a Group by choice, is not the picker's change.
+    this.toolsElement.addEventListener("change", (event: any) => event.stopPropagation());
 
     // The options wait outside the page until the popover first opens, so a closed picker holds only what it shows.
     this.holder = make(this, "div", "prism-picker-holder");
-    this.regions = { default: this.holder, extra: this.extraElement, empty: this.emptyElement };
+    this.regions = { default: this.holder, extra: this.extraElement, empty: this.emptyElement, tools: this.toolsElement };
     const own = [this.labelElement, this.button, this.hintElement, this.errorElement, this.panel];
     this.append(...own);
     this.children$ = distribute(this, this.regions, own);
@@ -136,6 +147,7 @@ export class PrismPicker extends Base {
     this.watch.observe(this.listbox, { childList: true });
     this.watch.observe(this.extraElement, { childList: true });
     this.watch.observe(this.emptyElement, { childList: true });
+    this.watch.observe(this.toolsElement, { childList: true });
   }
 
   /** The option elements, in order, whether or not the filter shows them. */
@@ -203,6 +215,11 @@ export class PrismPicker extends Base {
       if (item.hidden === match) item.hidden = !match;
       if (match) shown += 1;
     }
+    for (const group of (this.regions.default ?? this.listbox).querySelectorAll("prism-menu-group")) {
+      const empty = ![...group.querySelectorAll("prism-list-item")].some((item: any) => !item.hidden);
+      if (group.hidden !== empty) group.hidden = empty;
+    }
+    this.toolsElement.hidden = !this.toolsElement.children.length;
     const authored = [...this.emptyElement.children].some((node) => node !== this.nothing);
     this.nothing.hidden = authored;
     this.emptyElement.hidden = shown > 0;
@@ -241,6 +258,8 @@ export class PrismPicker extends Base {
     this.button.disabled = busy || this.hasAttribute("disabled");
     setAttribute(this.button, "aria-busy", busy ? "true" : null);
     setAttribute(this.button, "aria-invalid", invalid ? "true" : null);
+    const combobox = this.hasAttribute("combobox");
+    setAttribute(this.button, "role", combobox ? "combobox" : null);
     if (busy && !this.spinner) {
       this.spinner = make(this, "prism-spinner", "prism-picker-spinner", { "aria-hidden": "true" });
       this.button.prepend(this.spinner);

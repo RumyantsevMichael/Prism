@@ -4,6 +4,8 @@ import { EventEmitter } from "node:events";
 import { lstatSync, readdirSync, watch } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { execGit } from "../git.mjs";
+import { COMPUTERS } from "../workflow/record-store.mjs";
 
 // The folders inside a watched tree that hold no file a view reads: Git's own data, which every git command can touch, and the store's sync state.
 const SKIPPED = new Set([".git", ".prism-sync"]);
@@ -51,10 +53,17 @@ function reasonOf(type: string | true, target: string): UnwatchedReason {
 // Prism's transient lock and write files, which a write creates and removes around the record it changes, as the store's .gitignore names them.
 // No view reads them, and the record's own rename shows the change, so they never change a version: a lock that a view's build takes would otherwise start the next build.
 export const transient = (name: string) => name.endsWith(".lock") || (name.startsWith(".") && name.endsWith(".tmp"));
-const skipped = (relative: string) => relative.split(/[\\/]/).some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
+// Each computer's review app rewrites its computer record every few minutes to say it is still online, so a change there would rebuild every view of the store that often.
+// The views that read computer records hold only for a time that readComputers notes, so these records never change a version.
+const UNVIEWED = new Set([COMPUTERS]);
+const skipped = (relative: string) => {
+  const segments = relative.split(/[\\/]/);
+  return UNVIEWED.has(segments[0]) || segments.some((segment) => SKIPPED.has(segment)) || transient(path.basename(relative));
+};
+const listed = (name: string, relative: string) => !SKIPPED.has(name) && !(relative === "" && UNVIEWED.has(name));
 
 const gitHead = (root: string) => new Promise<string>((resolve) => {
-  execFile("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 10000, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+  execGit(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 10000 }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 });
 
 // One line per file and folder below a folder: its path, kind, size, and modification time, so any added, removed, or rewritten file changes the listing.
@@ -67,7 +76,7 @@ async function listing(folder: string, lines: string[], relative = "") {
   }
   entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   for (const entry of entries) {
-    if (SKIPPED.has(entry.name) || (!entry.isDirectory() && transient(entry.name))) continue;
+    if (!listed(entry.name, relative) || (!entry.isDirectory() && transient(entry.name))) continue;
     const child = relative ? `${relative}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       lines.push(`${folder}\0${child}\0d`);
@@ -95,7 +104,7 @@ async function folderListing(folder: string, lines: string[], details: Map<strin
   else {
     const own: string[] = [];
     for (const entry of entries) {
-      if (SKIPPED.has(entry.name) || entry.isDirectory() || transient(entry.name)) continue;
+      if (!listed(entry.name, relative) || entry.isDirectory() || transient(entry.name)) continue;
       const file = await lstat(path.join(absolute, entry.name)).catch(() => null);
       own.push(`${entry.name}\0${file ? `${file.size}\0${file.mtimeMs}` : "gone"}`);
     }
@@ -103,7 +112,7 @@ async function folderListing(folder: string, lines: string[], details: Map<strin
     details.set(absolute, { mtime: info.mtimeMs, line });
     lines.push(line);
   }
-  const folders = entries.filter((entry) => entry.isDirectory() && !SKIPPED.has(entry.name)).map((entry) => entry.name).sort();
+  const folders = entries.filter((entry) => entry.isDirectory() && listed(entry.name, relative)).map((entry) => entry.name).sort();
   lines.push(`${folder}\0${relative}\0folders\0${folders.join("\0")}`);
   for (const name of folders) await folderListing(folder, lines, details, relative ? `${relative}/${name}` : name);
 }

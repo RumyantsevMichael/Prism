@@ -13,7 +13,7 @@ Object.assign(process.env, {
   HOME: environment, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
-const { cancelRecordSyncs, configureRecordSync, prepareStoreFiles, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, listSavedCopies, prepareStoreFiles, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -171,19 +171,22 @@ test("a file that an earlier first clone checked out with CR LF line endings is 
 
 test("a clone whose files an earlier Prism checked out with CR LF line endings is migrated once, and a later change of line endings alone is pushed", async (context) => {
   const { remote, storeB } = await stores(context);
-  // Git's line-ending conversion wrote every text file with CR LF; one file also holds a real local change.
+  // Git's line-ending conversion wrote every text file with CR LF; one file also differs from the branch otherwise, which this version of Prism did not write.
   await writeFile(path.join(storeB, "roadmap.json"), "{}\r\n");
   await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), "# Slice\r\n");
   await writeFile(path.join(storeB, "artifacts", "plans", "bar", "slice.md"), "# Bar, changed\r\n");
   await prepareStoreFiles(storeB);
   assert.deepEqual(await readFile(path.join(storeB, "roadmap.json")), Buffer.from("{}\n"), "a converted copy gets its blob's bytes again");
   assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "slice.md")), Buffer.from("# Slice\n"));
-  assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "bar", "slice.md")), Buffer.from("# Bar, changed\r\n"), "a real change stays as written");
+  assert.deepEqual(await readFile(path.join(storeB, "artifacts", "plans", "bar", "slice.md")), Buffer.from("# Bar\n"), "a difference this version did not write takes the branch's version");
+  const saved = (await listSavedCopies(storeB)).find((copy) => copy.path === "artifacts/plans/bar/slice.md");
+  assert.ok(saved, "the difference is saved as a copy");
+  assert.deepEqual(await readFile(path.join(storeB, ...saved.savedAs.split("/"))), Buffer.from("# Bar, changed\r\n"), "the saved copy keeps the disk's bytes");
   assert.equal(await exists(path.join(storeB, ".prism-sync", "raw-files.json")), true, "the clone records that it is migrated");
   const status = await ok(storeB);
   assert.equal(status.ahead, 0);
   assert.deepEqual(remoteBytes(remote, "roadmap.json"), Buffer.from("{}\n"), "no converted copy is pushed");
-  assert.deepEqual(remoteBytes(remote, "artifacts/plans/bar/slice.md"), Buffer.from("# Bar, changed\r\n"));
+  assert.deepEqual(remoteBytes(remote, "artifacts/plans/bar/slice.md"), Buffer.from("# Bar\n"), "no difference this version did not write is pushed");
   // From now on a file whose only change is its line endings is a change like any other.
   await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), "# Slice\r\n");
   await ok(storeB);

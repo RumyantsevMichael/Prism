@@ -153,6 +153,30 @@ const keep = (entries: any, count: number) => entries.slice(-count);
 /** The latest answered approval gate of a record, or null. */
 export const latestAnsweredGate = (record: any) => record.closed.findLast((gate: any) => gate.answer) ?? null;
 
+/**
+ * When and by whom the accepted version of a record was accepted, as { at, by }: the latest history item that set that version gives the time,
+ * and the person is the one who answered the gate that item names, or the item's own person; either is null when the record keeps none.
+ */
+export function acceptanceOf(record: any) {
+  if (record.acceptedVersion === null) return null;
+  const item = [...record.history].reverse().find((entry) => isRecord(entry) && entry.acceptedVersion === record.acceptedVersion) ?? null;
+  const gate = typeof item?.gate === "string" ? record.closed.find((closed: any) => closed.id === item.gate && closed.answer) ?? null : null;
+  const by = gate?.answer.by ?? (isRecord(item?.by) ? item.by : null) ?? (record.approval && record.approval.gate === item?.gate && isRecord(record.approval.by) ? record.approval.by : null);
+  const at = typeof item?.at === "string" ? item.at : gate?.answer.answeredAt ?? null;
+  return { at, by: by ? { name: by.name, host: by.host ?? null } : null };
+}
+
+/** The approval gate of a record answered last by answer time, as { gate, version, at, by, choice, note }, or null when none was answered. */
+export function lastAnsweredApproval(record: any) {
+  let last: any = null;
+  for (const gate of record.closed) {
+    if (!gate.answer || typeof gate.answer.answeredAt !== "string") continue;
+    if (last && last.at >= gate.answer.answeredAt) continue;
+    last = { gate: gate.id, version: gate.version, at: gate.answer.answeredAt, by: gate.answer.by ? { name: gate.answer.by.name, host: gate.answer.by.host ?? null } : null, choice: gate.answer.choice, note: gate.answer.note ?? null };
+  }
+  return last;
+}
+
 /** A person's answer to an approval gate as get_artifact returns it: { gate, status, choice, note, answeredAt, by, entry }, where entry is the id of the review app's history entry that applied it. */
 export const answerFields = (gate: any) => ({ gate: gate.id, status: gate.status, choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt ?? null, by: gate.answer.by ?? null, entry: typeof gate.answer.entry === "string" ? gate.answer.entry : null });
 

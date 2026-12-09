@@ -10,9 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PUBLIC = "src/server/review/public";
 const FILES = [
-  "views/change-map.ts",
   "views/review-ledger.ts",
-  "views/coordination-state.ts",
   "views/evidence.ts",
   "views/graph.ts",
   "views/json-tree.ts",

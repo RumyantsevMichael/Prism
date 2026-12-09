@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { rename, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import test from "node:test";
-import { eventually as waitFor, git, isolateGit, requirementFile, writeArtifact } from "./fixtures/workspace-view.mjs";
+import { eventually as waitFor, git, isolateGit, moveFolder, requirementFile, writeArtifact } from "./fixtures/workspace-view.mjs";
 import { launch, openPage, reviewUrl, shownTooltip, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { choosePlace, drawer, eventually, open, placeButton, shownRef, sidebar, tabs } from "./fixtures/places-browser.mjs";
 import { applySteps, codePlaceWorkspace, commitWork, startedWork } from "./fixtures/code-place.mjs";
@@ -37,23 +37,37 @@ test.afterEach(async () => {
   for (const context of built?.browser.contexts() ?? []) await context.close();
 });
 
-// Windows refuses to rename a folder that a running Git process works in, as the server's fetch of a code remote does for a moment, so the rename is tried again for a while.
-async function moveFolder(from, to) {
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    try {
-      return await rename(from, to);
-    } catch (error) {
-      if (!["EBUSY", "EPERM", "EACCES"].includes(error.code) || Date.now() > deadline) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-
 const tree = (page) => page.getByRole("tree", { name: "Files of every repository" });
 const treeRow = (page, name) => tree(page).getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) }).first();
 const chips = (page) => page.getByRole("group", { name: "Versions of this file" });
+
+// The version picker in the file's head, its options' labels with their meta and whether each is chosen, and a choice of one option by its place.
+const versionPicker = (page) => chips(page).locator("prism-picker");
+// The options join the picker's list when it first opens; reading their labels moves them there without opening it.
+async function versionLabels(page) {
+  const picker = versionPicker(page);
+  return picker.evaluate(async (node) => {
+    node.render();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    return node.items.map((item) => `${item.querySelector(".prism-list-label")?.textContent ?? ""} ${item.querySelector(".prism-list-meta")?.textContent ?? ""}`.replace(/\s+/g, " ").trim());
+  });
+}
+const versionChosen = (page) => versionPicker(page).evaluate((picker) => picker.items.map((item) => String(item.getAttribute("value") === picker.getAttribute("value"))));
+async function chooseVersion(page, index) {
+  const picker = versionPicker(page);
+  if (!await picker.evaluate((node) => node.isOpen)) await picker.locator(".prism-picker-button").click();
+  await picker.locator(".prism-picker-options prism-list-item").nth(index).click();
+}
 const text = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
+
+// A redraw can read again on its own once a remote is back, and it then removes the notice with its Try again while a click is waiting for the button.
+// So this chooses Try again only while it still shows, and settles when the state a read again brings shows, whichever comes first.
+async function tryAgainUntil(button, readAgain, timeout = 60000) {
+  const shown = readAgain(timeout);
+  const chosen = button.click({ timeout }).catch(() => shown);
+  await Promise.race([shown, chosen]);
+  await shown;
+}
 
 async function codePage(ref = "code", options = {}) {
   const { browser, base } = await workspace();
@@ -101,7 +115,7 @@ test("clauses 42 and 43: files show their versions, New, or Removed with the mar
   assert.ok(await treeRow(page, "strategy.ts").locator('prism-avatar[kind="person"][name="Dana Kim"]').count() >= 1);
   assert.ok(await treeRow(page, "strategy.ts").locator('prism-avatar[kind="agent"]').count() >= 1);
   assert.match(await text(treeRow(page, "infra")), /infra/, "infra's root component badge is on its row");
-  assert.equal(await treeRow(page, "infra").locator("prism-chip prism-icon[name=\"layers\"]").count(), 1);
+  assert.equal(await treeRow(page, "infra").locator("prism-chip prism-icon[name=\"component\"]").count(), 1);
   await expand(page, "web", "packages");
   const charts = treeRow(page, "charts");
   assert.match(await text(charts), /charts.*1 branch/);
@@ -110,39 +124,45 @@ test("clauses 42 and 43: files show their versions, New, or Removed with the mar
   assert.match(await waitFor(() => shownTooltip(page), 10000, "the tooltip of the charts badge"), /feature\/charts/);
 });
 
-test("clause 44: a repository with code content off says so and offers to turn it on to a page that can write", TIMEOUT, async () => {
+test("clause 44 and settings clause 7: no repository row says Off or offers to turn code content on, and mobile's files open from Prism's clone", TIMEOUT, async () => {
   const { browser, base, grant } = await workspace();
   const page = await openPage(browser, `${reviewUrl(base, "code")}#write=${grant}`, { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
   await tree(page).waitFor({ timeout: 20000 });
+  assert.equal(await page.getByRole("button", { name: "Turn code content on" }).count(), 0, "no row offers a switch");
+  // Nobody turned mobile's code content on, and Prism clones it all the same, so its row opens like every other repository's.
   const mobile = treeRow(page, "mobile");
-  assert.match(await text(mobile), /Off/);
-  assert.equal(await mobile.getByRole("button", { name: "Turn code content on" }).count(), 1);
-  const reader = await codePage();
-  assert.equal(await treeRow(reader, "mobile").getByRole("button", { name: "Turn code content on" }).count(), 0, "a page that cannot write offers no switch");
+  await waitFor(async () => (/Off|Preparing/.test(await text(mobile)) ? null : true), 30000, "mobile's clone");
+  assert.doesNotMatch(await text(mobile), /\bOff\b/);
+  await mobile.locator(":scope > a").first().click();
+  await treeRow(page, "app.swift").waitFor({ timeout: 20000 });
+  await treeRow(page, "app.swift").locator(":scope > a").first().click();
+  await page.getByText("app", { exact: true }).first().waitFor({ timeout: 20000 });
+  assert.equal(await page.getByText(/code content is off/i).count(), 0, "the file view shows no note about code content");
 });
 
-test("clauses 45 and 46: a file shows its base and versions as chips, opens its first owned version as a difference, and a base as the file", TIMEOUT, async () => {
+test("clauses 45 and 46: a file shows its base and versions in a picker, opens its first owned version as a difference, and a base as the file", TIMEOUT, async () => {
   const page = await codePage();
   await openFile(page, ["api", "src", "retry"], "strategy.ts");
-  assert.match(await text(page.locator("#artifact")), /api \/ src\/retry\/strategy\.ts/);
-  const labels = await chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.textContent.replace(/\s+/g, " ").trim()));
+  assert.equal(await text(page.locator("#artifact .code-place-head .code-place-name")), "strategy.ts");
+  const labels = await versionLabels(page);
   assert.equal(labels.length, 4);
   assert.match(labels[0], /^main base$/);
   assert.match(labels[1], /Retry timed-out requests until a deadline.*\+3 −2.*verified/);
-  assert.match(labels[2], /Report retry attempts as metrics.*\+4 −3.*verified/);
-  assert.match(labels[3], /Tidy retry limits.*\+1 −1.*verified/);
-  const pressed = await chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("pressed")));
+  // Versions follow their groups, so the deadline's and the limits' branches, which share their prefix, come before the metrics' branch.
+  assert.match(labels[2], /Tidy retry limits.*\+1 −1.*verified/);
+  assert.match(labels[3], /Report retry attempts as metrics.*\+4 −3.*verified/);
+  const pressed = await versionChosen(page);
   assert.deepEqual(pressed, ["false", "true", "false", "false"]);
-  const rows = await page.locator("#artifact table tr").evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent.trim())));
+  const rows = await page.locator("#artifact prism-code[rows] .prism-code-row").evaluateAll((nodes) => nodes.map((row) => [...row.querySelectorAll(".prism-code-number, .prism-code-mark")].map((part) => part.textContent.trim())));
   assert.equal(rows.length, 14);
-  assert.deepEqual(rows[1].slice(0, 2), ["2", ""]);
-  assert.match(rows[1][2], /^−/);
-  assert.deepEqual(rows[2].slice(0, 2), ["", "2"]);
-  assert.match(rows[2][2], /^\+/);
-  await chips(page).locator("prism-chip").first().click();
-  await eventually(() => chips(page).locator("prism-chip").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("pressed"))), ["true", "false", "false", "false"]);
-  assert.equal(await page.locator("#artifact table tr td.diff-mark, #artifact .diff-mark").count(), 0, "the base shows no difference");
+  assert.deepEqual(rows[1], ["2", "", "−"]);
+  assert.deepEqual(rows[2], ["", "2", "+"]);
+  await chooseVersion(page, 0);
+  await eventually(() => versionChosen(page), ["true", "false", "false", "false"]);
+  // The picker marks its choice at once, and the file pane redraws once the base's content came.
+  assert.equal(await eventually(() => page.locator("#artifact prism-code[rows] .prism-code-row").count(), 11), 11, "the base shows the file a row per line");
+  assert.equal(await page.locator("#artifact .prism-code-mark").count(), 0, "the base shows no difference");
   assert.match(await text(page.locator("#artifact")), /export class RequestRetryStrategy/);
 });
 
@@ -151,8 +171,9 @@ test("clause 47: the open version says which other version changes overlapping l
   await openFile(page, ["api", "src", "retry"], "strategy.ts");
   assert.match(await text(page.locator("#artifact")), /Report retry attempts as metrics also changes lines 2–4, so whichever merges second will conflict\./);
   assert.equal(await page.locator("prism-inline-note[tone=\"warning\"]").count(), 1);
-  await chips(page).locator("prism-chip").nth(3).click();
-  await eventually(() => chips(page).locator("prism-chip").nth(3).getAttribute("pressed"), "true");
+  await chooseVersion(page, 2);
+  // The picker's button names a version once that version's difference came and the pane drew it.
+  await eventually(() => versionPicker(page).getAttribute("display"), "Tidy retry limits");
   assert.doesNotMatch(await text(page.locator("#artifact")), /will conflict/);
 });
 
@@ -171,7 +192,7 @@ test("clauses 40 and 41: a narrowed page names what it shows, chooses Touched, a
   assert.match(await text(treeRow(page, "strategy.ts")), /2 versions/, "the narrowed tree counts only the slice's version and the base");
   await treeRow(page, "strategy.ts").locator(":scope > a").first().click();
   await chips(page).waitFor();
-  assert.equal(await chips(page).locator("prism-chip").count(), 2);
+  assert.equal((await versionLabels(page)).length, 2);
 });
 
 test("clause 4: an address that names no listed work or branch shows All with a note", TIMEOUT, async () => {
@@ -183,7 +204,7 @@ test("clause 4: an address that names no listed work or branch shows All with a 
 test("clause 3: a file's address opens its file view, and in a new tab with All work and branches", TIMEOUT, async () => {
   const page = await codePage("code:api:src/retry/strategy.ts");
   await chips(page).waitFor({ timeout: 20000 });
-  assert.equal(await chips(page).locator("prism-chip").count(), 4, "a fresh tab shows every version");
+  assert.equal((await versionLabels(page)).length, 4, "a fresh tab shows every version");
   assert.equal(await treeRow(page, "strategy.ts").getAttribute("aria-selected"), "true", "the tree opens at the file");
 });
 
@@ -229,7 +250,8 @@ test("clause 49: no screen offers a choice of repository or branch, and no text 
   const body = await text(page.locator("body"));
   for (const word of ["Compare with", "Repository:", "Branch:"]) assert.equal(body.includes(word), false, word);
   assert.doesNotMatch(body, /concept/i);
-  assert.equal(await page.locator("[data-code-repository-menu], [data-code-branch-menu], [data-code-base-menu], prism-picker").count(), 0);
+  // The file's version picker chooses among versions of one file, never a repository or a branch to show.
+  assert.equal(await page.locator("[data-code-repository-menu], [data-code-branch-menu], [data-code-base-menu], prism-picker:not(.code-place-version-picker)").count(), 0);
 });
 
 test("clause 39: a push to an open file's line of work redraws the open file without a reload", TIMEOUT, async () => {
@@ -240,7 +262,7 @@ test("clause 39: a push to an open file's line of work redraws the open file wit
   await commitWork(owner.root, { title: "rename the class", files: { "src/retry/strategy.ts": "export class RetryStrategy {}\n" } });
   git(owner.root, "push", "-q", "origin", "team/strategy");
   git(owner.root, "checkout", "-q", "main");
-  assert.equal(await eventually(() => chips(page).locator("prism-chip").count(), 5, { timeout: 20000 }), 5, "the new version joins the open file");
+  assert.equal(await eventually(async () => (await versionLabels(page)).length, 5, { timeout: 20000 }), 5, "the new version joins the open file");
   assert.equal(await shownRef(page), "code:api:src/retry/strategy.ts");
 });
 
@@ -301,23 +323,22 @@ test("clauses 37 and 44: a repository or file that Prism cannot read now shows a
     for (const other of ["api", "infra"]) assert.equal(await treeRow(page, other).locator("prism-inline-note").count(), 0, `${other} shows as usual`);
     assert.match(await text(treeRow(page, "infra")), /infra/);
     await openFile(page, ["api", "src", "retry"], "strategy.ts");
-    assert.ok(await chips(page).locator("prism-chip").count() >= 4, "a file of api whose blobs the clone holds opens while api's remote is away");
+    assert.ok((await versionLabels(page)).length >= 4, "a file of api whose blobs the clone holds opens while api's remote is away");
     await treeRow(page, "jitter.ts").locator(":scope > a").first().click();
     const fileNote = page.locator('#artifact prism-inline-note[tone="info"]').filter({ hasText: "Prism could not read this file just now." });
     await fileNote.waitFor({ timeout: 20000 });
-    assert.match(await text(page.locator("#artifact")), /api \/ src\/retry\/jitter\.ts/, "the file head stays");
+    assert.equal(await text(page.locator("#artifact .code-place-head .code-place-name")), "jitter.ts", "the file head stays");
     assert.equal(await chips(page).count(), 0, "no version chips while the file cannot be read");
     await restore();
-    // A redraw of clause 39 may read again first, so Try again is chosen only while its notice still shows.
     // web's notice stays beside the file's until web reads again, so this chooses the file notice's own Try again.
-    const fileAgain = fileNote.getByRole("button", { name: "Try again" });
-    if (await fileAgain.count()) await fileAgain.click();
     // A read again walks the tree's open folders one level after another, and late in the suite each level can take seconds, so this waits longer.
-    await chips(page).waitFor({ timeout: 60000 });
+    await tryAgainUntil(fileNote.getByRole("button", { name: "Try again" }), (timeout) => chips(page).waitFor({ timeout }));
     assert.equal(await fileNote.count(), 0, "the file reads again once its remote is back");
-    if (await tryAgain.count()) await tryAgain.click();
-    await waitFor(async () => (await note.count()) === 0, 60000, "web's notice goes once web reads again");
+    await tryAgainUntil(tryAgain, (timeout) => note.waitFor({ state: "detached", timeout }));
+    assert.equal(await note.count(), 0, "web's notice goes once web reads again");
     await expand(page, "web", "packages");
+    // A folder shows as open at once, with Loading… until its listing comes, so this waits for the listing, which a slow runner reads late.
+    await treeRow(page, "nav").waitFor({ timeout: 60000 });
     assert.equal(await treeRow(page, "nav").count(), 1, "web's tree opens with its new folder");
   } finally {
     await restore();

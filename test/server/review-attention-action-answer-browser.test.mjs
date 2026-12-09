@@ -23,7 +23,8 @@ const pick = async (page, text) => {
 const SHEET = ".attention-sheet:not([hidden])";
 const answerOf = (page) => page.locator(`${SHEET} .gate-answer-form`);
 const shownText = (locator) => locator.evaluate((element) => element.innerText.replace(/\s+/g, " ").trim());
-const submitOf = (answer) => answer.locator("prism-button[data-apply]");
+// The answer's own submit button at the end of its Deliver group, apart from Withdraw's beside it.
+const submitOf = (answer) => answer.locator(".gate-deliver > .action-submit > prism-button[data-apply]");
 
 async function submitState(answer) {
   const submit = submitOf(answer);
@@ -32,7 +33,7 @@ async function submitState(answer) {
 
 test("a review gate's answer is the shared renderer's row of its gate.answer listing, with Approve and Request changes as cards and the note Request changes needs", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -43,12 +44,11 @@ test("a review gate's answer is the shared renderer's row of its gate.answer lis
   assert.match(await shownText(cards.nth(0)), /The agent goes on with the work as it stands\./, "each option shows its consequence from the listing");
   assert.match(await shownText(cards.nth(1)), /The agent revises the work from your note before it goes on\./);
   assert.deepEqual(await submitState(answer), { label: "Send answer", variant: "primary", disabled: true });
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick Approve or Request changes.");
+  assert.equal(await row.locator(".action-hint").count(), 0, "the form shows no hint line; Send answer stays disabled until an answer is picked");
 
   const note = row.locator('prism-field[data-field="note"]');
   await note.locator("textarea").fill("The arrows point the wrong way.");
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick Approve or Request changes to send your note.", "a note alone never picks an answer");
-  assert.equal((await submitState(answer)).disabled, true);
+  assert.equal((await submitState(answer)).disabled, true, "a note alone never picks an answer");
 
   await cards.nth(1).click();
   await repainted(page);
@@ -56,13 +56,11 @@ test("a review gate's answer is the shared renderer's row of its gate.answer lis
   assert.equal(await note.getAttribute("label"), "What should change · required");
   await row.locator('prism-field[data-field="note"] textarea').fill("   ");
   assert.deepEqual(await submitState(answer), { label: "Request changes", variant: "danger", disabled: true }, "whitespace is no note");
-  assert.equal(await shownText(row.locator(".action-hint")), "Write what should change to send this.");
 
   await cards.nth(0).click();
   await repainted(page);
   assert.deepEqual(await submitState(answer), { label: "Approve", variant: "primary", disabled: false });
   assert.equal(await row.locator('prism-field[data-field="note"]').getAttribute("label"), "Note for the agent · optional");
-  assert.match(await shownText(row.locator(".action-hint")), /^Ready to send\./);
 
   const question = await shownText(page.locator(`${SHEET} .gate-question`));
   await submitOf(answer).click();
@@ -78,7 +76,7 @@ test("a decision's answer takes an option or the note alone, and Clear choice le
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   assert.deepEqual(await submitState(answer), { label: "Send answer", variant: "primary", disabled: true });
-  assert.equal(await shownText(row.locator(".action-hint")), "Pick an option or write your answer.");
+  assert.equal(await row.locator(".action-hint").count(), 0, "no hint asks to pick an option or write an answer");
   const recommended = row.locator("prism-choice-option").filter({ has: page.locator("prism-badge") });
   assert.equal(await recommended.count(), 1, "the recommended option carries its badge");
   await recommended.click();
@@ -97,7 +95,7 @@ test("a decision's answer takes an option or the note alone, and Clear choice le
 
 test("at phone width with a long note the answer keeps its controls inside the card", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 320, height: 700 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const answer = answerOf(page);
   const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
@@ -115,7 +113,7 @@ test("at phone width with a long note the answer keeps its controls inside the c
 
 test("an answer being written survives another answer of the same initiative: the note keeps its text and focus while Attention is drawn again, and Send goes against the new revision", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");
@@ -143,7 +141,7 @@ test("an answer being written survives another answer of the same initiative: th
     return { tag: active?.localName, value: active?.value, at: active?.selectionStart, field: active?.closest("prism-field")?.dataset.field };
   });
   assert.deepEqual(kept, { tag: "textarea", value: "Split the parser.", at: 5, field: "note" }, "the note keeps its text, its focus, and its cursor");
-  const submit = answerOf(page).locator("prism-button[data-apply]");
+  const submit = submitOf(answerOf(page));
   assert.deepEqual([await shownText(submit), await submit.getAttribute("variant")], ["Request changes", "danger"], "the picked answer is kept too");
   await submit.click();
   await settled(() => page.locator(`.gate-answer-form[data-answer-target="${target}"]`).count(), 0);
@@ -156,7 +154,7 @@ test("an answer being written survives another answer of the same initiative: th
 // not where they were when the build started.
 test("a cursor the person moves while Attention is drawn again stays where they moved it, and a letter they type meanwhile is kept", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
-  await pick(page, "Review the change map");
+  await pick(page, "Review the design and the total-deadline ADR");
   const row = answerOf(page).locator('.action-row[data-action-key$="|gate.answer"]');
   await row.waitFor();
   const target = await answerOf(page).getAttribute("data-answer-target");
@@ -197,5 +195,84 @@ test("a cursor the person moves while Attention is drawn again stays where they 
     return { tag: active?.localName, value: active?.value, at: [active?.selectionStart, active?.selectionEnd], field: active?.closest("prism-field")?.dataset.field };
   });
   assert.deepEqual(kept, { tag: "textarea", value: "Spllit the parser.", at: [3, 3], field: "note" }, "the note keeps the letter typed and the cursor after it");
+  assert.deepEqual(page.errors, []);
+});
+
+// The server announces an applied answer to every tab at once, so this tab can read the question's listing again, with its answer as unavailable,
+// before the answer to its own press arrives, as on a loaded machine; the press's answer is held here until that listing was read.
+test("a listing read while the page's own answer is on its way never shows the refusal of the answered question", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Should a report download");
+  const answer = answerOf(page);
+  const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  await row.locator("prism-choice-option").first().click();
+  await repainted(page);
+  let listedAfter = 0;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  // The press's answer is held in this route, and passes on quietly if the page is gone before it is let through.
+  const pass = (handle) => async (route) => {
+    try { await handle(route); } catch (error) { if (!page.isClosed() && !/disposed|closed/i.test(String(error?.message))) throw error; }
+  };
+  await page.route("**/api/actions/apply", pass(async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }));
+  // The listing reads are only counted, not routed: a routed read that the page gives up on, or that Playwright settles itself, would fail the test for nothing it checks.
+  page.on("requestfinished", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/api/actions") && listedAfter++ === 0) setTimeout(release, 300);
+  });
+  await page.evaluate(() => {
+    window.seen = [];
+    const record = () => {
+      const sheet = document.querySelector(".attention-sheet:not([hidden])");
+      window.seen.push(sheet?.innerText ?? "");
+      if (window.seen.length < 180) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await submitOf(answer).click();
+  // The listing is read again on the server's announcement of the applied answer; a press whose answer never came back would fail here.
+  await settled(() => listedAfter, (count) => count > 0, { timeout: 30000 });
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
+  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 180).then(() => page.evaluate(() => window.seen));
+  assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
+  assert.deepEqual(page.errors, []);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
+  const page = await writableAttention(context, { width: 1440, height: 900 });
+  await pick(page, "Should a report download");
+  const answer = answerOf(page);
+  const row = answer.locator('.action-row[data-action-key$="|gate.answer"]');
+  await row.waitFor();
+  await row.locator("prism-choice-option").first().click();
+  await repainted(page);
+  // Every frame from the press until the page is drawn again is read, so a refusal that showed for a moment is caught.
+  await page.evaluate(() => {
+    window.seen = [];
+    const record = () => {
+      const sheet = document.querySelector(".attention-sheet:not([hidden])");
+      window.seen.push(sheet?.innerText ?? "");
+      if (window.seen.length < 120) requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await submitOf(answer).click();
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
+  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const banner = page.locator(`${SHEET} prism-banner.gate-sent`);
+  assert.equal(await banner.getAttribute("heading"), "Answer sent");
+  assert.match(await shownText(banner), /^Answer sent Require a fresh login\. /, "the confirmation names the answer");
+  const item = page.locator(`prism-inbox-item[value="${picked}"]`);
+  assert.equal(await item.getAttribute("icon"), "check");
+  assert.equal(await item.evaluate((element) => element.hasAttribute("fresh")), true, "the moved row glows once");
+  assert.equal(await item.locator("prism-spinner").count(), 1, "the row waits for its agent with a spinner");
+  const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 120).then(() => page.evaluate(() => window.seen));
+  assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);
 });

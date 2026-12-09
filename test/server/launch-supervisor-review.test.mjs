@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -7,7 +8,7 @@ import test from "node:test";
 import { CODEX_THREAD, INITIATIVE, launchFixture, waitFor } from "./fixtures/launched-sessions.mjs";
 import { pause } from "./fixtures/wait.mjs";
 import { codexThreadRequest, hostConversation, resumeCommandOf } from "../../dist/server/session/launch-hosts.mjs";
-import { RETENTION_MS, launchView, launchesDirectory } from "../../dist/server/session/launch-records.mjs";
+import { RETENTION_MS, SUPERVISION_LOST, confirmedLaunchRecord, launchView, launchesDirectory, readLaunchRecord, writeLaunchRecord } from "../../dist/server/session/launch-records.mjs";
 import { withFileLock } from "../../dist/server/workflow/artifact-store.mjs";
 import { fileURLToPath } from "node:url";
 
@@ -117,6 +118,25 @@ test("a blocked launch counts every refusal of its run, though the record holds 
   const refusals = Array.from({ length: 20 }, (_, index) => ({ tool: "Bash", reason: `no ${index}` }));
   assert.equal(launchView(record({ refusals, refusalCount: 31 })).reason, "Claude Code refused Bash: no 0 (and 30 more)");
   assert.equal(launchView(record({ refusals: refusals.slice(0, 2) })).reason, "Claude Code refused Bash: no 0 (and 1 more)");
+});
+
+test("a run whose supervisor recorded its end and exited after its record was read shows that end, not lost supervision", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "prism-launch-end-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  // A process that already exited stands in for the supervisor that exited once it recorded the end.
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const at = new Date().toISOString();
+  const run = { number: 1, cause: "launch", token: "t", supervisorPid: gone, hostPid: gone, startedAt: at, heartbeatAt: at, outputAt: null, endedAt: null, exit: null, refusals: [], refusalCount: 0, hostError: null, stderr: null };
+  const record = { id: "launch-0123456789abcdef", initiative: INITIATIVE, host: "claude-code", checkout: "/tmp/x", store: "s", createdAt: at, hostSessionId: null, runs: [run] };
+  await writeLaunchRecord(folder, record);
+  const read = await readLaunchRecord(folder);
+  await writeLaunchRecord(folder, { ...record, runs: [{ ...run, endedAt: at, exit: { code: 0, signal: null }, failure: "Claude Code stopped: refusal." }] });
+  assert.equal(launchView(read).reason, SUPERVISION_LOST, "the record read before the end shows lost supervision by itself");
+  assert.equal(launchView(await confirmedLaunchRecord(folder, read)).reason, "Claude Code stopped: refusal.");
+  assert.equal(launchView(await readLaunchRecord(folder)).reason, "Claude Code stopped: refusal.");
+  // A supervisor that exited without recording an end still shows lost supervision.
+  await writeLaunchRecord(folder, record);
+  assert.equal(launchView(await readLaunchRecord(folder)).reason, SUPERVISION_LOST);
 });
 
 test("listing removes an expired launch folder only under the launch lock", { skip: posixOnly }, async (t) => {

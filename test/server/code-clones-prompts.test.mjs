@@ -106,7 +106,7 @@ test("a credential helper that answers without asking still signs a code clone i
   assert.deepEqual(await prompt.calls(), []);
 });
 
-test("removing an added workspace turns its code content off and deletes its clone", async (context) => {
+test("settings clauses 2 and 6: removing an added workspace deletes its clone and leaves no saved choice of code content", async (context) => {
   const where = await place(context);
   const store = await networkStore(where);
   const remote = await bareRemote(where.parent, "api-code.git", { files: { "src/total.js": "export const total = 1;\n" } });
@@ -125,8 +125,8 @@ test("removing an added workspace turns its code content off and deletes its clo
   assert.equal((await prism.del(`/api/workspaces/${id}`)).status, 200);
   assert.equal((await prism.workspaces()).some((entry) => entry.id === id), false);
   assert.equal(await exists(clone), false);
-  const saved = JSON.parse(await readFile(path.join(where.app, "code-content.json"), "utf8"));
-  assert.deepEqual(saved.repositories.filter((entry) => entry.workspace === id), []);
+  // Prism keeps no saved choice of code content, so removing the workspace leaves no file of one behind.
+  assert.equal(await exists(path.join(where.app, "code-content.json")), false);
 });
 
 async function codeOn(context, files) {

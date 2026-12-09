@@ -27,9 +27,10 @@ export class PrismTreeItem extends Base {
       { name: "slot=\"start\"", values: ["children"], default: "", description: "A glyph before the label, such as an icon, a state, or a phase; a leaf with one gives up the twisty's room." },
       { name: "slot=\"end\"", values: ["children"], default: "", description: "Content after the label, such as a count or a claim." },
       { name: "meta", values: ["text"], default: "", description: "Short text at the row's end, after the end content, such as a count of changed files or No changes yet; the item names it as its description, not in its name, so the item is found by its label alone." },
-      { name: "span.prism-tree-flag", values: ["kit class"], default: "", description: "A word in slot=\"end\" that flags the row, such as Blocked in the danger tone; with is-muted it names a settled fact, such as Superseded, and with is-warning a difference to look at, such as a file another branch changes." }
+      { name: "span.prism-tree-flag", values: ["kit class"], default: "", description: "A word in slot=\"end\" that flags the row, such as Blocked in the danger tone; with is-muted it names a settled fact, such as Superseded, and with is-warning a difference to look at, such as a file another branch changes." },
+      { name: "span.prism-advised", values: ["kit class"], default: "", description: "A round accent dot in slot=\"end\" that marks a suggested change in the item, with the role=\"img\", aria-label, and tip its author gives it, such as an advised Settings section." }
     ],
-    states: ["leaf", "collapsed", "expanded", "selected", "glyphs", "link", "flag", "meta"],
+    states: ["leaf", "collapsed", "expanded", "selected", "glyphs", "link", "flag", "meta", "advised"],
     keyboard: ["The tree moves focus between items; Enter or a click selects an item.", "A click on the twisty expands or collapses the item.", "A Ctrl, Cmd, or Shift click or a middle-click on an item with an href opens its address in the browser instead of selecting it."]
   };
 
@@ -152,8 +153,10 @@ export class PrismTreeItem extends Base {
     return this.childItems.length > 0;
   }
 
-  /** Whether this leaf keeps the twisty's room: another item at its level, under the same parent, has child items, or its branching tree says top items may. */
+  /** Whether this leaf keeps the twisty's room: its tree is a folders tree, another item at its level, under the same parent, has child items, or its branching tree says top items may. */
   besideParent() {
+    // In a folders tree every leaf keeps the room, so a file steps in one level under the folder that holds it, as a folder does, and lines up with the folders beside it.
+    if (this.tree?.hasAttribute("folders")) return true;
     // A branching tree's top items may hold children, so a top leaf keeps the room even when this tree, one group of a longer list, has no parent.
     if (!this.parentItem && this.tree?.hasAttribute("branching")) return true;
     const siblings = this.parentElement ? [...this.parentElement.children] : [];
@@ -162,6 +165,11 @@ export class PrismTreeItem extends Base {
 
   get parentItem() {
     return this.parentElement?.closest("prism-tree-item") ?? null;
+  }
+
+  /** The item's own row, which the tooltip stands beside rather than the item and its child items. */
+  get tooltipAnchor() {
+    return this.row ?? this;
   }
 
   /** The full label, which the tooltip shows when the label is shortened, or the tip that names more. */

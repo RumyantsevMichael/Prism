@@ -20,7 +20,7 @@ export async function prepareAttention(root) {
     review.answer = { choice: "approve", note: null, via: "browser", answeredAt: ago(1) };
     state.closed = [
       { ...decision, id: "gate-0000000a", question: "Keep the old socket wrapper?", options: decision.options, answer: { choice: null, note: "Keep it until connection retries land.", via: "browser", answeredAt: ago(2) }, closedAt: ago(2) },
-      { ...review, id: "gate-0000000b", question: "Review the first draft of the change map.", answer: undefined, closedAt: ago(3), reason: "The design changed, so the agent withdrew it." },
+      { ...review, id: "gate-0000000b", question: "Review the first draft of the design.", answer: undefined, closedAt: ago(3), reason: "The design changed, so the agent withdrew it." },
       { ...review, id: "gate-0000000c", question: "Review the retry ADR draft.", answer: { choice: "approve", note: null, via: "browser", answeredAt: ago(10) }, closedAt: ago(10) }
     ].map((entry) => JSON.parse(JSON.stringify(entry)));
   });

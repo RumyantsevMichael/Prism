@@ -88,7 +88,7 @@ test("a review app allow allows only the pairs that its question named, and a ch
     await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: BILLING_WEB }));
     const third = await verify(root, INITIATIVE, { dependents: true });
     assert.equal(third.status, "approval_needed");
-    assert.deepEqual(third.commands, [{ command: command("root", 0), folder: "", components: ["root/web"] }]);
+    assert.deepEqual(third.commands.map(({ command, folder, components }) => ({ command, folder, components })), [{ command: command("root", 0), folder: "", components: ["root/web"] }]);
     assert.ok(third.message.includes(`${command("root", 0)} in the project root`), third.message);
   } finally { delete process.env.CLAUDE_CODE_REMOTE; }
 });

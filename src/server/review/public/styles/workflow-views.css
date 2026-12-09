@@ -71,6 +71,80 @@
   font-size: var(--prism-font-size-2xs);
 }
 
+/* One scope's run totals in a popover: the scope and its runs, three equal tiles, and the token categories under a share bar. */
+.run-totals-overview {
+  display: grid;
+  gap: var(--prism-space-4);
+  min-width: min(100%, calc(var(--prism-control-height) * 12));
+}
+
+.run-totals-scope,
+.run-totals-tokens-head {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.run-totals-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--prism-space-3);
+}
+
+.run-totals-tokens {
+  display: grid;
+  gap: var(--prism-space-2);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.run-totals-tokens-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.run-totals-sum {
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-list {
+  display: grid;
+  gap: var(--prism-space-1);
+  margin: 0;
+}
+
+.run-totals-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+}
+
+.run-totals-list dt {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.run-totals-list dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-totals-dot {
+  width: var(--prism-space-3);
+  height: var(--prism-space-3);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+}
+
+.run-totals-dot[data-tone="info"] { background: var(--prism-color-info); }
+.run-totals-dot[data-tone="success"] { background: var(--prism-color-success); }
+.run-totals-dot[data-tone="warning"] { background: var(--prism-color-warning); }
+
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--prism-control-height) * 5)), 1fr));
@@ -89,6 +163,16 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* A requirements file's chip and the chips of the requirements it cites stay together, closer to each other than to the next file. */
+.requirement-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .row-list {
@@ -141,6 +225,12 @@
 .error {
   color: var(--prism-color-danger);
   overflow-wrap: anywhere;
+}
+
+/* The design checks stand above a slice's design as one panel, apart from the design below them. */
+.design-notices {
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
 .notice {
@@ -359,10 +449,20 @@
 
 /* The list and the detail run to the island's edges below the page head, as an inbox does, so Attention's page drops its padding and only its head keeps it. */
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
-.artifact-view:has(.attention-inbox) {
+/* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
+   since a percentage height alone leaves some browsers room to scroll the workspace as well. */
+.workspace:has(> .artifact-view .attention-inbox) {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  overflow: hidden;
+}
+
+.artifact-view:has(.attention-inbox) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  max-width: none;
+  min-height: 0;
   padding: 0;
 }
 
@@ -405,12 +505,18 @@
   min-width: 0;
 }
 
+/* A group's label stays at the top of the list while its rows scroll under it, until the next group's label takes its place. */
 .attention-group-label {
+  position: sticky;
+  top: calc(-1 * var(--prism-space-4));
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   gap: var(--prism-space-3);
   min-width: 0;
-  margin: var(--prism-space-4) var(--prism-space-3) var(--prism-space-2);
+  margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-3) var(--prism-space-2);
+  background: var(--prism-color-sunken);
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-2xs);
   font-weight: var(--prism-font-weight-semibold);
@@ -430,13 +536,19 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-group-label > span:first-child::after {
+  content: "";
+  display: block;
+}
+
 /* A group's note sits under its label, aligned with it. */
 .attention-group > .attention-group-note {
   margin: 0 var(--prism-space-3) var(--prism-space-2);
 }
 
 .attention-group:first-child .attention-group-label {
-  margin-top: var(--prism-space-2);
+  margin-top: 0;
 }
 
 .attention-earlier {
@@ -544,7 +656,7 @@
   min-width: 0;
   max-width: calc(var(--prism-measure) * 1.5);
   padding: var(--prism-space-7);
-  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container and stop the answer from sticking. */
+  /* Clip, not hidden: a hidden overflow would make the sheet a scroll container of its own, and the detail keeps the only scroll. */
   overflow: clip;
   border: var(--prism-stroke) solid var(--prism-color-line);
   border-radius: var(--prism-radius-lg);
@@ -598,6 +710,12 @@
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.attention-time::after {
+  content: "";
+  display: block;
 }
 
 .gate-question {
@@ -656,6 +774,8 @@
 
 .gate-asker-text {
   display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-1);
   min-width: 0;
 }
@@ -666,10 +786,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The Asked by button shortens its name so that it and the state icon after it share one line. */
 .gate-asker-who {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--prism-space-2);
   font-size: var(--prism-font-size-sm);
 }
@@ -677,6 +798,11 @@
 .gate-asker-where {
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
+}
+
+/* The link that opens the asker's cloud session stands clear of its details. */
+.gate-asker-session {
+  margin: var(--prism-space-5) 0 0;
 }
 
 .gate-asker-state:focus-visible {
@@ -691,35 +817,73 @@
   overflow-wrap: anywhere;
 }
 
-/* A wake line keeps its icon on its first line and wraps a long reason beside it. */
-.gate-asker-note[data-wake] {
+/* A wake line and a continuation line keep their icon on their first line and wrap a long reason beside it. */
+.gate-asker-note[data-wake],
+.gate-asker-note[data-continuation] {
   display: flex;
   align-items: baseline;
   gap: var(--prism-space-2);
 }
 
-.gate-asker-note[data-wake] > span {
+.gate-asker-note[data-wake] > span,
+.gate-asker-note[data-continuation] > span {
   min-width: 0;
 }
 
-/* Withdraw under the answer and Continue on an answered question hold the shared action renderer's forms. */
+/* Withdraw beside the answer's submit button and Continue on an answered question hold the shared action renderer's forms. */
 .gate-withdraw,
 .gate-continue {
   min-width: 0;
 }
 
-/* Withdraw reads as one line, what it does and then its quiet button at the end, and its button keeps its own width on a phone. */
-.gate-withdraw .action-submit.is-form {
-  flex-wrap: nowrap;
+/* The Deliver group ends the answer, apart from it by a line: its heading, the Goes to line, and then Withdraw and the submit button
+   together at its end, which keep their own widths on a phone and wrap to the next line only when the group is too narrow for both. */
+.gate-deliver {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-4);
+  min-width: 0;
+  padding-top: var(--prism-space-5);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
-.gate-withdraw .action-hint.is-form {
-  flex: 1 1 0;
+.gate-deliver > .label-caps {
+  margin: 0;
+}
+
+.gate-deliver .action-deliver-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--prism-space-3) var(--prism-space-5);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.gate-deliver .action-deliver-label {
+  flex: none;
+  color: var(--prism-color-ink-muted);
+}
+
+.gate-deliver .action-deliver-text {
   min-width: 0;
 }
 
-.gate-withdraw .action-submit.is-form > :last-child {
+.gate-deliver .action-submit.is-form {
+  justify-content: flex-end;
+  gap: var(--prism-space-4);
+}
+
+.gate-deliver .action-submit.is-form > *,
+.gate-deliver .gate-withdraw .action-submit.is-form > :last-child {
   flex: none;
+}
+
+/* Withdraw's own list draws only its button here, so its wrappers take no room of their own. */
+.gate-deliver .gate-withdraw :is(.action-list, .action-row, .action-control) {
+  display: contents;
 }
 
 .gate-body {
@@ -733,15 +897,6 @@
 @container gate (min-width: 660px) {
   .gate-body {
     grid-template-columns: minmax(0, 1fr) minmax(calc(var(--prism-sidebar-width) - var(--prism-space-4)), 36%);
-  }
-
-  /* Beside a long question the answer stays in view while the question scrolls, and scrolls inside itself when it is taller than the detail. */
-  .gate-answer {
-    position: sticky;
-    top: var(--prism-space-5);
-    max-height: calc(100cqh - 2 * var(--prism-space-5));
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 }
 
@@ -806,6 +961,20 @@
   background: var(--prism-color-sunken);
 }
 
+/* The block a question at a document is about, as a reader sees it, with the words the question names marked. */
+.gate-question-block {
+  margin: 0;
+  min-width: 0;
+  padding: var(--prism-space-2) var(--prism-space-5);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-line-strong);
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.gate-question-block > p {
+  margin: 0;
+}
+
 .gate-evidence {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(calc(var(--prism-sidebar-width) / 2), 1fr));
@@ -823,21 +992,12 @@
   min-width: 0;
 }
 
-/* The answer's form, between who asked and Withdraw, and the asker beside Send, who receives the answer. */
+/* The answer's form, under who asked, which ends in its Deliver group. */
 .gate-answer-form {
   display: flex;
   flex-direction: column;
   gap: var(--prism-space-5);
   min-width: 0;
-}
-
-.gate-send-to {
-  flex: none;
-}
-
-.gate-answer > .gate-withdraw {
-  padding-top: var(--prism-space-4);
-  border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
 .gate-answer {
@@ -1095,6 +1255,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-metric > span:last-child::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-board {
   display: grid;
   gap: var(--prism-space-5);
@@ -1147,6 +1313,12 @@
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-hint::after {
+  content: "";
+  display: block;
+}
+
 .roadmap-band-toggle {
   margin-left: auto;
 }
@@ -1167,6 +1339,12 @@
   font-size: var(--prism-font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-band-none::after {
+  content: "";
+  display: block;
 }
 
 .initiative-item,
@@ -1201,6 +1379,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.roadmap-item-area::after {
+  content: "";
+  display: block;
 }
 
 .roadmap-item-top > :last-child {
@@ -1249,7 +1433,7 @@
   flex: 1 1 auto;
 }
 
-/* The view, the grouping, and the archive toggle sit in one toolbar above what they change; the archive toggle keeps to the end of the row. */
+/* The view, the grouping, and the Show filter sit in one toolbar above what they change. */
 .roadmap-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1271,11 +1455,16 @@
   white-space: nowrap;
 }
 
-.roadmap-toolbar-archive {
-  margin-left: auto;
+/* A card's signals share one row of chips under its slice bar, apart from its holders, so neither crowds the other. */
+.roadmap-item-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
 }
 
-/* The card's footer keeps its signals and holders at the start and the dependency icons at its end. */
+/* The card's footer keeps its holders at the start and the dependency icons at its end. */
 .roadmap-item-foot-start {
   display: flex;
   flex: 1 1 auto;
@@ -1360,7 +1549,9 @@
 }
 
 .item-rank {
+  flex: none;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ---------- Initiative ---------- */
@@ -1478,13 +1669,19 @@
   min-width: 0;
 }
 
+/* A column's title stays at the top of the page while its cards scroll under it. */
 .slice-column-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--prism-space-2);
   min-width: 0;
   margin: 0;
+  padding: var(--prism-space-2) 0;
+  background: var(--prism-color-surface);
 }
 
 .slice-column-list {
@@ -1616,6 +1813,11 @@
   display: none;
 }
 
+/* A contents rule at the top of a tab starts at the tab bar's bottom line, across the gap between them. */
+.slice-tab-pane > :first-child {
+  --prism-contents-reach: var(--prism-space-5);
+}
+
 .slice-diagrams {
   display: grid;
   gap: var(--prism-space-4);
@@ -1645,15 +1847,30 @@
   overflow-wrap: anywhere;
 }
 
+/* The clauses a slice of a split scope serves: one panel above the design, a row per clause, its tests folded under it. */
 .served-clauses {
-  margin: var(--prism-space-3) 0 var(--prism-space-5);
-  padding: var(--prism-space-4) var(--prism-space-5);
-  border-radius: var(--prism-radius-md);
-  background: var(--prism-color-sunken);
+  display: block;
+  margin-block-end: var(--prism-space-5);
 }
 
-.served-clauses ol {
+.served-clauses .clause-number {
+  margin-inline-end: var(--prism-space-1);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.clause-examples {
+  display: grid;
+  gap: var(--prism-space-2);
   margin: var(--prism-space-2) 0 0;
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-sunken);
+  list-style: none;
+}
+
+.clause-examples li {
+  overflow-wrap: anywhere;
 }
 
 .index-notice {
@@ -1948,74 +2165,7 @@
   }
 }
 
-/* A format migration run's page: its figures, its files, each asked point with its prefilled answer, the statement map, and the one answer of the run. */
-.run-view {
-  display: grid;
-  gap: var(--prism-space-6);
-  min-width: 0;
-}
-
-.run-figures {
-  margin: 0;
-}
-
-.run-code {
-  font-family: var(--prism-font-code);
-  font-size: var(--prism-font-size-sm);
-  overflow-wrap: anywhere;
-}
-
-.run-section,
-.run-files,
-.run-points {
-  display: grid;
-  gap: var(--prism-space-5);
-  min-width: 0;
-}
-
-.run-section-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-3);
-  margin: 0;
-  font-size: var(--prism-font-size-lg);
-  font-weight: var(--prism-font-weight-semibold);
-}
-
-/* One file of the run: a bordered block with its path, what changed and why, its points, and its map and settled points below. */
-.run-file {
-  display: grid;
-  gap: var(--prism-space-4);
-  min-width: 0;
-  padding: var(--prism-space-5);
-  border: var(--prism-stroke) solid var(--prism-color-line);
-  border-radius: var(--prism-radius-md);
-  background: var(--prism-color-surface);
-}
-
-.run-file-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--prism-space-2) var(--prism-space-4);
-  min-width: 0;
-}
-
-.run-file-path {
-  margin: 0;
-  min-width: 0;
-  font-size: var(--prism-font-size-md);
-  font-weight: var(--prism-font-weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.run-file-path .run-code {
-  font-size: inherit;
-}
-
-.run-file-summary,
+/* A format migration's reason on Attention, kept as its run wrote it. */
 .run-reason {
   margin: 0;
   max-width: var(--prism-measure);
@@ -2023,164 +2173,79 @@
   white-space: pre-wrap;
 }
 
-.run-answered {
+/* The Requirements tab: a lead line, then one panel per requirements file with a row per requirement. */
+.slice-requirements {
   display: grid;
-  gap: var(--prism-space-3);
+  gap: var(--prism-space-5);
   min-width: 0;
 }
 
-.run-answered > .label-caps {
+.slice-requirements-lead {
   margin: 0;
-}
-
-/* An asked point: its number and kind, the question, Prism's recommendation, and the control that holds it. */
-.run-point {
-  display: grid;
-  gap: var(--prism-space-3);
-  min-width: 0;
-  padding: var(--prism-space-4);
-  border-left: var(--prism-stroke-strong) solid var(--prism-color-accent);
-  border-radius: 0 var(--prism-radius-sm) var(--prism-radius-sm) 0;
-  background: var(--prism-color-sunken);
-  scroll-margin-top: var(--prism-space-6);
-}
-
-.run-point-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--prism-space-2);
-}
-
-.run-point-head [data-changed][hidden] {
-  display: none;
-}
-
-.run-point-question {
-  margin: 0;
-  font-size: var(--prism-font-size-md);
-  font-weight: var(--prism-font-weight-semibold);
-  overflow-wrap: anywhere;
-}
-
-.run-point-subject {
-  font-weight: var(--prism-font-weight-regular);
   color: var(--prism-color-ink-muted);
-  overflow-wrap: anywhere;
 }
 
-.run-recommendation {
-  display: flex;
-  gap: var(--prism-space-2);
-  align-items: start;
-  margin: 0;
-  max-width: var(--prism-measure);
-  overflow-wrap: anywhere;
-}
-
-.run-quote {
-  display: grid;
-  gap: var(--prism-space-1);
-  margin: 0;
-  padding-left: var(--prism-space-4);
-  border-left: var(--prism-stroke) solid var(--prism-color-line-strong);
-  overflow-wrap: anywhere;
-}
-
-.run-sides {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--prism-sidebar-width) / 1.5)), 1fr));
-  gap: var(--prism-space-3);
-  min-width: 0;
-}
-
-.run-side {
-  min-width: 0;
-}
-
-.run-entry-label {
-  display: block;
-  margin-bottom: var(--prism-space-1);
+.slice-requirement-number {
+  margin-inline-end: var(--prism-space-1);
   color: var(--prism-color-ink-muted);
-  font-size: var(--prism-font-size-xs);
-}
-
-.run-entry {
-  display: block;
-  padding: var(--prism-space-3);
-  border-radius: var(--prism-radius-sm);
-  background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
-  font-family: var(--prism-font-code);
-  font-size: var(--prism-font-size-xs);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* The statement map: a kit library table of line, statement, and where it landed. */
-.run-map {
-  --prism-lib-columns: calc(var(--prism-space-8) * 1.75) minmax(0, 3fr) minmax(0, 2fr);
-}
-
-.run-map .run-line {
-  font-family: var(--prism-font-code);
   font-variant-numeric: tabular-nums;
 }
 
-.run-map .run-statement {
+/* The initiative page's tabs each hold one pane; the Design and Views panes are the root slice's, drawn as its own page draws them. */
+.initiative-tab-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-5);
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 
-.run-landed {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
+.initiative-tab-pane[hidden] {
+  display: none;
+}
+
+.initiative-runs-agents {
+  margin: 0;
+}
+
+/* The hover card of a Needs or Unblocks icon: what it names, a row per initiative with its state, and how to keep them marked. */
+.roadmap-related-body {
+  display: grid;
   gap: var(--prism-space-2);
   min-width: 0;
-  overflow-wrap: anywhere;
+  max-width: 420px;
 }
 
-.run-point-link {
+.roadmap-related-head,
+.roadmap-related-hint {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+}
+
+.roadmap-related-list {
+  display: grid;
+  margin-inline: calc(-1 * var(--prism-space-2));
+}
+
+.roadmap-related-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-4);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
   text-decoration: none;
 }
 
-.run-quiet-note {
-  margin: var(--prism-space-2) 0 var(--prism-space-4);
+.roadmap-related-entry:hover,
+.roadmap-related-entry:focus-visible {
+  background: var(--prism-color-hover);
+  color: var(--prism-color-accent-text);
 }
 
-.run-rerun {
-  justify-content: space-between;
-}
-
-.run-rerun-note {
-  margin: 0;
-}
-
-/* The one answer of the run stays in view at the foot of the page while the person reads the points above it. */
-.run-answer-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--prism-layer-sticky);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--prism-space-3);
-  margin: 0;
-  padding: var(--prism-space-4);
-  border-top: var(--prism-stroke) solid var(--prism-color-line);
-  background: var(--prism-color-surface);
-}
-
-.run-answer-bar .gate-hint {
-  flex: 1 1 calc(var(--prism-sidebar-width) / 1.2);
+.roadmap-related-title {
+  flex: 1 1 auto;
   min-width: 0;
-  margin: 0;
-}
-
-.run-error {
-  flex: 1 1 100%;
-  margin: 0;
   overflow-wrap: anywhere;
 }

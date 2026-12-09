@@ -84,12 +84,17 @@ test("a slice with an accepted design starts implementation without a design aud
   assert.equal(state.state.active[0].activity, "implementation");
 });
 
-test("verification needs an accepted design and a configured test command", async (context) => {
+test("verification needs an accepted design and a test command", async (context) => {
   const root = await project(context);
   await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no accepted design/);
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans: docs/plans\n");
   await accept(root);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no test command/);
+  // A slice accepted while its component has no command records none, so verification asks for one instead of running anything (test-discovery.md§8).
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed");
+  assert.equal(needed.state, "none");
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no test command/, "a slice accepted before slices recorded their command reads the configuration as before");
 });
 
 test("the first run of a command waits for the user's browser approval, and a decline runs nothing", async (context) => {
@@ -267,6 +272,12 @@ test("a changed command asks again", async (context) => {
   const gateId = await approve(root);
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: gateId })).status, "passed");
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs --again\n`);
+  // The slice keeps the command it was accepted with, so a changed Test command line needs a new command for it (test-discovery.md§8).
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed");
+  assert.deepEqual(needed.changedManifests, [".prism/workflow.md"]);
+  // A slice accepted before slices recorded their command runs the configured one, which asks again once it changes.
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" })).status, "approval_needed");
 });
 
@@ -375,7 +386,7 @@ test("a slice whose design requires review completes on a review of its verified
   assert.deepEqual(gate.problems.map((problem) => problem.code), ["evidence_missing"]);
   await review(coordinator, [{ op: "start_wave", id: "w1", mode: "implementation-review", base: "abc1234", lanes }], { delivery: "Develop download" });
   await review(reviewer, [{ op: "open_finding", lane: "security", localId: "F1", title: "Signature is not checked", severity: "high", affectedPath: "source.mjs", evidence: "No check.", conditionToClose: "Downloads check the signature." }]);
-  await assert.rejects(review(reviewer, [{ op: "record_assessment", assessment: { id: "a1", lane: "security", kind: "manual", observationIds: ["x"], evidence: [{ path: "source.mjs" }], reason: "checked" } }]), /records findings and lane results only/);
+  await assert.rejects(review(reviewer, [{ op: "record_assessment", assessment: { id: "a1", lane: "security", kind: "manual", observationIds: ["x"], evidence: [{ path: "source.mjs" }], reason: "checked" } }]), /must match one supported input form/, "Prism no longer records assessments");
   await review(delivery, [{ op: "set_finding_status", id: "implementation-review/security/F1", status: "FIXED", evidence: "Added the check." }]);
   await review(reviewer, [{ op: "set_finding_status", id: "implementation-review/security/F1", status: "VERIFIED", evidence: "Checked." }, { op: "submit_lane", lane: "security", status: "CLEAN" }]);
   await review(coordinator, [{ op: "accept_wave" }]);
@@ -712,11 +723,21 @@ test("the acknowledgement counts a slice's contract defects", async (context) =>
 test("the placeholder test command of a project with no tests refuses without running or asking, and the real command takes over once set", async (context) => {
   const root = await project(context, "none yet");
   await accept(root);
+  // A slice accepted under the placeholder records that its component has no tests, so it never passes (test-discovery.md§8).
+  const none = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }).catch((error) => error);
+  assert.equal(none.code, "test_command_none");
+  const state = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
+  assert.equal(state.state?.pending?.length ?? 0, 0, "no approval is asked for the placeholder");
+  await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs\n`);
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed", "setting the real command needs a new command for the slice");
+  assert.deepEqual(needed.changedManifests, [".prism/workflow.md"]);
+  // A slice accepted before slices recorded their command reads the configuration as before.
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
+  await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: none yet\n`);
   const refused = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }).catch((error) => error);
   assert.equal(refused.code, "test_command_placeholder");
   assert.match(refused.message, /sets the real command in \.prism\/workflow\.md/);
-  const state = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
-  assert.equal(state.state?.pending?.length ?? 0, 0, "no approval is asked for the placeholder");
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs\n`);
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" })).status, "approval_needed");
 });

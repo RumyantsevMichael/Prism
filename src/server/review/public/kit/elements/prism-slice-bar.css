@@ -11,8 +11,17 @@
 .bar {
   display: flex;
   flex: 1 1 calc(var(--prism-space-8) * 2);
-  gap: var(--prism-space-1);
   min-width: calc(var(--prism-space-8) * 2);
+}
+
+/* A segment's pointer target reaches above and below its thin bar and halfway across each gap, so its tooltip is easy to reach
+   and no point of the bar falls between two segments; each segment draws its own rounded bar inside its padding. */
+.bar {
+  margin: calc(-1 * var(--prism-space-2)) calc(-1 * var(--prism-space-1) / 2);
+}
+
+.bar > prism-status {
+  padding: var(--prism-space-2) calc(var(--prism-space-1) / 2);
 }
 
 .label {
@@ -24,6 +33,12 @@
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.label::after {
+  content: "";
+  display: block;
 }
 
 .label:empty {

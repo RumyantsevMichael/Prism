@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordCallAgent } from "../server/workflow/call-agent.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 
@@ -28,14 +29,22 @@ export async function recordCallAgentHook({ input = process.stdin, directory }: 
   return recordCallAgent({ session, toolUseId: hookInput.tool_use_id, agentId: hookInput.agent_id, ...(directory ? { directory } : {}) });
 }
 
-async function main() {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   try {
-    await recordCallAgentHook();
+    await recordCallAgentHook({ input });
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("record-call-agent", main);
 }

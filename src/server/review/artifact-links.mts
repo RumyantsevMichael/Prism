@@ -1,8 +1,9 @@
 import path from "node:path";
-import { artifactAddress, artifactLocation, artifactPathOf, locationArtifact, WORKSPACE_SCOPE } from "../workflow/artifact-paths.mjs";
+import { artifactAddress, artifactLocation, artifactPathOf, kindInScope, locationArtifact, repositoryScope, WORKSPACE_SCOPE } from "../workflow/artifact-paths.mjs";
+import type { Scope } from "../workflow/artifact-paths.mjs";
 
 // Links in a store artifact are mostly written for the paths a checkout gives artifacts, so each relative link is resolved against the artifact's store location first
-// and then through its checkout path, mapped back to a store location of the same scope or else the workspace scope, or to a code file of the artifact's repository.
+// and then through its checkout path, mapped back to a store location of the same scope or the nearest scope above it, else of the one other scope that holds it, or to a code file of the artifact's repository.
 
 // A link as the review page's Markdown renderer (public/views/markdown.js) renders it: [label](target), with no space in the target, and never an image, ![alt](target).
 // The renderer and this extraction agree on what is a link, so every link the page shows comes resolved from the server.
@@ -64,28 +65,46 @@ export function parseCodeRef(ref: any) {
 /**
  * The links of a store artifact's text as { line, href, target, resolved }, with target store:<location> of the artifact the link names, code:<repository>:<path> of the code file it names, or null:
  * location is the artifact's location below artifacts/, kinds the configured artifact kinds of a checkout of its repository, or Prism's default paths, and has(location) whether the store holds an artifact there;
+ * scopes lists every scope the store holds, or null to look only in the artifact's own scope and the scopes above it;
  * repository is the code repository of the artifact's scope, or null when the page reads through no checkout for the workspace scope, sources the review sources that registered checkouts of it list, or null when none is registered,
- * and cloned the files that the repository's code clone holds at the remote's default branch, without secrets, or null while its code content is off or it has no clone.
- * A link resolves against the location first, and then through the artifact's checkout path, to a location of the artifact's own scope or else the workspace scope,
- * or, for a path the kinds give no artifact kind, to a code file: resolved when a checkout lists it or the clone holds it,
- * and otherwise resolved null with reason code_not_available when no checkout of the repository is registered.
+ * and cloned the files that the repository's code clone holds at the remote's default branch, without secrets, or null while it has no clone.
+ * A link resolves against the location first, and then through the artifact's checkout path, to a location of the artifact's own scope or the nearest scope above it,
+ * else to the one other scope that holds it, while one that several other scopes hold is unresolved with reason ambiguous and candidates listing their locations,
+ * or, for a path the kinds give no artifact kind, to a code file, which with files true also carries file, its path in the repository: resolved when a checkout lists it or the clone holds it,
+ * and otherwise resolved null with reason code_not_available when no checkout of the repository is registered;
+ * a path under an artifact kind's folder that no scope holds resolves to the code file only when a checkout lists it or the clone holds it,  and is otherwise unresolved, with file when files is true.
  */
-export function resolveLinks({ content, location, kinds, has, repository = null, sources = null, cloned = null }: { content: any; location: any; kinds: any; has: any; repository?: string | null; sources?: any; cloned?: any }) {
+export function resolveLinks({ content, location, kinds, has, scopes = null, repository = null, sources = null, cloned = null, files = false }: { content: any; location: any; kinds: any; has: any; scopes?: readonly Scope[] | null; repository?: string | null; sources?: any; cloned?: any; files?: boolean }) {
+  // A code file's path in its repository is named only for a reader that follows it itself, and the page's answer keeps its own shape.
+  const named = (file: string) => files ? { file } : {};
   const artifact = locationArtifact(location);
   const own = artifact ? checkoutPathOf(kinds, artifact) : null;
   return markdownLinks(content).map(({ line, href }) => {
-    const found = resolveLink(href, { location, artifact, own, kinds, has });
+    const found = resolveLink(href, { location, artifact, own, kinds, has, scopes });
     if (found?.store) return { line, href, target: found.store, resolved: true };
+    if (found?.ambiguous) return { line, href, target: null, resolved: false, reason: "ambiguous", candidates: found.ambiguous };
+    if (found?.checkout) {
+      if (repository !== null && (sources?.has(found.checkout) || cloned?.has(found.checkout))) return { line, href, target: codeRefOf(repository, found.checkout), ...named(found.checkout), resolved: true };
+      return { line, href, target: null, ...named(found.checkout), resolved: false };
+    }
     if (found?.code) {
-      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), resolved: true };
-      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), resolved: null, reason: "code_not_available" };
+      if (repository !== null && (sources?.has(found.code) || cloned?.has(found.code))) return { line, href, target: codeRefOf(repository, found.code), ...named(found.code), resolved: true };
+      if (sources === null) return { line, href, target: repository === null ? null : codeRefOf(repository, found.code), ...named(found.code), resolved: null, reason: "code_not_available" };
     }
     return { line, href, target: null, resolved: false };
   });
 }
 
-// What a link names: { store } with the store ref of an artifact, { code } with the checkout path of a file outside every artifact kind, or null.
-function resolveLink(href: any, { location, artifact, own, kinds, has }: { location: any; artifact: any; own: any; kinds: any; has: any }) {
+// The scopes a link of an artifact in scope looks in first, nearest first: its own, its repository's for a component, and the workspace.
+function nearestScopes(scope: Scope): Scope[] {
+  if (scope.kind === "workspace") return [WORKSPACE_SCOPE];
+  if (scope.kind === "component") return [scope, repositoryScope(scope.repository), WORKSPACE_SCOPE];
+  return [scope, WORKSPACE_SCOPE];
+}
+
+// What a link names: { store } with the store ref of an artifact, { ambiguous } with the locations of several, { code } with the checkout path of a file outside every artifact kind,
+// { checkout } with the checkout path of a file under an artifact kind's folder that no scope holds, or null.
+function resolveLink(href: any, { location, artifact, own, kinds, has, scopes }: { location: any; artifact: any; own: any; kinds: any; has: any; scopes: readonly Scope[] | null }) {
   const wanted = linkPath(href);
   if (wanted === null) return null;
   const direct = joined(path.posix.dirname(location), wanted);
@@ -96,11 +115,19 @@ function resolveLink(href: any, { location, artifact, own, kinds, has }: { locat
   const address = artifactAddress(kinds, file);
   if (!address) return { code: file };
   if (address.rest === "") return null;
-  for (const scope of artifact.scope.kind === "workspace" ? [WORKSPACE_SCOPE] : [artifact.scope, WORKSPACE_SCOPE]) {
+  const near = nearestScopes(artifact.scope);
+  for (const scope of near) {
     const candidate = artifactLocation(scope, address);
     if (has(candidate)) return { store: `store:${candidate}` };
   }
-  return null;
+  // A link written for a checkout's layout names no scope, so one that no nearer scope holds names the artifact that exactly one other scope holds, as a read by path finds it.
+  const tried = new Set(near.map((scope) => artifactLocation(scope, address)));
+  const others = [...new Set((scopes ?? []).filter((scope) => kindInScope(address.kind, scope)).map((scope) => artifactLocation(scope, address)))]
+    .filter((candidate) => !tried.has(candidate) && has(candidate));
+  if (others.length === 1) return { store: `store:${others[0]}` };
+  if (others.length > 1) return { ambiguous: others.sort() };
+  // A file under an artifact kind's folder that no scope holds may still be one its checkout keeps, such as a frozen test beside a plan.
+  return { checkout: file };
 }
 
 // The project-relative targets of a Markdown document's links, resolved against the document's folder, without their anchors.

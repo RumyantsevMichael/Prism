@@ -1,49 +1,53 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { demoProject, launch, openPage, reviewUrl, serveProject, skip, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
-import { pause } from "./fixtures/wait.mjs";
 
-// A link preview stays open while the pointer crosses a neighboring link on its way to the preview, so its button can be reached.
+// A link preview stays open while the pointer travels from its link to the buttons in the preview's corner, through the space beside the link and past neighboring links, so its buttons can be reached.
 // A Markdown heading's fold toggle stays inside the box that holds the document, at every width.
 
-test("a link preview survives the pointer crossing the next link on its way to the preview's button", { skip }, async (context) => {
+test("a link preview survives the pointer travelling past its link and the next one on its way to the preview's button", { skip }, async (context) => {
   await useAppDirectory(context);
   const root = await demoProject(context);
   const { base } = await serveProject(context, root);
   const browser = await launch(context);
-  const page = await openPage(browser, reviewUrl(base, "initiative:retry-hardening"), { viewport: { width: 1280, height: 800 } });
+  const page = await openPage(browser, reviewUrl(base, "requirements"), { viewport: { width: 1280, height: 1000 } });
   await waitForView(page);
-  // The requirement chip and the record chip below it sit one line apart, so the path from the first into its preview crosses the second.
+  // Two requirement files listed one under the other sit a line apart; the path from the first to the button in its preview's top corner runs beside the link, outside both the link and the card.
   const pair = await page.evaluate(() => {
     const chips = [...document.querySelectorAll("#workspace [data-artifact]")].filter((element) => !element.dataset.artifact.includes(":"));
     for (const first of chips) {
       const top = first.getBoundingClientRect();
       const next = chips.find((other) => {
         const box = other.getBoundingClientRect();
-        return box.top > top.top && box.top - top.bottom < 12 && box.left < top.right && box.right > top.left;
+        return box.top > top.top && box.top - top.bottom < 40 && box.left < top.right && box.right > top.left;
       });
       if (next) return { first: first.dataset.artifact, x: top.left + 6, y: (top.top + top.bottom) / 2 };
     }
     return null;
   });
-  assert.ok(pair, "the initiative page shows two file chips one above the other");
+  assert.ok(pair, "the requirements page shows two file chips one above the other");
   await page.mouse.move(pair.x, pair.y);
   const preview = page.locator(".link-preview:not([hidden])");
   await preview.waitFor({ state: "visible", timeout: 5000 });
-  const button = preview.getByText("Show in side panel");
+  const button = preview.getByRole("button", { name: "Show in side panel" });
   await button.waitFor();
   const target = await button.boundingBox();
   assert.ok(target.y > pair.y, "the preview opens below the link");
-  // A person moves the pointer down and across in a few steps; each step lands on whatever lies under it, including the next chip.
+  // A person moves the pointer down and across in a few steps, 40 ms apart; each step lands on whatever lies under it, including the next chip.
+  // The page's clock is held and moved on 40 ms per step, so the pace the preview's hover intent reads is a person's even when a loaded runner takes far longer for each move.
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const steps = 12;
   for (let step = 1; step <= steps; step += 1) {
     await page.mouse.move(pair.x + ((target.x + target.width / 2 - pair.x) * step) / steps, pair.y + ((target.y + target.height / 2 - pair.y) * step) / steps);
-    await pause(40, "the pointer travels at a person's pace, which the preview's hover intent reads");
+    await page.clock.runFor(40);
   }
   assert.equal(await preview.isVisible(), true, "the preview is still open when the pointer reaches it");
+  await page.clock.resume();
   await button.click();
   await page.locator("#side-panel").waitFor({ state: "visible", timeout: 5000 });
-  assert.match(await page.locator("#side-panel-source").textContent(), /\S/, "the side panel shows the previewed file");
+  await page.locator("#side-panel-body").getByText(/\S/).first().waitFor();
+  assert.match(await page.locator("#side-panel-body").textContent(), /\S/, "the side panel shows the previewed file");
   assert.deepEqual(page.errors, []);
 });
 
@@ -52,7 +56,7 @@ test("a link preview switches to a neighboring link the pointer rests on", { ski
   const root = await demoProject(context);
   const { base } = await serveProject(context, root);
   const browser = await launch(context);
-  const page = await openPage(browser, reviewUrl(base, "requirements"), { viewport: { width: 1280, height: 800 } });
+  const page = await openPage(browser, reviewUrl(base, "requirements"), { viewport: { width: 1280, height: 1000 } });
   await waitForView(page);
   const chips = await page.evaluate(() => [...document.querySelectorAll("#workspace [data-artifact]")].filter((element) => element.dataset.artifact.startsWith("docs/")).slice(0, 2).map((element) => {
     const box = element.getBoundingClientRect();

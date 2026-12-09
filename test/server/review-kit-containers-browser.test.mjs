@@ -291,6 +291,39 @@ test("a leaf with a glyph beside a parent keeps the twisty's room, so sibling la
   assert.equal(await page.evaluate(() => document.querySelector('#initiatives prism-tree-item[value="single"] > .prism-tree-row > .prism-tree-twisty').classList.contains("is-gone")), true);
 });
 
+test("a sticky tree keeps each open folder's row stuck one row below its parent's while its children scroll, and a stuck row always renders", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  const leaves = (prefix, count) => Array.from({ length: count }, (_, index) => `<prism-tree-item label="${prefix} file ${index}" value="${prefix}-${index}"></prism-tree-item>`).join("");
+  await mount(page, `<div id="scroller"><prism-tree id="files" label="Files" sticky>
+      <prism-tree-item label="root" value="root" expanded>
+        <prism-tree-item label="dist" value="dist" expanded>${leaves("dist", 3)}
+          <prism-tree-item label="server" value="server" expanded>${leaves("server", 40)}</prism-tree-item>
+        </prism-tree-item>${leaves("root", 40)}
+      </prism-tree-item>
+    </prism-tree></div>`);
+  // The page's policy refuses inline style attributes, so the scroller gets its height through the style object.
+  await page.evaluate(() => Object.assign(document.getElementById("scroller").style, { height: "200px", overflow: "auto" }));
+  await repainted(page);
+  const rows = () => page.evaluate(() => {
+    const top = document.getElementById("scroller").getBoundingClientRect().top;
+    return Object.fromEntries(["root", "dist", "server"].map((value) => {
+      const row = document.querySelector(`#files prism-tree-item[value="${value}"] > .prism-tree-row`);
+      return [value, { top: Math.round(row.getBoundingClientRect().top - top), visibility: getComputedStyle(row).contentVisibility }];
+    }));
+  });
+  const height = await page.evaluate(() => document.querySelector("#files .prism-tree-row").getBoundingClientRect().height);
+  await page.evaluate(() => { document.getElementById("scroller").scrollTop = 400; });
+  await repainted(page);
+  const stuck = await rows();
+  assert.deepEqual([stuck.root.top, stuck.dist.top, stuck.server.top], [0, Math.round(height), Math.round(2 * height)], "each open folder sits one row below its parent while its children scroll under it");
+  assert.deepEqual([stuck.root.visibility, stuck.dist.visibility, stuck.server.visibility], ["visible", "visible", "visible"], "a stuck row never skips rendering, which Safari does for a row whose place in the flow has scrolled away");
+  await page.evaluate(() => { document.getElementById("scroller").scrollTop = 2000; });
+  await repainted(page);
+  const after = await rows();
+  assert.equal(after.root.top, 0, "the root stays stuck while its own files scroll");
+  assert.ok(after.server.top < 0 && after.dist.top < 0, "a folder leaves with its last child");
+});
+
 test("clause 45: a dialog opens modally over a blurred scrim, keeps focus inside, closes with Escape, its button, or the scrim, and returns focus", { skip }, async (context) => {
   const { page } = await catalog(context);
   await mount(page, `<prism-button id="opener">Open the store</prism-button>

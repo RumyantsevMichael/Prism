@@ -5,6 +5,7 @@ import { NOTICE_FOLDER } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { takeWaitRequest } from "../server/workflow/gate-wait-requests.mjs";
 import { MAIN_AGENT, threadAgent } from "../server/workflow/call-agent.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 
@@ -68,15 +69,23 @@ export async function waitForGateAnswers({ input = process.stdin, directory, pol
   return { decision: "block", reason: lines.join("\n") };
 }
 
-async function main() {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   try {
-    const output = await waitForGateAnswers();
-    if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+    const output = await waitForGateAnswers({ input });
+    if (output) written.push(`${JSON.stringify(output)}\n`);
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("wait-for-gate-answers", main);
 }

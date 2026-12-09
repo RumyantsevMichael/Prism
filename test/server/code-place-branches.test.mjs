@@ -154,7 +154,7 @@ test("clause 10: a branch whose last commit is older than the threshold is quiet
   assert.equal(strict.get("feature/report-table").quiet, true, "two whole days is more than one");
 });
 
-test("clause 11: a threshold outside 1 to 365 days, an unknown repository, and a repository with code content off are refused", async (context) => {
+test("clause 11 and settings clauses 1 and 4: a threshold outside 1 to 365 days and an unknown repository are refused, and a repository nobody turned on is cloned and answers", async (context) => {
   const { api, ready } = await web(context);
   await ready("branches?repository=web");
   for (const value of ["0", "366", "1.5", "x", ""]) {
@@ -164,8 +164,13 @@ test("clause 11: a threshold outside 1 to 365 days, an unknown repository, and a
   for (const value of ["1", "365"]) assert.equal((await api(`branches?repository=web&quietDays=${value}`)).status, 200, `quietDays=${value} is allowed`);
   const unknown = await api("branches?repository=mobile");
   assert.deepEqual([unknown.status, unknown.json?.code], [404, "repository_unknown"]);
-  const off = await api("branches?repository=infra");
-  assert.deepEqual([off.status, off.json?.code], [404, "code_off"]);
+  // infra's code content was never turned on, and Prism keeps its clone all the same: it answers 202 while it clones, never code_off, and then 200.
+  const first = await api("branches?repository=infra");
+  assert.ok([200, 202].includes(first.status), `infra answers while Prism clones it: ${first.body}`);
+  assert.notEqual(first.json?.code, "code_off");
+  const infra = await ready("branches?repository=infra");
+  assert.equal(infra.status, 200, infra.body);
+  assert.equal(infra.json.defaultBranch, "main");
 });
 
 test("clause 12: the branch answer fetches no blob, and a branch named like an option is read as a branch", async (context) => {

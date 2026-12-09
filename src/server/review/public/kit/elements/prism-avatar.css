@@ -31,6 +31,8 @@
   font-size: var(--prism-font-size-3xs);
   font-weight: var(--prism-font-weight-semibold);
   line-height: 1;
+  /* Two initials stay on one line however narrow the face. */
+  white-space: nowrap;
 }
 
 :host([kind="workspace"]) {
@@ -44,6 +46,22 @@
   border-radius: var(--prism-radius-xs);
   font-size: var(--prism-font-size-2xs);
   font-weight: var(--prism-font-weight-bold);
+}
+
+/* Prism itself: an accent square with the Prism mark in the ink that reads on the accent. */
+:host([kind="prism"]) {
+  --fill: var(--prism-color-accent);
+  --ink: var(--prism-color-on-accent);
+}
+
+:host([kind="prism"]) .face {
+  border-color: transparent;
+}
+
+.mark {
+  width: 75%;
+  height: 75%;
+  fill: currentColor;
 }
 
 :host([kind="person"]) .face {

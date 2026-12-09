@@ -6,9 +6,8 @@ import { TARGET, acpFixture, actionOf, listing } from "./fixtures/acp-agents.mjs
 // The launch's reason when no host can run names every host of the live host list, so a declared ACP agent that cannot run is
 // named beside Claude Code and Codex rather than leaving them as the only hosts.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("without any host that can run, the launch names the declared ACP agents beside Claude Code and Codex", { skip: posixOnly }, async (t) => {
+test("without any host that can run, the launch names the declared ACP agents beside Claude Code and Codex", async (t) => {
   const s = await acpFixture(t, { hosts: [], agents: [{ id: "gemini", label: "Gemini CLI", command: "prism-test-no-such-gemini" }] });
   const action = actionOf(await listing(s.base, TARGET(INITIATIVE), s.headers), "launch.run");
   assert.equal(action.available, false);

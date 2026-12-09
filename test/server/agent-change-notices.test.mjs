@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -11,7 +11,7 @@ import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { writeOverview } from "./fixtures/overview.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 import { INITIATIVE, actionProject, authorOf } from "./fixtures/review-actions.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const { applyAction, listActions } = await import("../../dist/server/workflow/actions.mjs");
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
@@ -44,7 +44,7 @@ async function person(root, action, input, { confirmed = false, actionTarget = t
 
 async function dataDirectory(context) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notices-data-")));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return directory;
 }
 
@@ -106,7 +106,7 @@ function server(context, root, { data, sessionId = null, clientName = "claude-co
 // Claude Code runs Prism's PreToolUse hook for each of its tool uses before it sends the call, with agent_id only for a sub-agent's tool use.
 async function preToolUse(root, { sessionId, toolUseId, agentId = null, tool = "get_initiative" }) {
   const input = { session_id: sessionId, hook_event_name: "PreToolUse", tool_name: `mcp__plugin_prism_prism-review__${tool}`, tool_input: {}, tool_use_id: toolUseId, ...(agentId ? { agent_id: agentId, agent_type: "general-purpose" } : {}) };
-  const child = spawn(process.execPath, [AGENT_HOOK_PATH], { cwd: root, env: isolatedEnv({ PRISM_REVIEW_APP_DIR: path.join(root, ".app"), CLAUDE_PROJECT_DIR: root }), stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [AGENT_HOOK_PATH], { cwd: root, env: isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: path.join(root, ".app"), CLAUDE_PROJECT_DIR: root }), stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
   child.stdin.end(JSON.stringify(input));

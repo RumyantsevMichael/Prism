@@ -151,12 +151,12 @@ test("moves in-repo and legacy records into the store and reports a differing ta
 
 test("lists and serves store records through their .prism artifact paths", async (context) => {
   const { root } = await workspace(context);
-  await writeRecord(root, { kind: "state", initiative: "reports" }, "{\"note\":\"from the store\"}\n");
+  await writeRecord(root, { kind: "review", initiative: "reports", slice: "download" }, "{\"note\":\"from the store\"}\n");
   const review = await startReviewServer({ projectRoot: root });
   try {
     const index = JSON.parse((await fetchJson(`${review.baseUrl}/api/index`)).body);
-    assert.equal(index.artifacts.includes(".prism/initiatives/reports/state.json"), true);
-    const served = await fetchJson(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/state.json")}`);
+    assert.equal(index.artifacts.includes(".prism/initiatives/reports/slices/download/review.json"), true);
+    const served = await fetchJson(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/slices/download/review.json")}`);
     assert.equal(served.status, 200);
     assert.match(JSON.parse(served.body).content, /from the store/);
   } finally {
@@ -211,12 +211,14 @@ test("refuses a symlink inside the store that points outside it", async (context
   const { parent, root, store } = await workspace(context);
   await mkdir(path.join(parent, "outside/reports"), { recursive: true });
   await writeFile(path.join(parent, "outside/reports/state.json"), "{}\n");
+  await mkdir(path.join(parent, "outside/reports/slices/download"), { recursive: true });
+  await writeFile(path.join(parent, "outside/reports/slices/download/review.json"), "{}\n");
   await symlink(path.join(parent, "outside"), path.join(store, "initiatives"));
   await assert.rejects(readRecord(root, { kind: "state", initiative: "reports" }), { code: "invalid_path" });
   await assert.rejects(writeRecord(root, { kind: "state", initiative: "reports" }, "{}\n"), { code: "invalid_path" });
   const review = await startReviewServer({ projectRoot: root });
   try {
-    const served = await fetchJson(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/state.json")}`);
+    const served = await fetchJson(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(".prism/initiatives/reports/slices/download/review.json")}`);
     assert.equal(served.status, 400);
   } finally {
     await review.close();

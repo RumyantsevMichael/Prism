@@ -28,13 +28,13 @@
 
 :host(:hover) .tab {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 /* A tab being dragged lifts onto the raised surface and follows the pointer's place in the strip. */
 :host([dragging]) .tab {
   background: var(--prism-color-raised);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
   cursor: grabbing;
 }
@@ -62,13 +62,18 @@
 /* The selected tab is the page's own surface with an accent edge on top, and it covers the strip's bottom line. */
 :host([selected]) .tab {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: inset 0 var(--prism-stroke-strong) 0 var(--prism-color-accent);
 }
 
 /* The selected tab of a group keeps the group's color along its top, so the group's line runs unbroken. */
 :host([selected][group-tone]) .tab {
   box-shadow: inset 0 var(--prism-stroke-strong) 0 var(--prism-doc-tab-group-color);
+}
+
+/* The strip's first tab or head meets the island's corner, so it rounds with it, and its hover, drag, and selected surfaces and its top edge round too. */
+:host([first]) .tab {
+  border-start-start-radius: var(--prism-doc-tab-corner);
 }
 
 .select {
@@ -85,6 +90,12 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.text::after {
+  content: "";
+  display: block;
 }
 
 :host([preview]) .text {

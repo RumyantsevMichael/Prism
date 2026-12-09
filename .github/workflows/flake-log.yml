@@ -1,0 +1,34 @@
+name: Flaky test log
+
+# A failed Validate attempt that a re-run makes green leaves no trace in the checks, so the same flake costs many re-runs before anyone fixes it.
+# This workflow rewrites one issue, labelled ci-flaky-tests, with every test that failed during the last seven days on a commit that later passed,
+# and opens a bug labelled ci-flaky-test for a test that flaked at least twice.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: flake-log
+  cancel-in-progress: false
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Rewrite the flaky test log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/flake-log.mjs --days 7

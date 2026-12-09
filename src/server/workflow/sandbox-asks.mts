@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -107,6 +108,23 @@ export async function readEarlierApprovals(dataDirectory: any) {
     if (isRecord(stored) && stored.schemaVersion === 1 && isRecord(stored.approved) && isRecord(stored.requests)) return { approved: stored.approved, requests: stored.requests };
   } catch { /* A missing or unreadable file approves nothing. */ }
   return { approved: {} as Record<string, any>, requests: {} as Record<string, any> };
+}
+
+// A release before this change kept each answer a person gave in this machine's review app under gate-answers/ in the application folder,
+// one file per gate in a folder named by the initiative, with the question as the page showed it and the chosen option.
+// Prism reads such a record only for an ask of the earlier approval file, never writes one, and never removes one.
+const EARLIER_ANSWERS = "gate-answers";
+const EARLIER_ANSWER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** The answer that the earlier release recorded on this machine for a gate, as { shown, chosen } the review page showed, or null when it kept none. */
+export async function readEarlierAnswer(initiative: string, gate: string): Promise<{ shown: ShownQuestion; chosen: ShownOption | null } | null> {
+  const file = path.join(reviewAppDirectory(), EARLIER_ANSWERS, sha256(initiative).slice(0, 32), `${EARLIER_ANSWER_NAME.test(gate) ? gate : sha256(gate)}.json`);
+  let value: any;
+  try { value = parseStoreJson(await readFile(file, "utf8")); } catch { return null; }
+  if (!isRecord(value) || value.schemaVersion !== 2 || value.gate !== gate || value.initiative !== initiative || !isRecord(value.shown)) return null;
+  const shown = shownQuestion(value.shown);
+  return { shown, chosen: isRecord(value.chosen) ? optionOf(value.chosen) : null };
 }
 
 /**

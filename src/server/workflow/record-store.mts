@@ -5,14 +5,15 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, prepareStoreFiles, pullRecordStoreIfStale, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
-import { isRemoteStore, remoteLabel, withoutCredentials } from "./remote-url.mjs";
+import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, NOTE_ID, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { type FormatCheck, beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 
 // Machine records live under .prism beside the workflow config, or in the record store the workflow config names; human documents and generated views stay under the configured paths.
@@ -20,13 +21,19 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 export const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
-const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
-const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
+// The project-wide settings of a workspace are one record at the store's root, beside the roadmap, which every repository and branch of the workspace reads.
+const PROJECT_SETTINGS_RECORD = `${RECORD_DIRECTORY}/project-settings.json`;
+const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json", "test-command": "test-command.json" });
+// A slice's test command record holds the command its verification runs, fixed when its design is accepted, beside its runs.
+const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "test-command", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
 const CLAIMS = "claims";
 // The asker of each gate is a record of its own beside the gate: an initiative's gates in its folder, approval gates of requirements and ADRs in a folder of their own.
 const ASKERS = "askers";
 const APPROVAL_ASKERS = "approval-askers";
+// The continuation of each answered gate is a shared record of its own too, beside the asker: which computer continues the work with the answer, and how far it got.
+const CONTINUATIONS = "continuations";
+const APPROVAL_CONTINUATIONS = "approval-continuations";
 const ASKER_GATE = /^(?:gate|approval)-[0-9a-f]{8,32}$/;
 // How each gate ended is a record of its own beside the gate too, and who set an initiative's setting is a record in its settings folder.
 const RESOLUTIONS = "resolutions";
@@ -36,6 +43,10 @@ const APPROVAL_RESOLUTIONS = "approval-resolutions";
 const ASKING_NAME = /^asking-[0-9a-f]{16}$/;
 const SETTINGS = "settings";
 const SETTING_NAMES = new Set(["autonomy"]);
+// Each computer of the person whose review app can run sessions says so in a record of its own, named by its machine id, which only it writes.
+export const COMPUTERS = "computers";
+const COMPUTER_ID = /^machine-[0-9a-f]{16}$/;
+const COMPUTER_FILE = /^machine-[0-9a-f]{16}\.json$/;
 // Format migrations are workspace records of their own, apart from the migrations/ and artifact-migrations/ folders that hold the move of records and artifacts into a store.
 export const FORMAT_MIGRATIONS = "format-migrations";
 // A format migration record is a migration run, run- and 16 hexadecimal digits, or a single migration of an earlier Prism, migration- and hexadecimal digits.
@@ -45,6 +56,8 @@ const FORMAT_MIGRATION_FILE = /^(?:migration-[0-9a-f]{8,64}|run-[0-9a-f]{16})\.j
 export const FORMAT_FINDINGS = "format-findings";
 const FORMAT_FINDING_ID = /^finding-[0-9a-f]{16,64}$/;
 const FORMAT_FINDING_FILE = /^finding-[0-9a-f]{16,64}\.json$/;
+// Each component's test command record is a workspace record of its own, named by the component's identity <repository>/<component>.
+export const TEST_COMMANDS = "test-commands";
 const HOUSEKEEPING = Object.freeze({
   ".gitattributes": "# Prism writes these records through its MCP tools; hosts collapse them in pull request diffs.\n/roadmap.json linguist-generated=true gitlab-generated\n/initiatives/** linguist-generated=true gitlab-generated\n",
   ".gitignore": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
@@ -121,12 +134,13 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "resolution" | "setting" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate?, asking?, setting? },
- * where an asker or resolution key names an initiative's gate with initiative, or an approval gate without one, a resolution key names one asking of its gate with asking, or the earlier record without one, a setting key names an initiative and its setting,
+ * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "resolution" | "setting" | "review" | "change-map" | "design-view" | "frozen-tests" | "test-command" | "runs", id?, initiative?, slice?, gate?, asking?, setting? },
+ * where an asker, continuation, or resolution key names an initiative's gate with initiative, or an approval gate without one, a resolution key names one asking of its gate with asking, or the earlier record without one, a setting key names an initiative and its setting, a test-commands key names its component's repository and component,
  * and a work-item key names the roadmap entry whose shaping record it is with initiative, so the record sits beside that entry's initiative records.
  */
 export function recordPath(key: any) {
   if (key?.kind === "roadmap") return ROADMAP_RECORD;
+  if (key?.kind === "project-settings") return PROJECT_SETTINGS_RECORD;
   if (key?.kind === "format-migration") {
     if (typeof key.id !== "string" || !FORMAT_MIGRATION_ID.test(key.id)) throw fail("invalid_path", "A format migration record id is run- and 16 hexadecimal digits, or migration- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/${key.id}.json`;
@@ -135,8 +149,17 @@ export function recordPath(key: any) {
     if (typeof key.id !== "string" || !FORMAT_FINDING_ID.test(key.id)) throw fail("invalid_path", "A format finding id is finding- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/${key.id}.json`;
   }
+  if (key?.kind === "test-commands") {
+    if (typeof key.repository !== "string" || !COMPONENT_NAME.test(key.repository) || typeof key.component !== "string" || !COMPONENT_NAME.test(key.component)) throw fail("invalid_path", "A test command record names a repository and a component, each lowercase letters, digits, hyphens, or underscores.");
+    return `${RECORD_DIRECTORY}/${TEST_COMMANDS}/${key.repository}/${key.component}.json`;
+  }
+  if (key?.kind === "computer") {
+    if (typeof key.id !== "string" || !COMPUTER_ID.test(key.id)) throw fail("invalid_path", "A computer record id is machine- and 16 hexadecimal digits.");
+    return `${RECORD_DIRECTORY}/${COMPUTERS}/${key.id}.json`;
+  }
   if (key?.kind === "asker" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/${requireGate(key.gate)}.json`;
   if (key?.kind === "resolution" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/${resolutionFile(key)}`;
+  if (key?.kind === "continuation" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/${requireGate(key.gate)}.json`;
   const initiative = requireSlug(key?.initiative, "initiative");
   if (key.kind === "initiative" || key.kind === "state" || key.kind === "work-item") return `${INITIATIVES}/${initiative}/${RECORD_FILES[key.kind]}`;
   // Each slice's claim is a record of its own, so a claim's changes never touch the initiative record.
@@ -144,6 +167,7 @@ export function recordPath(key: any) {
   if (key.kind === "asker") return `${INITIATIVES}/${initiative}/${ASKERS}/${requireGate(key.gate)}.json`;
   if (key.kind === "resolution") return `${INITIATIVES}/${initiative}/${RESOLUTIONS}/${resolutionFile(key)}`;
   if (key.kind === "setting") return `${INITIATIVES}/${initiative}/${SETTINGS}/${requireSetting(key.setting)}.json`;
+  if (key.kind === "continuation") return `${INITIATIVES}/${initiative}/${CONTINUATIONS}/${requireGate(key.gate)}.json`;
   if (!SLICE_KINDS.has(key.kind)) throw fail("invalid_path", `Unknown record kind ${key.kind}.`);
   const folder = `${INITIATIVES}/${initiative}/slices/${requireSlug(key.slice, "slice")}`;
   return key.kind === "runs" ? `${folder}/runs` : `${folder}/${RECORD_FILES[key.kind]}`;
@@ -152,10 +176,14 @@ export function recordPath(key: any) {
 /** The key of a project-relative path under .prism, or null. */
 export function parseRecordPath(relative: string) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
+  if (relative === PROJECT_SETTINGS_RECORD) return { kind: "project-settings" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
+  if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "resolution", gate: parts[2].slice(0, -5) };
   if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && ASKER_GATE.test(parts[2]) && parts[3].endsWith(".json") && ASKING_NAME.test(parts[3].slice(0, -5))) return { kind: "resolution", gate: parts[2], asking: parts[3].slice(0, -5) };
+  if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_CONTINUATIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "continuation", gate: parts[2].slice(0, -5) };
   if (parts[0] !== RECORD_DIRECTORY || parts[1] !== "initiatives" || !SLUG_PATTERN.test(parts[2] ?? "")) return null;
   if (parts.length === 4 && parts[3] === RECORD_FILES.initiative) return { kind: "initiative", initiative: parts[2] };
   if (parts.length === 4 && parts[3] === RECORD_FILES.state) return { kind: "state", initiative: parts[2] };
@@ -165,19 +193,21 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 5 && parts[3] === RESOLUTIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4].slice(0, -5) };
   if (parts.length === 6 && parts[3] === RESOLUTIONS && ASKER_GATE.test(parts[4]) && parts[5].endsWith(".json") && ASKING_NAME.test(parts[5].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4], asking: parts[5].slice(0, -5) };
   if (parts.length === 5 && parts[3] === SETTINGS && parts[4].endsWith(".json") && SETTING_NAMES.has(parts[4].slice(0, -5))) return { kind: "setting", initiative: parts[2], setting: parts[4].slice(0, -5) };
+  if (parts.length === 5 && parts[3] === CONTINUATIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "continuation", initiative: parts[2], gate: parts[4].slice(0, -5) };
   if (parts[3] !== "slices" || !SLUG_PATTERN.test(parts[4] ?? "")) return null;
   const base = { initiative: parts[2], slice: parts[4] };
   if (parts.length === 6 && parts[5] === RECORD_FILES.review) return { kind: "review", ...base };
   if (parts.length === 6 && [RECORD_FILES["change-map"], LEGACY_CHANGE_MAP].includes(parts[5])) return { kind: "change-map", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["design-view"]) return { kind: "design-view", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["frozen-tests"]) return { kind: "frozen-tests", ...base };
+  if (parts.length === 6 && parts[5] === RECORD_FILES["test-command"]) return { kind: "test-command", ...base };
   if (parts[5] === "runs") return { kind: "runs", ...base };
   return null;
 }
 
 /** Whether Prism alone writes this project-relative file, so source snapshots never count it. */
 export function isManagedRecordFile(relative: string) {
-  if (relative === ROADMAP_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 
@@ -187,6 +217,8 @@ const MIGRATION_FILE = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{
 export const ARTIFACT_LEDGER_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}\.json$/;
 // The names of comment files, which take the same form: a time and a random suffix.
 export const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
+// The names of note change files, which take the same form too.
+export const ARTIFACT_NOTE_FILE = ARTIFACT_LEDGER_FILE;
 
 /**
  * Whether a store-relative path is one Prism writes in a record store, and so one that every machine of the store shares:
@@ -196,7 +228,7 @@ export const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
  */
 export function isStoreFile(relative: string) {
   if (typeof relative !== "string") return false;
-  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json") return true;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === "project-settings.json" || relative === STORE_FORMAT_FILE) return true;
   const names = relative.split("/");
   if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
   // A status record sits at its artifact's location below artifact-status/, and accepted bytes under their hash below artifact-accepted/.
@@ -204,6 +236,8 @@ export function isStoreFile(relative: string) {
   if (names[0] === ARTIFACT_ACCEPTED) return names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]);
   // A comment is one file of its own, named by its time and a random suffix, below its artifact's location in artifact-comments/.
   if (names[0] === ARTIFACT_COMMENTS) return names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)!) && names.slice(1).every(wellFormedName);
+  // A change to a note is one file of its own, named by its time and a random suffix, in its note's folder below its artifact's location in artifact-notes/.
+  if (names[0] === ARTIFACT_NOTES) return names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)!) && NOTE_ID.test(names.at(-2)!) && names.slice(1).every(wellFormedName);
   // An artifact's identity sits at its location below artifact-identity/, and only at a location of an artifact's form, so a file where Prism keeps folders of identity files, such as artifact-identity/plans, is shared nowhere.
   if (names[0] === ARTIFACT_IDENTITY) return names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null;
   if (names[0] === "migrations") return names.length === 2 && MIGRATION_FILE.test(names[1]);
@@ -213,6 +247,9 @@ export function isStoreFile(relative: string) {
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
   if (names[0] === APPROVAL_RESOLUTIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
+  if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
+  if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
   if (names[0] !== "initiatives") return false;
   const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
   if (key?.kind !== "runs") return key !== null && key.kind !== "roadmap";
@@ -227,12 +264,15 @@ const KiB = 1024, MiB = 1024 * KiB;
  * root-text is a README or license at the store's root and root-git its .gitattributes or .gitignore, which no reader loads and every sync writes, hashes, merges, and saves.
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
-  artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, resolution: 64 * KiB, setting: MiB, runs: 4 * MiB,
-  "root-text": MiB, "root-git": 64 * KiB
+  artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, note: 4 * MiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
+  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, "test-command": 64 * KiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, resolution: 64 * KiB, setting: MiB, computer: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
+  "root-text": MiB, "root-git": 64 * KiB, "store-format": STORE_FORMAT_BYTES_MAX
 });
 /** The most comment files that one artifact's comment folder holds. */
 export const COMMENTS_PER_ARTIFACT_MAX = 1000;
+/** The most notes that one artifact holds, and the most change files that one note's folder holds. */
+export const NOTES_PER_ARTIFACT_MAX = 1000;
+export const FILES_PER_NOTE_MAX = 1000;
 /** The most files that a store's tree holds, far above the files that Prism writes for a workspace, so every machine lists and holds a store's tree in bounded memory and time. */
 export const STORE_TREE_FILES_MAX = 250000;
 
@@ -252,27 +292,29 @@ export const isRootStoreFile = (relative: string) => INERT_FILES.has(relative) |
 export function storeFileBound(relative: string) {
   if (INERT_FILES.has(relative)) return STORE_FILE_BOUNDS["root-text"];
   if (typeof relative === "string" && Object.hasOwn(HOUSEKEEPING, relative)) return STORE_FILE_BOUNDS["root-git"];
+  if (relative === STORE_FORMAT_FILE) return STORE_FILE_BOUNDS["store-format"];
   if (typeof relative !== "string" || !isStoreFile(relative)) return null;
   const top = relative.split("/")[0];
-  const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration" }[top]
+  const kind = { [ARTIFACTS]: "artifact", [ARTIFACT_ACCEPTED]: "accepted", [ARTIFACT_STATUS]: "status", [ARTIFACT_IDENTITY]: "identity", [ARTIFACT_COMMENTS]: "comment", [ARTIFACT_NOTES]: "note", [ARTIFACT_MIGRATIONS]: "ledger", migrations: "migration", [FORMAT_MIGRATIONS]: "format-migration", [FORMAT_FINDINGS]: "format-finding", [REPOSITORIES]: "registration", [COMPUTERS]: "computer" }[top]
     ?? parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind;
   return STORE_FILE_BOUNDS[kind!] ?? null;
 }
 
 /**
  * Whether a store-relative path is a folder that holds files Prism writes in a record store:
- * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, an approval gate's resolutions folder,
- * or an initiative's folder, its claims, askers, resolutions, one gate's resolutions, settings, slices, one slice, or that slice's runs.
+ * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, an approval gate's resolutions folder, a repository's folder of test command records,
+ * or an initiative's folder, its claims, askers, continuations, resolutions, one gate's resolutions, settings, slices, one slice, or that slice's runs.
  */
 export function isStoreFolder(relative: string) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_RESOLUTIONS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
-  if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, APPROVAL_RESOLUTIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
+  if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
   if (names[0] === APPROVAL_RESOLUTIONS) return names.length === 2 && ASKER_GATE.test(names[1]);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
-  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === RESOLUTIONS || names[2] === SETTINGS || names[2] === "slices";
+  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === RESOLUTIONS || names[2] === SETTINGS || names[2] === "slices";
   if (names[2] === RESOLUTIONS) return names.length === 4 && ASKER_GATE.test(names[3]);
   return names[2] === "slices" && SLUG_PATTERN.test(names[3]) && (names.length === 4 || (names.length === 5 && names[4] === "runs"));
 }
@@ -369,7 +411,7 @@ export async function recordStoreSummary(projectRootPath: string) {
 export type RecordStore = { root: string; base: string; contain: string; external: boolean; sync: boolean; checkoutless?: boolean; repository?: string | null };
 export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string> };
 type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; folderChecks: FolderChecks | null };
-type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>> };
+type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
@@ -385,6 +427,9 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
     if (inside(root, base!) || inside(base!, root)) throw fail("store_unavailable", `The clone ${base} of the record store named under Workspace in .prism/workflow.md overlaps the project root. Keep the host's plugin data directory outside the project.`, { resolved: base });
     return { root, base: base!, contain: base!, external: true, sync: workspace.sync === true };
   }
+  // A URL of any other transport would make Git start the remote helper of its name, so it names no store, and no folder of that spelling is looked for.
+  const transport = unknownTransport(configured);
+  if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason: string) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
   let base;
@@ -414,7 +459,12 @@ async function checkedRepository(store: RecordStore) {
   if (!pending) {
     pending = (async () => {
       const name = (await readWorkflowConfig(store.root)).workspace?.repository ?? null;
-      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite: () => ensureHousekeeping(store) });
+      // A store whose format this process does not understand takes no registration: the checkout reads it under its configured name, and a later release registers it.
+      const beforeWrite = async () => { await refuseFormatOf(store.base); await ensureHousekeeping(store); };
+      return checkRepositoryName({ root: store.root, base: store.base, name, fail, sync: store.sync, beforeWrite }).catch((error: any) => {
+        if (error instanceof StoreFormatError) return { repository: name, created: false };
+        throw error;
+      });
     })();
     // A refusal is trusted as long as an acceptance, so a refused checkout does not ask Git again on every operation; any other failure, and a refusal because a registration is still pending, is checked again at once.
     pending.catch((error: any) => { if ((!REPOSITORY_REFUSALS.includes(error?.code) || error?.pending === true) && nameChecks.get(key)?.pending === pending) nameChecks.delete(key); });
@@ -450,10 +500,63 @@ export function recordsUnavailable(error: any) {
   return error?.code === "store_unavailable" || error?.code === "artifact_folder_invalid" || REPOSITORY_REFUSALS.includes(error?.code) || (error?.code === "invalid_path" && error.storeLayout === true);
 }
 
-/** The latest sync outcome of a project's record store, or null when the store does not sync or has not synced yet. */
+/** Check the format of the store in folder base, noting an older one so the next write records this process's format first. */
+// One tool call reads each store's format once, since it opens a store for each record it reads; work outside a tool call reads it at each check.
+async function formatOf(base: string) {
+  const call = toolCalls.getStore();
+  const cached = call?.open ? call.formats?.get(base) : undefined;
+  const pending = cached ?? checkStoreFormat(base);
+  if (call?.open && !cached) (call.formats ??= new Map()).set(base, pending);
+  const check = await pending;
+  noteStoreFormat(base, check);
+  return check;
+}
+
+/** Refuse, with store_format_newer, a change to the store in folder base while its format is newer than this process understands. */
+async function refuseFormatOf(base: string) {
+  const check = await formatOf(base);
+  if (check.refused) throw new StoreFormatError(check);
+  return check;
+}
+
+/**
+ * The format check of a project's record store: { base, refused, lower, storeFormat, format, release, heldChanges }, or null in a project without a record store.
+ * It resolves the store without checking or registering the checkout's repository name, so it changes no store file.
+ */
+export async function storeFormatOf(projectRootPath: string) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  return { base: store.base, ...await formatOf(store.base) };
+}
+
+/** Refuse, with store_format_newer, a change to a project's record store while its format is newer than this process understands; a store that cannot be resolved is left to the change to report. */
+export async function refuseStoreWrites(projectRootPath: string) {
+  let check;
+  try { check = await storeFormatOf(projectRootPath); } catch { return; }
+  if (check?.refused) throw new StoreFormatError(check);
+}
+
+/** What the sync that brought a project's held store changes in recorded, as { base, at, release, applied, saved }, or null in a project without a record store or with nothing brought in. */
+export async function heldInOf(projectRootPath: string) {
+  const store = await resolveStore(projectRootPath);
+  if (!store.external) return null;
+  const value = await readHeldIn(store.base);
+  return value === null ? null : { base: store.base, ...value };
+}
+
+/** Whether a project's record store refuses writes because its format is newer than this process understands. */
+export async function storeWritesRefused(projectRootPath: string) {
+  return (await storeFormatOf(projectRootPath).catch(() => null))?.refused === true;
+}
+
+/**
+ * The latest sync outcome of a project's record store, or null when the store does not sync or has not synced yet,
+ * with savedCopies, how many copies that syncs saved still wait in the store, since a later sync's outcome says nothing of a copy an earlier one saved.
+ */
 export async function recordSyncStatus(projectRootPath: string) {
   const store = await recordStoreOf(projectRootPath).catch(() => null);
-  return store?.sync ? readSyncStatus(store.base) : null;
+  const status = store?.sync ? await readSyncStatus(store.base) : null;
+  return status === null ? null : { ...status, savedCopies: (await listSavedCopies(store!.base).catch(() => [])).length };
 }
 
 /**
@@ -481,6 +584,11 @@ export async function describeRecordStore(projectRootPath: string) {
 /** Every local record version that a sync of the project's record store saved, newest first. */
 export async function listRecordStoreConflicts(projectRootPath: string) {
   return listSavedConflicts((await recordStoreOf(projectRootPath)).base);
+}
+
+/** Every other copy that a sync of the project's record store saved, such as an artifact's, newest first: { path, savedAs, at }. */
+export async function listRecordStoreOtherCopies(projectRootPath: string) {
+  return (await listSavedCopies((await recordStoreOf(projectRootPath)).base)).filter((copy: any) => !copy.record).map(({ path, savedAs, at }: any) => ({ path, savedAs, at }));
 }
 
 /** One saved local record version of the project's record store and the record it was saved from, or null. */
@@ -559,6 +667,8 @@ async function readBytes(target: string, max: any) {
 async function ensureHousekeeping(store: RecordStore) {
   const directory = store.base;
   await mkdir(directory, { recursive: true });
+  // A write to a store of an older format records this process's format first, so the sync that commits the write commits both.
+  if (store.external) await beforeStoreWrite(directory);
   for (const [name, contents] of Object.entries<any>(HOUSEKEEPING)) {
     const target = path.join(directory, name);
     if (!(await regularFile(target))) await writeAtomically(target, contents);
@@ -1058,6 +1168,8 @@ export async function moveLegacyRecords(projectRootPath: string) {
 export async function ensureRecords(root: string) {
   // A store without a checkout has no checkout records or artifacts to move in.
   if (checkoutlessRoots.has(root)) return { moved: [], conflicts: [] };
+  // A store whose format this process does not understand takes no checkout's records or artifacts, and the checkout's files stay where they are.
+  if ((await storeFormatOf(root).catch(() => null))?.refused) return { moved: [], conflicts: [] };
   const { report, store, config } = await recordsMoved(root);
   if (store.external && inToolCallOf(root)) {
     const artifacts = await migrateArtifactsOnce(root, store, config);
@@ -1112,6 +1224,8 @@ async function synced(store: RecordStore) {
 // Records move into .prism only on a write, while a record store takes a checkout's records on its first access.
 async function openStore(projectRootPath: string, { write = false } = {}) {
   const store = await recordStoreOf(projectRootPath);
+  // A record write to a store whose format this process does not understand is refused before it changes any file, whichever work asked for it.
+  if (write && store.external) await refuseFormatOf(store.base);
   const scope = write ? null : currentScope();
   if (!scope) {
     if (write || store.external) await ensureRecords(store.root);
@@ -1176,6 +1290,8 @@ export async function removeRecord(projectRootPath: string, key: any) {
   const { store, located } = await locate(projectRootPath, key, { write: true });
   await assertContained(store.contain, located.target, storeLabel(store), null, { write: true });
   if (!(await regularFile(located.target))) return false;
+  // A removal is a write: a store of an older format records this process's format first, as every other write does.
+  await ensureHousekeeping(store);
   await rm(located.target, { force: true });
   await rmdir(path.dirname(located.target)).catch(() => {});
   if (store.sync) scheduleRecordSync(store.base);
@@ -1252,6 +1368,21 @@ export async function listFormatFindingRecords(projectRootPath: any) {
   return records;
 }
 
+/** The records in which the person's computers say they can run sessions, in the record store or under .prism: [{ id, bytes }] in id order. */
+export async function listComputerRecords(projectRootPath: any) {
+  const { located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
+  const folder = path.dirname(located.target);
+  let names: any[] = [];
+  try { names = (await readdir(folder)).filter((name) => COMPUTER_FILE.test(name)).sort(); }
+  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
+  const records = [];
+  for (const name of names) {
+    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS.computer).catch(() => null);
+    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
+  }
+  return records;
+}
+
 /** List the entries of a list key in id order. */
 export async function listRecordEntries(projectRootPath: string, key: any, { maxBytes = STORE_FILE_BOUNDS.runs } = {}) {
   const { located } = await locate(projectRootPath, key);
@@ -1311,9 +1442,13 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
   await synced(store);
   const target = path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"));
   await assertContained(store.contain, path.join(target, "x"), storeLabel(store), null, { write: true });
+  // A removal is a write: it is refused while the store's format is newer, and a store of an older format records this process's format first.
+  if (store.external) await refuseFormatOf(store.base);
+  await ensureHousekeeping(store);
   for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
+  await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
   for (const slice of await directoryNames(path.join(target, "slices"))) {
     const folder = path.join(target, "slices", slice);
     for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
@@ -1385,8 +1520,15 @@ export async function seenScopes(projectRootPath: string) {
   // A folder that stands for a store without a checkout names no store in a configuration of its own, and reads the store's artifacts with Prism's default paths.
   if ((config.workspace?.store ?? null) === null && !checkoutlessRoots.has(root)) throw fail("store_not_configured", "This project's .prism/workflow.md names no record store under ## Workspace, so its descriptive artifacts stay in the checkout: read and edit them there with your own file tools.");
   const store = await recordStoreOf(root);
-  await ensureRecords(store.root);
-  await synced(store);
+  // Within one burst of reads the store is brought in and synced once, not once for each artifact that the burst reads.
+  const scope = currentScope();
+  const ready = async () => { await ensureRecords(store.root); await synced(store); };
+  if (!scope) await ready();
+  else {
+    const key = `scopes\0${store.base}`;
+    if (!scope.synced.has(key)) scope.synced.set(key, ready());
+    await scope.synced.get(key);
+  }
   return scopesOf(root, config, store);
 }
 
@@ -1475,10 +1617,10 @@ export async function resolveArtifactFile(seen: any, location: any, { fresh = fa
   return target;
 }
 
-/** The file of a store-relative path below artifact-status/, artifact-accepted/, artifact-comments/, or artifact-identity/ in a seen store, after the checks that resolveArtifactFile makes. */
+/** The file of a store-relative path below artifact-status/, artifact-accepted/, artifact-comments/, artifact-notes/, or artifact-identity/ in a seen store, after the checks that resolveArtifactFile makes. */
 export async function resolveStatusFile(seen: any, relative: string, { fresh = false } = {}) {
   const folder = path.join(seen.store.base, relative.split("/")[0]);
-  if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
+  if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
   const target = path.join(seen.store.base, ...relative.split("/"));
   if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
   const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
@@ -1501,7 +1643,7 @@ export function statusFileResolver(seen: any) {
   const realOf = (target: string) => { if (!reals.has(target)) reals.set(target, realpath(target)); return reals.get(target); };
   return async (relative: string) => {
     const top = relative.split("/")[0];
-    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
+    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
     const folder = path.join(seen.store.base, top);
     const target = path.join(seen.store.base, ...relative.split("/"));
     if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
@@ -1539,6 +1681,7 @@ export async function resolveLedgerFile(seen: any, name: string) {
  */
 export async function withArtifactStoreLock(seen: any, action: any, options = {}) {
   const lock = path.join(seen.store.base, ARTIFACTS);
+  await refuseFormatOf(seen.store.base);
   return withArtifactLock(lock, () => withFileLock(lock, async () => {
     await ensureHousekeeping(seen.store);
     return action();

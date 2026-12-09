@@ -2,7 +2,7 @@
 // The slice page's Review tab and the review record's own page both show it.
 import { jsonTreeHtml } from "./json-tree.js";
 import { bindLinks, emptyState, escapeHtml, evidenceChip, formatSelector, formatTime, keyValues, pathText, plural, recordChip, shortId, status } from "./util.js";
-import { hasRuns, runTotalsHtml, runTotalsSummary, runTotalsTableHtml, waveRunTotals } from "./run-totals.js";
+import { hasRuns, runTotalsHtml, runTotalsCardHtml, runTotalsSummary, waveRunTotals } from "./run-totals.js";
 
 // The statuses in the order work moves through them; each one with findings is a group of the list.
 const STATUSES = ["OPEN", "IN PROGRESS", "REOPENED", "FIXED", "VERIFIED", "DEFERRED"];
@@ -164,7 +164,7 @@ function ledgerHtml(record: any, artifact: any, state: any, ids: any, ctx: any) 
     ${current?.lanes?.length ? `<span class="ledger-reviewers"><span class="muted">Reviewers</span>${current.lanes.map((lane: any) => `<prism-chip tip="${escapeHtml(`${lane.reviewer} reviewer, ${lane.result?.status ?? "pending"}`)}"><span slot="start">${status(lane.result?.status ?? "pending", { glyphOnly: true })}</span>${escapeHtml(lane.id)}${lane.reviewer === lane.id ? "" : `<span slot="meta">${escapeHtml(lane.reviewer)}</span>`}</prism-chip>`).join("")}</span>` : ""}
     ${totals && !hasRuns(totals) ? '<span class="ledger-totals muted">No runs yet</span>' : ""}
     ${hasRuns(totals) ? `<prism-button id="${ids.totals}" size="sm" variant="ghost" class="ledger-totals" tip="Run totals of the current wave"><prism-icon name="clock" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(runTotalsSummary(totals))}</span><prism-icon name="chevron-down" size="xs" aria-hidden="true"></prism-icon></prism-button>
-      <prism-popover class="ledger-totals-popover" for="${ids.totals}" heading="Run totals of ${escapeHtml(current.id)}">${runTotalsTableHtml([{ totals, scope: "wave" }])}</prism-popover>` : ""}
+      <prism-popover class="ledger-totals-popover" for="${ids.totals}" heading="Run totals of ${escapeHtml(current.id)}">${runTotalsCardHtml(totals, "wave")}</prism-popover>` : ""}
   </div>`;
   const toolbar = findings.length ? `<div class="ledger-toolbar" role="toolbar" aria-label="Filter findings">
     ${lanes.length > 1 ? `<span class="ledger-toolbar-label" aria-hidden="true">Reviewer</span>${lanes.length <= SEGMENTED_LANES
@@ -183,12 +183,12 @@ function ledgerHtml(record: any, artifact: any, state: any, ids: any, ctx: any) 
     : emptyState("No findings", "No reviewer has raised a finding.");
   const folds = [
     `<prism-disclosure summary="Waves · ${waves.length}"${state.wavesOpen ? " open" : ""} data-fold="wavesOpen">${waves.length ? `<ol class="ledger-waves">${waves.map((wave: any, index: number) => waveItem(wave, index, findings, wave === current, starts[index])).join("")}</ol>` : '<p class="muted">No review wave has started.</p>'}</prism-disclosure>`,
-    `<prism-disclosure summary="Assessments · ${record.assessments?.length ? record.assessments.length : "none recorded"}" data-fold="assessmentsOpen"${state.assessmentsOpen ? " open" : ""}>${record.assessments?.length ? assessmentsTable(record.assessments, ctx) : '<p class="muted">Reviewers record an assessment when they accept or reject a wave.</p>'}</prism-disclosure>`,
+    // Reviewers recorded assessments only in the change map waves of earlier versions, so only an older review shows them.
+    record.assessments?.length ? `<prism-disclosure summary="Assessments · ${record.assessments.length}" data-fold="assessmentsOpen"${state.assessmentsOpen ? " open" : ""}>${assessmentsTable(record.assessments, ctx)}</prism-disclosure>` : "",
     record.conflicts?.length ? `<prism-disclosure summary="Conflicts · ${plural(record.conflicts.length, "conflict")}" data-fold="conflictsOpen"${state.conflictsOpen || conflicts ? " open" : ""}><ul class="ledger-conflict-list">${record.conflicts.map((conflict: any) => `<li><strong>${escapeHtml(conflict.id)}</strong> <span class="muted">${escapeHtml(conflict.lanes.join(" and "))}, wave <code>${escapeHtml(conflict.wave)}</code></span> ${escapeHtml(conflict.reason)} ${status(conflict.resolved ? "done" : "open", { label: conflict.resolved ? `Resolved by ${conflict.resolved.actor}` : "Open" })}</li>`).join("")}</ul></prism-disclosure>` : "",
     record.history?.length ? `<prism-disclosure summary="Operation history · ${plural(record.history.length, "operation")}" data-fold="historyOpen"${state.historyOpen ? " open" : ""}>${operationsList(record.history)}</prism-disclosure>` : "",
     record.legacy?.length ? `<prism-disclosure summary="Imported legacy findings · ${plural(record.legacy.length, "file")}" data-fold="legacyOpen"${state.legacyOpen ? " open" : ""}>${jsonTreeHtml(record.legacy, { openDepth: 1, ctx, label: "Imported legacy findings" })}</prism-disclosure>` : "",
     `<prism-disclosure summary="Record details" data-fold="recordOpen"${state.recordOpen ? " open" : ""}>${keyValues([
-      ["Change map", record.deltaPath ? recordChip(record.deltaPath, ctx) : null],
       ["Coordinator", escapeHtml(record.coordinator ?? "")],
       ["Delivery", escapeHtml([record.delivery, ...(record.deliveryWorkers ?? []).filter((worker: any) => worker !== record.delivery)].filter(Boolean).join(", "))],
       ["Exchange workers", record.exchangeWorkers?.length ? escapeHtml(record.exchangeWorkers.join(", ")) : null],

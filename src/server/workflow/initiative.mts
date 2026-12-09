@@ -3,20 +3,20 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock } from "./artifact-store.mjs";
-import { analyzeInitiative, LEAF_STATUSES, parseLegacyMap, SLUG_PATTERN } from "./initiative-graph.mjs";
+import { analyzeInitiative, type CoverageGap, InitiativeGraphError, LEAF_STATUSES, parseLegacyMap, SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { componentOf, dependentsOf, findComponent, readComponents, underSharedPath } from "./components.mjs";
 import type { Component } from "./components.mjs";
-import { resolveArtifactPath } from "../conservation/change-map.mjs";
+import { resolveProjectFile } from "./project-file-path.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { revisionMismatch } from "./revision.mjs";
-import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { inArtifactStore, listClaimRecords, listInitiatives, listStoreArtifacts, locateRecord, moveLegacyRecords, oversizedRevision, readArtifactText, readRecord, readStoreFileBytes, recordStoreOf, removeInitiativeRecords, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { ARTIFACT_LOCATION_BYTES_MAX, ARTIFACT_NAME_FORM, artifactAddress as artifactAddressOf, collideInLetterCase, locationExcess, locationLimits, STORE_NAME_BYTES_MAX, wellFormedName } from "./artifact-paths.mjs";
 import { acceptArtifactVersions, ArtifactError, storeArtifactLocation } from "./store-artifacts.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { readAgentModel } from "../session/agent-models.mjs";
-import { blockingClaim, callIsMainAgent, claimedMessage, claimHolder, claimHost, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims } from "./slice-claims.mjs";
+import { blockingClaim, callHarness, callIsMainAgent, claimClient, claimedMessage, claimHolder, claimSession, claimLabel, claimView, dropClaim, holdClaim, isLive, newClaim, parseClaim, pendClaim, renewal, serializeClaim, settleClaim, takeLostClaims, adoptClaims, shownClaimFacts } from "./slice-claims.mjs";
 import { mergeHistory, mergeKeyed, mergeUnit, MergeConflict, parseVersions } from "./record-merge.mjs";
 import { CONTRACT_TOKEN_BUDGET, designProblems, digestFrozenTests, installFrozenTests, latestDependentsRun, measureContract, restageFrozenTests, REVIEW_MARKS, stageFrozenTests, verifiedCode, withdrawFrozenTests } from "./slice-design.mjs";
 import { effectiveSettings, readCoordinationState } from "./state.mjs";
@@ -64,6 +64,7 @@ const dependenciesOperation = object({ op: { const: "set_dependencies" }, slug, 
 const updateSliceOperation = object({ op: { const: "update_slice" }, slug, title: text, outcome: text }, ["op", "slug"]);
 const acceptDesignOperation = object({ op: { const: "accept_design" }, slug, frozenTests: { type: "array", minItems: 1, maxItems: 200, items: text }, review: { enum: REVIEW_MARKS }, component: { type: "string", minLength: 1, maxLength: 200 } }, ["op", "slug", "frozenTests", "review"]);
 const requirementsList = { type: "array", minItems: 1, maxItems: 200, items: text };
+const setRequirementsOperation = object({ op: { const: "set_requirements" }, slug, requirements: requirementsList });
 const addFixOperation = object({ op: { const: "add_fix" }, slug, defects: { type: "array", minItems: 1, maxItems: 50, items: slug }, fix: object({ slug, title: text, outcome: text, requirements: requirementsList }) });
 const STANDALONE = new Set(["remove_records", "propose_design", "accept_proposal"]);
 // Sync outcomes that mean nothing else shares the record, so a claim is confirmed locally.
@@ -82,8 +83,9 @@ export const UPDATE_INITIATIVE_SCHEMA = object({
     dependenciesOperation,
     updateSliceOperation,
     acceptDesignOperation,
-    object({ op: { const: "propose_design" }, slug, operations: { type: "array", minItems: 1, maxItems: 50, items: { oneOf: [splitOperation, dependenciesOperation, updateSliceOperation, acceptDesignOperation, addFixOperation] } } }),
+    object({ op: { const: "propose_design" }, slug, operations: { type: "array", minItems: 1, maxItems: 50, items: { oneOf: [splitOperation, dependenciesOperation, updateSliceOperation, acceptDesignOperation, addFixOperation, setRequirementsOperation] } } }),
     addFixOperation,
+    setRequirementsOperation,
     object({ op: { const: "report_defect" }, slug, requirements: requirementsList, summary: text }),
     object({ op: { const: "accept_proposal" }, slug, reviewRequired: { type: "array", maxItems: 200, items: slug }, gate: text }, ["op", "slug", "reviewRequired"]),
     object({ op: { const: "restore_tests" }, slug }),
@@ -118,8 +120,8 @@ export async function resolveInitiative(projectRoot: string, initiative: string,
   const store = (config.workspace?.store ?? null) !== null;
   const projectionPath = `${directory}/${PROJECTION_NAME}`;
   const inStore = store && await inArtifactStore(projectRoot, projectionPath);
-  const projection = inStore ? { deltaPath: projectionPath } : await resolveArtifactPath(projectRoot, projectionPath, createParent, PROJECTION_NAME);
-  return { root: record.root, initiative, directory, config, store, requirementsDirectory: config.paths.requirements, recordPath: record.path, target: record.target, projectionPath: projection.deltaPath, projectionInStore: inStore };
+  const projection = inStore ? { relative: projectionPath } : await resolveProjectFile(projectRoot, projectionPath, createParent, PROJECTION_NAME);
+  return { root: record.root, initiative, directory, config, store, requirementsDirectory: config.paths.requirements, recordPath: record.path, target: record.target, projectionPath: projection.relative, projectionInStore: inStore };
 }
 
 function revisionOf(contents: any) {
@@ -249,14 +251,14 @@ export function mergeInitiativeRecord(versions: any) {
       history: mergeHistory(base.history, local.history, upstream.history, HISTORY_LIMIT)
     };
     const contents = serialize(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged initiative record exceeds 1 MiB.", invalid: true };
     const raw = parseStoreJson(contents);
     const { errors } = validateRecord(raw, initiative);
     if (merged.schemaVersion !== 1) errors.unshift("schemaVersion must be 1.");
-    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged initiative record is invalid: ${errors[0]}`, invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The initiative record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The initiative record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 
@@ -416,8 +418,8 @@ async function claimsView(resolved: any, loaded: any, { report = true } = {}) {
     record = { ...record, slices: { ...record.slices } };
     for (const [slug, claim] of claims) {
       if (!isLive(claim, now) || !Object.hasOwn(record.slices, slug)) continue;
-      record.slices[slug] = { ...record.slices[slug], claim: { holder: claim.holder, label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
-      listed[slug] = { label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
+      record.slices[slug] = { ...record.slices[slug], claim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, renewedAt: claim.renewedAt, expiresAt: claim.expiresAt } };
+      listed[slug] = { label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), activity: claim.activity, expiresAt: claim.expiresAt, heldHere: claim.holder === holder };
     }
   }
   if (report) adoptClaims(resolved.root, resolved.initiative, claims, now);
@@ -654,13 +656,6 @@ async function completionGate(resolved: any, slugValue: any) {
   }
 }
 
-// The source at design acceptance is the baseline that the slice's derived change map compares with its verified result.
-// Capture is best effort: without a baseline the derived change map is unavailable, and nothing else depends on it.
-async function captureBaseline(root: string, initiative: string, slice: string) {
-  try { return (await conservationStore.capture(root, { initiative, slice })).snapshotId; }
-  catch { return null; }
-}
-
 const STARTED = new Set(["in-progress", "blocked"]);
 
 // A frozen test file belongs to one unfinished slice, because each slice's tests go in place only when that slice starts.
@@ -726,7 +721,7 @@ async function checkContractBudget(resolved: any, slices: any, operations: any) 
   }
 }
 
-// The slugs a proposal changes outside its scope: it may split only the scope and change only the scope, the slices inside it, and the parts it creates.
+// The slugs a proposal changes outside its scope: it may split and change only the scope, the slices inside it, and the parts it creates.
 function proposalOutside(slices: any, scope: any, operations: any) {
   const created = new Set(operations.flatMap((item: any) => item.op === "split" ? item.children.map((child: any) => child.slug) : item.op === "add_fix" ? [item.fix.slug] : []));
   const inside = (key: any) => {
@@ -734,7 +729,7 @@ function proposalOutside(slices: any, scope: any, operations: any) {
     for (let current = key, depth = 0; current !== null && current !== undefined && depth < 1000; current = slices[current]?.parent, depth += 1) if (current === scope) return true;
     return false;
   };
-  return [...new Set(operations.flatMap((item: any) => item.op === "split" ? (item.parent === scope ? [] : [item.parent]) : inside(item.slug) ? [] : [item.slug]))];
+  return [...new Set(operations.flatMap((item: any) => item.op === "split" ? (inside(item.parent) ? [] : [item.parent]) : inside(item.slug) ? [] : [item.slug]))];
 }
 
 // Claim operations read and change the claim records, never the initiative record.
@@ -750,7 +745,7 @@ function takeClaim(record: any, slugValue: any, activity: any, effects: any, ope
     claims.expired.push(claimView(previous));
     effects.notes.set(operation, { replacedClaim: { holder: previous.holder, label: previous.label, activity: previous.activity, expiresAt: previous.expiresAt } });
   }
-  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, host: claims.host, model: claims.model, session: claims.session, activity, now: claims.now }));
+  claims.files.set(slugValue, newClaim(previous, { slug: slugValue, holder: claims.holder, label: claims.label, harness: claims.harness, client: claims.client, model: claims.model, session: claims.session, activity, now: claims.now }));
 }
 
 function endClaim(slugValue: any, effects: any) {
@@ -758,6 +753,42 @@ function endClaim(slugValue: any, effects: any) {
   if (!claims?.files.has(slugValue)) return;
   if (claims.mode === "plan") claims.files.delete(slugValue);
   else claims.ended.add(slugValue);
+}
+
+// The test command module and a slice's component in the repository's declaration, or null when the declaration no longer holds it.
+async function sliceCommandParts(resolved: any, identity: string, effects: any) {
+  const commands = await import("./test-commands.mjs");
+  const { declaration } = await declarationOf(resolved, effects).catch(() => ({ declaration: null }));
+  const component = declaration ? findComponent(declaration, identity) : null;
+  return component ? { commands, declaration, component } : null;
+}
+
+/**
+ * After the initiative record is written: each accepted leaf slice records the command it verifies with, each started slice takes its component's command settled since,
+ * and the result lists the accepted or proposed slices whose component's command is not settled, as { slice, component, state, gate, changedManifests, missing }.
+ */
+async function sliceCommands(resolved: any, record: any, effects: any) {
+  const slugs = Object.keys(record.slices);
+  const unsettled = [];
+  for (const slug of effects.commandSlices) {
+    const slice = record.slices[slug];
+    const parts = slice?.design && slice.component ? await sliceCommandParts(resolved, slice.component, effects) : null;
+    if (!parts) continue;
+    await parts.commands.recordAcceptedCommand(resolved.root, resolved.initiative, slug, parts.declaration, parts.component, slugs, { status: slice.status });
+    const item = await parts.commands.unsettledCommand(resolved.root, slug, parts.declaration, parts.component);
+    if (item) unsettled.push(item);
+  }
+  for (const slug of effects.commandStarts) {
+    const slice = record.slices[slug];
+    const parts = slice?.component ? await sliceCommandParts(resolved, slice.component, effects) : null;
+    if (parts) await parts.commands.recordStartedCommand(resolved.root, resolved.initiative, slug, parts.declaration, parts.component, slugs);
+  }
+  for (const { slice: slug, component } of effects.proposedCommands) {
+    const parts = component ? await sliceCommandParts(resolved, component, effects) : null;
+    const item = parts ? await parts.commands.unsettledCommand(resolved.root, slug, parts.declaration, parts.component) : null;
+    if (item) unsettled.push(item);
+  }
+  return unsettled;
 }
 
 // An accepted design records the component that holds the slice, so every accept_design of an update reads the repository's declaration once, refusing an invalid one.
@@ -858,7 +889,7 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
     case "import_map": {
       // With a store, a legacy map under the configured plans folder is read from the store, like every plan file.
       const stored = resolved.store && await inArtifactStore(resolved.root, operation.path);
-      const source = stored ? await readArtifactText(resolved.root, operation.path) : await readFile((await resolveArtifactPath(resolved.root, operation.path, false, path.posix.basename(operation.path))).target, "utf8");
+      const source = stored ? await readArtifactText(resolved.root, operation.path) : await readFile((await resolveProjectFile(resolved.root, operation.path, false, path.posix.basename(operation.path))).target, "utf8");
       if (source === null) throw fail("validation_failed", `The map ${operation.path} does not exist in the record store.`);
       const imported = parseLegacyMap(source);
       if (imported.id !== resolved.initiative) throw fail("validation_failed", `The map names initiative ${imported.id}, not ${resolved.initiative}.`);
@@ -872,7 +903,9 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
     }
     case "split": {
       const parent = requireSlice(operation.parent);
-      if (parent.status === "split") throw fail("validation_failed", "The parent is already split.");
+      // A design proposal may add parts to a slice that is already split, even beside done parts, such as for newly approved requirements.
+      const adding = parent.status === "split";
+      if (adding && effects.proposal === undefined) throw fail("validation_failed", `The slice ${operation.parent} is already split; add parts to it through the propose_design of a scope that contains it.`);
       if (parent.status === "done") throw fail("validation_failed", "A done slice cannot split.");
       if (parent.fixes) throw fail("validation_failed", `The fix slice ${operation.parent} cannot split; design another fix slice for the defects it leaves.`);
       for (const child of operation.children) {
@@ -884,7 +917,10 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
         slices[child.slug] = { title: child.title, ...(child.outcome ? { outcome: child.outcome } : {}), status: "not-started", parent: operation.parent, requirements: normalizeRequirements(resolved, child.requirements), dependencies: [] };
       }
       // A split whose every part takes its design in the same update is a contract's slice plan; any other split needs evidence.
-      const evidence = operation.children.every((child: any) => effects.accepted.has(child.slug)) ? null : await splitEvidence(resolved, slices, operation, effects);
+      // A slice already split keeps its kind of split: a slice plan takes only parts designed in the same update, and a split into parts takes parts without new evidence.
+      const designed = operation.children.every((child: any) => effects.accepted.has(child.slug));
+      if (adding && !parent.splitEvidence && !designed) throw fail("validation_failed", `The slice ${operation.parent} is a slice plan, so each part added to it takes accept_design in the same proposal.`);
+      const evidence = designed || adding ? null : await splitEvidence(resolved, slices, operation, effects);
       parent.status = "split";
       delete parent.design;
       delete parent.component;
@@ -902,16 +938,22 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
         const waiting = (analysis.effectiveDependencies[operation.slug] ?? []).filter((target) => !analysis.complete[target]);
         if (waiting.length) throw fail("dependencies_incomplete", `The slice ${operation.slug} cannot start before the slices it depends on are done: ${waiting.join(", ")}.`, { slice: operation.slug, waiting });
       }
+      // A slice whose command waits for the person's confirmation does not start, so it never verifies with a command nobody settled.
+      if (operation.status === "in-progress" && slice.status === "not-started" && slice.component && slice.design) {
+        const command = await sliceCommandParts(resolved, slice.component, effects);
+        const refused = command ? await command.commands.startRefusal(resolved.root, resolved.initiative, operation.slug, command.declaration, command.component) : null;
+        if (refused) throw fail("test_command_unsettled", `The slice ${operation.slug} cannot start while its component's test command waits for the person's answer to the gate ${refused.gate}. Wait for that gate, then start the slice.`, { slice: operation.slug, gate: refused.gate });
+        if (!effects.dryRun) effects.commandStarts.push(operation.slug);
+      }
       // Starting a slice claims it, and a slice that leaves in-progress ends its claim.
       if (operation.status === "in-progress") takeClaim(record, operation.slug, "implementation", effects, operation);
       else endClaim(operation.slug, effects);
       if (operation.status === "in-progress" && slice.design?.staged) {
         // Tests staged earlier in the same update are still in the work tree, so only earlier updates' tests need installing.
         if (!effects.staged.some((item: any) => item.slice === operation.slug) && !effects.dryRun) effects.installed.push(...await installFrozenTests(resolved.root, resolved.initiative, operation.slug, slice.design.frozenTests));
-        const baselineId = effects.dryRun ? null : await captureBaseline(resolved.root, resolved.initiative, operation.slug);
         delete slice.design.staged;
-        if (baselineId) slice.design.baselineId = baselineId;
-        else delete slice.design.baselineId;
+        // A design accepted before change maps were retired may hold the baseline that its change map compared with; a new start drops it.
+        delete slice.design.baselineId;
       }
       // A slice that records a component keeps the project's content at its start, with its frozen tests in place, so verification can find the changes that leave the component.
       // A slice restarted after a block, or already in progress, keeps the content it started from, and a work tree that Git cannot hash records none.
@@ -952,6 +994,15 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       const slice = requireSlice(operation.slug);
       if (operation.title !== undefined) slice.title = operation.title;
       if (operation.outcome !== undefined) slice.outcome = operation.outcome;
+      break;
+    }
+    case "set_requirements": {
+      // Newly approved requirements reach planned work through a design proposal, which may reassign them among the slices that have not started.
+      const slice = requireSlice(operation.slug);
+      if (effects.proposal === undefined) throw fail("validation_failed", "set_requirements stands only inside a propose_design.");
+      if (slice.status === "done" || STARTED.has(slice.status)) throw fail("validation_failed", `The slice ${operation.slug} is ${slice.status}, so it keeps the requirements it was ${slice.status === "done" ? "verified" : "started"} against.`);
+      if (slice.fixes) throw fail("validation_failed", `The fix slice ${operation.slug} keeps the requirements of the defects it fixes.`);
+      slice.requirements = normalizeRequirements(resolved, operation.requirements);
       break;
     }
     case "accept_design": {
@@ -1017,15 +1068,15 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       // A new design answers the contract defects reported against the old one, and names the slice's component anew.
       delete slice.contractDefects;
       slice.component = component.component.identity;
+      effects.commandSlices.push(operation.slug);
       if (effects.dryRun) {
         slice.design = { acceptedAt, frozenTests, review, views: ownViews, ...(staging ? { staged: true } : {}) };
         break;
       }
       effects.staged = effects.staged.filter((item: any) => item.slice !== operation.slug);
       if (!staging) {
-        const baselineId = await captureBaseline(resolved.root, resolved.initiative, operation.slug);
         // A new design of a started slice keeps the content the slice started from, so the changes made before the revision still count.
-        slice.design = { acceptedAt, frozenTests, review, views: ownViews, ...(baselineId ? { baselineId } : {}), ...startOf(slice.design) };
+        slice.design = { acceptedAt, frozenTests, review, views: ownViews, ...startOf(slice.design) };
       } else {
         effects.staged.push(await stageFrozenTests(resolved.root, operation.slug, frozenTests));
         slice.design = { acceptedAt, frozenTests, review, views: ownViews, staged: true };
@@ -1086,12 +1137,15 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       const trial = { slices: Object.assign(Object.create(null), structuredClone(slices)) };
       const accepted = new Set(operation.operations.filter((item: any) => item.op === "accept_design").map((item: any) => item.slug));
       await checkOverview(resolved, slices, operation);
-      const trialEffects = { staged: [], installed: [], refs: [], views: [], checkedFolders: new Set(), viewCache: effects.viewCache, accepted, applied: [], dryRun: true, components: effects.components, proposal: operation.slug };
+      const trialEffects = { staged: [], installed: [], refs: [], views: [], checkedFolders: new Set(), viewCache: effects.viewCache, accepted, applied: [], dryRun: true, components: effects.components, proposal: operation.slug, commandSlices: [] as string[], commandStarts: [] as string[] };
       for (const inner of operation.operations) await applyOperation(resolved, trial, inner, trialEffects);
+      await settleRequirements(resolved, slices, trial.slices, operation.slug, accepted as Set<string>);
+      // The proposal lists the planned slices whose command is not settled yet, from the components the trial recorded for them.
+      effects.proposedCommands.push(...trialEffects.commandSlices.map((key) => ({ slice: key, component: trial.slices[key]?.component })));
       try {
         analyzeInitiative(trial.slices);
       } catch (error) {
-        throw fail("invalid_initiative", `The design proposal of ${operation.slug} was not recorded: ${error.message}`, { errors: [error.message] });
+        throw fail("invalid_initiative", `The design proposal of ${operation.slug} was not recorded: ${error.message}${coverageHint(error, true)}`, { errors: [error.message], ...coverageData(error) });
       }
       await checkContractBudget(resolved, trial.slices, operation.operations);
       record.proposals[operation.slug] = { operations: structuredClone(operation.operations), proposedAt: new Date().toISOString(), ...(effects.actor ? { actor: effects.actor } : {}) };
@@ -1112,12 +1166,18 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
       for (const inner of replay) if (inner.op === "accept_design") effects.accepted.add(inner.slug);
       effects.gate = operation.gate;
       effects.proposal = operation.slug;
+      const before = structuredClone(slices);
       for (const inner of replay) {
         await applyOperation(resolved, record, inner, effects);
         effects.applied.push(inner);
       }
+      await settleRequirements(resolved, before, slices, operation.slug, new Set(replay.filter((inner: any) => inner.op === "accept_design").map((inner: any) => inner.slug)));
       delete effects.proposal;
       delete record.proposals[operation.slug];
+      // The accepted design of a scope replaces the pending proposals of the slices inside it, which it designed again.
+      const replaced = Object.keys(record.proposals).filter((key) => key !== operation.slug && Object.hasOwn(slices, key) && ancestorsOf(slices, key).includes(operation.slug)).sort();
+      for (const key of replaced) delete record.proposals[key];
+      if (replaced.length) effects.notes.set(operation, { ...effects.notes.get(operation), replacedProposals: replaced });
       if (effects.claims?.files.get(operation.slug)?.activity === "design") endClaim(operation.slug, effects);
       break;
     }
@@ -1154,6 +1214,63 @@ async function applyOperation(resolved: any, record: any, operation: any, effect
     default:
       throw fail("validation_failed", `Unsupported operation ${operation.op}.`);
   }
+}
+
+// The slugs above a slice, nearest first.
+function ancestorsOf(slices: any, slugValue: string) {
+  const found: string[] = [];
+  for (let current = slices[slugValue]?.parent, depth = 0; current !== null && current !== undefined && Object.hasOwn(slices, current) && depth < 1000; current = slices[current].parent, depth += 1) found.push(current);
+  return found;
+}
+
+// A coverage refusal says how to close the gap, because a slice's requirements change only through set_requirements inside a design proposal.
+const coverageData = (error: any) => (error instanceof InitiativeGraphError && error.coverage ? { coverage: error.coverage } : {});
+
+function coverageHint(error: any, inProposal: boolean) {
+  const gap: CoverageGap | undefined = error instanceof InitiativeGraphError ? error.coverage : undefined;
+  if (!gap) return "";
+  if (!inProposal) return gap.unlisted.length ? `. A planned slice takes newly approved requirements only through set_requirements inside a propose_design on its scope.` : ".";
+  const hints = [
+    ...(gap.unlisted.length ? [`to add newly approved requirements, put set_requirements { slug: "${gap.slug}", requirements } in this propose_design before the split, listing every requirement ${gap.slug} keeps and gains`] : []),
+    ...(gap.untaken.length ? [`give each requirement ${gap.slug} lists to one of its parts, or leave it out with set_requirements`] : [])
+  ];
+  return `. ${hints.join("; and ").replace(/^./, (first) => first.toUpperCase())}.`;
+}
+
+const sameSet = (left: string[], right: string[]) => left.length === right.length && left.every((item) => right.includes(item));
+
+/**
+ * After a design proposal's operations, each split slice above its scope takes the requirements its parts cover, so the root follows a scope whose requirements changed.
+ * A slice whose requirements changed and that keeps an accepted design takes accept_design again in the same proposal, and with a roadmap entry for the initiative,
+ * each requirement the root gains is one the entry holds and each one it drops is one the entry no longer holds.
+ */
+async function settleRequirements(resolved: any, before: any, after: any, scope: string, accepted: Set<string>) {
+  for (const key of ancestorsOf(after, scope)) {
+    const parts = Object.keys(after).filter((other) => after[other].parent === key && !after[other].fixes);
+    const covered = [...new Set(parts.flatMap((other) => after[other].requirements))];
+    if (sameSet(after[key].requirements, covered)) continue;
+    after[key].requirements = [...after[key].requirements.filter((reference: string) => covered.includes(reference)), ...covered.filter((reference) => !after[key].requirements.includes(reference)).sort()];
+  }
+  const redesign = Object.keys(after).filter((key) => Object.hasOwn(before, key) && before[key].design && after[key].status !== "split" && !accepted.has(key) && !sameSet(before[key].requirements, after[key].requirements)).sort();
+  if (redesign.length) throw fail("validation_failed", `The requirements of ${redesign.join(", ")} change, so the proposal of ${scope} takes accept_design for ${redesign.length === 1 ? "it" : "each"} again.`, { slices: redesign });
+  const root = Object.keys(after).find((key) => after[key].parent === null);
+  if (root === undefined || !Object.hasOwn(before, root)) return;
+  const gained = after[root].requirements.filter((reference: string) => !before[root].requirements.includes(reference));
+  const dropped = before[root].requirements.filter((reference: string) => !after[root].requirements.includes(reference));
+  if (!gained.length && !dropped.length) return;
+  const { readRoadmapRecord } = await import("./roadmap.mjs");
+  const roadmap = await readRoadmapRecord(resolved.root).catch(() => null);
+  const entry = roadmap?.valid ? (roadmap.record?.initiatives ?? []).find((item: any) => item.id === resolved.initiative) : undefined;
+  if (!entry) return;
+  const held = new Set((entry.requirements ?? []).map((reference: string) => normalizeRequirementReference(resolved.requirementsDirectory, reference).reference ?? reference));
+  const missing = gained.filter((reference: string) => !held.has(reference));
+  const kept = dropped.filter((reference: string) => held.has(reference));
+  if (!missing.length && !kept.length) return;
+  const reasons = [
+    ...(missing.length ? [`its roadmap entry does not hold ${missing.join(", ")}, so add ${missing.length === 1 ? "it" : "them"} to the entry with update_roadmap update_initiative first`] : []),
+    ...(kept.length ? [`its roadmap entry still holds ${kept.join(", ")}, so remove ${kept.length === 1 ? "it" : "them"} from the entry first or keep ${kept.length === 1 ? "it" : "them"} assigned`] : [])
+  ];
+  throw fail("roadmap_requirements", `The design proposal of ${scope} changes the requirements of ${resolved.initiative}, but ${reasons.join("; and ")}.`, { gained: missing, dropped: kept });
 }
 
 // A done scope takes one fix as its design: one add_fix naming the scope, the fix slice's dependencies and title or outcome, and the fix slice's accepted design.
@@ -1266,7 +1383,8 @@ async function updateCitations(input: any) {
   const visit = async (operation: any, inProposal: any) => {
     const requirements = operation.op === "create" || operation.op === "report_defect" ? operation.requirements
       : operation.op === "split" ? operation.children.flatMap((child: any) => child.requirements)
-        : operation.op === "add_fix" ? operation.fix.requirements : [];
+        : operation.op === "add_fix" ? operation.fix.requirements
+          : operation.op === "set_requirements" ? operation.requirements : [];
     references.push(...requirements);
     if (operation.op === "accept_design") {
       documents.add(`${await folderOf(operation.slug)}/slice.md`);
@@ -1296,12 +1414,13 @@ async function reviewPolicy(resolved: any, effects: any) {
 // An update that takes or releases a claim runs in two phases: its claim records first, confirmed with the store's remote, then the rest of the update.
 const takesClaims = (operation: any) => operation.op === "claim" || operation.op === "release_claim" || (operation.op === "set_status" && operation.status === "in-progress");
 
-// A claim records the harness of the server's client, and the session's main agent model only when the call is positively that agent's.
+// A claim records the harness that the call's checked facts name, the name the server's client gives itself, and the session's main agent model only when the call is positively that agent's.
 async function claimContext(resolved: any, mode: any, label: string | null = null) {
   const { claims } = await readClaims(resolved);
   const holder = claimHolder();
   const model = mode === "plan" && callIsMainAgent() ? await readAgentModel(holder) : null;
-  return { mode, holder, label, host: claimHost(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: new Set(), ended: new Set() };
+  const harness = mode === "plan" ? await callHarness(resolved.root, resolved.initiative) : null;
+  return { mode, holder, label, harness, client: claimClient(), model, session: claimSession(), now: Date.now(), files: claims, initial: new Map(claims), expired: [], released: [], releasedSlugs: new Set(), ended: new Set() };
 }
 
 // Claim records change one process at a time per initiative, so two local starts never both pass the check for overlapping claims.
@@ -1386,11 +1505,11 @@ async function applyAll(resolved: any, record: any, input: any, effects: any) {
   try {
     analyzeInitiative(record.slices);
   } catch (error) {
-    throw fail("invalid_initiative", `The proposed initiative record is invalid and was not written: ${error.message}`, { errors: [error.message] });
+    throw fail("invalid_initiative", `The proposed initiative record is invalid and was not written: ${error.message}${coverageHint(error, false)}`, { errors: [error.message], ...coverageData(error) });
   }
 }
 
-const newEffects = (input: any, viewCache: any, claims: any, notes: any, dryRun: any): any => ({ staged: [], installed: [], refs: [], views: [], checkedFolders: new Set(), viewCache, accepted: new Set(input.operations.filter((operation: any) => operation.op === "accept_design").map((operation: any) => operation.slug)), applied: [], actor: input.actor, claims, notes, dryRun });
+const newEffects = (input: any, viewCache: any, claims: any, notes: any, dryRun: any): any => ({ staged: [], installed: [], refs: [], views: [], checkedFolders: new Set(), viewCache, commandSlices: [], commandStarts: [], proposedCommands: [], accepted: new Set(input.operations.filter((operation: any) => operation.op === "accept_design").map((operation: any) => operation.slug)), applied: [], actor: input.actor, claims, notes, dryRun });
 
 // The initiative write: revision check, record lock, validation, history, and projection; the claims it ends are noted for removal after the write.
 async function writeInitiative(input: any, plan: any = null) {
@@ -1426,6 +1545,7 @@ async function writeInitiative(input: any, plan: any = null) {
         else await setSliceRef(resolved.root, resolved.initiative, item.slice, "start", item.start);
       }
     }
+    const testCommands = changed ? await sliceCommands(resolved, record, effects) : [];
     let projectionStale = false;
     try {
       // With a store, an initiative whose plan folder the store refuses gets no view there.
@@ -1435,7 +1555,7 @@ async function writeInitiative(input: any, plan: any = null) {
       projectionStale = true;
     }
     const updated = await loadRecord(resolved);
-    return { result: { ...publicResult(resolved, updated), created: !current.exists, previousRevision: current.revision, projectionStale, withdrawn, installed: effects.installed, views: effects.views }, ended: [...effects.claims.ended].map((slug) => effects.claims.files.get(slug)) };
+    return { result: { ...publicResult(resolved, updated), created: !current.exists, previousRevision: current.revision, projectionStale, withdrawn, installed: effects.installed, views: effects.views, testCommands }, ended: [...effects.claims.ended].map((slug) => effects.claims.files.get(slug)) };
   }, fail));
   return { ...written, resolved };
 }
@@ -1580,6 +1700,8 @@ async function undoClaims(resolved: any, plan: any) {
 
 /** Renew one claim this process holds by rewriting only its claim record; returns { renewed } or { lost } with the reason. */
 export async function renewClaim(entry: any) {
+  // A store whose format this process does not understand takes no renewal, and the claim stays held, so a renewal after an update finds it as it was.
+  if (await storeWritesRefused(entry.root)) return { held: true };
   const resolved = await resolveInitiative(entry.root, entry.initiative);
   const model = entry.main ? await readAgentModel(entry.holder) : null;
   return withClaimsLock(resolved, async () => {
@@ -1633,6 +1755,8 @@ export function initiativeAcknowledgement(result: any, operations: any) {
     ...(result.derived?.readyToShip ? { readyToShip: true } : {}),
     ...(result.withdrawn.length ? { stagedTests: result.withdrawn } : {}),
     ...(result.installed.length ? { installedTests: result.installed } : {}),
+    // A design proposal or acceptance lists the planned slices whose component's test command is not settled, refusing nothing for them.
+    ...(operations.some((operation: any) => ["propose_design", "accept_design", "accept_proposal"].includes(operation.op)) ? { testCommands: result.testCommands ?? [] } : {}),
     ...(listed.length ? { views: listed } : {}),
     ...(unchecked.length ? { viewsUnchecked: unchecked } : {}),
     ...(result.projectionStale ? { projectionStale: true } : {}),
@@ -1653,7 +1777,7 @@ export const INITIATIVE_TOOLS = [
   },
   {
     name: "update_initiative",
-    description: "Apply revision-checked initiative operations: create the root slice, split a slice, set leaf status, set dependencies, update a slice title or outcome, accept a slice design with its frozen acceptance tests and review mark, or import a map.puml. Design proposes its result with propose_design, whose split, set_dependencies, update_slice, and accept_design operations change only the scope and the slices inside it: Prism checks them on a copy of the record, refuses with the same errors as a direct update, and keeps the proposal pending without changing any slice; after the design gate, accept_proposal applies it with the slugs whose review is required and, for a user_gate split, the gate where the person approved it. Both operations stand alone in their update. A split whose every part takes accept_design in the same update is a contract's slice plan; any other split into parts needs evidence: contract_size names contract files whose estimated tokens exceed the contract budget, unfrozen quotes an Unprobed assumption from the scope's slice.md and names the part that settles it, and user_gate names a pending gate the person answered, which a proposed split names at accept_proposal. Accepting designs refuses a contract whose slice.md and frozen tests exceed that budget with contract_too_large, listing the measured files. Accepting the design of a slice that has not started stages its frozen tests: Prism keeps them and takes them out of the work tree, and set_status in-progress puts them back when the slice starts, while a started slice set back to not-started stages them again; restore_tests puts the staged tests of a slice and its descendants back for a design revision, and accepting each design again stages them again. report_contract_defects, which verify_slice sends for an implementer, blocks a started slice and keeps the defects on it until its next accepted design, which clears them but leaves the slice blocked until set_status in-progress restarts it. Accepting a design also checks the views of the slice's folder and each ancestor's folder, which each folder's slice.md declares in a ## Views section, one item per view: `<file>` <kind> (§<n>, …): <question?>, where kind is one of sequence, activity, state, component, data-model, deployment, wireframe, code, or api, and only an api view may name a project-relative path outside the folder; it refuses with view_problems an undeclared PlantUML file, a Views line of another form, an unknown kind, a missing question, a view that cites no clause or a clause beyond the governing contract, a view file that does not exist, a view whose source draws another kind than it declares, a PlantUML view that does not parse, an api view that is not JSON holding an OpenAPI 3.0 or 3.1 document with info and paths or an AsyncAPI 2 or 3 document with info and channels, and a view beyond a readability limit of its kind: a sequence of more than 10 participants or 30 messages, an activity of more than 30 actions and decisions, a state view of more than 20 states or 40 transitions, a component, deployment, code, or data-model view of more than 30 elements or 50 relations, a wireframe of more than 60 widgets, or an api view of more than 30 operations; the result lists the checked views as views ({ path, kind, elements, relations }) and the views whose check could not run as viewsUnchecked. When no view problem remains, a view of the slice's own folder whose count exceeds two thirds of a limit of its kind is dense, and accept_design refuses it with split_assessment_missing unless that folder's slice.md has a ## Split assessment item `<file>`: <why the slice stays whole> for it; the accepted design records the views of the slice's own folder as design.views ([{ path, kind, elements, relations, dense }], sorted by path), and an ancestor's views are not the slice's. A propose_design that accepts the designs of more than one slice is refused with overview_missing, data.path naming <scope folder>/overview.puml, unless the scope folder's Views section declares overview.puml as a component view that names every planned slice's slug, and data.missing lists the slugs it leaves out; a refused proposal records nothing. Accepting a design also refuses a slice.md Changes line that is not add, change, or remove followed by comma-separated paths in backticks and a colon with the note. accept_design takes the slice's component, bare or as <repository>/<component>, records it as <repository>/<component>, and may leave it out only in a repository that declares no components under ## Components in .prism/workflow.md, which records the root component; acceptance refuses an invalid declaration with component_invalid, component_overlap, component_dependency_unknown, or component_cycle, a component that is not this repository's with component_unknown, listing its components, and a slice whose Changes paths or frozen tests belong to another component and lie under no shared path with component_boundary, listing the paths. set_status in-progress refuses to start a not-started slice with dependencies_incomplete, naming them, until every slice it depends on directly or through an ancestor is done. Done transitions require a passing completion gate: a fresh passing verify_slice run for a slice with an accepted design, plus an accepted implementation review when that design requires review; verify_slice records done itself when no review is marked. A slice has at most one holder, the host session that claimed it, or the Prism server process when the host names no session, across every checkout and machine that shares the records: set_status in-progress takes an implementation claim, claim takes a design claim on a scope before design starts, or an implementation claim on a slice that is in-progress, such as after the caller's claim lapsed, and a claim covers the slice's descendants. An agent's call that works on a slice, namely propose_design, accept_proposal, restore_tests, report_contract_defects, set_status moving a slice out of in-progress, verify_slice except a dependents' run, update_review, update_change_map, and update_design_view, is refused with claim_required before it changes anything unless a live claim of the caller is on the slice or an ancestor, saying whether its own claim expired; an operation may work on a slice that an earlier operation of the same update claims or starts. Any other change to a slice is refused with slice_claimed while another holder's live claim covers it. Taking a claim is refused with slice_claimed, naming the holder's label, activity, and expiry, while another holder's live claim covers the slice, an ancestor, or a descendant; an expired claim is replaced and the result names it under replacedClaims. An update that takes or releases claims is checked whole, writes its claims first, and where store sync is on waits for a sync before anything else is written: another machine's claim or renewal that won refuses it with slice_claimed, and an unreachable remote refuses it with claim_unconfirmed; a refused update applies none of its operations. The holding server renews its live claims every 10 minutes, a server the host restarts in the same session renews them after its first read or update of the initiative, a claim expires 30 minutes after its last renewal, and an expired claim is never renewed. A claim ends when its slice leaves in-progress, when the scope's proposal is accepted, or through release_claim, which anyone may send and which the history records. Design starts only on a ready work item: create, and a claim that takes a design claim, are refused with item_emerging, the item, and unmet, its readiness conditions with not_confirmed while its shaping record has no ready mark, while the initiative's roadmap entry is an emerging work item, and an initiative without a roadmap entry is not refused. propose_design, accept_design, and accept_proposal are refused with adr_draft and adrs ([{ path, scope }]) while the scope's slice.md, a slice.md of a scope above it, or an accepted slice's slice.md links an ADR whose status is Draft, which design decides first with update_artifact decide. A defect in done work is fixed as new work: report_defect ({ slug, requirements, summary }) records a defect d<n> on a done slice and refuses any other slice with validation_failed; claim takes a design claim on a done slice; propose_design on a done scope takes exactly one add_fix ({ slug, defects, fix: { slug, title, outcome, requirements } }) naming that scope, set_dependencies and update_slice on the fix slug, and one accept_design of the fix slug, refusing with validation_failed any other operation, a defect the scope does not hold or another fix slice names, and a used slug, while add_fix outside propose_design refuses too; accept_proposal adds the fix as a not-started slice below the done slice, with fixes { slice, defects }, whose slice.md sits in its own folder, and leaves the done slice's records unchanged. A fix slice is a leaf of the done slice's ancestors, cannot split, starts after the dependencies of the done slice and its ancestors, and holds the dependents of the done slice until it is done. set_status changing a done slice to another status refuses with slice_done. With a record store named in .prism/workflow.md, Prism reads each slice.md and PlantUML file from the store, never from the checkout, and writes initiative.md there: accepting a design whose slice.md only the checkout holds is refused with artifact_not_found, a frozen test under the configured Requirements, ADRs, or Plans folder or at the Glossary or Roadmap path with frozen_test_in_store, and create, import_map, split, add_fix, propose_design, and accept_design refuse a slug whose plan folder breaks the artifact name form with artifact_name_invalid, differs only in letter case from another initiative's or slice's plan folder or a stored plan file with artifact_name_conflict and data.path, or whose location in the store with /initiative.md holds more than " + ARTIFACT_LOCATION_BYTES_MAX + " bytes, or a name of more than " + STORE_NAME_BYTES_MAX + ", with artifact_path_too_long and data.location. Every write validates the whole slice graph and regenerates initiative.md. The result acknowledges the new revision and the touched slices; get_initiative reads the whole record. A shipped initiative's state is history: every operation on it, remove_records included, is refused with initiative_shipped, naming the initiative and its ship time, before every check except argument validation and the citation check, and changes no record, while a roadmap record that cannot be read or parsed refuses it with invalid_roadmap; start new work on it as a new initiative. Work that cites an artifact breaking its format is refused, whole and changing nothing, with artifact_nonconforming before every other check except argument validation: the requirement files that create, split, report_defect, and add_fix reference, also inside propose_design, and, for propose_design and accept_design, each requirement file, ADR, glossary, or feature file that check_artifacts lists and that a Markdown link in the scope's or a planned slice's slice.md resolves to, and each frozen test that is a .feature file; the result is an error whose artifacts lists { path, scope, type, findings, migration }, with migration { run, status, reason } of the artifact's format migration run as check_artifacts reports it, or null, and whose text names each artifact, with its scope label for a store artifact, its broken rule ids, and the state of its format migration: Prism migrating it in a run, the run waiting for the person's answers on Attention or for an available host, the run failed with its reason, Prism not migrating feature files, or no run started yet; the refusal offers no migration. A <type>.unknown finding, an unknown value in a requirement file that is not a Draft or an ADR that is not Proposed, refuses like any other finding, while a cited file that does not exist and an unknown value in a Draft requirement file or a Proposed ADR refuse nothing, and records that already cite a nonconforming artifact still load. After the roadmap records the initiative as superseded, remove_records alone deletes the initiative's coordination records during cleanup and keeps its run entries.",
+    description: "Apply revision-checked initiative operations: create the root slice, split a slice, set leaf status, set dependencies, update a slice title or outcome, accept a slice design with its frozen acceptance tests and review mark, or import a map.puml. Design proposes its result with propose_design, whose split, set_dependencies, update_slice, set_requirements, and accept_design operations change only the scope and the slices inside it: Prism checks them on a copy of the record, refuses with the same errors as a direct update, and keeps the proposal pending without changing any slice; after the design gate, accept_proposal applies it with the slugs whose review is required and, for a user_gate split, the gate where the person approved it, and drops the pending proposals of the slices inside the scope, which the history names under replacedProposals. Both operations stand alone in their update. Inside propose_design, newly approved requirements join planned work: set_requirements { slug, requirements } replaces the requirements of the scope or of a not-started or split slice inside it, refusing a started, done, or fix slice and any use outside propose_design with validation_failed; split may split the scope or a slice inside it, and may add parts to a slice that is already split, even beside done parts, while a split of an already split slice outside propose_design is refused with validation_failed. A slice plan, a split without evidence, takes only added parts that take accept_design in the same proposal, and a split into parts takes added parts without new evidence. After the proposal's operations, each split slice above the scope takes the requirements its parts cover, so the root follows, and the whole graph is still checked for exact child coverage, which any update refuses with invalid_initiative and coverage { slug, unlisted, untaken }, naming the split slice, the requirements its parts cite that it does not list, and those it lists that no part takes, and inside propose_design saying to add the unlisted ones with set_requirements on that slice; a slice with an accepted design whose requirements change and that is not split takes accept_design again in the same proposal, or the proposal is refused with validation_failed naming it; and with a roadmap entry for the initiative, a requirement the root gains must be on the entry and one it drops must be off it, or the proposal is refused with roadmap_requirements, listing gained and dropped. Done slices keep their requirements, designs, runs, and reviews. A split whose every part takes accept_design in the same update is a contract's slice plan; any other split into parts needs evidence: contract_size names contract files whose estimated tokens exceed the contract budget, unfrozen quotes an Unprobed assumption from the scope's slice.md and names the part that settles it, and user_gate names a pending gate the person answered, which a proposed split names at accept_proposal. Accepting designs refuses a contract whose slice.md and frozen tests exceed that budget with contract_too_large, listing the measured files. Accepting the design of a slice that has not started stages its frozen tests: Prism keeps them and takes them out of the work tree, and set_status in-progress puts them back when the slice starts, while a started slice set back to not-started stages them again; restore_tests puts the staged tests of a slice and its descendants back for a design revision, and accepting each design again stages them again. report_contract_defects, which verify_slice sends for an implementer, blocks a started slice and keeps the defects on it until its next accepted design, which clears them but leaves the slice blocked until set_status in-progress restarts it. Accepting a design also checks the views of the slice's folder and each ancestor's folder, which each folder's slice.md declares in a ## Views section, one item per view: `<file>` <kind> (§<n>, …): <question?>, where kind is one of sequence, activity, state, component, data-model, deployment, wireframe, code, or api, and only an api view may name a project-relative path outside the folder; it refuses with view_problems an undeclared PlantUML file, a Views line of another form, an unknown kind, a missing question, a view that cites no clause or a clause beyond the governing contract, a view file that does not exist, a view whose source draws another kind than it declares, a PlantUML view that does not parse, an api view that is not JSON holding an OpenAPI 3.0 or 3.1 document with info and paths or an AsyncAPI 2 or 3 document with info and channels, and a view beyond a readability limit of its kind: a sequence of more than 10 participants or 30 messages, an activity of more than 30 actions and decisions, a state view of more than 20 states or 40 transitions, a component, deployment, code, or data-model view of more than 30 elements or 50 relations, a wireframe of more than 60 widgets, or an api view of more than 30 operations; the result lists the checked views as views ({ path, kind, elements, relations }) and the views whose check could not run as viewsUnchecked. When no view problem remains, a view of the slice's own folder whose count exceeds two thirds of a limit of its kind is dense, and accept_design refuses it with split_assessment_missing unless that folder's slice.md has a ## Split assessment item `<file>`: <why the slice stays whole> for it; the accepted design records the views of the slice's own folder as design.views ([{ path, kind, elements, relations, dense }], sorted by path), and an ancestor's views are not the slice's. A propose_design that accepts the designs of more than one slice is refused with overview_missing, data.path naming <scope folder>/overview.puml, unless the scope folder's Views section declares overview.puml as a component view that names every planned slice's slug, and data.missing lists the slugs it leaves out; a refused proposal records nothing. Accepting a design also refuses a slice.md Changes line that is not add, change, or remove followed by comma-separated paths in backticks and a colon with the note. accept_design takes the slice's component, bare or as <repository>/<component>, records it as <repository>/<component>, and may leave it out only in a repository that declares no components under ## Components in .prism/workflow.md, which records the root component; acceptance refuses an invalid declaration with component_invalid, component_overlap, component_dependency_unknown, or component_cycle, a component that is not this repository's with component_unknown, listing its components, and a slice whose Changes paths or frozen tests belong to another component and lie under no shared path with component_boundary, listing the paths. set_status in-progress refuses to start a not-started slice with dependencies_incomplete, naming them, until every slice it depends on directly or through an ancestor is done. Accepting a leaf slice's design records the test command it verifies with in its own record, from its component's latest test command entry or, for a component without entries, its configured command, with the manifest files' Git blob ids; the results of propose_design and accept_design list under testCommands each planned slice whose component's command is none, pending, rejected, needs-missing, or stale, as { slice, component, state, gate, changedManifests, missing }, and refuse nothing for it. set_status in-progress refuses with test_command_unsettled, naming the slice and the gate, while the component's latest entry waits for the person's confirmation, and otherwise records for the starting slice a confirmed, decided, or no-tests entry newer than the one it holds that is not stale. Done transitions require a passing completion gate: a fresh passing verify_slice run for a slice with an accepted design, plus an accepted implementation review when that design requires review; verify_slice records done itself when no review is marked. A slice has at most one holder, the host session that claimed it, or the Prism server process when the host names no session, across every checkout and machine that shares the records: set_status in-progress takes an implementation claim, claim takes a design claim on a scope before design starts, or an implementation claim on a slice that is in-progress, such as after the caller's claim lapsed, and a claim covers the slice's descendants. An agent's call that works on a slice, namely propose_design, accept_proposal, restore_tests, report_contract_defects, set_status moving a slice out of in-progress, verify_slice except a dependents' run, update_review, and update_design_view, is refused with claim_required before it changes anything unless a live claim of the caller is on the slice or an ancestor, saying whether its own claim expired; an operation may work on a slice that an earlier operation of the same update claims or starts. Any other change to a slice is refused with slice_claimed while another holder's live claim covers it. Taking a claim is refused with slice_claimed, naming the holder's label, activity, and expiry, while another holder's live claim covers the slice, an ancestor, or a descendant; an expired claim is replaced and the result names it under replacedClaims. An update that takes or releases claims is checked whole, writes its claims first, and where store sync is on waits for a sync before anything else is written: another machine's claim or renewal that won refuses it with slice_claimed, and an unreachable remote refuses it with claim_unconfirmed; a refused update applies none of its operations. The holding server renews its live claims every 10 minutes, a server the host restarts in the same session renews them after its first read or update of the initiative, a claim expires 30 minutes after its last renewal, and an expired claim is never renewed. A claim ends when its slice leaves in-progress, when the scope's proposal is accepted, or through release_claim, which anyone may send and which the history records. Design starts only on a ready work item: create, and a claim that takes a design claim, are refused with item_emerging, the item, and unmet, its readiness conditions with not_confirmed while its shaping record has no ready mark, while the initiative's roadmap entry is an emerging work item, and an initiative without a roadmap entry is not refused. propose_design, accept_design, and accept_proposal are refused with adr_draft and adrs ([{ path, scope }]) while the scope's slice.md, a slice.md of a scope above it, or an accepted slice's slice.md links an ADR whose status is Draft, which design decides first with update_artifact decide. A defect in done work is fixed as new work: report_defect ({ slug, requirements, summary }) records a defect d<n> on a done slice and refuses any other slice with validation_failed; claim takes a design claim on a done slice; propose_design on a done scope takes exactly one add_fix ({ slug, defects, fix: { slug, title, outcome, requirements } }) naming that scope, set_dependencies and update_slice on the fix slug, and one accept_design of the fix slug, refusing with validation_failed any other operation, a defect the scope does not hold or another fix slice names, and a used slug, while add_fix outside propose_design refuses too; accept_proposal adds the fix as a not-started slice below the done slice, with fixes { slice, defects }, whose slice.md sits in its own folder, and leaves the done slice's records unchanged. A fix slice is a leaf of the done slice's ancestors, cannot split, starts after the dependencies of the done slice and its ancestors, and holds the dependents of the done slice until it is done. set_status changing a done slice to another status refuses with slice_done. With a record store named in .prism/workflow.md, Prism reads each slice.md and PlantUML file from the store, never from the checkout, and writes initiative.md there: accepting a design whose slice.md only the checkout holds is refused with artifact_not_found, a frozen test under the configured Requirements, ADRs, or Plans folder or at the Glossary or Roadmap path with frozen_test_in_store, and create, import_map, split, add_fix, propose_design, and accept_design refuse a slug whose plan folder breaks the artifact name form with artifact_name_invalid, differs only in letter case from another initiative's or slice's plan folder or a stored plan file with artifact_name_conflict and data.path, or whose location in the store with /initiative.md holds more than " + ARTIFACT_LOCATION_BYTES_MAX + " bytes, or a name of more than " + STORE_NAME_BYTES_MAX + ", with artifact_path_too_long and data.location. Every write validates the whole slice graph and regenerates initiative.md. The result acknowledges the new revision and the touched slices; get_initiative reads the whole record. A shipped initiative's state is history: every operation on it, remove_records included, is refused with initiative_shipped, naming the initiative and its ship time, before every check except argument validation and the citation check, and changes no record, while a roadmap record that cannot be read or parsed refuses it with invalid_roadmap; start new work on it as a new initiative. Work that cites an artifact breaking its format is refused, whole and changing nothing, with artifact_nonconforming before every other check except argument validation: the requirement files that create, split, report_defect, and add_fix reference, also inside propose_design, and, for propose_design and accept_design, each requirement file, ADR, glossary, or feature file that check_artifacts lists and that a Markdown link in the scope's or a planned slice's slice.md resolves to, and each frozen test that is a .feature file; the result is an error whose artifacts lists { path, scope, type, findings, migration }, with migration { run, status, reason } of the artifact's format migration run as check_artifacts reports it, or null, and whose text names each artifact, with its scope label for a store artifact, its broken rule ids, and the state of its format migration: Prism migrating it in a run, the run waiting for the person's answers on Attention or for an available host, the run failed with its reason, Prism not migrating feature files, or no run started yet; the refusal offers no migration. A <type>.unknown finding, an unknown value in a requirement file that is not a Draft or an ADR that is not Proposed, refuses like any other finding, while a cited file that does not exist and an unknown value in a Draft requirement file or a Proposed ADR refuse nothing, and records that already cite a nonconforming artifact still load. After the roadmap records the initiative as superseded, remove_records alone deletes the initiative's coordination records during cleanup and keeps its run entries.",
     inputSchema: UPDATE_INITIATIVE_SCHEMA,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   }

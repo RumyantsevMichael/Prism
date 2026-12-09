@@ -29,13 +29,13 @@ test("the edge-case seed builds its project through the current MCP tools", asyn
   const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/review-demo/seed-stress.mjs"), project], { timeout: 120000 });
 
   assert.match(stdout, /Stress project:/);
-  for (const record of [".prism/roadmap.json", ".prism/initiatives/huge-initiative/initiative.json", ".prism/initiatives/huge-initiative/state.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/review.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/change-map.json"]) {
+  for (const record of [".prism/roadmap.json", ".prism/initiatives/huge-initiative/initiative.json", ".prism/initiatives/huge-initiative/state.json", ".prism/initiatives/huge-initiative/slices/slice-with-long-name/review.json"]) {
     await access(path.join(project, record));
   }
 });
 
 test("the review command prints usage for help and rejects unknown arguments without a stack trace", async () => {
-  const cli = path.join(ROOT, "bin/prism");
+  const cli = path.join(ROOT, "dist/server/cli.mjs");
   const help = await run(process.execPath, [cli, "--help"]);
   assert.match(help.stdout, /^Usage: prism review \[artifact-path\]/);
 

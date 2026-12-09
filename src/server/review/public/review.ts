@@ -11,18 +11,25 @@ import { createLinkPreview } from "./views/preview.js";
 import { createSidePanel } from "./views/side-panel.js";
 import { createIndexingStatus } from "./views/indexing.js";
 import { createRecordStoreStatus } from "./views/record-store.js";
+import { openWorkspaceSettings } from "./views/workspace-settings.js";
 import { connectionState, recordProbe, STOPPED_MESSAGE } from "./views/connection.js";
-import { badgedIcon, notificationText, shouldNotify, signalTitle } from "./views/attention-signal.js";
+import { badgedIcon, notificationText, notifyControl, shouldNotify, signalTitle } from "./views/attention-signal.js";
 import { missingNotice, nextMissingTabs, renderMissing } from "./views/missing-tab.js";
 import { createPageBar } from "./views/page-bar.js";
-import { refreshCodePage } from "./views/code.js";
+import { openCodeFile, refreshCodePage, showsCodeFile } from "./views/code.js";
 import { DEFAULT_PLACE, PLACES, placeNamed, placeOf } from "./views/places.js";
 import { claimElement, createClaimIndex } from "./views/claim-index.js";
 import { createAgentsMenu } from "./views/agents-menu.js";
 import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePreferences, setPreference, THEMES } from "./kit/preferences.js";
-import { createActionList, noteReadOnlyReason, readOnlyNotice, shownActionEntries } from "./views/actions.js";
+import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
-import { artifactChangesView, artifactReviewHtml, focusAfterMore, mountArtifactReview, readListedComments } from "./views/artifact-review.js";
+import { createHarnesses } from "./views/harnesses.js";
+import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
+import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
+import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
+import { migrationSourcesHtml, migrationTargetsHtml, mountMigrationSource } from "./views/migration-sources.js";
+import { closeDocumentNotes, mountDocumentNotes } from "./views/document-notes.js";
+import { approvalPanelHtml, mountApprovalPanel } from "./views/approval-panel.js";
 import { themeDiagram } from "./kit/diagram-theme.js";
 import { createWorkspaceForms } from "./views/workspace-forms.js";
 import { currentPhase } from "./views/slice.js";
@@ -33,6 +40,7 @@ import { createEventRelay } from "./views/event-relay.js";
 import { shippedHistoryHtml } from "./views/shipped-history.js";
 import { bindViewLinks, requestClause, viewKind, viewNoteHtml } from "./views/design-views.js";
 import { arrangeGroups } from "./views/tab-groups.js";
+import { captureScroll, restoreScroll } from "./views/scroll-memory.js";
 
 const project = document.getElementById("project");
 const navRoot = document.getElementById("nav");
@@ -50,6 +58,55 @@ const appShell = document.getElementById("shell-body");
 const connectionBanner = document.getElementById("connection");
 const appGoneBanner = document.getElementById("app-gone");
 const privateServerBanner = document.getElementById("private-server");
+// A tab that cannot write says so once, across the top of the page, with why; dismissing it keeps it hidden in this page until the reason changes.
+const readOnlyBanner = document.getElementById("read-only");
+const readOnlyOpen = document.getElementById("read-only-open");
+let readOnlyShown = "";
+function showReadOnlyText(text: string, tone = "info") {
+  document.getElementById("read-only-reason")!.innerHTML = escapeHtml(text).replace("prism review", "<code>prism review</code>");
+  readOnlyBanner!.setAttribute("tone", tone);
+}
+onReadOnly((text) => {
+  if (!readOnlyBanner || text === readOnlyShown) return;
+  readOnlyShown = text;
+  showReadOnlyText(text);
+  setWriteTabButton(WRITE_TAB_OFFER);
+  readOnlyBanner.hidden = false;
+});
+
+// A read-only tab on a review app that opens tabs in the person's browser offers a button that opens a new tab that can make changes, as prism review does.
+// The new tab gets its own one-time link, which only the browser receives, so this tab stays read-only and says the person can close it.
+const WRITE_TAB_OFFER = "Open a tab that can make changes";
+const WRITE_TAB_OPENED = "Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.";
+const WRITE_TAB_FAILED = "Prism could not open your browser, so run prism review in this project to get a tab that can make changes.";
+
+function setWriteTabButton(text: string, busy = false) {
+  readOnlyOpen?.setAttribute("text", text);
+  readOnlyOpen?.toggleAttribute("disabled", busy);
+}
+
+function offerWriteTabButton(offered: boolean) {
+  if (readOnlyOpen) readOnlyOpen.hidden = !offered;
+  offerWriteTab(offered);
+}
+
+async function openWriteTab() {
+  setWriteTabButton("Opening a tab…", true);
+  const artifact = new URLSearchParams(location.search).get("artifact");
+  const response = await appFetch("./api/write-tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: currentReadOnlyReason(), ...(artifact ? { artifact } : {}) }) }).catch(() => null);
+  const answer = response ? await response.json().catch(() => ({})) : {};
+  if (response?.ok) {
+    showReadOnlyText(WRITE_TAB_OPENED);
+    setWriteTabButton("Open another tab");
+  } else if (answer.code === "write_tab_too_soon") {
+    setWriteTabButton(WRITE_TAB_OFFER);
+    showToast(answer.message);
+  } else {
+    showReadOnlyText(WRITE_TAB_FAILED, "warning");
+    setWriteTabButton("Try again");
+  }
+}
+readOnlyOpen?.addEventListener("click", () => void openWriteTab());
 const artifact = document.getElementById("artifact");
 const toast = document.getElementById("toast");
 const projectButton = document.getElementById("project-button");
@@ -244,6 +301,55 @@ function welcome() {
   setBusy(false);
 }
 
+// The page of a workspace whose folder is gone says so in place of its records, offers to remove it from the list,
+// and loads again by itself once the folder is back, as when its drive is mounted again.
+let folderMissingShown = false;
+function showFolderMissing(entry: any) {
+  if (folderMissingShown && !entry?.missing) {
+    location.reload();
+    return;
+  }
+  if (!entry?.missing || folderMissingShown) return;
+  folderMissingShown = true;
+  renderedPath = null;
+  document.body.classList.remove("has-maximized");
+  pageBar?.setActions([]);
+  const empty = document.createElement("prism-empty-state");
+  empty.className = "welcome";
+  empty.dataset.folderMissing = "";
+  empty.setAttribute("heading", "Folder missing");
+  const where = element("p", "", entry.missingCheckouts.join(", "));
+  where.dataset.codeSubject = "";
+  const actions = element("div", "welcome-actions");
+  actions.append(emptyStateButton("Remove from the list", () => void removeListedWorkspace(entry), "default"));
+  empty.append(
+    where,
+    element("p", "", "Prism cannot find this project's folder. It opens here again by itself once the folder is back, as when its drive is connected again."),
+    element("p", "", "Remove takes it off this list only. Its records and its store stay as they are, and a Prism session started in the folder lists it again."),
+    actions
+  );
+  writeArtifact("");
+  artifact!.replaceChildren(empty);
+  setBusy(false);
+}
+
+// The page of a workspace whose folder is gone, which the app lists by this page's address: it names the workspace, keeps the workspace menu,
+// and reads the list again every few seconds, so the page loads by itself once the folder is back.
+async function openFolderMissing() {
+  const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
+  const entry = listed?.workspaces?.find((item: any) => new URL(item.url, location.href).pathname === location.pathname);
+  if (!entry?.missing) return false;
+  thisWorkspace = { id: entry.id };
+  project!.replaceChildren(element("span", "project-label-text project-workspace", entry.name));
+  projectTile!.setAttribute("name", entry.name);
+  document.title = `${entry.name} · Prism`;
+  watchWorkspaceMenu();
+  showFolderMissing(entry);
+  void refreshProjects();
+  setInterval(() => void refreshProjects(), 5000);
+  return true;
+}
+
 // A button of an empty state that runs one action.
 function emptyStateButton(text: string, onClick: any, variant = "primary") {
   const button = document.createElement("prism-button");
@@ -292,7 +398,8 @@ function workspaceForms() {
     canWrite: () => Boolean(writeSession()),
     confirm: confirmAction,
     toast: (message: any, options: any) => showToast(message, options),
-    open: (url: string, notice: any) => openWithNotice(url, notice)
+    open: (url: string, notice: any) => openWithNotice(url, notice),
+    added: () => void (projectPoller ? projectPoller.now() : refreshProjects())
   });
   return forms;
 }
@@ -321,9 +428,20 @@ const currentEntry = () => listedWorkspaces.find((entry) => entry.id === thisWor
 // Removing the open workspace reloads it while a checkout keeps it listed, and otherwise opens the app's root.
 async function removeCurrentWorkspace() {
   const entry = currentEntry();
-  if (!entry?.added) return;
+  if (!entry?.added && !entry?.missing) return;
+  await removeListedWorkspace(entry);
+}
+
+// Removing another workspace whose folder is gone leaves this page open and refreshes the list; removing the open one leaves its page as above.
+async function removeListedWorkspace(entry: any) {
+  if (!entry) return;
   const removed = await workspaceForms().remove(entry);
   if (!removed) return;
+  if (entry.id !== thisWorkspace?.id) {
+    showToast(removed.message, { tone: removed.clone === "kept" ? "warning" : "success" });
+    void (projectPoller ? projectPoller.now() : refreshProjects());
+    return;
+  }
   const listed = await fetch(`${appRoot}api/workspaces`, { cache: "no-store" }).then((response) => response.ok ? response.json() : null, () => null);
   const notice = { message: removed.message, tone: removed.clone === "kept" ? "warning" : "success" };
   openWithNotice(listed?.workspaces?.some((item: any) => item.id === entry.id) ? location.href : appRoot, notice);
@@ -340,6 +458,11 @@ function watchWorkspaceMenu() {
     if (url === "workspace:add") workspaceForms().openAdd();
     else if (url === "workspace:remove") void removeCurrentWorkspace();
     else if (url && url !== location.href) location.href = url;
+  });
+  projectMenu!.addEventListener("prism-action", (event) => {
+    const detail = (event as any).detail;
+    if (detail?.action === "settings") openSettingsOf(detail.value);
+    if (detail?.action === "remove") void removeListedWorkspace(listedWorkspaces.find((item) => item.url === detail.value));
   });
 }
 
@@ -440,11 +563,14 @@ const WRITE_SESSION_KEY = "prism-write-session";
 // A host's run options take at most a minute to read, so their request waits a little longer than that.
 const RUN_OPTIONS_DEADLINE_MS = 75000;
 
+// Where the browser's storage cannot be used, the tab keeps its write session for as long as the page stays loaded.
+let keptWriteSession: string | null = null;
+
 function writeSession() {
   try {
-    return sessionStorage.getItem(WRITE_SESSION_KEY);
+    return sessionStorage.getItem(WRITE_SESSION_KEY) ?? keptWriteSession;
   } catch {
-    return null;
+    return keptWriteSession;
   }
 }
 
@@ -487,6 +613,13 @@ const actionApi = {
     if (!response) return { status: 0, json: { message: "The review app did not answer, so the host's models could not be read. Try again in a moment." } };
     return { status: response.status, json: await response.json().catch(() => ({ message: "The server returned an unreadable response." })) };
   },
+  // The agent sessions a note may mention, with their holder ids, which only the page's write session may read.
+  async mentionSessions() {
+    if (connection === "stopped") throw new Error(STOPPED_MESSAGE);
+    const response = await appFetch("./api/mention-sessions", { cache: "no-store", headers: writeHeaders() });
+    if (!response.ok) throw new Error("The agent sessions could not be read.");
+    return (await response.json().catch(() => ({}))).sessions ?? [];
+  },
   confirm: confirmAction,
   toast: (message: any) => showToast(message)
 };
@@ -525,10 +658,19 @@ async function takeWriteGrant() {
   try {
     const response = await appFetch("./api/write-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant }) });
     const answer = await response.json().catch(() => ({}));
-    if (response.ok && typeof answer.token === "string") sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
-    else noteReadOnlyReason("grant");
+    if (response.ok && typeof answer.token === "string") {
+      keptWriteSession = answer.token;
+      try {
+        sessionStorage.setItem(WRITE_SESSION_KEY, answer.token);
+      } catch {
+        // The tab keeps the session in keptWriteSession instead.
+      }
+    } else {
+      // Only a refusal of the grant itself means it was used or expired; any other answer, or none in time, says the app did not take it.
+      noteReadOnlyReason(answer.code === "grant_refused" ? "grant" : "unanswered");
+    }
   } catch {
-    noteReadOnlyReason("grant");
+    noteReadOnlyReason("unanswered");
   }
 }
 
@@ -556,8 +698,40 @@ function updateLocation(path: any, push = false) {
 }
 
 // The artifact area says it is busy from the moment a page starts loading until its view has rendered.
+// A page that loads in place of another takes the other's view away at once, so a tab never shows the page it came from,
+// and shows the mark loader where the page will be once the load takes longer than --prism-loader-delay; a refresh of the page showing keeps it.
+let loaderTimer: any = null;
+// The page that replaces the loader shows before its scroll position comes back and its current section is marked,
+// since a hidden page has no height to scroll and no headings to measure.
+function endSwitching() {
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  artifact!.removeAttribute("data-switching");
+  artifact!.querySelector(":scope > .page-loader")?.remove();
+}
+
 function setBusy(busy: any) {
   artifact!.setAttribute("aria-busy", String(busy));
+  const switching = Boolean(busy) && renderedPath !== selectedPath;
+  artifact!.toggleAttribute("data-switching", switching);
+  clearTimeout(loaderTimer);
+  loaderTimer = null;
+  if (!switching) {
+    artifact!.querySelector(":scope > .page-loader")?.remove();
+    return;
+  }
+  const value = getComputedStyle(artifact!).getPropertyValue("--prism-loader-delay").trim();
+  const delay = (parseFloat(value) || 0) * (value.endsWith("ms") ? 1 : 1000);
+  loaderTimer = setTimeout(() => {
+    loaderTimer = null;
+    if (!artifact!.hasAttribute("data-switching") || artifact!.querySelector(":scope > .page-loader")) return;
+    const holder = element("div", "page-loader");
+    const loader = document.createElement("prism-loader");
+    loader.setAttribute("size", "lg");
+    loader.setAttribute("label", "Loading the page");
+    holder.append(loader);
+    artifact!.append(holder);
+  }, delay);
 }
 
 // A window opened from a link of another window, by a middle click or a Shift click, holds its page as a kept tab of the session
@@ -788,6 +962,9 @@ function openRef(given: any, { keep = false, fromHistory = false, keepDrawer = f
   updateLocation(path, moved && !fromHistory);
   if ((navDrawer! as any).isOpen && !keepDrawer) (navDrawer! as any).close();
   if (sidebarFlyoutOpen() && !keepDrawer) setSidebarFlyout(false);
+  // A code file's address opens in the Code page that shows, which swaps only its file pane and starts reading the file before the context and entity answers come,
+  // so the page is the one rendered for the address and is never hidden as a page that loads in place of another.
+  if (moved && isCodeRef(path) && openCodeFile(path)) renderedPath = path;
   setBusy(true);
   renderTabs();
   renderNavigation();
@@ -950,8 +1127,10 @@ function stateHint(entry: any, { gates = true }: any = {}) {
   // Only a running or failed build is marked, because the status bar covers the open project's other states.
   if (entry.indexing === "preparing") states.push("indexing");
   if (entry.indexing === "failed") states.push("index failed");
+  // A workspace whose folder is gone says so rather than that its records cannot be read.
+  if (entry.missing) states.push("folder missing");
   // An added workspace without a checkout here reads no records yet, which its page says, so it is not marked unreadable.
-  if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
+  else if (gates && entry.gates === null && entry.checkouts?.length !== 0) states.push("unreadable");
   else if (gates && entry.gates) states.push(countText(entry.gates, "gate", "gates"));
   if (!states.length) return null;
   const hint = element("span", "project-states", states.join(" · "));
@@ -1001,8 +1180,60 @@ function workspaceItem(entry: any, current: any) {
   item.append(entry.name);
   const hint = stateHint(entry);
   if (hint) item.append(hint);
-  item.append(detailLine(workspaceDetail(entry)));
+  // A workspace whose folder is gone names that folder, and its settings cannot be read until the folder is back.
+  item.append(detailLine(entry.missing ? missingDetail(entry) : workspaceDetail(entry)));
+  const gear = settingsGear(entry);
+  if (entry.missing) {
+    gear.setAttribute("disabled", "");
+    gear.setAttribute("tip", "Its folder is missing");
+  }
+  item.append(gear);
+  // Remove sits beside the gear on every workspace that the app can take off its list: one whose folder is gone, or one a person added.
+  if (entry.missing || entry.added) item.append(removeAction(entry));
   return item;
+}
+
+function missingDetail(entry: any) {
+  return entry.missingCheckouts.join(", ");
+}
+
+// The Remove action of a workspace whose folder is gone, at the end of its item.
+function removeAction(entry: any) {
+  const remove = document.createElement("prism-button");
+  remove.slot = "action";
+  remove.setAttribute("value", "remove");
+  remove.setAttribute("variant", "ghost");
+  remove.setAttribute("size", "sm");
+  remove.setAttribute("shape", "square");
+  remove.setAttribute("label", `Remove ${entry.name} from the list`);
+  remove.setAttribute("tip", "Remove from the list");
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "close");
+  icon.setAttribute("size", "sm");
+  remove.append(icon);
+  return remove;
+}
+
+// Each workspace's settings gear, at the end of its item, opens that workspace's settings window over the page without leaving it.
+function settingsGear(entry: any) {
+  const gear = document.createElement("prism-button");
+  gear.slot = "action";
+  gear.setAttribute("value", "settings");
+  gear.setAttribute("variant", "ghost");
+  gear.setAttribute("size", "sm");
+  gear.setAttribute("shape", "square");
+  gear.setAttribute("label", `Settings of ${entry.name}`);
+  const icon = document.createElement("prism-icon");
+  icon.setAttribute("name", "settings");
+  icon.setAttribute("size", "sm");
+  gear.append(icon);
+  return gear;
+}
+
+function openSettingsOf(url: string) {
+  const entry = listedWorkspaces.find((item) => item.url === url);
+  if (!entry) return;
+  openWorkspaceSettings({ id: entry.id, name: entry.name }, { appRoot, writeHeaders, canWrite: () => Boolean(writeSession()), toast: (message, options) => showToast(message, options) });
 }
 
 // A session server has no list of workspaces, so its menu holds the one project it serves.
@@ -1044,11 +1275,18 @@ async function refreshProjects() {
   projectGates!.textContent = String(waiting);
   projectGates!.setAttribute("tip", `${waiting} open ${waiting === 1 ? "gate" : "gates"} in other workspaces`);
   const entries = [...listing.workspaces].sort((left, right) => collator.compare(left.name, right.name) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  // A rename in the settings window, or by a teammate, reaches the label at the next list rather than at the next page load.
+  const listed = entries.find((entry) => entry.id === current);
+  if (thisWorkspace && listed && typeof listed.name === "string" && listed.name !== thisWorkspace.name) {
+    thisWorkspace = { ...thisWorkspace, name: listed.name };
+    showProjectLabel();
+  }
   // An unchanged list is left alone, so a sync that only reorders the workspaces by recency leaves the menu as it is.
   const text = JSON.stringify(entries);
   if (text === projectListing) return;
   projectListing = text;
   listedWorkspaces = entries;
+  showFolderMissing(entries.find((entry) => entry.id === current) ?? null);
   const group = document.createElement("prism-menu-group");
   group.setAttribute("label", "Workspaces");
   if (entries.length) group.append(...entries.map((entry) => workspaceItem(entry, current)));
@@ -1070,10 +1308,11 @@ function manageGroup(entry: any) {
   add.setAttribute("value", "workspace:add");
   add.append("Add workspace…", detailLine("Clone a store from its address"));
   group.append(add);
-  if (entry?.added) {
+  if (entry?.added || entry?.missing) {
     const remove = document.createElement("prism-menu-item");
     remove.setAttribute("value", "workspace:remove");
-    remove.append(`Remove ${entry.name}…`, detailLine(entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it"));
+    const detail = entry.missing ? "Its folder is missing; nothing is deleted" : entry.checkouts.length ? "Its checkouts keep it listed" : "Deletes its clone when nothing here uses it";
+    remove.append(`Remove ${entry.name}…`, detailLine(detail));
     group.append(remove);
   }
   return group;
@@ -1084,6 +1323,16 @@ function noWorkspaceItem() {
   item.setAttribute("disabled", "");
   item.append("No workspace yet", detailLine("Add one from its store address, or start a Prism session in a project"));
   return item;
+}
+
+// The page's project as its latest load gave it, whose label a workspace list that renames this workspace shows again with the new name.
+let labelledProject: any = null;
+function showProjectLabel() {
+  const data = labelledProject;
+  if (!data) return;
+  // A workspace that the app reads through its store's clone alone names no checkout, so the label shows the workspace alone.
+  if (data.checkout === null && Boolean(data.workspace?.id)) setProjectLabel({ repository: thisWorkspace?.name ?? data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
+  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
 }
 
 // A checkout of a workspace leads with the workspace's name, because the records it shows belong to the whole workspace.
@@ -1322,6 +1571,46 @@ function showCodingAgents(shown: any) {
   return ready;
 }
 
+// The harnesses are read as the page loads, after each change, and each time their section is chosen, since a harness set up or changed
+// elsewhere changes the list; each read sets or clears the Settings advice, and the section shows once the first read has answered.
+let harnessesShown: (() => void) | null = null;
+const harnesses = createHarnesses({
+  root: document.getElementById("settings-harnesses-list"),
+  request: (route: string, options: any) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  shown: () => { if (harnessesShown) queueMicrotask(harnessesShown); },
+  onListing: (listing: any, { first }: { first: boolean }) => { if (first) showUpdateToast(listing); }
+});
+function showHarnesses(shown: () => void) {
+  harnessesShown = shown;
+  const ready = harnesses.ready();
+  void harnesses.refresh();
+  return ready;
+}
+
+// After the personal server first starts at a newer release, the page that loads offers to update the plugins once per release in each
+// browser, remembered in the browser's own storage, or once while the page stays loaded where that storage cannot be used.
+const UPDATE_TOAST_KEY = "prism.review.update-toast";
+let updateToastShown: string | null = null;
+function showUpdateToast(listing: any) {
+  if (listing?.offer !== true || listing.updatedFrom === null || listing.updatedFrom === undefined || typeof listing.release !== "string") return;
+  if (updateToastShown === listing.release) return;
+  try {
+    if (localStorage.getItem(UPDATE_TOAST_KEY) === listing.release) return;
+  } catch {
+    // The page then remembers the toast only while it stays loaded.
+  }
+  updateToastShown = listing.release;
+  try {
+    localStorage.setItem(UPDATE_TOAST_KEY, listing.release);
+  } catch {
+  }
+  (toast! as any).show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
+}
+
+let showSettingsSection: (name: string) => void = () => {};
+
 function startSettings() {
   const sections = document.getElementById("settings-sections");
   let current = "appearance";
@@ -1330,9 +1619,16 @@ function startSettings() {
     current = name;
     const ready = name === "prism-runs" ? showPrismRuns(() => { if (current === "prism-runs") showSection("prism-runs"); })
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
+      : name === "harnesses" ? (chosen ? showHarnesses(() => { if (current === "harnesses") showSection("harnesses"); }) : harnesses.ready())
+      : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
+  };
+  // Opening Settings at a section chooses it again, so a section that reads its listing reads it once more.
+  showSettingsSection = (name: string) => {
+    if (current === name) current = "";
+    showSection(name);
   };
   // On a phone Settings shows the list of sections or one section; choosing a section opens it, and All settings goes back to the list.
   const panes = settingsDialog!.querySelector<HTMLElement>(".settings")!;
@@ -1348,7 +1644,9 @@ function startSettings() {
     panes.dataset.pane = "list";
     sections!.querySelector<HTMLElement>("prism-tree-item[selected]")?.focus();
   });
-  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings());
+  // With advice the button opens Settings at the first advised section.
+  document!.getElementById("settings-button")!.addEventListener("click", () => openSettings(firstAdvised()));
+  startSettingsAdvice({ dialog: settingsDialog!, button: document.getElementById("settings-button")!, toast: (message, options) => showToast(message, options) });
   const root = document.documentElement;
   const theme = document.getElementById("settings-theme");
   const density = document.getElementById("settings-density");
@@ -1388,39 +1686,45 @@ function startSettings() {
   for (const choice of settingsDialog!.querySelectorAll<HTMLElement>("prism-segmented[data-setting]")) {
     choice.addEventListener("change", (event) => savePersonalSetting(choice.dataset.setting, (event as any).detail?.value));
   }
-  document!.getElementById("settings-store-open")!.addEventListener("click", () => {
-    (settingsDialog! as any).close();
-    document!.getElementById("store-status")!.click();
-  });
   document!.getElementById("about-catalog")!.addEventListener("click", () => {
     (settingsDialog! as any).close();
     openCatalog();
   });
 }
 
-function openSettings() {
-  const store = document.getElementById("store-status");
-  document!.getElementById("settings-store-name")!.textContent = store!.hidden ? "No record store" : store!.getAttribute("data-name") || "Record store";
-  document!.getElementById("settings-store-state")!.textContent = store!.hidden ? "This workspace keeps no records yet." : (store!.getAttribute("tip") ?? "").split("\n")[0];
-  document!.getElementById("settings-store-open")!.hidden = store!.hidden;
+// Opens Settings on its list of sections, or, with `section`, at that section, also on a phone.
+function openSettings(section: string | null = null) {
   // The quiet-branch threshold belongs to the Code place, so Settings offers it in a workspace that has one.
   document.getElementById("settings-quiet-row")!.hidden = !codeRepositories.length;
   (document.getElementById("settings-quiet-days") as any).value = String(preference("code.quietDays"));
   if (settingsDialog!.querySelector('.settings-section[data-section="agents"]:not([hidden])')) void codingAgents?.refresh();
-  // On a phone Settings opens on its list of sections.
-  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = "list";
+  if (settingsDialog!.querySelector('.settings-section[data-section="about"]:not([hidden])')) showReleases(() => {});
+  if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
+  if (section) showSettingsSection(section);
+  showNotifySetting();
+  // On a phone Settings opens on its list of sections, or on the section it was opened at.
+  settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
   showPersonalAccess();
   loadPersonalSettings();
 }
 
-// A tab without a write session shows the personal choices at their values but disabled, under the review app's read-only notice.
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+function showNotifySetting() {
+  const permission = typeof Notification === "undefined" ? null : Notification.permission;
+  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  const slot = document.getElementById("settings-notify")!;
+  slot.innerHTML = notifyControl(permission);
+  slot.querySelector("[data-notify]")?.addEventListener("click", () => {
+    void Notification.requestPermission().finally(showNotifySetting);
+  });
+}
+
+// A tab without a write session shows the personal choices at their values but disabled, and the page's read-only banner says why.
 function showPersonalAccess() {
   const writable = Boolean(writeSession());
   for (const choice of settingsDialog!.querySelectorAll("prism-segmented[data-setting]")) choice.toggleAttribute("disabled", !writable);
-  const notice = document.getElementById("settings-personal-read-only")!;
-  if (!writable && !notice.firstElementChild) notice.innerHTML = readOnlyNotice();
-  notice.hidden = writable;
+  if (!writable) readOnlyNotice();
 }
 
 const PERSONAL_SETTINGS_ROUTE = "./api/personal-settings";
@@ -1492,13 +1796,51 @@ function openCatalog() {
   window.open(new URL("./kit/catalog", location.href).href, "_blank", "noopener");
 }
 
+// About Prism reads the personal server's release, who started it, and its sessions of another release each time the section opens,
+// and shows the section once the first read has answered, rather than a loading line; a failed read keeps what the section last showed.
+const STARTERS: Record<string, string> = { plugin: "Started by a Prism plugin", desktop: "Started by the Prism desktop app" };
+let releasesRead = false;
+let releaseReads = 0;
+function showReleases(shown: () => void) {
+  const read = ++releaseReads;
+  void fetchJson(`${appRoot}api/releases`).then((answer: any) => {
+    if (read === releaseReads) drawReleases(answer);
+  }, () => {}).finally(() => {
+    if (read !== releaseReads) return;
+    releasesRead = true;
+    shown();
+  });
+  return releasesRead;
+}
+
+function drawReleases(answer: any) {
+  if (typeof answer?.release === "string") showAboutVersion(answer.release);
+  const starter = document.getElementById("about-starter")!;
+  starter.textContent = STARTERS[answer?.startedBy] ?? "";
+  starter.hidden = !starter.textContent;
+  const holder = document.getElementById("about-releases")!;
+  const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
+  holder.hidden = sessions.length === 0;
+  holder.innerHTML = sessions.length === 0 ? "" : `<h4 id="about-releases-heading" class="about-releases-heading">Sessions on another release</h4><div class="prism-rows" role="list" aria-labelledby="about-releases-heading">${sessions.map(releaseSessionHtml).join("")}</div>`;
+}
+
+// One session of another release: its client, its project folder, its plugin release, and the sentence that says how to align it.
+function releaseSessionHtml(session: any) {
+  const client = typeof session?.client?.name === "string" ? [session.client.name, session.client.version].filter((part) => typeof part === "string" && part).join(" ") : "Unknown client";
+  const folder = typeof session?.projectDir === "string" && session.projectDir ? `<span class="about-release-folder">${escapeHtml(session.projectDir)}</span>` : `<span class="settings-hint">No project</span>`;
+  return `<prism-row icon="agent" tone="warning" wrap stack>${escapeHtml(client)}
+    <span slot="detail">${folder}<span>${escapeHtml(session?.alignment ?? "")}</span></span>
+    <prism-badge slot="kind" tone="warning">Plugin release ${escapeHtml(session?.release ?? "")}</prism-badge>
+  </prism-row>`;
+}
+
 function showAboutVersion(version: any) {
   const shown = document.getElementById("about-version");
   if (shown) shown.textContent = typeof version === "string" && version ? version : "not known";
 }
 
-function showToast(message: any, { tone = "neutral" }: any = {}) {
-  (toast! as any).show?.(message, { tone });
+function showToast(message: any, { tone = "neutral", action = undefined }: any = {}) {
+  (toast! as any).show?.(message, { tone, action });
 }
 
 function setDiagramScale(section: any, scale: any) {
@@ -1543,7 +1885,9 @@ function configureDiagram(section: any, source: any) {
       const sourcePanel = section.querySelector(".diagram-source");
       sourcePanel.hidden = !sourcePanel.hidden;
       control.setAttribute("aria-expanded", String(!sourcePanel.hidden));
-      control.textContent = sourcePanel.hidden ? "Show source" : "Hide source";
+      const word = sourcePanel.hidden ? "Show source" : "Hide source";
+      control.setAttribute("label", word);
+      control.setAttribute("tip", word);
     } else if (action === "copy") {
       try {
         await navigator.clipboard.writeText(source);
@@ -1656,11 +2000,11 @@ function diagramCard(diagram: any, { compact = false }: any = {}) {
   }
   section.innerHTML = `
     <div slot="tools" class="diagram-tools" role="group" aria-label="Diagram controls">
-      <prism-button variant="ghost" size="sm" data-action="zoom-out" label="Zoom out" tip="Zoom out">−</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom">100%</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="zoom-in" label="Zoom in" tip="Zoom in">+</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="source" aria-expanded="false">Show source</prism-button>
-      <prism-button variant="ghost" size="sm" data-action="copy" tip="Copy PlantUML source">Copy</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-out" label="Zoom out" tip="Zoom out"><prism-icon name="minus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" data-action="reset" data-scale-label tip="Reset zoom to 100%">100%</prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="zoom-in" label="Zoom in" tip="Zoom in"><prism-icon name="plus" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="source" aria-expanded="false" label="Show source" tip="Show source"><prism-icon name="code" size="sm" aria-hidden="true"></prism-icon></prism-button>
+      <prism-button variant="ghost" size="sm" shape="square" data-action="copy" label="Copy" tip="Copy PlantUML source"><prism-icon name="copy" size="sm" aria-hidden="true"></prism-icon></prism-button>
     </div>
     <prism-canvas class="diagram-output" pannable><prism-spinner label="Rendering diagram"></prism-spinner></prism-canvas>
     <div class="diagram-source" hidden><prism-code language="plantuml"><pre><code>${highlight(diagram.source, "plantuml")}</code></pre></prism-code></div>`;
@@ -1698,9 +2042,6 @@ function describe(path: any) {
   return { ...recordLabel(path, titleIndex()), code: false };
 }
 
-// The names of the format migration runs whose pages were open, by ref.
-const runTitles = new Map<string, string>();
-
 function pageLabel(path: any) {
   const parsed = parseEntityRef(path);
   if (!parsed) {
@@ -1714,7 +2055,6 @@ function pageLabel(path: any) {
   const indexed = (navigation.index?.find((entry) => (entry as any).ref === path) as any)?.label;
   if (indexed) return indexed;
   if (currentContext?.ref === path) return currentContext.value.trail.at(-1)?.label ?? path;
-  if (parsed.kind === "migration-run") return runTitles.get(path) ?? "Format migration";
   return parsed.kind === "slice" ? parsed.slug : parsed.id;
 }
 
@@ -1735,7 +2075,8 @@ function trailOf(path: any) {
     if (crumb.place) return { ref: crumb.ref, label: crumb.label, place: crumb.place };
     if (!crumb.ref || parseEntityRef(crumb.ref)) return { ref: crumb.ref, label: crumb.ref === null && crumb.label === "Files" && !describe(path).code ? "Documents" : crumb.label };
     const named = describe(crumb.ref);
-    if (named.code) return { ref: crumb.ref, label: crumb.ref, code: true };
+    // A code file's crumb keeps the label its context gives, its repository, folders, and name, rather than its address.
+    if (named.code) return { ref: crumb.ref, label: isCodeRef(crumb.ref) ? crumb.label : crumb.ref, code: true };
     const owned = index > 0 && trail.slice(0, index).some((before: any) => before.label === named.owner);
     return { ref: crumb.ref, label: owned || named.label === named.kind ? named.kind : named.label };
   });
@@ -2445,9 +2786,11 @@ function rememberCodeAddress(ref: any) {
 }
 
 // The latest answer of api/code/place for the person's quiet-branch preferences, and the read under way, one at a time;
-// while Prism still prepares the branches of new tips it answers 202, and the page asks again shortly.
+// while Prism still prepares the branches of new tips it answers 202, or names the repositories it still reads, and the page asks again shortly.
+// A read asked for while one runs follows it, once, since the running one may answer from before the push or preference that asked.
 let codePlace: any = null;
 let codePlaceRead: Promise<void> | null = null;
+let codePlaceNext: Promise<void> | null = null;
 let codePlaceRetry: any = null;
 const CODE_PREPARING_RETRY_MS = 1000;
 
@@ -2457,7 +2800,13 @@ function codeQuery() {
 
 function loadCodePlace(): Promise<void> {
   if (!codeRepositories.length) return Promise.resolve();
-  if (codePlaceRead) return codePlaceRead.then(() => (codePlace?.query === codeQuery() ? undefined : loadCodePlace()));
+  if (codePlaceRead) {
+    codePlaceNext ??= codePlaceRead.then(() => {
+      codePlaceNext = null;
+      return loadCodePlace();
+    });
+    return codePlaceNext;
+  }
   clearTimeout(codePlaceRetry);
   const query = codeQuery();
   codePlaceRead = (async () => {
@@ -2471,6 +2820,8 @@ function loadCodePlace(): Promise<void> {
     if (!answer || !Array.isArray(answer.work)) return;
     const changed = JSON.stringify(codePlace?.answer) !== JSON.stringify(answer);
     codePlace = { query, answer };
+    // No event follows once a repository's read ends, so an answer that names repositories still being read is asked again as a 202 is.
+    if (answer.preparing?.length) codePlaceRetry = setTimeout(() => void loadCodePlace(), CODE_PREPARING_RETRY_MS);
     if (currentPlace === "code") renderNavigation();
     // The Code page names its narrowing by the place's titles and shows what the work changes, so it reads again when the work or branches changed.
     if (changed) refreshCodePage();
@@ -2642,6 +2993,9 @@ function codeQuietNote(answer: any) {
 // and marks the open page only when the place lists it.
 let navigationKey = "";
 
+// The page whose sidebar row was last scrolled into view, so a redraw for the same page leaves the sidebar where it is.
+let revealedRow: any = undefined;
+
 function renderNavigation() {
   keepShownPlace();
   rememberCodeAddress(selectedPath);
@@ -2654,6 +3008,10 @@ function renderNavigation() {
   const key = JSON.stringify([currentPlace, selectedPath, scope, attention, navigation.initiatives, (navigation as any).places, navigation.glossary, (navigation as any).library, navigation.diagnostics, claims, [...treeToggles], workFilterField?.value ?? "", knowledgeQuery(), knowledgeResults, attentionMoreOpen, currentPlace === "knowledge" ? [lastSlice, touchedCount] : null, currentPlace === "code" ? [codePlace, codeQuery(), codeFilterField?.value ?? "", codeNarrowed] : null, storeSignature, scopeFilter && [...scopeFilter]]);
   if (key === navigationKey) return;
   navigationKey = key;
+  // A redraw keeps the sidebar where the person scrolled it, and only a newly selected page's row is scrolled into view.
+  // Its offsets are read before the place draws its rows, since drawing can move a kept element, such as Work's filter, out of the sidebar and shorten it.
+  const sidebar = navRoot!.closest(".sidebar") ?? navRoot;
+  const sidebarScroll = captureScroll(sidebar);
   const focused = document.activeElement?.closest?.("prism-tree-item");
   const refocus = focused && navRoot!.contains(focused) ? focused.getAttribute("value") : null;
   const place = placeNamed((currentPlace as any));
@@ -2670,6 +3028,7 @@ function renderNavigation() {
     drawingRows = null;
   }
   navRoot!.replaceChildren(...drawn);
+  restoreScroll(sidebar, sidebarScroll);
   if (typing && navRoot!.contains(typing.field) && (typing.field as any).control) {
     (typing.field as any).control.focus();
     try {
@@ -2678,8 +3037,9 @@ function renderNavigation() {
       // A control without a caret keeps the focus only.
     }
   }
-  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus();
-  navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  if (refocus) ([...navRoot!.querySelectorAll("prism-tree-item")].find((item) => item.getAttribute("value") === refocus) as any)?.focus({ preventScroll: true });
+  if (selectedPath !== revealedRow) navRoot!.querySelector("prism-tree-item[selected]")?.scrollIntoView?.({ block: "nearest" });
+  revealedRow = selectedPath;
 }
 
 async function refreshContext(path: any) {
@@ -2698,8 +3058,6 @@ async function refreshContext(path: any) {
   }
   contextSnapshot = snapshot;
   currentContext = { ref: path, value };
-  // A format migration run's tab keeps the name its context gave it after another tab is selected.
-  if (parseEntityRef(path)?.kind === "migration-run") runTitles.set(path, value.trail?.at(-1)?.label ?? "Format migration");
   renderNavigation();
   pageBar.setTrail(trailOf(path), path);
   const history = artifact!.querySelector("[data-shipped-history]");
@@ -2748,6 +3106,7 @@ function beginRebuild(path: any) {
   else artifact!.style.minHeight = "";
   rebuilding = true;
   linkPreview?.hide();
+  closeDocumentNotes();
   // The new view is built out of sight beside the one showing and replaces it whole once it is drawn, graphs and diagrams included,
   // so a refresh changes the page without showing it empty or half drawn.
   dropStages();
@@ -2796,8 +3155,10 @@ function dropStages() {
 
 // A page written straight into the artifact area, such as an error or a missing page, ends any build in progress.
 function writeArtifact(html: any) {
+  closeDocumentNotes();
   dropStages();
   rebuilding = false;
+  endSwitching();
   artifact!.innerHTML = html;
 }
 
@@ -2926,10 +3287,13 @@ function endRebuild(memory: any) {
 
 function swapIn(memory: any) {
   // The reader may have scrolled the page, moved the caret, or typed while the new view was built, so a refresh of the same page keeps where they are now.
+  // Boxes that scroll inside the page, such as Attention's list and its detail, keep their offsets the same way.
+  const inner = renderedPath === memory.path ? captureScroll(artifact) : null;
   if (renderedPath === memory.path) {
     memory.top = workspace!.scrollTop;
     if (artifact!.contains(document.activeElement)) captureFocus(memory);
   }
+  endSwitching();
   artifact!.replaceChildren(...memory.stage.childNodes);
   memory.stage.remove();
   const state = viewState(memory.path);
@@ -2943,35 +3307,24 @@ function swapIn(memory: any) {
       if (sections[index] && (sections[index].getAttribute("summary") ?? "") === summary) (sections[index] as any).open = open;
     });
   }
-  // Focus that a view named with data-focus-key comes back by that name, and a comment, which is no control, takes it without entering the tab order.
-  // A comment is never found again by position, since a list that grew or shrank would move focus to another control: one that is gone hands focus to the More comments button when one is listed.
-  // A More comments button that this redraw no longer lists, as when it lists the last comments that a press of it asked for, hands focus on as that press would:
-  // to the More comments button that follows the added comments, or else to the first comment that the press added, never to a control found by position.
+  // Focus that a view named with data-focus-key comes back by that name.
   const keyed = (key: any) => [...artifact!.querySelectorAll("[data-focus-key]")].find((control) => (control as any).dataset.focusKey === key);
-  const comment = memory.focusKey?.startsWith("comment:") === true;
-  const more = memory.focusKey === "more-comments";
   if (memory.focused?.isConnected && artifact!.contains(memory.focused) && !artifact!.contains(document.activeElement)) {
     memory.focused.focus({ preventScroll: true });
     if (memory.selection && "setSelectionRange" in memory.focused) try { memory.focused.setSelectionRange(...memory.selection); } catch {}
   }
   if (memory.focusKey && !artifact!.contains(document.activeElement)) {
-    const found = keyed(memory.focusKey) ?? (comment ? keyed("more-comments") : null);
-    if ((found as any)?.dataset.commentId !== undefined) (found as any).tabIndex = -1;
+    const found = keyed(memory.focusKey);
     // A kit field takes focus on its own control, with the cursor where it was.
     if (found) {
       const control = (found as any).control ?? found;
       control.focus({ preventScroll: true });
       if (memory.selection && "setSelectionRange" in control) try { control.setSelectionRange(...memory.selection); } catch {}
-    } else if (more) {
-      const list = artifact!.querySelector("[data-comment-list]");
-      const listed = [...(list?.querySelectorAll("[data-comment-id]") ?? [])];
-      // Without a press under way, focus goes to the last listed comment, the place in the list where the button stood.
-      const before = state.moreBefore ?? new Set(listed.slice(0, -1).map((item) => (item as any).dataset.commentId));
-      if (list) focusAfterMore(list, before);
     }
   }
-  if (!comment && !more && memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
+  if (memory.focus >= 0 && !artifact!.contains(document.activeElement)) controlsOf(artifact)[memory.focus]?.focus({ preventScroll: true });
   workspace!.scrollTop = memory.top;
+  restoreScroll(artifact, inner);
   if (pendingAnchor?.path === memory.path) {
     scrollToAnchor(pendingAnchor.anchor);
     pendingAnchor = null;
@@ -2981,6 +3334,8 @@ function swapIn(memory: any) {
     if (!highlightText(pendingFind.text)) showToast("The match is not visible in this view; try the Raw view.");
     pendingFind = null;
   }
+  // A store artifact's notes draw on the page once it shows, since their popovers are placed beside its text.
+  memory.afterSwap?.();
   renderedPath = memory.path;
   markCurrentSection(artifact, workspace!.getBoundingClientRect().top);
   requestAnimationFrame(() => {
@@ -3043,17 +3398,22 @@ async function showError(response: any) {
   setBusy(false);
 }
 
-// A Markdown or text file's sheet: the file as rendered, and for a store artifact the line above it that shows its changes, on the rendered blocks or as numbered source lines.
+// A Markdown or text file's sheet: the file as rendered, and for a store artifact the line above it that names the version it compares with and shows its changes.
+// A store artifact's document takes notes: each top-level block carries its number, the document keeps the notes' gutter, and the notes whose text is gone follow it.
+// Its change marks show on that same document, so notes stay at their blocks while the changes show; only the numbered source lines leave the notes out.
 function documentSheet(data: any, state: any) {
   const options = markdownOptions(data.path, data.links);
-  const changes = artifactChangesView(data, state, (content: any) => renderText(data.path, content, options));
-  return `${changes.row}<section class="document-sheet">${changes.body ?? `<prism-doc class="document-content">${renderText(data.path, data.content, options)}</prism-doc>`}</section>`;
+  const notesOptions = data.artifact ? { ...options, blocks: true } : options;
+  const changes = artifactChangesView(data, state, (content: any) => renderText(data.path, content, notesOptions));
+  const notes = Boolean(data.artifact) && !changes.body;
+  const doc = `<prism-doc class="document-content"${notes ? " notes" : ""}${changes.marked !== null ? " data-diff-view" : ""}>${changes.marked ?? renderText(data.path, data.content, notesOptions)}</prism-doc>${notes ? "<div data-notes-after></div>" : ""}`;
+  return `${changes.row}<section class="document-sheet">${changes.body ?? doc}</section>`;
 }
 
 // Showing or hiding a file's changes, or choosing how they show, draws the page again and keeps the choice in the file's view state.
 function bindChanges(root: any, state: any, path: any) {
   const redraw = () => { lastSnapshot = ""; void showArtifact(path); };
-  root.querySelector("[data-changes-toggle]")?.addEventListener("click", () => { state.changesShown = !state.changesShown; redraw(); });
+  root.querySelector("[data-changes-toggle]")?.addEventListener("click", (event: any) => { state.changesShown = event.currentTarget.getAttribute("aria-pressed") !== "true"; redraw(); });
   root.querySelector("[data-changes-as]")?.addEventListener("change", (event: any) => { state.changesAs = event.detail?.value === "source" ? "source" : "rendered"; redraw(); });
 }
 
@@ -3096,6 +3456,12 @@ async function showEntity(path: any, { check = false }: any = {}) {
     setBusy(false);
     return;
   }
+  // The Code page that opened this code file in place already shows it, so the entity's answer draws nothing again.
+  if (entity.kind === "code" && renderedPath === path && showsCodeFile(path, entity)) {
+    lastSnapshot = snapshot;
+    setBusy(false);
+    return;
+  }
   lastSnapshot = snapshot;
   const label = entityLabel(entity);
   const state = viewState(path);
@@ -3124,9 +3490,8 @@ async function showEntity(path: any, { check = false }: any = {}) {
   container.className = "structured-view";
   memory.stage.appendChild(container);
   await renderEntity(container, entity, { ...viewContext(path, state), renderMarkdown: (source: any, basePath = null) => renderText("document.md", source, markdownOptions(basePath)),
-    // The Code page turns a repository's code content on or off with the tab's write session, and then reads the page again.
+    // Whether the tab holds a write session, which the views that offer a change read; the Code page offers none, since Prism keeps every repository's code.
     canWrite: () => Boolean(writeSession()),
-    setCode: (repository: string, enabled: any) => setCodeContent(repository, enabled),
     // The Code page reads the narrowing the place shows, the person's quiet-branch preferences, the place's work and branches, and opens a file's address.
     codeNarrowing: () => codeNarrowed,
     codeQuery,
@@ -3134,9 +3499,11 @@ async function showEntity(path: any, { check = false }: any = {}) {
     narrowingLabel: (ref: string) => currentContext?.ref === ref ? currentContext.value.trail.at(-1)?.label ?? null : null,
     pageHref,
     openRef: (ref: string, options: any = {}) => openRef(ref, options),
+    // A Code page that opened another file in place reads the address it now shows.
     refresh: () => {
       lastSnapshot = "";
-      if (path === selectedPath) void showArtifact(path);
+      const shown = entity.kind === "code" && renderedPath && placeOf(renderedPath) === "code" ? renderedPath : path;
+      if (shown === selectedPath) void showArtifact(shown);
     } });
   endRebuild(memory);
 }
@@ -3222,13 +3589,11 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   }
   const data = codeCloneRead(await response.json());
   const state = viewState(data.path);
-  // A Review card that lists further comment reads reads them all again with the first, so its list stays the file's first comments as they now are.
-  const readPage = (commentOffset: any) => fetchJson(`./api/artifact?${artifactQuery(data.path)}&commentOffset=${commentOffset}`);
-  if (data.artifact && (state.commentReads ?? 1) > 1) {
-    const listed = await readListedComments(data.artifact, state, readPage).catch(() => null);
+  // A read carries at most 20 notes, so the page reads the rest from each read's nextNoteOffset; reads that a change between them made disagree are left until the next poll.
+  if (data.artifact?.nextNoteOffset != null) {
+    const all = await allNotes(data).catch(() => null);
     if (path !== selectedPath) return;
-    // Reads that never agreed, or failed, leave the card as it is until the next redraw; a card not shown yet lists the first read alone.
-    if (listed) data.artifact = listed;
+    if (all) data.artifact = all;
     else if (renderedPath === path) { setBusy(false); return; }
   }
   const snapshot = JSON.stringify(data);
@@ -3260,51 +3625,106 @@ async function showArtifact(path: any, { check = false }: any = {}) {
         <h1${named.code ? " data-code-subject" : ""}>${escapeHtml(heading)}</h1>
         ${named.code ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.path)}</p>` : ""}
         ${data.location ? `<p class="artifact-path" data-code-subject>${escapeHtml(data.location)}</p>` : ""}
+        ${migrationSourcesHtml(data)}
+        ${migrationTargetsHtml(data)}
       </div>
       <div class="artifact-meta">
+        ${proposedChipHtml(data)}
         ${data.scope ? `<prism-chip tone="accent" data-scope-label tip="The scope that holds this artifact in the record store">${escapeHtml(data.scope.label)}</prism-chip>` : ""}
         ${data.unresolvedLinks ? `<prism-chip tone="warning" tip="Links in this file that name no artifact in the record store and no file">${escapeHtml(countText(data.unresolvedLinks, "link not found", "links not found"))}</prism-chip>` : ""}
         ${unavailableLinks(data) ? `<prism-chip tip="Links to code files that no checkout of their repository on this machine holds">${escapeHtml(countText(unavailableLinks(data), "code link not available on this machine", "code links not available on this machine"))}</prism-chip>` : ""}
         ${data.branch ? `<prism-chip data-branch-label tip="The branch of the repository's code clone that this file is read from">${escapeHtml(data.branch)}</prism-chip>` : ""}
         ${named.code || structured ? `<prism-chip>${escapeHtml(kind)}</prism-chip>` : ""}
         ${source ? "<prism-chip>Read-only</prism-chip>" : structured ? "" : `<prism-chip>${diagramLabel}</prism-chip>`}
+        ${data.artifact ? '<span class="artifact-notes" data-artifact-notes></span>' : ""}
       </div>
     </header>
-    ${formatBanner(data.format)}
+    ${proposedBannerHtml(data)}
+    ${data.artifact?.proposed ? "" : formatBanner(data.format)}
     ${migratedNote(data.artifact)}
     ${view ? viewNoteHtml(view, "view-note view-header-note") : ""}
+    ${approvalPanelHtml(data)}
     ${artifactReviewHtml(data, state)}
     <div class="document-history" data-shipped-history>${documentHistoryHtml(path)}</div>
     ${documentCard}`;
-  // A store artifact shows its review view above its content, and its comment form keeps an unsent comment across the page's live updates.
-  // More comments lists further comments in place, so the page takes what the card now lists as what it shows and redraws only when that changes.
+  // A store artifact shows its review view above its content, and its notes on the document once the page shows it.
   if (view) bindViewLinks(memory.stage, openClause);
-  mountArtifactReview(memory.stage, data, { actionApi, state, readPage, onListed: (listed: any) => { if (listed.path === selectedPath) lastSnapshot = JSON.stringify(listed); } });
+  mountArtifactReview(memory.stage, state);
+  // An approval that waits on the file is answered on its page, with the form Attention shows; the page reads the file again once the answer is recorded.
+  mountApprovalPanel(memory.stage, { data, api: actionApi, state, renderMarkdown: (source: any) => renderText("document.md", source, markdownOptions(null)), refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } });
+  // A format migration's proposed file is answered on its page: the banner accepts Prism's recommendations, and Prism's notes take each point's answer.
+  const migration = { api: actionApi, state, refresh: () => { lastSnapshot = ""; void showArtifact(data.path); } };
+  mountProposedBanner(memory.stage, data, migration);
+  // A source file's page asks whether to remove it and where its text with no place in the new files belongs.
+  mountMigrationSource(memory.stage, data, migration);
+  if (data.artifact) {
+    memory.afterSwap = () => mountDocumentNotes({
+      supplied: migrationNotes(data, migration),
+      path: data.path,
+      data,
+      root: artifact!,
+      actionApi,
+      state,
+      refresh: () => { lastSnapshot = ""; void showArtifact(data.path); },
+      fetchJson,
+      openRef: (ref: string) => openRef(ref),
+      mentionSessions: () => actionApi.mentionSessions()
+    });
+  }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
   if (structured) {
     const container = document.createElement("div");
     container.className = "structured-view";
-    memory.stage.appendChild(container);
+    // A structured view of a store artifact, such as an API view, is one block that takes notes as a whole, which follow it.
+    if (data.artifact) memory.stage.append(fileBlock(container));
+    else memory.stage.appendChild(container);
     await renderView(container, data, viewContext(data.path, state));
     endRebuild(memory);
     return;
   }
+  // A diagram view in the record store is one block that takes notes as a whole, which follow it.
+  const block = data.artifact && data.path.toLowerCase().endsWith(".puml") ? element("div", "md-block") : null;
+  if (block) memory.stage.append(fileBlock(block));
   for (const diagram of data.diagrams) {
     const section = diagramCard(diagram);
-    memory.stage.appendChild(section);
+    (block ?? memory.stage).appendChild(section);
     await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section);
   }
   endRebuild(memory);
 }
 
-// Turn a repository's code content on or off, answering { message } when the app refused it.
-async function setCodeContent(repository: string, enabled: any) {
-  if (!requireApp()) return null;
-  const response = await fetch(`./api/code/${encodeURIComponent(repository)}`, { method: "PUT", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify({ enabled }) });
-  const answer = await response.json().catch(() => ({ message: "The review app returned an unreadable answer." }));
-  if (!response.ok) return { message: answer.message ?? "The review app could not change the code content." };
-  return answer.code?.state === "unreachable" ? { message: answer.code.message } : null;
+// A non-Markdown store artifact's view as its one block 0 in a notes-mode document, followed by the place its notes show.
+function fileBlock(content: HTMLElement) {
+  const holder = element("prism-doc", "diagram-notes");
+  holder.setAttribute("notes", "");
+  const block = content.classList.contains("md-block") ? content : element("div", "md-block");
+  if (block !== content) block.append(content);
+  block.dataset.block = "0";
+  holder.append(block);
+  const after = element("div", "");
+  after.dataset.notesAfter = "";
+  const fragment = document.createDocumentFragment();
+  fragment.append(holder, after);
+  return fragment;
+}
+
+// Every note of a store artifact, read 20 at a time from the first read's nextNoteOffset; reads that disagree on the count or list a note twice answer null.
+async function allNotes(data: any) {
+  const notes = [...(data.artifact.notes ?? [])];
+  const ids = new Set(notes.map((note: any) => note.id));
+  let next = data.artifact.nextNoteOffset;
+  while (next !== null && next !== undefined) {
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
+    for (const note of read.notes ?? []) {
+      if (ids.has(note.id)) return null;
+      ids.add(note.id);
+      notes.push(note);
+    }
+    next = read.nextNoteOffset;
+  }
+  return { ...data.artifact, notes, nextNoteOffset: null };
 }
 
 // A code file read from a repository's code clone names its path below the repository and its branch, so the page shows it as a read-only source file by its ref.
@@ -3314,9 +3734,7 @@ function codeCloneRead(data: any) {
 }
 
 const KIND_LABELS: Record<string, any> = {
-  "change-map": "Change map",
   "review-ledger": "Review ledger",
-  "coordination-state": "Coordination state",
   json: "JSON artifact"
 };
 
@@ -3465,7 +3883,7 @@ let recordStoreStatus: any = null;
 
 // The record store and its sync live in the status bar: where records live, and the sync state, which opens details with every saved conflict.
 function renderStoreSync(data: any) {
-  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync);
+  recordStoreStatus?.update(data.recordStore, data.storeSync, data.sync, data.storeFormat);
 }
 
 startSettings();
@@ -3539,10 +3957,17 @@ function setSidebarWidth(width: any, { remember = false }: any = {}) {
   if (Number.isFinite(width)) shell!.style.setProperty("--sidebar-width", `${width}px`);
   else shell!.style.removeProperty("--sidebar-width");
   // The width is the sidebar's column, the sidebar and the gap after it, as the person sees the edge move.
-  const shown = sidebar!.getBoundingClientRect().width;
-  const column = shown ? shown + parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0") : width;
+  // While dragging, the column follows the reported width without measuring, since a measure would lay out the whole page on every move;
+  // the measure runs once the drag ends or the width resets, and catches any clamp the stylesheet applies.
+  const measure = remember || !Number.isFinite(width);
+  const shown = measure ? sidebar!.getBoundingClientRect().width : 0;
+  const column = shown ? shown + sidebarGap() : width;
   sidebarResizer!.setAttribute("value", String(Math.round(column || 0) || ""));
   if (remember) void setPreference("sidebar.width", Number.isFinite(width) ? width : null).catch(() => showToast("The sidebar's width changed here, but the review app could not store it."));
+}
+// The gap after the sidebar, which only a measure reads.
+function sidebarGap() {
+  return parseFloat(getComputedStyle((sidebar as any)).marginInlineEnd || "0");
 }
 sidebarResizer!.addEventListener("prism-resize", (event) => setSidebarWidth((event as any).detail.width, { remember: (event as any).detail.done }));
 sidebarResizer!.addEventListener("prism-resize-reset", () => setSidebarWidth(null, { remember: true }));
@@ -3624,9 +4049,18 @@ function watchDrawerWidth() {
 
 async function initialize() {
   await takeWriteGrant();
+  if (!writeSession()) readOnlyNotice();
   showLeftNotice();
+  // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
+  void harnesses.refresh();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
-  const [index] = await Promise.all([fetchJson("./api/index"), preferencesReady()]);
+  const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
+    // The records of a workspace whose folder is gone cannot be read, so its page says that the folder is missing when the app lists it so.
+    if (await openFolderMissing()) return null;
+    throw error;
+  }), preferencesReady()]);
+  if (index === null) return;
+  offerWriteTabButton(index.writeTab === true);
   if (index.workspace === null && !index.projectRoot) {
     showNoWorkspace();
     return;
@@ -3670,8 +4104,8 @@ async function initialize() {
   // A workspace that the app reads through its store's clone alone names no checkout, so the label shows the workspace alone.
   const storeOnly = data.checkout === null && Boolean(data.workspace?.id);
   thisWorkspace = data.checkout || storeOnly ? data.workspace : null;
-  if (storeOnly) setProjectLabel({ repository: data.workspace.name, worktree: null, branch: null, detached: false }, data.recordStore?.label ? `Store: ${data.recordStore.label}` : "", null);
-  else setProjectLabel(data.checkout ?? workspaceIdentity(data), data.projectRoot, thisWorkspace ? thisWorkspace.kind === "store" ? thisWorkspace.name : null : storeWorkspaceName(data.recordStore));
+  labelledProject = data;
+  showProjectLabel();
   thisProject = data;
   showPrivateServer(data.privateServer);
   let sectionFrame = 0;
@@ -3796,6 +4230,10 @@ async function initialize() {
     }
   });
   const showInPanel = (ref: any, anchor: any) => sidePanel.showFile(ref, anchor);
+  const openAsTab = (ref: any, anchor: any) => {
+    pendingAnchor = anchor ? { path: ref, anchor } : null;
+    openRef(ref, { keep: true });
+  };
   linkPreview = createLinkPreview({
     root: workspace,
     fetchJson,
@@ -3805,7 +4243,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => selectedPath,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   // Links inside the panel preview too, and a followed link replaces the panel's file, since the panel holds one item.
   panelPreview = createLinkPreview({
@@ -3817,7 +4256,8 @@ async function initialize() {
     drawDiagram: drawPlantUml,
     describe,
     currentPath: () => sidePanel.current()?.ref ?? null,
-    onShowInPanel: showInPanel
+    onShowInPanel: showInPanel,
+    onOpenAsTab: openAsTab
   });
   sidePanel.body.addEventListener("click", (event: any) => {
     const docLink = event.target.closest("a[data-doc-link], a[data-doc-anchor]");
@@ -3929,7 +4369,7 @@ async function initialize() {
       // Ctrl+, or Meta+, opens Settings, as the gear's tooltip says, and closes it again.
       event.preventDefault();
       if ((settingsDialog! as any).isOpen) (settingsDialog! as any).close();
-      else openSettings();
+      else openSettings(firstAdvised());
     } else if (event.key === "[" && !typing && !overlayOpen() && wideWindow.matches && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       setSidebarCollapsed(!shell!.classList.contains("sidebar-collapsed"));

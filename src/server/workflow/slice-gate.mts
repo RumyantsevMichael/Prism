@@ -1,24 +1,19 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, realpath, rm, stat, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { checkReviewGate } from "../review/review-ledger.mjs";
 import { RECORD_DIRECTORY } from "./record-store.mjs";
 import { acceptedDesign, checkFrozenTests, latestVerification, SliceDesignError, unfinishedFrozenTestsOfOthers } from "./slice-design.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import type { WorkflowConfig } from "./workflow-config.mjs";
+import { execGitAsync } from "../git.mjs";
 
 /** The part of a components declaration that a slice records with its start content. */
 export interface StartDeclaration { root: string; sharedPaths: string[]; components: { component: string; folder: string }[] }
 
-const execFileAsync = promisify(execFile);
-// Every Git call hides its console window, which Windows would otherwise open for a console program started by a process without one.
-const run = (command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; timeout?: number } = {}) => execFileAsync(command, args, { ...options, windowsHide: true });
-
 async function git(root: string, args: string[], env?: NodeJS.ProcessEnv, timeout = 0) {
-  const { stdout } = await run("git", args, { cwd: root, env, maxBuffer: 16 * 1024 * 1024, timeout });
+  const { stdout } = await execGitAsync(args, { cwd: root, env, maxBuffer: 16 * 1024 * 1024, timeout });
   return stdout.trim();
 }
 
@@ -74,8 +69,8 @@ export async function changedPaths(projectRoot: string, from: unknown, to: unkno
   try {
     const root = await realpath(projectRoot);
     const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-    const prefix = (await run("git", ["rev-parse", "--show-prefix"], { cwd: root, env, timeout: timeoutMs })).stdout.trim();
-    const { stdout } = await run("git", ["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...(prefix ? [`--relative=${prefix}`] : []), "--end-of-options", from, to], { cwd: root, env, maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs });
+    const prefix = (await execGitAsync(["rev-parse", "--show-prefix"], { cwd: root, env, timeout: timeoutMs })).stdout.trim();
+    const { stdout } = await execGitAsync(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...(prefix ? [`--relative=${prefix}`] : []), "--end-of-options", from, to], { cwd: root, env, maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs });
     return stdout.split("\0").filter(Boolean);
   } catch {
     return null;
@@ -86,7 +81,7 @@ export async function changedPaths(projectRoot: string, from: unknown, to: unkno
 export async function treeReadable(projectRoot: string, tree: string) {
   if (!treeId(tree)) return false;
   try {
-    await run("git", ["cat-file", "-e", `${tree}^{tree}`], { cwd: await realpath(projectRoot), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    await execGitAsync(["cat-file", "-e", `${tree}^{tree}`], { cwd: await realpath(projectRoot), env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
     return true;
   } catch {
     return false;
@@ -107,7 +102,7 @@ export async function setSliceRef(projectRoot: string, initiative: string, slice
   if (!treeId(tree)) return false;
   try {
     const root = await realpath(projectRoot);
-    await run("git", ["update-ref", `${sliceRefs(root, initiative, slice)}${name}`, tree], { cwd: root });
+    await execGitAsync(["update-ref", `${sliceRefs(root, initiative, slice)}${name}`, tree], { cwd: root });
     return true;
   } catch {
     return false;
@@ -118,8 +113,8 @@ export async function setSliceRef(projectRoot: string, initiative: string, slice
 export async function dropSliceRefs(projectRoot: string, initiative: string, slice: string) {
   try {
     const root = await realpath(projectRoot);
-    const { stdout } = await run("git", ["for-each-ref", "--format=%(refname)", sliceRefs(root, initiative, slice)], { cwd: root });
-    for (const name of stdout.split("\n").filter(Boolean)) await run("git", ["update-ref", "-d", name], { cwd: root });
+    const { stdout } = await execGitAsync(["for-each-ref", "--format=%(refname)", sliceRefs(root, initiative, slice)], { cwd: root });
+    for (const name of stdout.split("\n").filter(Boolean)) await execGitAsync(["update-ref", "-d", name], { cwd: root });
   } catch { /* A project without Git keeps no refs. */ }
 }
 

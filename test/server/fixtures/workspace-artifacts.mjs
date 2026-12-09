@@ -14,12 +14,21 @@ export async function isolateGit() {
   const environment = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-artifacts-env-")));
   await writeFile(path.join(environment, "gitconfig"), "");
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) delete process.env[name];
+  // Playwright finds its browsers under the home folder, so a script that a test starts with the private home still finds the ones installed for the real home.
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= playwrightBrowsers();
   Object.assign(process.env, {
     HOME: environment, GIT_CONFIG_GLOBAL: path.join(environment, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
     GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
   });
   delete process.env.CLAUDE_PLUGIN_DATA;
   return environment;
+}
+
+/** Where Playwright keeps its browsers for the real home on this platform. */
+function playwrightBrowsers() {
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
 }
 
 export const exists = (target) => access(target).then(() => true, () => false);
@@ -131,7 +140,11 @@ export async function checkout(machine, name, { files = {}, store, ...options } 
 }
 
 /** A Prism server for a checkout, with the machine's Prism application folder. */
+// The application folder of the machine whose server last started for each checkout, where the person's answers in that checkout's review browser are recorded.
+const applicationFolders = new Map();
+
 export function server(context, machine, root, options = {}) {
+  applicationFolders.set(path.resolve(root), options.appFolder ?? machine.app);
   return prismServer(context, root, { appFolder: machine.app, ...options });
 }
 
@@ -156,7 +169,9 @@ export function adrFile(title, status = "Proposed") {
 export async function reviewBrowser(context, root) {
   const { startReviewServer } = await import("../../../dist/server/review/review-server.mjs");
   const opened = [];
-  const review = await startReviewServer({ projectRoot: root, openBrowser: async (url) => { opened.push(url); return true; } });
+  // The person answers on the machine of the checkout's server, so the review page records each answer in that machine's application folder.
+  const folder = applicationFolders.get(path.resolve(root));
+  const review = await startReviewServer({ projectRoot: root, openBrowser: async (url) => { opened.push(url); return true; }, ...(folder ? { env: { ...process.env, PRISM_REVIEW_APP_DIR: folder } } : {}) });
   // The workspace's folder is removed after its servers stop, and Windows refuses to remove a folder this server still works in, so closeServers stops it too.
   context.after(closeWithServers(() => review.close()));
   await review.open([]);

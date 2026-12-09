@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { demoProject, escapes, launch, openPage, reviewUrl, serveProject, skip, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
+import { repainted } from "./fixtures/wait.mjs";
 
 const INITIATIVE = "retry-hardening";
 const SLICE = "timeout-retries";
@@ -46,7 +47,9 @@ async function sliceWithRun(root, { elsewhere = false } = {}) {
     checkout: { repository: null, remote: null, branch: "main", head: null, dirty: null, host: elsewhere ? "build-mac" : os.hostname().split(".")[0] },
     log: elsewhere ? `~/plugin-data/verification-logs/0123456789abcdef/${INITIATIVE}/${SLICE}/${id}.log` : log
   };
+  // The demo's own passing run is newer, so the slice keeps only this failed run.
   const runs = path.join(root, ".prism", "initiatives", INITIATIVE, "slices", SLICE, "runs");
+  await rm(runs, { recursive: true, force: true });
   await mkdir(runs, { recursive: true });
   await writeFile(path.join(runs, `${id}.json`), `${JSON.stringify(run, null, 2)}\n`);
 }
@@ -115,6 +118,8 @@ test("issue 382: another machine's run shows the kept output with where the full
   assert.match(note, /build-mac/);
   assert.match(note, /~\/plugin-data\/verification-logs\//);
   assert.match(await sheet.locator(".verification-log").innerText(), /^…/, "a partial log starts with an ellipsis");
+  // The sheet brings the log's end into view on the frame after it draws the log, so the note's place is read once the page has drawn again.
+  await repainted(page);
   assert.ok(await sheet.locator(".verification-log-note").evaluate((element) => { const box = element.getBoundingClientRect(); return box.bottom <= innerHeight + 1 && box.top >= 0; }), "the sheet opens at the end, where the note is");
   assert.deepEqual(await escapes(page, "#side-panel"), []);
   assert.deepEqual(page.errors, []);

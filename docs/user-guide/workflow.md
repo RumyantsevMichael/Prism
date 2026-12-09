@@ -12,7 +12,7 @@ Each slice is designed when it is next, implemented in fresh agent sessions agai
 | Run an initiative | `prism:orchestrate` | One root slice, then each slice in turn |
 | Design | `prism:design` | A frozen contract, probed assumptions, and failing acceptance tests, or a split into child slices |
 | Implement | `prism:implement` | Working code for one step of a designed slice, committed |
-| Verify | the Prism server | A recorded run of your test command |
+| Verify | the Prism server | A recorded run of the slice's discovered test command |
 | Review | `prism:review` | Independent findings on a verified slice whose design asks for review |
 | Refactor | `prism:refactor` | Relationship analysis, a desired model, and proposed or verified behavior-preserving changes |
 
@@ -37,6 +37,12 @@ Prism checks a proposal as soon as design makes it and keeps it pending until th
 Design splits a scope only with evidence Prism can check: a contract too large for one implementer to read, an unprobed assumption that one part settles, or your own request at the design gate.
 Each part of a split is designed only when the parts it depends on are done.
 A long initiative therefore never freezes a contract for work that is weeks away.
+
+When you approve new or amended requirements for an initiative that is already planned, add them to its roadmap entry first, and a design revision brings them into the slices.
+Inside `propose_design`, `set_requirements` `{ slug, requirements }` moves requirements among the scope and its slices that have not started, and a `split` may add a part to a slice that is already split, even beside done parts.
+Each split slice above the scope then takes the requirements its parts cover, so the initiative's root follows, and Prism still checks that each split's parts cover it exactly.
+A slice with an accepted design whose requirements change takes its design again in the same proposal, and done and started slices keep the requirements, designs, runs, and reviews they have.
+Prism refuses with `roadmap_requirements` a proposal whose root would gain a requirement that the roadmap entry does not hold, or drop one it still holds, and accepting a scope's proposal replaces the pending proposals of the slices inside it.
 
 A fitted slice has a contract that fixes everything a user or caller observes, a list of assumptions about the system that design either probed or made fail safe, and acceptance tests that fail until the behavior exists.
 The design also lists the files it expects to change, with the functions or types involved.
@@ -149,9 +155,11 @@ Whenever Prism checks a project's artifacts, through `check_artifacts`, Attentio
 A set is the requirement files, ADRs, or glossaries of one type in one scope that break the current version of their format and that no earlier run holds at their current version.
 Checking again starts no second run of a set, while an artifact that changes is held by no run at its new version, so the next check starts a run for it.
 `check_artifacts` lists, for each artifact, `migration`: the run that holds it at its current version, with its status and its failure or waiting reason, or null.
-A run's status is `starting`, `running`, `waiting-for-host`, `asking`, `continuing`, `applied`, or `failed`, and only `applied` and `failed` end it.
+An artifact that failed in its run is listed with the status `failed` and its own reason, whatever the run's status.
+A run's status is `starting`, `running`, `waiting-for-host`, `asking`, `continuing`, `applied`, `failed`, or `partly-applied`, and only `applied`, `failed`, and `partly-applied` end it.
 A run's `cause` is `format-update` when every artifact of its set conforms to an earlier version of its format, and `findings` otherwise.
-Read a run with `get_migration_run`, which lists its set with each artifact's current findings, its format migrations, its question, the person's answers, its result, and its failure.
+Read a run with `get_migration_run`, which lists its set with each artifact's current findings and outcome, its format migrations with each one's group, `continuingAt`, and outcome, its question, the person's answers, each with who gave it, when, and whether it took Prism's recommendation as `accepted`, the replaced answers as `answerHistory`, its result, and its failure.
+An outcome is null until the migration or artifact applied or failed, then `applied` with its time, or `failed` with its reason and time.
 A run is never a roadmap entry, an initiative, a slice, a claim, or a gate.
 
 Prism launches each new run's session on this computer at once, without asking, as a [launched session](review-browser.md#launched-sessions) of the checkout whose check found the set.
@@ -164,17 +172,21 @@ When the chosen host is not found or the choice cannot be read, the run starts o
 The session's only prompt is `/prism:migrate-artifact <run id>` for Claude Code, or `$prism:migrate-artifact <run id>` for Codex, so no artifact text reaches its command line or prompt.
 Once the host started, the run is `running` and `get_migration_run` names the session as `launch` with its id and host, and no second session of the run starts while it runs.
 When no host is available, the run waits as `waiting-for-host` with the reason `No host is available on this machine:` and each host's reason, and the next check of the project on a computer where a host is available launches it.
-When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, and it has proposed a format migration of every artifact of the set, Prism finishes the run itself, as `finish_migration_run` would, so the run asks you its question or applies.
-When such a session ends before it proposed a migration of every artifact, the run fails with `The run's session ended before the run finished:` and the session's last reason, and applies nothing.
-When Prism refused the session's last proposal, that reason starts with `Prism refused the session's last proposal:` and the refusal, so you see what stopped the session rather than only how it ended.
+When a run's session ends, by its exit, a host error, or a stop, while the run is still `starting`, `running`, or `continuing`, each artifact of the set that has no proposal fails with `The run's session ended before the run finished:` and the session's last reason.
+Prism then finishes the run itself, as `finish_migration_run` would, so each proposed file that is ready applies and the run asks you about the rest, or ends.
+When Prism refused the session's last proposal, the reason of those artifacts starts with `Prism refused the session's last proposal:` and the refusal, so you see what stopped the session rather than only how it ended.
 A session that ends after its run asked its question leaves the run `asking`.
-Once you answer a run's question, the run is `continuing`: Prism resumes its session with the same prompt, or launches a new one on an available host when it cannot be resumed, and the run waits as `waiting-for-host` when none is available.
-Your answer and the move to `continuing` are one write, so a continuation that cannot start fails the run with `The run could not continue after the answer:` and why, and you can run it again, while your answers stay recorded.
-Running a failed run again from its page in the review browser starts a new run with the cause `rerun` that holds the artifacts of the failed run's set that still break their format, and a run that is not failed, or that a later run of its set follows, cannot run again.
-An artifact has at most one open run: when it changes into a newer version that still breaks its format, its open run fails with a reason that names it, Prism stops that run's session on this computer, and a new run migrates the new version.
+You answer each point of a run's question on its own, and the answer records who gave it and when.
+Once you answer the last point of a file, that file and the files linked to it start to continue: each of their format migrations records `continuingAt`, the run is `continuing`, and Prism resumes its session with the same prompt, or launches a new one on an available host when it cannot be resumed, and the run waits as `waiting-for-host` when none is available.
+An answer that leaves a point of its file open changes neither the run's status nor its session.
+Your answer and the start of the file's continuation are one write, so a continuation that cannot start fails only the continuing files with `The run could not continue after the answer:` and why, while the files with open points keep asking and your answers stay recorded.
+When the run's session ends while a file continues, a continuing file that holds an answered leftover its session has not proposed again yet fails with the session's reason, a continuing file without one applies, and the files with open points keep asking.
+Running a failed or partly applied run again from its page in the review browser starts a new run with the cause `rerun` that holds the artifacts of the run's set that still break their format, so the files that applied are not run again, and a run that neither failed nor partly applied, or that a later run of its set follows, cannot run again.
+An artifact has at most one open run: when it changes into a newer version that still breaks its format, its open run fails everything that has not applied with a reason that names it, Prism stops that run's session on this computer, and a new run migrates the new version.
 The same happens when Prism's format for its type moves to a newer format version, such as after you update Prism: an open run at the earlier format version, also one that asks you a question, fails with `Prism's format for the run's artifacts moved on`, and the run of the newer format version takes over the artifact.
 Each such reason ends by naming the run that now migrates the artifact.
-A run whose session's supervision was lost, or whose session ended without reporting it, fails with that reason at the next check on the computer that ran it, and a run that never launched its session within 5 minutes fails with `The run's session never started:` and why.
+A run whose session's supervision was lost, or whose session ended without reporting it, fails what it has not applied with that reason at the next check on the computer that ran it, except that a continuing run's files apply or fail as when its session ends, and a run that never launched its session within 5 minutes fails with `The run's session never started:` and why.
+A file that applied before such an end stays applied, so the run ends `partly-applied` when some of its files applied.
 A run's session reads only, because it reads artifact text that others wrote.
 It works in an empty folder of its own outside the checkout and reads no file of the checkout, so it cannot copy a file such as `.env` or `.git/config` into the record store.
 It takes the target format's reference from the run, as the Prism that checks its proposals holds it, so it reads the same format wherever its host keeps the plugin.
@@ -203,50 +215,81 @@ The proposal settles a leftover or such an entry under `settled`, with the reaso
 A point that is neither settled nor asked refuses the proposal with `migration_unsettled`, which lists the points, after every other check.
 An `unknown` point says whether the target may keep the value unknown, which only a Draft requirement file or a Proposed ADR may.
 
-Once every artifact of the set has a proposal, the session calls `finish_migration_run`.
-When nothing was asked, Prism applies the run without a person.
-Otherwise it asks the person once, with every asked point of the run and each recommendation, and the run waits as `asking` until you answer it on the run's page in the review browser, as [Format migration runs](review-browser.md#format-migration-runs) describes.
-A run that asked once and still holds an unanswered point when it finishes again fails with `The run asked again after the person answered.`
-A run that cannot migrate its set is failed with `fail_migration_run` and a reason.
+Once every artifact of the set has a proposal or has failed, the session calls `finish_migration_run` while the run is still `starting`, `running`, or `continuing`, and otherwise reports the status that `fail_migration_run` returned, since a `fail_migration_run` with `artifacts` finishes the run itself once every other file has a proposal or has failed.
+A run applies file by file: each format migration forms a group with every other migration of the run that writes, removes, or takes text from an artifact it writes, removes, or takes text from, and today each group holds one format migration, since a run refuses proposals that would link two.
+Prism applies each group on its own, without a person, as soon as none of it was asked, or once it continues after you answered its last point.
+When groups still wait for answers, Prism first applies the ready ones, then asks the person once, with only the asked points of the waiting files and each recommendation, and the run waits as `asking` until you answer each point on the page of the file that asks it in the review browser, as [Format migration runs](review-browser.md#format-migration-runs) describes.
+You answer each point on its own with `Send answer`, or accept Prism's recommendations for each open point of a file in one step with `Accept Prism's recommendations`, which refuses with `invalid_input` and records nothing when a recommendation cannot stand as its point's answer, such as `unknown` in a decided file.
+You can change an answer until its file continues, and the run keeps the answer it replaced in its `answerHistory`.
+An answer to a point whose file already continues, applied, or failed is refused with `answer_closed`, which names who gave the recorded answer and when.
+While a file asks, `propose_migration` refuses a proposal of it, or of a file that its migration writes, removes, or takes text from, with `migration_asking`, naming the migration that asks.
+A continuing file whose answers place a leftover applies once the session proposed it again after it started to continue, and the run stays `continuing` until then.
+A continuing file whose new proposal holds a point that you were never asked fails with `The run asked again after the person answered.`, and the other files still apply or keep asking.
+A file with an open point never fails for it: the question stays as it was asked, and the run returns to `asking` once no file continues.
+The session fails a file that it cannot migrate with `fail_migration_run`, a reason, and that file under `artifacts`, and goes on with the others; `fail_migration_run` without `artifacts` fails every file that has not applied.
+A file that applied or failed takes no further proposal, refused with `migration_applied` or `migration_failed`, and no other source can be migrated into it, refused the same way.
+Once every file of the set has an outcome, the run ends `applied` when every file applied, `failed` when none did, and `partly-applied` otherwise.
+The failure of a failed or partly applied run is the one reason of its failed files, or each failed file's name and reason in turn when they differ.
 
-A run applies all its format migrations or none.
-It writes each migration's content with the person's chosen values and entries and with the migration's id after each glossary `Source: migration`, so the term's source is the run's format migration, and removes a separate source, since the answer gives every leftover a home before the source goes.
-A source or target that changed since its proposal, a target that the write check refuses, or a target that cannot be written fails the run with that reason and changes nothing, so a failed run applies nothing, and a checkout file the run wrote before a later step failed is put back.
+A group applies all its changes or none of them, and once applied it stays applied whatever happens to the run later.
+It writes each migration's content with the person's chosen values and entries and with the migration's id after each glossary `Source: migration`, so the term's source is the run's format migration, and removes a separate source once you answered its removal with `remove`, since the answers give every leftover a home before the source goes.
+A source or target that changed since its proposal, a target that the write check refuses, or a target that cannot be written fails only its group with that reason and changes nothing of it, and a checkout file the group wrote before a later step failed is put back.
 The write check of a run is strict: `unknown` stays only in a target that will be a Draft requirement file or a Proposed ADR.
-A run's record that changed after its proposals were checked, or whose paths leave the project, is refused with `record_invalid` or `invalid_input` and applies nothing.
+A run's record that changed after its proposals were checked, or whose paths leave the project, is refused with `record_invalid` or `invalid_input` and applies nothing more.
 A checkout file that a run writes or removes is left uncommitted in the working tree, for you to commit.
-Applying drops the reported findings of each artifact the run wrote.
+Applying a group drops the reported findings of each artifact it wrote or removed.
 
 In a project whose `.prism/workflow.md` names a record store, a requirement, ADR, or glossary target is a store artifact, and a source under a store artifact path is one too, while feature files and every other file stay in the checkout.
 A store target's `Status:` line must equal the status Prism recorded for it, or for a new one the recorded status of a store source of the same type, else `Draft` for a requirement and `Proposed` for an ADR.
-A run writes every store target and removes every store source it removes in one checked store update, so their comments, recorded statuses, and identities stay as `update_artifact` keeps them.
+Each group writes its store targets and removes the store sources it removes in one checked store update, so their comments, recorded statuses, and identities stay as `update_artifact` keeps them.
 An Approved or Accepted store artifact keeps its status, and its migrated bytes become its accepted version, which `get_artifact` attributes to the run as `acceptedFrom`.
-In a store that is a Git checkout, the run's store change is a commit of its own, `prism: format migration <run id>`, made without a person after the store's earlier changes; with store sync on, the sync pushes it.
+In a store that is a Git checkout, each group's store change is a commit of its own, `prism: format migration <run id>`, that holds only that group's files, made without a person when the group applies and after the store's earlier changes, so a run makes one such commit per group; with store sync on, the sync pushes it.
 With store sync on, a new run is confirmed with the store's remote, so a run of the same set that another machine recorded first is the one that stands, and an unreachable remote starts no run until the next check.
 Prism keeps each run under `format-migrations/`, in the store when one is configured, where its sync shares it, and under `.prism/format-migrations/` otherwise, where it stays on this machine and Git ignores it.
 
 ## Verification
 
 A slice whose design is accepted lists its frozen acceptance tests and says whether its implementation needs independent review.
-Before such a slice can be marked done, Prism runs your project's test command and records the run on the slice.
+Before such a slice can be marked done, Prism runs the slice's test command and records the run on the slice.
 The implementer asks for that run itself and fixes failures in its own session; when it finds the contract wrong, it reports the clauses instead, and the slice waits for a revised design.
-Configure the command in `.prism/workflow.md`:
 
-```markdown
-## Stack
-- Test command: npm test
-```
+### Discovered test commands
 
-A project with no tests yet, such as a new project, sets `- Test command: none yet`.
-Verification then refuses with `test_command_placeholder` instead of passing, and design puts the test runner and the real `Test command` line into the first slice, whose verification runs that command once it is set and you allow it.
-A no-op command such as `true` would let every slice pass without running its tests, so Prism never suggests one.
+You never write a test command.
+Before design proposes a plan, it reads each planned slice's component with `get_test_commands`, and for a component that has no command yet, whose command you rejected, whose needs were missing, or whose manifest files changed since its command was chosen, it runs `prism:discover-tests`.
+That agent reads the component's package manifests, build files, task runners, test runner configurations, and CI workflows, chooses the one command that runs all of the component's tests from its folder, checks on this machine each service, container, secret, or tool those tests need, and records the command with `record_test_command`, together with the files it read it from and its reason.
+The agent that implements a slice never chooses its command: Prism refuses `record_test_command` from an agent that verified that slice with `test_command_implementer`, and refuses a new command for a slice in progress with `test_command_fixed` unless its verification asked for one.
 
-A slice that records a [component](#components) runs that component's own `Test command` in the component's folder, or the `Test command` under `## Stack` in the project root when the component declares none.
-The root component, and a slice accepted before components existed, run the `Test command` under `## Stack` in the project root.
+Each component keeps its commands in a test command record, which every checkout that shares the record store reuses:
+
+- Under `conservative` autonomy a new command waits for you: the review app asks you to confirm it or reject it, showing the command, its component and folder, the files it came from, and the agent's reason.
+  A rejection with a note sends the note to a new discovery, and a newer discovery replaces a command you have not answered yet.
+- Under `broad` or `full` autonomy the command is used at once, and Prism records the decision with the agent's reason as a closed decision on the slice, so you can still read it on Attention.
+- When the tests need something the machine lacks, such as a database, a container runtime, or a secret, Prism names each missing need and asks you to provide it, and the agent never records a smaller command that leaves those tests out.
+- A component without tests is recorded as having none, and its slices never pass verification until a command is recorded, which happens once a slice adds a test runner and so changes the component's manifest files.
+
+Once you confirm a command, or autonomy decides it, later slices of the same component reuse it without a new discovery until one of the component's manifest files appears, disappears, or changes.
+A component's manifest files are the files its command came from and the package manifests, build files, and test runner configurations at the top level of its folder.
+A slice records its component's command when its design is accepted, or when it starts if a newer command was confirmed since, and a slice whose command still waits for your answer does not start, which `set_status` refuses with `test_command_unsettled`.
+Verification runs the command the slice recorded, in its folder, so a later change of the record or of a `Test command` line does not change what the slice proves.
+When the slice has no usable command, its command was rejected or misses a need, or the slice itself changed one of the manifest files, verification runs nothing and returns `test_command_needed` with the changed manifests, and the orchestrator has an agent other than the implementer discover the command again before the implementer verifies anew.
+A slice whose component has no tests is refused with `test_command_none`.
+Each result names how its command was chosen in `testCommand`, as `person`, `autonomy`, or `configuration`, and the slice it was first recorded for when it reuses another slice's command.
+
+A project set up by an earlier Prism may still state a `Test command` under `## Stack` or under a component in `## Components`.
+Such a line stays the configured command of its component until a discovered command is recorded for it, and `none yet` there means the component has no tests.
+A slice accepted before slices recorded their command runs that configured command: its component's own `Test command` in the component's folder, or the `Test command` under `## Stack` in the project root.
+
+### Where the command runs
+
 Each result names the command, the folder it runs in, as a project-relative path that is empty for the project root, and the slice's component.
 The folder is where the command really runs once symbolic links are followed, so a component folder that is a link to `lib/billing` runs, and is named, in `lib/billing`.
 
-The first run of a command in a folder on a machine asks you to allow that exact command in that folder, because it runs with your full rights outside any agent harness's sandbox, and a changed command, or the same command in another folder, asks again.
+Prism runs no sandbox of its own: the command always runs directly under the Prism server, with your rights.
+Where the agent's harness runs its commands without a sandbox, the command runs without a question, and where the Prism server itself already runs inside the harness's sandbox, the command runs there as it is.
+Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you to allow that exact command in that folder, because it would run with your full rights outside that sandbox, and a changed command, or the same command in another folder, asks again.
+Prism reads the harness's sandbox from `PRISM_HARNESS_SANDBOX` in the server's environment (`none`, `sandboxed`, or `inherited`), from the sandbox policy that Codex reports, or from Claude Code's `sandbox.enabled` setting, and each result carries it as `sandbox`.
+Where your sessions share Prism's personal server, which runs apart from the agent's harness, Prism reads these from the session's own environment, and a test command never runs inside the harness's sandbox, so `inherited`, or a sign that the harness started the session's Prism server in its sandbox, counts as `sandboxed` and asks.
 This ask is a `sandbox-exit` gate on Attention, and you answer it in a review app, on the machine that asked or on any other machine that shares the records.
 Where the session cannot reach a review app, as Prism reads it for [answering in the conversation](#answering-in-the-conversation), such as a Claude Code cloud session, the `approval_needed` result carries `chatApproval: true`, and the agent asks you in the conversation whether Prism may run that exact command in that folder.
 The agent passes your answer word for word as `chatApproval` with the gate, and Prism records it as an answer the agent quoted, which rests on the agent's word alone, closes the gate with the choice `allow`, and runs the command.
@@ -257,8 +300,10 @@ Your allow, in a review app or in the conversation, counts only on the machine w
 So the same records read on a teammate's machine ask again there, even though the gate and how it ended reach that machine through the record store.
 Prism keeps its own copy of each such question in this machine's `sandbox-asks.json` when it asks, and when you answer in this machine's review app, it keeps there the question and option as the page showed them.
 Your allow counts only when the page showed that question exactly, with Prism's own option labels: when an agent reworded the question or swapped its options, Prism closes the gate with a reason saying that the question shown did not match the one Prism asked, asks a new one, and runs nothing.
+Where the coordination state lives in the project, without a record store outside it, a sandboxed agent could write an answer there, so your allow counts only when this machine's review page kept what it showed as you answered: an allow that only the coordination state holds closes the gate with the reason `No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.`, and Prism asks a new question and runs nothing.
 The machine keeps an allow it counted, and an ask still waiting for you, also while the folder is away for a while, such as on a branch switch or an unmounted drive.
 An approval that an earlier release of Prism kept in `verification-approvals.json` in its local plugin data still counts, and Prism never changes that file.
+Where an earlier release recorded your answer to a question still open in `verification-approvals.json` under `gate-answers/` in Prism's [application folder](shared-records.md), Prism compares the question and option that record shows with the question that release asked, as above, and never writes or removes such a record.
 An approval you gave before components existed still allows that command in the project root.
 Each verification result and run record names the gate resolution that allowed its command in `allowedBy`, or `null` where no ask applied.
 The command runs with your shell in its folder and the environment of the Prism server, except `NODE_USE_ENV_PROXY`, which Prism sets only for its own downloads, and the plugin directories that the agent host sets for Prism, such as `CLAUDE_PLUGIN_DATA`.
@@ -354,7 +399,6 @@ A repository can declare its packages as components in `.prism/workflow.md`, so 
 ```markdown
 ## Components
 - billing: packages/billing
-  - Test command: npm test
   - Depends on: shared, portal/site
 - shared: packages/shared/
 - Shared paths: package-lock.json, config/shared/
@@ -362,10 +406,10 @@ A repository can declare its packages as components in `.prism/workflow.md`, so 
 
 Each top-level item names a component and its folder, relative to the project root, with forward slashes and without `.` or `..` segments; a trailing `/` is ignored, and the folder need not exist yet.
 A name has 1 to 64 lowercase letters, digits, hyphens, or underscores, and starts and ends with a letter or digit.
-The nested `Test command` and `Depends on` items are optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
-[Verification](#verification) runs a slice's component's test command in the component's folder.
+The nested `Depends on` item, and a `Test command` item that an earlier setup wrote, are optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
+[Verification](#verification) runs a slice's component's discovered test command in the folder it was recorded for.
 
-Every file outside the declared folders belongs to the root component, which is named after the repository and tests with the `Test command` under `## Stack`.
+Every file outside the declared folders belongs to the root component, which is named after the repository and whose configured command is the `Test command` under `## Stack`, when one is stated.
 A repository that declares no components is its root component alone.
 A file belongs to the component whose folder holds it, so `packages/billing-extra/a.mjs` lies outside `packages/billing`.
 Any slice may change a file under a `Shared paths` entry, which is a file or a folder with everything inside it.
@@ -432,11 +476,17 @@ A scope inside one component runs them too, while a leaf without a component, a 
 When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and nothing is recorded.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 
-Each dependent runs its own `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none, and each distinct command and folder runs once.
+Each dependent runs the command of its component's latest confirmed or decided test command record entry whose manifest files have not changed since, in that entry's folder, and a component without entries runs its configured `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none.
+Each distinct command and folder runs once.
 The commands run in dependency order, each in the place of the first dependent that uses it.
-Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order that has no command, a missing folder, or a folder that leads outside the project.
+While a dependent has no command, one that waits for your confirmation, one you rejected, one whose needs are missing, or one whose manifest files changed, Prism asks nothing and runs nothing, and the result is `test_command_needed` with `scope` and `components`, one `{ component, state, gate, changedManifests, missing }` per such dependent.
+An agent other than the implementer then discovers each one's command and records it with `record_test_command`, naming the done scope as `slice`, and once you confirm it or autonomy decides it the next dependents' run runs it.
+A dependent whose component is recorded as having no tests runs nothing, is listed with status `no_tests`, and blocks nothing, neither the run nor `ship`.
+Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order whose folder is missing or leads outside the project.
 
-One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
+Each command of a result and of the run record carries `testCommand` `{ command, folder, component, chosenBy, gate, from }` as a slice's verification does, naming the first component that uses it, and `sandbox` `{ state, harness, source, kept }` for the calling harness.
+Where the harness runs its agent without a sandbox, or the Prism server runs inside that sandbox, the commands run without a question.
+Otherwise one approval question lists every command and folder that you have not allowed yet, with the components each one tests and why Prism asks, and the result is `approval_needed` with `commands`, each `{ command, folder, components, testCommand, sandbox }`, where `sandbox.kept` is `null` and `sandbox.reason` is `sandboxed` or `unknown`.
 Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
 You answer it in a review app, or in the conversation where no review app is reachable, as a slice's ask, and allowing it allows each listed command in its folder on the machine that asked, so later runs there ask only about new commands or folders.
 Each command in the result names the resolution that allowed it in `allowedBy`, or `null` for a declined command.
@@ -447,7 +497,8 @@ A repeated call with the gate of a finished run that declined commands returns t
 A call with the gate of a finished run whose commands were all allowed runs the dependents again, and any call with another gate or none forgets the declined run, so a later call with its gate asks or runs instead of returning it.
 
 The run is recorded on the scope, and its result has `status` `passed` when every dependent passed and `failed` otherwise, with `components` in run order as `{ name, folder, command, status }`, `blocked` naming each dependent that failed or was declined, and `run`, the record of the run.
-A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
+An allowed command that ran carries `sandbox.kept` `approved`, one that needed no question `none` or `inherited`, and a declined one `null` with its reason.
+A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent that has tests.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 
 `update_roadmap` refuses to `ship` the initiative with `dependents_blocked` while a scope has dependents, by the current declaration, whose latest dependents' run did not pass or did not run each of them.
@@ -523,7 +574,7 @@ An initiative with no slice document in the checkout records nothing until a rea
 A copy of a document without the mark, as on a branch from before the ship commit, is not a change.
 
 A shipped initiative's records stay, and every request to change its state is refused with `initiative_shipped` before every check except argument validation and the check of what the request cites, naming the initiative and its ship time in `shippedAt`.
-The refusal covers every `update_initiative` operation, `remove_records` included, as well as `update_coordination_state`, `checkpoint_pause`, `update_review`, `verify_slice` with `contractDefects` or `dependents` too, `update_design_view`, and `update_change_map`, and it changes no record and no project file.
+The refusal covers every `update_initiative` operation, `remove_records` included, as well as `update_coordination_state`, `checkpoint_pause`, `update_review`, `verify_slice` with `contractDefects` or `dependents` too, and `update_design_view`, and it changes no record and no project file.
 Start new work on a shipped initiative as a new initiative that references it.
 `remove_records` still removes the records of a superseded initiative.
 
@@ -717,15 +768,104 @@ Records keep working locally when Git, the network, or the upstream is unavailab
 Without `Store sync: on`, Prism never runs Git in a path store.
 See [Share Prism state across worktrees and machines](shared-records.md) for setup, conflicts, sync status, and cloud sessions.
 
+### YAML configuration
+
+A repository can keep its configuration in `.prism/workflow.yaml` instead of `.prism/workflow.md`.
+When the checkout holds `.prism/workflow.yaml`, Prism reads only that file and reports `config_markdown_ignored` while a `.prism/workflow.md` sits beside it.
+A checkout with only `.prism/workflow.md` keeps working as before, so nothing changes until a repository moves to YAML.
+
+The file is one YAML mapping that starts with `schemaVersion: 1`:
+
+```yaml
+schemaVersion: 1
+repository: api
+store: git@github.com:you/prism-store.git
+paths:
+  plans: docs/plans
+stack:
+  testCommand: npm test
+verification: |
+  Run the API against the fixtures.
+components:
+  billing:
+    folder: packages/billing
+    testCommand: npm test
+    dependsOn: [shared]
+  shared:
+    folder: packages/shared
+sharedPaths: [package-lock.json]
+```
+
+Its keys are `repository`, `store`, `storeSync`, `paths` (`requirements`, `adrs`, `plans`, `features`, `roadmap`, `glossary`, `userGuide`, `productStrategy`), `stack` (`languages`, `testCommand`, `bddHarness`, `typecheck`, `lint`), `repositoryIntelligence.codenibCommand`, `verification`, `components`, `sharedPaths`, `interaction`, `notes`, and `project`.
+`project` holds the project-wide settings, `product` (`name`, `description`), `tracker` (`kind`, `address`, `labels`), `commits` (`scopes`, `notes`), `constraints`, and `runStatistics.collection`, and Prism reads it only when the file names no record store.
+`tracker.kind` is `github`, `gitlab`, `jira`, `linear`, or `other`, and `tracker.address` is the https address of the project in that tracker, such as `https://github.com/acme/exports/issues`.
+`tracker.labels` and `commits.scopes` are lists, such as `labels: [type:bug, area:exports]`.
+A `tracker.system` text that an earlier Prism wrote still reads as a kind by its first word, such as `GitHub issues` as `github`, while the file holds no `tracker.kind`.
+`verification` and `project.constraints` take any number of lines, and `interaction` records the repository's values of the [personal settings](#personal-settings) by their names, such as `reviewBrowser: external`.
+Prism keeps a top-level key it does not know and lists it, but never reads it as a setting.
+
+The file's JSON Schema ships with Prism at `dist/server/workflow/workflow-config.schema.json`, and every review app serves it at `<review URL>/schemas/workflow-config.schema.json`, which an editor can use to check the file as you type.
+A file that is not valid YAML, is not a mapping, has no `schemaVersion`, or breaks the schema is refused with `config_invalid`, and another `schemaVersion` with `config_unsupported`, each naming the file, line, and column of the first problem, by every Prism tool that reads the configuration.
+
+Agents read every setting through Prism's `get_project_settings` tool, which answers each setting's effective value, where a change of it is kept, and whether the value came from the file, the record store, or a default, whichever file gave it.
+Each setting also carries its label and a one- or two-sentence description of what it is for.
+
+#### Where each setting is kept
+
+Settings that name the code, its folders, its commands, and its store are code-bound and stay in the repository's `.prism/workflow.yaml`: the repository name, the record store and store sync, the paths, the stack, the CodeNib command, verification, components, and shared paths.
+The product name and description, the tracker and its labels, the commit scopes and notes, the constraints, and run statistics are project-wide.
+When the YAML configuration names a record store, Prism keeps the project-wide settings once in that store, for every repository and branch of the workspace, and store sync carries a change to every machine that shares the store.
+A `project` key in such a file is ignored, and `get_project_settings` reports `project_settings_in_store`.
+Without a store, each repository keeps its project-wide settings under `project` in its own file.
+A Markdown configuration keeps reading its project-wide settings from `.prism/workflow.md`, whatever the store holds.
+
+#### Change a setting
+
+Ask the agent to change a setting, and it uses Prism's `update_project_settings` tool, which writes each setting where it is kept and applies all of a request's changes or none.
+A code-bound change rewrites only the bytes of that value in `.prism/workflow.yaml`, so your comments, spacing, key order, quoting, and keys Prism does not know stay as you wrote them, and the change stays uncommitted for you to review and commit.
+A checkout without a configuration gets a new `.prism/workflow.yaml` that starts with `schemaVersion: 1`.
+A project-wide change goes to the record store, which records each change's key, the value before and after, the time, and whether an agent or the review app made it.
+Setting a value to null clears it, so its default applies.
+A list setting takes a list, or a text that Prism splits at commas and line breaks, so `api, web` sets the scopes `api` and `web`, and the empty list clears it.
+
+Prism refuses a change, and writes nothing, when:
+
+- the settings changed since the agent read them (`settings_changed`), so it reads them again first;
+- the key is not a setting (`setting_unknown`);
+- the value breaks a rule (`setting_invalid`), such as a line break in a one-line setting, an issue label or commit scope that is empty, longer than 100 characters, padded with spaces, or listed twice (`list_item`), a tracker address that is not an https address of a project in the chosen tracker or has no tracker chosen (`tracker_address`), an absolute path or one that leaves the project, a repository or component name outside the name form, a store address that carries a user name, password, or token, or components that overlap, depend on an unknown component, or depend on each other in a cycle;
+- the configuration is still `.prism/workflow.md` (`conversion_required`), which you [convert](#convert-a-markdown-configuration) first;
+- the value, or the mapping that would hold a new key, is written in flow style, behind an anchor or alias, or with a tag (`config_edit_unsupported`), which you change by hand.
+
+#### Convert a Markdown configuration
+
+A checkout whose configuration is still `.prism/workflow.md` converts it to `.prism/workflow.yaml` only when you ask for it, and then the agent calls `update_project_settings` with `{ op: "convert" }`.
+Before that, `get_project_settings` answers the conversion's preview without writing anything: the keys it would write to the file, the keys it would write to the record store, the personal settings you would adopt, and how many notes entries it would keep.
+
+A conversion moves each line of `.prism/workflow.md` to one place:
+
+- every code-bound setting the file gives a value goes to `.prism/workflow.yaml`, which starts with `schemaVersion: 1`;
+- each project-wide setting goes to the record store when the configuration names one and the store holds no value for it yet, and under `project` in the file when it names none;
+- when the store already holds another value for a project-wide setting, the store keeps its value, and the repository's line is kept in `notes` under the section `<Section> (this repository's value before conversion)`;
+- the `## Interaction` lines that record one of your personal settings are copied under `interaction` in the file, and you adopt them as your own, as a read of the project's personal settings does;
+- the `## Tracker` `System` line becomes the tracker's kind by its first word, and a `System` line that says more than a tracker's name, such as `GitHub issues plus a spreadsheet`, is also kept word for word in `notes` under `Tracker`, while the `Labels` and `## Commits` `Scopes` lines become lists split at commas;
+- every other non-blank line, such as prose, a heading above the first section, a section Prism does not read, a label it does not know, or a value it cannot read, is kept word for word in `notes`, one entry per section in the order the file holds them.
+
+The conversion then removes `.prism/workflow.md` and leaves both changes uncommitted, so you review and commit them yourself.
+Every setting keeps the value it had, apart from a project-wide setting whose different value the store kept.
+A `## Components` section that Prism refuses, such as two components whose folders overlap, refuses the conversion with that component refusal, and nothing is written.
+
 ## Set up a project
 
-`prism:setup` writes `.prism/workflow.md` by asking you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm.
-It covers whether the project is new or existing, the stack and test command, a shared store with this repository's name and the workspace name, components, the tracker and commit conventions, how questions reach you, and project constraints.
-How questions reach you, the review browser, whether it opens at session start, and whether a new conversation offers Prism are your [personal settings](#personal-settings), so setup saves them for you on this machine and writes no `## Interaction` section into `.prism/workflow.md`.
+`prism:setup` asks you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm, and then writes your answers through Prism's `update_project_settings` tool, never by editing a configuration file itself.
+A new project gets a `.prism/workflow.yaml`, each setting goes where [it is kept](#where-each-setting-is-kept), and the repository's changes stay uncommitted for you to review and commit.
+It covers whether the project is new or existing, the stack, a shared store with this repository's name and the workspace name, components, the tracker and commit conventions, how questions reach you, and project constraints.
+How questions reach you, the review browser, whether it opens at session start, and whether a new conversation offers Prism are your [personal settings](#personal-settings), so setup saves them for you on this machine with `update_personal_settings` and writes none of them into the project's settings.
 In Claude Code the questions use the structured question prompt; elsewhere they are numbered options in the message.
+Setup never asks for a test command, because design [discovers each one](#discovered-test-commands), and it keeps any `Test command` line or `testCommand` value that an earlier setup wrote.
 
-Setup stays the owner of `.prism/workflow.md` after the first run.
-Run it again, or the agent runs it for you, when you add a test, lint, or BDD tool, when a project with no tests gets its first test runner, when you bring in another repository, or when Prism reports a setting or record from an earlier version.
+When the project's configuration is still `.prism/workflow.md`, setup first shows you the [conversion's](#convert-a-markdown-configuration) preview in words, what moves to the file, what moves to the record store, which personal settings you adopt, and how many notes it keeps, and converts only after you agree, because Prism changes no setting of a Markdown configuration.
+Setup stays the owner of the project's settings after the first run.
+Run it again, or the agent runs it for you, when you add a lint or BDD tool, when you bring in another repository, or when Prism reports a setting or record from an earlier version.
 During an orchestrated run, the orchestrator runs setup between slices in a child agent and asks you its questions on Attention.
 Setup never adds a component declaration, store, or repository name that you did not approve.
 
@@ -761,7 +901,7 @@ In Codex the offer needs Prism's hooks to be trusted through `/hooks`, like gate
 
 ## Migrate an older setup
 
-Prism no longer reads `.claude/workflow-config.md`, and `prism:setup` migrates its values into `.prism/workflow.md` without changing the old file.
+Prism no longer reads `.claude/workflow-config.md`, and `prism:setup` migrates its values into the project's settings without changing the old file.
 On resume, orchestration imports a legacy `map.puml` into the initiative record.
 `prism:setup` proposes a roadmap record from a legacy roadmap and replaces the hand-written roadmap Markdown only after you accept it.
 An initiative that the legacy roadmap lists as shipped is recorded as shipped before Prism, without the ship gate, since it has no slices or verification runs to confirm, and the setup report names each one.

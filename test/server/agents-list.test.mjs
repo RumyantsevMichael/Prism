@@ -12,8 +12,7 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-a
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
-const FIELDS = ["id", "kind", "group", "name", "harness", "model", "session", "initiative", "slice", "activity", "state", "reason", "expiresAt", "launch", "action"];
+const FIELDS = ["id", "kind", "group", "name", "harness", "client", "label", "model", "session", "initiative", "slice", "activity", "state", "reason", "expiresAt", "launch", "action"];
 const LAUNCH_FIELDS = ["id", "launchedAt", "runningMs", "runs", "endedAt", "exit", "resumeCommand", "waitingGate"];
 
 // A failed launch, a waiting one that holds a claim, a running one, and claims of other sessions: two live, one without a harness, and one expired.
@@ -45,7 +44,7 @@ const listed = async (s) => {
   return answer.json;
 };
 
-test("§10 §11 §12 each agent is one entry, in groups by what needs the person, and a launch shows once with the claim it holds", { skip: posixOnly, timeout: 90000 }, async (t) => {
+test("§10 §11 §12 each agent is one entry, in groups by what needs the person, and a launch shows once with the claim it holds", { timeout: 90000 }, async (t) => {
   const s = await busyProject(t);
   const { agents } = await waitFor(async () => {
     const body = await listed(s);
@@ -89,7 +88,7 @@ test("§10 §11 §12 each agent is one entry, in groups by what needs the person
   assert.equal(text.includes(CODEX_THREAD), false, "a running Codex session shows no thread id");
 });
 
-test("§13 the counts sum each group, count a launch once with its claim, and count working agents", { skip: posixOnly, timeout: 90000 }, async (t) => {
+test("§13 the counts sum each group, count a launch once with its claim, and count working agents", { timeout: 90000 }, async (t) => {
   const s = await busyProject(t);
   const { counts } = await waitFor(async () => {
     const body = await listed(s);
@@ -99,7 +98,7 @@ test("§13 the counts sum each group, count a launch once with its claim, and co
     "working: the waiting and the running launch, and the two live claims no launch holds");
 });
 
-test("§10 §13 with nothing launched and no claims the list is empty, and it needs no write session", { skip: posixOnly, timeout: 60000 }, async (t) => {
+test("§10 §13 with nothing launched and no claims the list is empty, and it needs no write session", { timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, {});
   const answer = await get(s.base, "api/agents");
   assert.equal(answer.status, 200, answer.text);

@@ -621,7 +621,7 @@ function droppedGates(before: any, replacement: any) {
   return dropped.map((gate: any) => closedGate(gate, null));
 }
 
-function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative") {
+function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative", prism = false) {
   const next = [...pending];
   const opened: any[] = [];
   const closed: any[] = [];
@@ -673,7 +673,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      const { gate, choice } = decidedGate(operation, index, autonomy);
+      const { gate, choice } = decidedGate(operation, index, autonomy, prism);
       decided.set(gate.id, choice);
       closed.push(gate);
     } else if (operation.op === "resolve") {
@@ -728,12 +728,13 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
 // Under autonomy a run decides by itself what that autonomy covers: full autonomy an undoable step, kept as a closed decision gate
 // with the run's choice and reason, and broad or full autonomy a design gate, kept as a closed visual-review gate with no choice,
 // since earlier releases refuse a choice on any other kind; the person can read either later, while no question opens.
-function decidedGate(operation: any, index: number, autonomy: string) {
+// Prism's own decisions, such as a discovered test command, are recorded as decisions under broad autonomy too.
+function decidedGate(operation: any, index: number, autonomy: string, prism = false) {
   const kind = operation.kind ?? "decision";
   if (!POLICY_KINDS.has(kind)) {
     throw error("policy_not_covering", `gateOperations[${index}] decides a ${kind} gate by itself, which no autonomy covers; autonomy settles only decision and visual-review gates, so ask the person with an ask operation.`, { kind });
   }
-  if (!POLICY_COVERS[autonomy]?.has(kind)) {
+  if (!POLICY_COVERS[autonomy]?.has(kind) && !(prism && autonomy === "broad" && kind === "decision")) {
     if (kind === "decision") throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
     throw error("policy_not_in_force", `gateOperations[${index}] accepts a design by itself, which only broad or full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`, { autonomy });
   }
@@ -1199,13 +1200,13 @@ export function mergeCoordinationState(versions: any) {
     });
     // No entry is protected here, so both machines fit the same three versions to the same bytes.
     const fitted = fitState(merged);
-    if (fitted === null) return { conflict: "The merged coordination state exceeds 1 MiB with its history and closed gates dropped." };
+    if (fitted === null) return { conflict: "The merged coordination state exceeds 1 MiB with its history and closed gates dropped.", invalid: true };
     const { contents } = fitted;
     const { errors } = validateStateValue(parseStoreJson(contents));
-    if (errors.length) return { conflict: `The merged coordination state is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged coordination state is invalid: ${errors[0]}`, invalid: true };
     return { contents };
   } catch (caught) {
-    return { conflict: caught instanceof MergeConflict ? caught.message : `The coordination state versions could not be merged: ${caught.message}` };
+    return caught instanceof MergeConflict ? { conflict: caught.message } : { conflict: `The coordination state versions could not be merged: ${caught.message}`, invalid: true };
   }
 }
 
@@ -1218,7 +1219,11 @@ export async function validateCoordinationState({ projectRoot, initiative }: { p
   return readCoordinationState({ projectRoot, initiative });
 }
 
-export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any }) {
+/**
+ * Change an initiative's coordination state at expectedRevision.
+ * prism is true only for a change Prism makes itself, never for an agent's update_coordination_state call: its decide operations are recorded under broad autonomy as under full.
+ */
+export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes, prism = false }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any; prism?: boolean }) {
   validateChanges(changes);
   if (expectedRevision !== null && typeof expectedRevision !== "string") {
     throw error("invalid_revision", "The expectedRevision argument must be a state revision string or null.");
@@ -1232,7 +1237,7 @@ export async function updateCoordinationState({ projectRoot, initiative, expecte
   const result = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     // A ship that landed after the first check refuses the change too, so the state never changes after the initiative shipped.
     await refuseShipped(projectRoot, initiative);
-    return applyStateChange(resolved, expectedRevision, changes, standing);
+    return applyStateChange(resolved, expectedRevision, changes, standing, prism);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   // Each gate opened records its asker beside the gate, never as a field of it, since earlier releases refuse a gate field they do not know.
@@ -1262,7 +1267,7 @@ function resolvesGatesOnly(changes: any) {
   return keys.length === 1 && keys[0] === "gateOperations" && changes.gateOperations.length > 0 && changes.gateOperations.every((operation: any) => operation?.op === "resolve");
 }
 
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null) {
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, prism = false) {
     const current = await loadState(resolved.path);
     if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
@@ -1277,7 +1282,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     // A replacement pending list keeps an answered gate as it stands too, so a resolve in the same change cannot close a reworded copy.
     if (Array.isArray(changes.pending)) assertAnsweredGatesUnchanged(before.pending, changes.pending, []);
     const dropped = droppedGates(before.pending, changes.pending);
-    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy);
+    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy, prism);
     assertAnsweredGatesUnchanged(before.pending, gateResult.pending, gateResult.opened);
     const closed = [...(before.closed ?? []), ...dropped, ...gateResult.closed].slice(-CLOSED_LIMIT);
     const requested = changes.settings === undefined ? null : keepPersonSettings(before, changes.settings);
@@ -1531,7 +1536,8 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
       throw error("invalid_answer", `The answer is invalid: ${problem}.`);
     }
     const pending = [...current.state.pending];
-    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt: new Date().toISOString() } };
+    const answeredAt = new Date().toISOString();
+    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt } };
     const candidate = normalizeState({ ...current.state, pending });
     const validation = validateStateValue(candidate);
     if (validation.errors.length > 0) {

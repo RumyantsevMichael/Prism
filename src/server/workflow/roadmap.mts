@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
 import { withArtifactLock, withFileLock } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
@@ -10,7 +8,7 @@ import { fitScopes, normalizeRequirementReference, readInitiative, scopeDependen
 import { generatedNotice, writeProjection } from "./projection.mjs";
 import { closeShipGate, readCoordinationState } from "./state.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
-import { resolveArtifactPath } from "../conservation/change-map.mjs";
+import { resolveProjectFile } from "./project-file-path.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
 import { revisionMismatch } from "./revision.mjs";
 import { objectsAt } from "./git-objects.mjs";
@@ -25,6 +23,7 @@ import { proposeComponents } from "./workspace-manifests.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { checkCitations } from "./artifact-citations.mjs";
 import { documentDigests, entryShippedDecision, hasOpenWork, openWork, openWorkMessage, readSliceDocuments, recordEarlierShips, ShippedHistoryError, writeHistoryMarks } from "./shipped-history.mjs";
+import { execGitAsync } from "../git.mjs";
 
 export const BANDS = Object.freeze(["Now", "Next", "Later", "Parked"]);
 export const DISPLAY_BANDS = Object.freeze([...BANDS, "Shipped"]);
@@ -63,7 +62,7 @@ const corrects = object({ initiative: id, slices: { type: "array", maxItems: 200
 // A workspace name is a short label for people, so it stays on one line; an empty name clears it.
 export const WORKSPACE_NAME_MAX = 64;
 
-function workspaceNameProblem(value: any) {
+export function workspaceNameProblem(value: any) {
   if (typeof value !== "string") return "workspaceName must be a string.";
   if (value !== value.trim() || !value) return "workspaceName must be non-empty and have no leading or trailing spaces.";
   if (value.length > WORKSPACE_NAME_MAX) return `workspaceName must have at most ${WORKSPACE_NAME_MAX} characters.`;
@@ -107,8 +106,8 @@ async function resolveRoadmap(projectRoot: string, createParent = false) {
   const record = await locateRecord(projectRoot, { kind: "roadmap" });
   // With a store the roadmap view is a store artifact, so the checkout gets no folder for it.
   const inStore = await inArtifactStore(projectRoot, paths.projection);
-  const projection = inStore ? { deltaPath: paths.projection } : await resolveArtifactPath(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
-  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.deltaPath, inStore, recordName: path.posix.basename(paths.record) };
+  const projection = inStore ? { relative: paths.projection } : await resolveProjectFile(projectRoot, paths.projection, createParent, path.posix.basename(paths.projection));
+  return { root: record.root, config, recordPath: record.path, target: record.target, projectionPath: projection.relative, inStore, recordName: path.posix.basename(paths.record) };
 }
 
 // The requirement references each roadmap entry holds, by entry id, read before the update's locks for its citation check; an unreadable roadmap holds none, and its update is refused later.
@@ -192,6 +191,11 @@ function serializeRoadmap(record: any) {
   return `${JSON.stringify(record, null, 2)}\n`;
 }
 
+/** The bytes of a new workspace's first roadmap record, empty but for its workspace name, which the caller has checked with workspaceNameProblem. */
+export function firstRoadmapBytes(workspaceName: string) {
+  return serializeRoadmap({ ...emptyRoadmap(), workspaceName });
+}
+
 /**
  * Merge three versions of the roadmap record by structure for store sync: each initiative entry by id, their order, open questions, and each scalar.
  * Returns { contents } with the canonical bytes of a valid merged record, or { conflict } when a unit changed differently on both sides or the result is invalid.
@@ -213,12 +217,12 @@ export function mergeRoadmapRecord(versions: any) {
       else if (Object.hasOwn(scalars, key)) merged[key] = scalars[key];
     }
     const errors = validateRoadmap(merged);
-    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}` };
+    if (errors.length) return { conflict: `The merged roadmap record is invalid: ${errors[0]}`, invalid: true };
     const contents = serializeRoadmap(merged);
-    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB." };
+    if (Buffer.byteLength(contents) > RECORD_MAX_BYTES) return { conflict: "The merged roadmap record exceeds 1 MiB.", invalid: true };
     return { contents };
   } catch (error) {
-    return { conflict: error instanceof MergeConflict ? error.message : `The roadmap record versions could not be merged: ${error.message}` };
+    return error instanceof MergeConflict ? { conflict: error.message } : { conflict: `The roadmap record versions could not be merged: ${error.message}`, invalid: true };
   }
 }
 
@@ -272,7 +276,7 @@ export async function dependentsBlockers(projectRoot: string, config: any, initi
         continue;
       }
     }
-    // A dependent passed when the latest run ran it and did not block it; one the run blocked failed, and one it never ran has not run.
+    // A dependent passed when the latest run listed it and did not block it, as a no_tests dependent that ran nothing is never blocked; one the run blocked failed, and one it never listed has not run.
     const ran = new Set((Array.isArray(latest?.entry?.components) ? latest.entry.components : []).map((component: any) => component?.name));
     const red = new Set(Array.isArray(latest?.entry?.blocked) ? latest.entry.blocked : []);
     const blocked = dependents.filter((name) => !ran.has(name) || red.has(name));
@@ -283,7 +287,6 @@ export async function dependentsBlockers(projectRoot: string, config: any, initi
   return { scopes };
 }
 
-const execute = promisify(execFile);
 // A ship looks for each slice's squash commit among this many of the newest first-parent commits of the default branch.
 const SHIP_HISTORY_MAX = 1000;
 const SHIP_FETCH_TIMEOUT_MS = 120000;
@@ -291,7 +294,7 @@ const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PR
 
 // Git's answer to a question about the shipping checkout, or null when Git cannot answer it.
 async function gitOutput(root: string, args: string[], options = {}) {
-  try { return (await execute("git", args, { cwd: root, env: gitEnv(), maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options })).stdout; }
+  try { return (await execGitAsync(args, { cwd: root, env: gitEnv(), maxBuffer: 64 * 1024 * 1024, ...options })).stdout; }
   catch { return null; }
 }
 
@@ -318,8 +321,7 @@ const COMMIT_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 async function changesOf(root: string, commits: any, paths: string[], firstParent: any) {
   const changes = new Map();
   if (!commits.length || !paths.length) return changes;
-  const running = execute("git", ["--literal-pathspecs", "diff-tree", "--stdin", "-r", "-m", ...(firstParent ? ["--first-parent"] : []), "--raw", "-z", "--no-abbrev", "--no-renames", "--relative", "--", ...paths], { cwd: root, env: gitEnv(), maxBuffer: 256 * 1024 * 1024, windowsHide: true });
-  running.child.stdin!.end(`${commits.join("\n")}\n`);
+  const running = execGitAsync(["--literal-pathspecs", "diff-tree", "--stdin", "-r", "-m", ...(firstParent ? ["--first-parent"] : []), "--raw", "-z", "--no-abbrev", "--no-renames", "--relative", "--", ...paths], { cwd: root, env: gitEnv(), maxBuffer: 256 * 1024 * 1024, input: `${commits.join("\n")}\n` });
   let output;
   try { output = (await running).stdout; }
   catch { return null; }

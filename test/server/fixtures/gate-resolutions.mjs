@@ -74,7 +74,9 @@ export async function ask(server, operation = DECISION_ASK, initiative = INITIAT
 
 /** The fixture, a Prism server running as a Claude Code session with env added, and this machine's review page. */
 export async function resolutionProject(t, { env = {}, page = true } = {}) {
-  const s = await askerFixture(t);
+  // A session that an answer on the page starts to continue the work holds its turn, so it never ends without a result and asks the person about that:
+  // these tests read how a gate ended, not how its work went on.
+  const s = await askerFixture(t, { plans: { claude: [{ hold: "forever" }] } });
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, ...env } });
   const review = page ? await s.page() : null;
   return { s, server, review, root: s.root };

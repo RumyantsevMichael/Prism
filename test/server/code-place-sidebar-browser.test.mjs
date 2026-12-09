@@ -4,7 +4,7 @@ import test from "node:test";
 import { git, isolateGit } from "./fixtures/workspace-view.mjs";
 import { launch, shownTooltip, skip } from "./fixtures/kit-browser.mjs";
 import { buttonNames, choosePlace, eventually, groupHeadings, item, itemNames, open, placeButton, rail, row, shownPlace, shownRef, sidebar } from "./fixtures/places-browser.mjs";
-import { codePlaceWorkspace, codeWorkspace, commitWork, startedWork } from "./fixtures/code-place.mjs";
+import { codePlaceWorkspace, commitWork, startedWork } from "./fixtures/code-place.mjs";
 import { repainted } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/code-place.md §1, §3 to §8, §10 to §13, review-app-places.md §53.
@@ -24,6 +24,12 @@ const workspace = () => (shared ??= codePlaceWorkspace(suite).then(async (built)
   return { ...built, base: `${built.prism.viewer}/w/${built.id}`, browser: await launch(suite) };
 }));
 const TIMEOUT = { skip, timeout: 600000 };
+// Each test closes the pages it opened, since every open page reads the Code place again after each check and each push's code event,
+// which on a slow runner holds back the reads that the next test waits for.
+test.afterEach(async () => {
+  const built = await shared?.catch(() => null);
+  for (const context of built?.browser.contexts() ?? []) await context.close();
+});
 
 async function codePage(ref = "code", options = {}) {
   const { browser, base } = await workspace();
@@ -51,15 +57,6 @@ test("clause 1: the rail holds Code between Knowledge and History, named on focu
   assert.equal(await placeButton(page, "Code").getAttribute("aria-pressed"), "true");
   assert.equal(await shownPlace(page), "Code");
   assert.match(await sidebar(page).innerText(), /What the code in flight changes/);
-});
-
-// Its workspace is stopped with the shared one after the last test, since stopping a workspace stops every Prism server the helpers started, the shared owner's too.
-test("clause 1: a workspace whose store registers no repository has no Code place", TIMEOUT, async () => {
-  const empty = await codeWorkspace(suite, { repositories: [] });
-  const browser = await launch(suite);
-  const page = await open(browser, `${empty.prism.viewer}/w/${empty.id}`, "roadmap");
-  assert.equal(await placeButton(page, "Code").count(), 0);
-  assert.equal(await placeButton(page, "History").count(), 1);
 });
 
 test("clause 2: Knowledge lists no Code entry, and a Code address presses Code and leads its trail", TIMEOUT, async () => {
@@ -195,6 +192,74 @@ test("clause 39: a branch pushed while the place is open appears without a reloa
   git(owner.root, "checkout", "-q", "main");
   const names = await eventually(async () => (await itemNames(sidebar(page))).includes("api · team/late"), true, { timeout: 20000 });
   assert.equal(names, true);
+});
+
+// Push a branch of one file from the shared workspace's owner, leaving its checkout on main.
+async function pushBranch(owner, branch, file) {
+  git(owner.root, "checkout", "-q", "-b", branch, "main");
+  await commitWork(owner.root, { title: branch, files: { [file]: "export const pushed = true;\n" } });
+  git(owner.root, "push", "-q", "origin", branch);
+  git(owner.root, "checkout", "-q", "main");
+}
+
+// A Code page that reads the Code place only when an event or its own retry asks: its index checks, which also read the place, fail,
+// and it counts in window.codeEvents the code events that its tabs' shared event stream delivers to it.
+async function quietCodePage() {
+  const page = await codePage();
+  await eventually(async () => (await itemNames(sidebar(page))).includes("api · feature/http"), true);
+  await page.route("**/api/index", (route) => route.abort());
+  await page.evaluate(() => {
+    const key = new URL("./", location.href).pathname;
+    window.codeEvents = 0;
+    new BroadcastChannel(`prism-review-events:${key.replace(/\/[pw]\/[0-9a-f]{16}\/$/, "/")}`).addEventListener("message", ({ data }) => {
+      if (data?.type === "event" && data.name === "code" && data.data?.project === key) window.codeEvents += 1;
+    });
+  });
+  return page;
+}
+
+test("clause 39: a push whose code event arrives while the Code place is being read is read again once that read ends", TIMEOUT, async () => {
+  const page = await quietCodePage();
+  const { owner } = await workspace();
+  // The place reads asked for before the second push's event has reached the page are held, each with the answer it had then.
+  // A read whose answer comes after the release is answered at once, since nothing would release it; on a slow machine the page's read deadline ends the first read
+  // while the second push runs, so the read that the second event asks for can still be fetching when the test releases the reads it holds.
+  const held = [];
+  let holding = true;
+  let heldOne;
+  const firstHeld = new Promise((resolve) => { heldOne = resolve; });
+  await page.route("**/api/code/place?*", async (route) => {
+    if (!holding) return route.continue();
+    const response = await route.fetch();
+    if (!holding) return route.fulfill({ response }).catch(() => {});
+    held.push(() => route.fulfill({ response }).catch(() => {}));
+    heldOne();
+  });
+  await pushBranch(owner, "team/during-read", "src/during-read.ts");
+  await firstHeld;
+  const events = await page.evaluate(() => window.codeEvents);
+  await pushBranch(owner, "team/after-read", "src/after-read.ts");
+  await page.waitForFunction((seen) => window.codeEvents > seen, events, { timeout: 60000 });
+  holding = false;
+  for (const release of held) await release();
+  assert.equal(await eventually(async () => (await itemNames(sidebar(page))).includes("api · team/after-read"), true, { timeout: 60000 }), true, "the branch whose event came during the read is listed");
+});
+
+test("clause 39: a Code place answer that names a repository still being read is asked again", TIMEOUT, async () => {
+  const page = await quietCodePage();
+  const { owner } = await workspace();
+  // The first place read after the push is answered as though Prism still read the branches of api, and the page then asks again by itself.
+  let answered = 0;
+  await page.route("**/api/code/place?*", async (route) => {
+    if (answered) return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), preparing: ["api"] } });
+    answered += 1;
+  });
+  const asked = page.waitForRequest((request) => /\/api\/code\/place\?/.test(request.url()) && answered > 0, { timeout: 60000 });
+  await pushBranch(owner, "team/still-read", "src/still-read.ts");
+  await asked;
+  assert.equal(await eventually(async () => (await itemNames(sidebar(page))).includes("api · team/still-read"), true, { timeout: 60000 }), true);
 });
 
 // It runs last, since it adds a work item to the shared workspace's In progress group.

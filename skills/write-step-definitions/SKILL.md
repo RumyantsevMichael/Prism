@@ -8,7 +8,7 @@ sdm: "0.3"
 
 ## 1. Prepare
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read the [feature file](../workflow/SKILL.md#common-terms), linked requirements, selected production surface, executable tests, and existing helpers, reading requirements through `get_artifact` when they are [store artifacts](../workflow/SKILL.md#common-terms).
 
 ## 2. Connect the acceptance path

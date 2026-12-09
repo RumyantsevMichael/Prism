@@ -41,7 +41,8 @@ async function prepare(root) {
   });
 }
 
-test("clauses 47, 48: History lists shipped and superseded work newest first, with dates, a muted superseded mark, what superseded it, and links to each initiative", { skip, timeout: 60000 }, async (context) => {
+// It takes about 12 s on a Windows runner but up to 65 s when its shard is loaded, and no requirement bounds it, so its limit only catches a hang.
+test("clauses 47, 48: History lists shipped and superseded work newest first, with dates, a muted superseded mark, what superseded it, and links to each initiative", { skip, timeout: 180000 }, async (context) => {
   const { base, browser } = await placesDemo(context, { prepare });
   const history = (await (await fetch(`${base}/api/index`)).json()).navigation.places.history;
   assert.deepEqual(history.map((entry) => [entry.id, entry.decision, entry.by]), [["csv-exports", "superseded", "activity-reports"], ["audit-log", "shipped", null], ["search-indexing", "superseded", "activity-reports"]]);

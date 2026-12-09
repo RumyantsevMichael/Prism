@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
 import { forgetRunOptions } from "../../dist/server/session/run-options.mjs";
+import { stubExecutable } from "./fixtures/launched-sessions.mjs";
 import { optionOf, runOptions, runOptionsReview, valuesOf } from "./fixtures/run-options-hosts.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/launch-run-configuration.md §2, §4, §5, §7.
 // The run options of each host, read from the host itself through GET <base>/api/run-options, in one ordered shape.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const READ_ONLY = /^This tab can only read\./;
 const read = (s, query, headers = s.headers) => runOptions(s.base, query, headers);
 
-test("clause 1: run options answer only the page's write session and start nothing without it", { skip: posixOnly }, async (t) => {
+test("clause 1: run options answer only the page's write session and start nothing without it", async (t) => {
   const s = await runOptionsReview(t);
   const refused = await read(s, { host: "claude-code", for: "coordinator" }, {});
   assert.equal(refused.status, 403);
@@ -21,7 +20,7 @@ test("clause 1: run options answer only the page's write session and start nothi
   assert.equal(s.runs().length, 0, "no host process starts for a tab that can only read");
 });
 
-test("clause 2: a query names a supported host and coordinator or agents, and a model, provider, or effort keeps to its rule", { skip: posixOnly }, async (t) => {
+test("clause 2: a query names a supported host and coordinator or agents, and a model, provider, or effort keeps to its rule", async (t) => {
   const s = await runOptionsReview(t);
   const unknown = await read(s, { host: "gemini", for: "coordinator" });
   assert.equal(unknown.status, 400);
@@ -43,7 +42,7 @@ test("clause 2: a query names a supported host and coordinator or agents, and a 
   assert.equal(s.optionReads().length, 1, "refused queries start no host");
 });
 
-test("clause 3: a host that is not found on this computer answers unavailable with its reason and starts nothing", { skip: posixOnly }, async (t) => {
+test("clause 3: a host that is not found on this computer answers unavailable with its reason and starts nothing", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const answer = await read(s, { host: "codex", for: "coordinator" });
   assert.equal(answer.status, 200);
@@ -51,7 +50,7 @@ test("clause 3: a host that is not found on this computer answers unavailable wi
   assert.equal(s.runs().length, 0);
 });
 
-test("clause 4: the options are provider, model, and effort in that order, and nothing else a host reports", { skip: posixOnly }, async (t) => {
+test("clause 4: the options are provider, model, and effort in that order, and nothing else a host reports", async (t) => {
   const s = await runOptionsReview(t);
   const claude = (await read(s, { host: "claude-code", for: "coordinator" })).json;
   assert.deepEqual(Object.keys(claude).sort(), ["host", "label", "options", "reason", "source", "state"]);
@@ -65,7 +64,7 @@ test("clause 4: the options are provider, model, and effort in that order, and n
   assert.deepEqual(agents.options.map((option) => option.id), ["model", "effort"], "child agents take the coordinator's provider");
 });
 
-test("clause 5: every option starts with the host default as a null value, and each value has a value, a name, and a description", { skip: posixOnly }, async (t) => {
+test("clause 5: every option starts with the host default as a null value, and each value has a value, a name, and a description", async (t) => {
   const s = await runOptionsReview(t);
   for (const [host, purpose] of [["claude-code", "coordinator"], ["claude-code", "agents"], ["codex", "coordinator"], ["codex", "agents"]]) {
     const report = (await read(s, { host, for: purpose })).json;
@@ -81,7 +80,7 @@ test("clause 5: every option starts with the host default as a null value, and e
   }
 });
 
-test("clause 6: Claude Code's coordinator models are its own default, then each model in the order it reports, without a value no command line may take", { skip: posixOnly }, async (t) => {
+test("clause 6: Claude Code's coordinator models are its own default, then each model in the order it reports, without a value no command line may take", async (t) => {
   const s = await runOptionsReview(t);
   const model = optionOf((await read(s, { host: "claude-code", for: "coordinator" })).json, "model");
   assert.deepEqual(model.values, [
@@ -96,7 +95,7 @@ test("clause 6: Claude Code's coordinator models are its own default, then each 
   assert.equal(model.reportedNone, false);
 });
 
-test("clause 7: Claude Code's child agents take the model families its agent tool names, in the order it reports them", { skip: posixOnly }, async (t) => {
+test("clause 7: Claude Code's child agents take the model families its agent tool names, in the order it reports them", async (t) => {
   const s = await runOptionsReview(t);
   const model = optionOf((await read(s, { host: "claude-code", for: "agents" })).json, "model");
   assert.deepEqual(model.values, [
@@ -108,7 +107,7 @@ test("clause 7: Claude Code's child agents take the model families its agent too
   ]);
 });
 
-test("clause 8: Codex's coordinator offers its providers and the visible models of the chosen provider over every page", { skip: posixOnly }, async (t) => {
+test("clause 8: Codex's coordinator offers its providers and the visible models of the chosen provider over every page", async (t) => {
   const s = await runOptionsReview(t);
   const report = (await read(s, { host: "codex", for: "coordinator" })).json;
   assert.deepEqual(optionOf(report, "provider").values, [
@@ -131,7 +130,7 @@ test("clause 8: Codex's coordinator offers its providers and the visible models 
   assert.deepEqual(valuesOf(local, "model"), [null]);
 });
 
-test("clause 9: Codex's child agents take the models of the chosen provider and no provider of their own", { skip: posixOnly }, async (t) => {
+test("clause 9: Codex's child agents take the models of the chosen provider and no provider of their own", async (t) => {
   const s = await runOptionsReview(t);
   const report = (await read(s, { host: "codex", for: "agents" })).json;
   assert.deepEqual(optionOf(report, "model").values, [
@@ -141,7 +140,7 @@ test("clause 9: Codex's child agents take the models of the chosen provider and 
   ]);
 });
 
-test("clause 10: effort levels follow the chosen model, from the lowest to the highest, with the host's own default first", { skip: posixOnly }, async (t) => {
+test("clause 10: effort levels follow the chosen model, from the lowest to the highest, with the host's own default first", async (t) => {
   const s = await runOptionsReview(t);
   const claude = async (query) => optionOf((await read(s, { host: "claude-code", ...query })).json, "effort");
   const byDefault = await claude({ for: "coordinator" });
@@ -168,7 +167,7 @@ test("clause 10: effort levels follow the chosen model, from the lowest to the h
   assert.equal(optionOf((await read(s, { host: "codex", for: "coordinator" })).json, "effort").values[0].description, "Medium, the model's default.");
 });
 
-test("clause 11: each option marks the chosen value as offered, typed, or not offered, with the reason", { skip: posixOnly }, async (t) => {
+test("clause 11: each option marks the chosen value as offered, typed, or not offered, with the reason", async (t) => {
   const s = await runOptionsReview(t);
   const claude = (await read(s, { host: "claude-code", for: "coordinator" })).json;
   assert.deepEqual(optionOf(claude, "model").chosen, { value: null, state: "offered", reason: null });
@@ -188,7 +187,7 @@ test("clause 11: each option marks the chosen value as offered, typed, or not of
   assert.deepEqual(optionOf(provider, "provider").chosen, { value: "azure", state: "not-offered", reason: "Codex on this computer has no provider azure." });
 });
 
-test("clause 12: a host or provider that lists no models answers reportedNone with only the host default", { skip: posixOnly }, async (t) => {
+test("clause 12: a host or provider that lists no models answers reportedNone with only the host default", async (t) => {
   const s = await runOptionsReview(t);
   const local = (await read(s, { host: "codex", for: "coordinator", provider: "local" })).json;
   assert.equal(local.state, "ready");
@@ -200,7 +199,7 @@ test("clause 12: a host or provider that lists no models answers reportedNone wi
   assert.deepEqual(valuesOf(none, "model"), [null]);
 });
 
-test("clause 12: a model list that Codex refuses answers reportedNone and its message as the reason", { skip: posixOnly }, async (t) => {
+test("clause 12: a model list that Codex refuses answers reportedNone and its message as the reason", async (t) => {
   const s = await runOptionsReview(t);
   await s.setCatalog({ ...(await s.readCatalog()), codex: { ...(await s.readCatalog()).codex, modelListError: "Authentication required" } });
   const report = (await read(s, { host: "codex", for: "coordinator" })).json;
@@ -209,7 +208,7 @@ test("clause 12: a model list that Codex refuses answers reportedNone and its me
   assert.equal(optionOf(report, "model").reportedNone, true);
 });
 
-test("clause 13: a read that fails answers failed with the reason, and the host default and a typed model stay possible", { skip: posixOnly }, async (t) => {
+test("clause 13: a read that fails answers failed with the reason, and the host default and a typed model stay possible", async (t) => {
   const s = await runOptionsReview(t);
   await s.setCatalog({ claude: { fail: "Not logged in" }, codex: { fail: "Authentication required" } });
   const claude = (await read(s, { host: "claude-code", for: "coordinator", model: "fable" })).json;
@@ -217,18 +216,18 @@ test("clause 13: a read that fails answers failed with the reason, and the host 
   assert.deepEqual(claude.options.map((option) => [option.id, option.values.map((entry) => entry.value)]), [["model", [null]], ["effort", [null]]]);
   assert.deepEqual(optionOf(claude, "model").chosen, { value: "fable", state: "unchecked", reason: "Claude Code did not report its run options: Not logged in." }, "a choice the failed read cannot check carries the read's reason, never a model the host does not offer");
   assert.deepEqual(optionOf((await read(s, { host: "claude-code", for: "coordinator", effort: "high" })).json, "effort").chosen.state, "unchecked");
-  assert.deepEqual(claude.source, { program: "Claude Code", executable: path.join(s.bin, "claude"), version: null }, "a failed read still names the program Prism asked");
+  assert.deepEqual(claude.source, { program: "Claude Code", executable: stubExecutable(s.bin, "claude"), version: null }, "a failed read still names the program Prism asked");
   assert.equal(optionOf((await read(s, { host: "claude-code", for: "coordinator", model: "fable", typed: 1 })).json, "model").chosen.state, "typed");
   const codex = (await read(s, { host: "codex", for: "coordinator" })).json;
   assert.deepEqual([codex.state, codex.reason], ["failed", "Codex did not report its run options: Authentication required."]);
 });
 
-test("each report names the program, path, and version its options came from, as the host reports them in the same read", { skip: posixOnly }, async (t) => {
+test("each report names the program, path, and version its options came from, as the host reports them in the same read", async (t) => {
   const s = await runOptionsReview(t);
   const claude = (await read(s, { host: "claude-code", for: "agents" })).json;
-  assert.deepEqual(claude.source, { program: "Claude Code", executable: path.join(s.bin, "claude"), version: "2.1.327" });
+  assert.deepEqual(claude.source, { program: "Claude Code", executable: stubExecutable(s.bin, "claude"), version: "2.1.327" });
   const codex = (await read(s, { host: "codex", for: "coordinator" })).json;
-  assert.deepEqual(codex.source, { program: "Codex", executable: path.join(s.bin, "codex"), version: "0.147.0" });
+  assert.deepEqual(codex.source, { program: "Codex", executable: stubExecutable(s.bin, "codex"), version: "0.147.0" });
   // A host that names no version, or one Prism cannot read, answers null rather than a guess.
   forgetRunOptions();
   await s.setCatalog({ ...(await s.readCatalog()), claude: { ...(await s.readCatalog()).claude, claude_code_version: null }, codex: { ...(await s.readCatalog()).codex, userAgent: "codex stub without a version" } });
@@ -239,7 +238,7 @@ test("each report names the program, path, and version its options came from, as
   assert.equal((await read(s, { host: "claude-code", for: "agents" })).json.source.version, null, "a version that is no version is left out");
 });
 
-test("clause 13: a host that gives no answer within the read time answers failed and is ended", { skip: posixOnly }, async (t) => {
+test("clause 13: a host that gives no answer within the read time answers failed and is ended", async (t) => {
   const s = await runOptionsReview(t);
   process.env.PRISM_RUN_OPTIONS_TIMEOUT_MS = "800";
   t.after(() => { delete process.env.PRISM_RUN_OPTIONS_TIMEOUT_MS; });
@@ -252,7 +251,7 @@ test("clause 13: a host that gives no answer within the read time answers failed
   assert.equal(await settled(() => s.alive(run.pid), false), false, "the host that never answered is ended");
 });
 
-test("clause 14: Claude Code is read with one initialize request in a session it does not keep, without hooks, servers, or a turn", { skip: posixOnly }, async (t) => {
+test("clause 14: Claude Code is read with one initialize request in a session it does not keep, without hooks, servers, or a turn", async (t) => {
   const s = await runOptionsReview(t);
   await read(s, { host: "claude-code", for: "coordinator" });
   const [run] = s.optionReads("claude");
@@ -262,7 +261,7 @@ test("clause 14: Claude Code is read with one initialize request in a session it
   assert.deepEqual(s.inputs(run.pid), [{ type: "control_request", request_id: "prism-options", request: { subtype: "initialize" } }], "the only message is the initialize request: no prompt, so no model turn");
 });
 
-test("clause 15: Codex is read through its app server with its provider and model lists and no thread or turn", { skip: posixOnly }, async (t) => {
+test("clause 15: Codex is read through its app server with its provider and model lists and no thread or turn", async (t) => {
   const s = await runOptionsReview(t);
   await read(s, { host: "codex", for: "coordinator" });
   const [run] = s.optionReads("codex");
@@ -273,7 +272,7 @@ test("clause 15: Codex is read through its app server with its provider and mode
   assert.deepEqual(s.inputs(run.pid)[0].params.clientInfo, { name: "prism-options", version: "1" });
 });
 
-test("clause 16: a read closes the host's input once it has its answers, so no host session stays open", { skip: posixOnly }, async (t) => {
+test("clause 16: a read closes the host's input once it has its answers, so no host session stays open", async (t) => {
   const s = await runOptionsReview(t);
   await read(s, { host: "claude-code", for: "coordinator" });
   await read(s, { host: "codex", for: "coordinator" });
@@ -284,7 +283,7 @@ test("clause 16: a read closes the host's input once it has its answers, so no h
   }
 });
 
-test("clause 17: a report is reused for ten minutes by queries that differ only in purpose and selection, and concurrent reads share one host process", { skip: posixOnly }, async (t) => {
+test("clause 17: a report is reused for ten minutes by queries that differ only in purpose and selection, and concurrent reads share one host process", async (t) => {
   const s = await runOptionsReview(t);
   await Promise.all([read(s, { host: "claude-code", for: "coordinator" }), read(s, { host: "claude-code", for: "coordinator" })]);
   await read(s, { host: "claude-code", for: "agents", model: "opus", effort: "low" });
@@ -296,7 +295,7 @@ test("clause 17: a report is reused for ten minutes by queries that differ only 
   assert.equal(s.optionReads("codex").length, 2, "each provider is read once");
 });
 
-test("clause 17: a failed read is read again by the next query", { skip: posixOnly }, async (t) => {
+test("clause 17: a failed read is read again by the next query", async (t) => {
   const s = await runOptionsReview(t);
   const catalog = await s.readCatalog();
   await s.setCatalog({ ...catalog, claude: { fail: "Not logged in" } });

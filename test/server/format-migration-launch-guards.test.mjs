@@ -10,13 +10,13 @@ import { CONFORMING, PATHS, REQUIREMENT, WORKFLOW, write } from "./fixtures/arti
 import { COMPONENTS, STORE_PATHS } from "./fixtures/artifact-formats-store.mjs";
 import { listedTools, readRun, runCheckout, runFor, serve, stubHosts, waitFor } from "./fixtures/format-migration-runs.mjs";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { checkout, isolateGit, syncedWorkspace } from "./fixtures/workspace-artifacts.mjs";
 import { pause } from "./fixtures/wait.mjs";
 
 // A run's session reads only, an artifact has at most one open run, and a run whose owner is gone fails so that it can run again.
 // Every host here is a stub on a PATH that holds no real Claude Code or Codex.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const BROKEN = { ...CONFORMING, [PATHS.requirements]: UNANCHORED };
 const running = (call, run) => waitFor(async () => {
@@ -32,7 +32,7 @@ const findRunFile = async (folder, id) => {
 };
 const RUN_TOOLS = ["get_migration_run", "get_artifact", "propose_migration", "finish_migration_run", "fail_migration_run"];
 
-test("a run's Claude Code session works in its own folder with no built-in tool and only the run's Prism tools, adds no folder, and denies the checkout", { skip: posixOnly }, async (context) => {
+test("a run's Claude Code session works in its own folder with no built-in tool and only the run's Prism tools, adds no folder, and denies the checkout", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN);
   const run = await runFor(call, PATHS.requirements);
   await running(call, run);
@@ -52,7 +52,8 @@ test("a run's Claude Code session works in its own folder with no built-in tool 
   assert.deepEqual({ run: mcp.mcpServers["prism-run"].env.PRISM_MIGRATION_RUN, project: mcp.mcpServers["prism-run"].env.PRISM_MIGRATION_PROJECT }, { run, project: await realpath(root) });
   // Deny rules win over every allow rule and added folder, also those of the person's own settings, so no setting reads the checkout again.
   const real = await realpath(root);
-  assert.equal(after("--disallowedTools"), `Read(/${real}),Read(/${real}/**)`);
+  const { deniedReads } = await import("../../dist/server/session/launch-hosts.mjs");
+  assert.equal(after("--disallowedTools"), deniedReads(real).join(","));
   // The session has no built-in tool and takes the format reference from get_migration_run, so it adds no folder.
   assert.equal(started.argv.includes("--add-dir"), false);
   const checkout = await realpath(root);
@@ -65,7 +66,7 @@ test("a run's Claude Code session works in its own folder with no built-in tool 
   assert.equal(started.env.PRISM_MIGRATION_PROJECT, checkout, "and takes its project from the launch");
 });
 
-test("a run's Codex thread runs under a read-only permission profile, readable only in its folders, and never asks to leave it", { skip: posixOnly }, async (context) => {
+test("a run's Codex thread runs under a read-only permission profile, readable only in its folders, and never asks to leave it", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN, { hosts: ["codex"] });
   const run = await runFor(call, PATHS.requirements);
   await running(call, run);
@@ -98,7 +99,7 @@ test("a run's Codex thread runs under a read-only permission profile, readable o
   assert.equal(started.env.PRISM_MIGRATION_PROJECT, await realpath(root));
 });
 
-test("a Prism server that a run's session starts lists and takes only the run's tools, for that run and its artifacts", { skip: posixOnly }, async (context) => {
+test("a Prism server that a run's session starts lists and takes only the run's tools, for that run and its artifacts", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN, { hosts: [] });
   const run = await runFor(call, PATHS.requirements);
   const listed = Object.keys(await listedTools(context, root, { PRISM_MIGRATION_RUN: run }));
@@ -127,14 +128,20 @@ test("a Prism server that a run's session starts lists and takes only the run's 
 /** A Prism server started in an empty folder outside the checkout, as a run's session starts it, scoped to the run and its project: its get_artifact. */
 async function scopedRead(context, root, run) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-folder-")));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   const env = isolatedEnv({
     PRISM_REVIEW_APP: "off",
     PRISM_NATIVE_ASSET_MANIFEST: fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url)),
     CLAUDE_PROJECT_DIR: folder, PRISM_MIGRATION_RUN: run, PRISM_MIGRATION_PROJECT: root
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url))], { cwd: folder, env, stdio: ["pipe", "pipe", "pipe"] });
-  context.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  // The server ends before its folder is removed, since Windows removes no folder that a running process works in.
+  defer(context, async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+  });
   const answers = new Map();
   readline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -153,7 +160,7 @@ async function scopedRead(context, root, run) {
   };
 }
 
-test("the run's server serves only files of the set's type under its folder, never a dot-file, a dot-folder, or a link to one, also with a configured path of .", { skip: posixOnly }, async (context) => {
+test("the run's server serves only files of the set's type under its folder, never a dot-file, a dot-folder, or a link to one, also with a configured path of .", async (context) => {
   const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
   const run = await runFor(call, PATHS.requirements);
   const secrets = { ".env": "TOKEN=env-secret\n", ".npmrc": "//registry.npmjs.org/:_authToken=npm-secret\n" };
@@ -187,7 +194,7 @@ test("a Windows checkout's deny rules name it as Claude Code matches Windows pat
   assert.throws(() => hostArguments({ host: "claude-code", hostSessionId: "s1", access: "read-only", deniedRoots: ["/home/me/api"] }), /no MCP configuration of its own/);
 });
 
-test("a run of artifacts under a configured dot-folder reads its own source, and still no dot-file or Git folder beside or below it", { skip: posixOnly }, async (context) => {
+test("a run of artifacts under a configured dot-folder reads its own source, and still no dot-file or Git folder beside or below it", async (context) => {
   const source = ".reqs/retries.md";
   const files = { ".prism/workflow.md": WORKFLOW.replace("- Requirements: docs/requirements/", "- Requirements: .reqs/"), [source]: UNANCHORED };
   const { root, call } = await runCheckout(context, files, { hosts: [] });
@@ -204,7 +211,7 @@ test("a run of artifacts under a configured dot-folder reads its own source, and
   }
 });
 
-test("a newer nonconforming version of an artifact ends its open run and stops its session, so one run and one session hold it", { skip: posixOnly }, async (context) => {
+test("a newer nonconforming version of an artifact ends its open run and stops its session, so one run and one session hold it", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN, { plans: { claude: [{ hold: "forever" }] } });
   const first = await runFor(call, PATHS.requirements);
   const before = await running(call, first);
@@ -223,7 +230,7 @@ test("a newer nonconforming version of an artifact ends its open run and stops i
   assert.equal(hosts.runs("claude").length, 2, "no third session starts");
 });
 
-test("a run at an earlier format version ends when the check holds its artifact to a newer one, so the new version's run can propose it", { skip: posixOnly }, async (context) => {
+test("a run at an earlier format version ends when the check holds its artifact to a newer one, so the new version's run can propose it", async (context) => {
   const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
   const current = await runFor(call, PATHS.requirements);
   // The run that an earlier Prism started for the format version below the current one asks its question, and the current version's run is not recorded yet.
@@ -238,24 +245,22 @@ test("a run at an earlier format version ends when the check holds its artifact 
   assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
 });
 
-test("a run at an earlier format version that ends beside an open run of the newer version names that run as the one that migrates it", { skip: posixOnly }, async (context) => {
+test("a run at an earlier format version that ends beside the newer version's open run names that run", async (context) => {
   const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
   const current = await runFor(call, PATHS.requirements);
-  // Another machine's earlier Prism recorded its run of the format version below the current one, and the current version's run is already open here.
+  // The current version's run is already open, as it is when a newer Prism recorded it before this check ends the earlier Prism's run.
   const file = await findRunFile(path.join(root, ".prism"), current);
   const record = JSON.parse(await readFile(file, "utf8"));
   const earlier = "run-00000000000000e2";
   await writeFile(path.join(path.dirname(file), `${earlier}.json`), JSON.stringify({ ...record, id: earlier, set: { ...record.set, formatVersion: record.set.formatVersion - 1 }, status: "asking", launch: null }));
-  await waitFor(async () => {
-    await call("check_artifacts", {});
-    return (await readRun(call, earlier)).status === "failed" || null;
-  }, { what: "the earlier version's run to end" });
+  await call("check_artifacts", {});
   const ended = await readRun(call, earlier);
+  assert.equal(ended.status, "failed");
   assert.equal(ended.failure.reason, `Prism's format for the run's artifacts moved on, so a new run migrates them to format version ${record.set.formatVersion}: ${PATHS.requirements}. The run ${current} migrates it now.`);
-  assert.equal((await entryOf(call))?.migration?.run, current, "the open run still holds the artifact");
+  assert.equal((await entryOf(call)).migration.run, current, "no other run starts");
 });
 
-test("a run whose session's supervisor is gone fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {
+test("a run whose session's supervisor is gone fails at the next check, so it can run again", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { plans: { claude: [{ hold: "forever" }] } });
   const run = await runFor(call, PATHS.requirements);
   const record = await running(call, run);
@@ -268,7 +273,7 @@ test("a run whose session's supervisor is gone fails at the next check, so it ca
   assert.equal((await readRun(call, run)).failure.reason, "The run's session ended before the run finished: Prism stopped supervising this session; its host process may still run.");
 });
 
-test("a run left starting without a launch past its lease fails at the next check, so it can run again", { skip: posixOnly }, async (context) => {
+test("a run left starting without a launch past its lease fails at the next check, so it can run again", async (context) => {
   const { root, call } = await runCheckout(context, BROKEN);
   const run = await runFor(call, PATHS.requirements);
   await running(call, run);
@@ -282,7 +287,7 @@ test("a run left starting without a launch past its lease fails at the next chec
   assert.match(failed.failure.reason, /^The run's session never started: /);
 });
 
-test("two machines that see one waiting run in a synced store launch it once", { skip: posixOnly, timeout: 240000 }, async (context) => {
+test("two machines that see one waiting run in a synced store launch it once", { timeout: 240000 }, async (context) => {
   await isolateGit();
   const place = await syncedWorkspace(context);
   const options = { paths: [...STORE_PATHS], components: [...COMPONENTS] };
@@ -291,7 +296,7 @@ test("two machines that see one waiting run in a synced store launch it once", {
   const run = await runFor(callA, PATHS.requirements);
   await waitFor(async () => (await readRun(callA, run)).status === "waiting-for-host" || null, { what: "the run to wait for a host" });
   const elsewhere = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-machine-b-")));
-  context.after(() => rm(elsewhere, { recursive: true, force: true }));
+  removeLast(context, elsewhere);
   const rootB = await checkout({ ...place.b, parent: elsewhere, storeSetting: place.storeB }, "api", options);
   const [hostsA, hostsB] = [await stubHosts(context), await stubHosts(context)];
   // Two machines with a host each, the first a second checkout of the first store clone, check at the same moment.
@@ -302,7 +307,7 @@ test("two machines that see one waiting run in a synced store launch it once", {
   assert.equal(hostsA.runs("claude").length + hostsB.runs("claude").length, 1, "one session of the run starts");
 });
 
-test("a Codex run reads the folder of each link to Codex and of its real program, since its sandbox runs Codex again, and never the checkout", { skip: posixOnly }, async (context) => {
+test("a Codex run reads the folder of each link to Codex and of its real program, since its sandbox runs Codex again, and never the checkout", { skip: process.platform === "win32" ? "Codex's own installer links its program only on POSIX systems" : false }, async (context) => {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-codex-install-")));
   context.after(() => rm(parent, { recursive: true, force: true }));
   // Codex's own installer links a PATH folder's codex to the program through a `current` folder link, as ~/.local/bin/codex reaches packages/standalone/releases/<version>.

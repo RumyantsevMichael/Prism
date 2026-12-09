@@ -117,7 +117,11 @@ test("Attention lists the newest applied actions across initiatives and the chec
 });
 
 // The shared app's workspace base, the prefix of one workspace's routes, or of one checkout's routes in a link from before workspaces.
-const projectBase = (url) => /^(.*\/[pw]\/[0-9a-f]{16})/.exec(new URL(url).href)[1];
+const projectBase = (url) => {
+  const found = /^(.*\/[pw]\/[0-9a-f]{16})/.exec(new URL(url).href);
+  assert.ok(found, `${url} is no address of the shared app's workspace page, so the session served the project from its own server`);
+  return found[1];
+};
 
 // Every checkout of a workspace opens the workspace's one page, so every tab of the workspace receives each applied action.
 test("an applied action reaches the tabs of every checkout of the workspace", async (context) => {
@@ -137,10 +141,15 @@ test("an applied action reaches the tabs of every checkout of the workspace", as
   const opened = [];
   const env = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
   const openBrowser = (url) => { opened.push(url); return true; };
-  const first = await startStandaloneReview({ projectRoot: billing, env, openBrowser });
+  // A loaded Windows runner can take longer than the app's usual 5 s to start it, and a session that cannot reach the app serves from its own
+  // server, which has no workspace page; so the app gets as long as review-app.test.mjs gives it, and any session server is closed at the end.
+  const app = { startTimeoutMs: 30000 };
+  const first = await startStandaloneReview({ projectRoot: billing, env, openBrowser, app });
+  context.after(() => first.held?.close?.());
   const billingBase = projectBase(first.url);
   const headers = await writeHeaders(billingBase, opened.at(-1));
-  const second = await startStandaloneReview({ projectRoot: portal, env, openBrowser });
+  const second = await startStandaloneReview({ projectRoot: portal, env, openBrowser, app });
+  context.after(() => second.held?.close?.());
   const portalBase = projectBase(second.url);
   assert.equal(portalBase, billingBase, "both checkouts of the workspace open its one page");
   assert.equal((await listing(portalBase, target)).status, 200, "the workspace's page lists the shared initiative's actions");

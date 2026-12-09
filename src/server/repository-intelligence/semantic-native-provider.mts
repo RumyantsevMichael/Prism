@@ -1,6 +1,6 @@
 import { NativeRepositoryIntelligence, openNativeRepositoryIntelligence } from "./native-repository-intelligence.mjs";
 import { nativeSemanticRuntime, semanticError } from "./native-semantic-runtime.mjs";
-import { answeringPreparation, baselineIndex, componentDiagnostics, componentResult, componentStates, indexComponents, prepareComponents, searchComponents, selectComponents, selectedComponents, unionIndex, unionSnapshot, verifyComponents } from "./component-indexes.mjs";
+import { answeringPreparation, componentDiagnostics, componentResult, componentStates, indexComponents, prepareComponents, searchComponents, selectedComponents, unionIndex, unionSnapshot, verifyComponents } from "./component-indexes.mjs";
 import type { ComponentResult, ComponentSource, Declaration, OpenSource } from "./component-indexes.mjs";
 import { domainFor, searchExclusion } from "../../native-runtime/domains.mjs";
 import { isTestUnit, sharedDependencyGroups } from "./shared-dependencies.mjs";
@@ -11,7 +11,6 @@ import { sharedShapes } from "./shared-shapes.mjs";
 import { sameNameGroups } from "./same-name-units.mjs";
 import { complexUnits } from "./complex-units.mjs";
 import { conservationStore } from "../conservation/conservation-store.mjs";
-import { retainAnalysis } from "../conservation/conservation-analysis.mjs";
 import type { AnalysisReceipt, SearchReceipt } from "../conservation/conservation-types.mjs";
 import type { SourceUnit, Domain, NativeSource, Neighbor, Preparation, PreparedIndex, RetrievalEvidence, SearchFilters, SearchHints, SearchHit, SearchResult, SemanticRuntime, ComponentRuntime, ComponentState, Diagnostic, SourceRange, SourceSnapshot, StructuralEvidence } from "./repository-unit-types.mjs";
 
@@ -329,7 +328,6 @@ export async function searchRepositoryConcepts(input: ConceptSearchInput, option
   let results = await provider.semanticSearch(input.query, input.filters, input.limit || 10);
   if (results === null) results = await lexicalResults([provider.source], input, input.limit || 10);
   await provider.verifySnapshot();
-  if (input.snapshotId && provider.prepared) await retainAnalysis(input.projectRoot, input.snapshotId, provider.prepared);
   const capabilities = (await provider.describe()).capabilities;
   const diagnostics = [...(provider.prepared?.stage === "structure" ? [embeddingsPending()] : []), ...provider.preparation.diagnostics];
   const receipt: SearchReceipt = { kind: "search", schemaVersion: 1, project: (await conservationStore.location(input.projectRoot)).root,
@@ -371,7 +369,7 @@ const retainedSources = (projectRoot: string, snapshotId?: string): OpenSource |
 // In a repository with components, the search prepares the components that its paths select, or every component that holds a file, and answers
 // from the indexes of those that are ready, merged across components and naming each component it left out. When every selected component
 // failed, it answers with the lexical fallback over the selected components' files. A call with snapshotId splits the retained baseline into
-// components and reads them the same way, and it retains the baseline's analysis only when it selected and included every component of the baseline.
+// components and reads them the same way.
 async function searchComponentIndexes(input: ConceptSearchInput, declaration: Declaration, options: ProviderOptions) {
   const runtime = (options.runtime || nativeSemanticRuntime) as ComponentRuntime, limit = input.limit || 10;
   const { sources, selected, snapshot } = await selectedComponents(input.projectRoot, declaration, input.filters?.paths, input.expectedSnapshot, retainedSources(input.projectRoot, input.snapshotId));
@@ -400,8 +398,6 @@ async function searchComponentIndexes(input: ConceptSearchInput, declaration: De
   const candidates = result.status === "degraded" ? await lexicalResults(selected.map(entry => entry.source), input, limit, selected.map(entry => entry.component)) : searched.results;
   const verified = result.status === "degraded" ? selected : included.filter((_, position) => searched.answers[position] !== null).map(({ index }) => selected[index]);
   await verifyComponents(verified, verifySource);
-  if (input.snapshotId && result.status === "ready" && selected.length === (await selectComponents(declaration, sources)).length)
-    await retainAnalysis(input.projectRoot, input.snapshotId, await baselineIndex(selected, preparations, result));
   const prepared = providers.map(provider => provider.prepared!);
   // The components that answered lexically from a structure-only index are named directly after any components_missing diagnostic.
   const pending = result.status === "degraded" ? [] : result.components.filter(state => state.status === "included" && state.embeddings === "pending").map(state => state.component);

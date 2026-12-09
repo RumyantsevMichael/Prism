@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
@@ -11,6 +10,7 @@ import { answerArtifactApproval } from "../../dist/server/workflow/store-artifac
 import { actionOf, apply as applyOn, listing, writeHeaders } from "./fixtures/review-actions.mjs";
 import { pause } from "./fixtures/wait.mjs";
 import { adrFile, answerGate, browserRequest, checkout, eventually, git, isolateGit, ok, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { viewerEvents } from "./fixtures/viewer-events.mjs";
 
 // Status records of store artifacts: how status lines are read and rewritten, and that a record syncs with its artifact.
 const environment = await isolateGit();
@@ -154,33 +154,6 @@ test("a synced gate whose id another pending gate holds is not answered, even by
   assert.equal(ok(await prism.call("get_artifact", { path: FILE })).status, "Draft");
 });
 
-// Reads named events from a viewer stream, as a connected tab receives them, until it has seen count of them.
-function viewerEvents(context, url, name, count) {
-  return new Promise((resolve, reject) => {
-    const seen = [];
-    const request = http.get(url, (response) => {
-      context.after(() => response.destroy());
-      let buffer = "";
-      response.on("data", (chunk) => {
-        buffer += chunk.toString("utf8");
-        let end;
-        while ((end = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.+)$/m.exec(block)?.[1];
-          const data = /^data: (.+)$/m.exec(block)?.[1];
-          if (event === name) {
-            seen.push(JSON.parse(data));
-            if (seen.length === count) resolve(seen);
-          }
-        }
-      });
-    });
-    request.once("error", reject);
-    setTimeout(() => reject(new Error(`Saw ${seen.length} ${name} events.`)), 8000).unref();
-  });
-}
-
 // Every checkout of a workspace opens the workspace's one page, so each tab of it receives every approval applied there.
 test("an applied approval reaches every tab of the workspace that its checkouts open", async (context) => {
   const { place, api, prism } = await project(context);
@@ -204,9 +177,7 @@ test("an applied approval reaches every tab of the workspace that its checkouts 
   const headers = await writeHeaders(apiBase, opened.at(-1));
   const webBase = baseOf((await startStandaloneReview({ projectRoot: web, env, openBrowser })).url);
   assert.equal(webBase, apiBase, "both checkouts of the workspace open its one page");
-  const onWeb = viewerEvents(context, `${webBase}/api/events`, "action", 2);
-  const onApi = viewerEvents(context, `${apiBase}/api/events`, "action", 2);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  const [onWeb, onApi] = await Promise.all([viewerEvents(context, `${webBase}/api/events`, "action", 2), viewerEvents(context, `${apiBase}/api/events`, "action", 2)]);
   const answered = [];
   // The repository's own file is answered first, and every tab of the workspace receives both answers in order.
   for (const id of [local, shared]) {
@@ -215,7 +186,7 @@ test("an applied approval reaches every tab of the workspace that its checkouts 
     assert.equal(applied.status, 200, applied.text);
     answered.push(applied.json.applied);
   }
-  const [webEvents, apiEvents] = await Promise.all([onWeb, onApi]);
+  const [webEvents, apiEvents] = await Promise.all([onWeb.events, onApi.events]);
   assert.deepEqual(apiEvents.map((event) => [event.id, event.artifact.path, event.artifact.scope.label, event.initiative]), [[answered[0].id, own, "api", null], [answered[1].id, FILE, "workspace", null]]);
   assert.deepEqual(webEvents.map((event) => [event.id, event.artifact.path, event.artifact.scope.label]), [[answered[0].id, own, "api"], [answered[1].id, FILE, "workspace"]], "another tab of the workspace receives each approval");
 });
