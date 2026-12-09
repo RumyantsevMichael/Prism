@@ -14,6 +14,8 @@ import { checkoutParts, readAutonomyEntries, settingResolutionOf } from "./setti
 const SCHEMA_VERSION = 1;
 export const RESOLVERS = Object.freeze(["review-app", "quoted-answer", "policy", "agent"]);
 const REVIEW_APP_ONLY = Object.freeze(["review-app", "agent"]);
+// The ask to run a test command outside a sandbox takes a quoted answer only as verification records it for this machine's own ask, never through a gate operation.
+const SANDBOX_EXIT_ACCEPTS = Object.freeze(["review-app", "quoted-answer", "agent"]);
 /** The resolvers each gate kind accepts, in the order a result lists them. */
 export const KIND_ACCEPTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   decision: RESOLVERS,
@@ -21,7 +23,7 @@ export const KIND_ACCEPTS: Readonly<Record<string, readonly string[]>> = Object.
   "visual-review": RESOLVERS,
   correctness: REVIEW_APP_ONLY,
   approval: REVIEW_APP_ONLY,
-  "sandbox-exit": REVIEW_APP_ONLY,
+  "sandbox-exit": SANDBOX_EXIT_ACCEPTS,
   "work-item": REVIEW_APP_ONLY
 });
 /** The lowest strength that any kind's resolution has: what the recorder says, which no sign-in proves. */

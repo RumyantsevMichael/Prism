@@ -12,7 +12,8 @@ import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, reco
 import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
-import { readCoordinationState, updateCoordinationState } from "./state.mjs";
+import { answerSandboxAskInChat, readCoordinationState, updateCoordinationState } from "./state.mjs";
+import { reviewAppReach } from "../session/review-app-reach.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { KIND_ACCEPTS } from "./gate-resolutions.mjs";
@@ -188,11 +189,34 @@ function approvalQuestion(command: string, folder: string, declaredFolder: any, 
   ].join("\n");
 }
 
-// The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, so no agent records a chat answer for it.
+// Where this session can reach a review app, or Prism cannot tell, the ask to run a test command outside a harness's sandbox accepts only the person's answer there.
 export const ONLY_REVIEW_APP = "The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, on this or any machine that shares the records; call verify_slice without chatApproval and wait for the answer with wait_for_user_gate.";
 
 function refuseChatApproval(approvalGate: any): never {
   throw fail("resolution_not_accepted", ONLY_REVIEW_APP, { ...(approvalGate ? { gate: approvalGate } : {}), kind: SANDBOX_EXIT, resolver: "quoted-answer", accepts: [...KIND_ACCEPTS[SANDBOX_EXIT]] });
+}
+
+// Where no review app is reachable, the person's chat answer, quoted word for word, answers only an ask that this machine's verification made and keeps with its own copy of the question.
+const noReviewApp = () => reviewAppReach().reachable === "unreachable";
+export const CHAT_ELSEWHERE = "chatApproval answers only an ask that this machine's verification made and keeps; call verify_slice without approvalGate and chatApproval to ask again.";
+const QUOTE_DID_NOT_COUNT = "The person's chat answer did not count: this gate no longer shows the question Prism asked, so Prism closed it and asks again.";
+
+/** This machine's own open ask that a chat answer names by its gate: one that keeps Prism's copy of its question and has not counted an allow, or a validation_failed refusal. */
+function ownChatAsk(asks: SandboxAsk[], approvalGate: any) {
+  const ask = approvalGate ? asks.find((item) => item.gate === approvalGate && !item.allowedBy && item.asked) : undefined;
+  if (!ask) throw fail("validation_failed", CHAT_ELSEWHERE);
+  return ask;
+}
+
+/**
+ * Answers this machine's own ask with the person's quoted chat answer: the resolution that allows it, which its asking now records as a quoted answer,
+ * or null when the gate no longer reads as the question Prism asked, which closes it without counting the quote, so verification asks again.
+ */
+async function chatAllow(root: string, ask: SandboxAsk, quote: string) {
+  const { counted } = await answerSandboxAskInChat({ projectRoot: root, initiative: ask.initiative, id: ask.gate, askedAt: ask.askedAt, quote, choice: ALLOW, notCounted: QUOTE_DID_NOT_COUNT, matches: (gate) => sameShown(shownQuestion(gate), ask.asked) });
+  if (!counted) return null;
+  const resolution = await askResolution(root, ask);
+  return allowsCommand(resolution, { ownAsk: true }) ? resolution : null;
 }
 
 // An ask that the earlier release left open in its approval file counts as this machine's ask while its gate is pending, read at the gate's own askedAt.
@@ -221,10 +245,11 @@ async function askStanding(root: string, ask: SandboxAsk) {
     if (!sameShown(stated, ask.asked) || (ask.answered && !sameShown(ask.answered.shown, ask.asked))) return mismatched();
   }
   const resolution = await askResolution(root, ask);
+  const own = Boolean(ask.asked);
   if (!resolution) return (await stateGate(root, ask.initiative, ask.gate))?.pending ? { status: "approval_needed" } : null;
   const resolve = () => gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate }] }).catch(() => {});
   const pending = (await stateGate(root, ask.initiative, ask.gate))?.pending;
-  if (allowsCommand(resolution)) {
+  if (allowsCommand(resolution, { ownAsk: own })) {
     if (ask.asked && ask.answered && !sameShown(ask.answered.chosen, chosenOption(ask.asked, ALLOW))) return mismatched();
     if (pending) await resolve();
     return { allowedBy: resolution };
@@ -241,15 +266,30 @@ const MISMATCHED_ANSWER_REASON = "No answer in a review app allowed this command
 
 // Only the person's answer in a review app allows a command, and only on the machine whose verification asked: this machine's asks, or the earlier approval file, which Prism never writes.
 // An approval is keyed by the real working folder and the command text, so an approval given before components existed, keyed by the project root, still allows that command there.
-async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, dataDirectory }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; dataDirectory: any }) {
+async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory }: { root: string; initiative: string; slice: string; command: string; folder: string; declaredFolder: any; cwd: string; approvalGate: any; chatApproval?: any; dataDirectory: any }) {
   const key = approvalKey(cwd, command);
   const earlier = await readEarlierApprovals(dataDirectory);
   return withSandboxAsks(async (asks) => {
+    const mismatch = () => fail("approval_mismatch", `The gate ${approvalGate} asked about another test command or folder. Call verify_slice without approvalGate to ask about the configured one.`);
+    const asksOther = (ask: SandboxAsk) => ask.scope !== undefined || ask.commands.length !== 1 || ask.commands[0].key !== key;
+    let ask: SandboxAsk | null = null;
+    let chatEnded = false;
+    if (chatApproval) {
+      const own = ownChatAsk(asks, approvalGate);
+      if (asksOther(own)) throw mismatch();
+      const allowedBy = await chatAllow(root, own, chatApproval.quote);
+      if (allowedBy) {
+        asks.splice(asks.indexOf(own), 1, { ...own, commands: [{ key, command, cwd, folder }], allowedBy });
+        return { approved: true, key, allowedBy };
+      }
+      asks.splice(asks.indexOf(own), 1);
+      chatEnded = true;
+    }
     const allowedBy = allowedResolution(asks, earlier, key);
     if (allowedBy) return { approved: true, key, allowedBy };
-    const named = approvalGate ? asks.find((ask) => ask.gate === approvalGate && !ask.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
-    if (named && (named.scope !== undefined || named.commands.length !== 1 || named.commands[0].key !== key)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about another test command or folder. Call verify_slice without approvalGate to ask about the configured one.`);
-    let ask: SandboxAsk | null = named ?? asks.find((item) => !item.allowedBy && item.scope === undefined && item.initiative === initiative && item.commands.length === 1 && item.commands[0].key === key) ?? null;
+    const named = approvalGate && !chatEnded ? asks.find((item) => item.gate === approvalGate && !item.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    if (named && asksOther(named)) throw mismatch();
+    ask = named ?? asks.find((item) => !item.allowedBy && item.scope === undefined && item.initiative === initiative && item.commands.length === 1 && item.commands[0].key === key) ?? null;
     if (!ask) {
       for (const [id, request] of Object.entries<any>(earlier.requests)) {
         if (request?.kind === "dependents" || request?.key !== key || request?.initiative !== initiative) continue;
@@ -562,12 +602,13 @@ function resultOf(run: any) {
 export async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity }: { projectRoot: string; initiative: string; slice: string; approvalGate: any; chatApproval: any; contractDefects: any; dependents: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs?: any }) {
   try { assertInput(VERIFY_SLICE_SCHEMA, { projectRoot, initiative, slice, ...(approvalGate ? { approvalGate } : {}), ...(chatApproval ? { chatApproval } : {}), ...(contractDefects ? { contractDefects } : {}), ...(dependents === undefined ? {} : { dependents }) }); }
   catch (error) { throw fail("validation_failed", `The verification arguments are invalid: ${describeErrors(error.errors)}`, { errors: error.errors }); }
-  // The ask to run a test command outside a sandbox takes only the person's answer in a review app, so a chat approval is refused before anything is read or asked.
-  if (chatApproval) refuseChatApproval(approvalGate);
+  // Where a review app is reachable, or Prism cannot tell, the ask to run a test command outside a sandbox takes only the person's answer there,
+  // so a chat approval is refused before anything is read or asked.
+  if (chatApproval && !noReviewApp()) refuseChatApproval(approvalGate);
   const root = await realpath(projectRoot);
   // A shipped initiative's verification is history, so nothing runs and no contract defect or dependents' run is recorded.
   await refuseShipped(root, initiative);
-  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, contractDefects, dataDirectory, signal, onProgress, maxWaitMs });
+  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs });
   const design = await acceptedDesign(root, initiative, slice);
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
@@ -576,10 +617,11 @@ export async function verifySlice({ projectRoot, initiative, slice, approvalGate
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
-  const allowed: any = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, dataDirectory });
+  const allowed: any = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory });
   if (!allowed.approved) {
     if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user declined this test command, so it did not run." };
     if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };
+    if (noReviewApp()) return { status: "approval_needed", gateId: allowed.gateId, ...names, chatApproval: true, message: `No review app is reachable from this session. Ask the person in the conversation whether Prism may run this exact test command in ${where}: ${command}. Then call verify_slice again with approvalGate ${allowed.gateId} and chatApproval quoting their answer word for word; Prism keeps it as an agent's record of their words, and the command then runs only on this machine.` };
     return { status: "approval_needed", gateId: allowed.gateId, ...names, message: `The person must allow the test command ${command} in ${where} in a review app first, on this or any machine that shares the records; it then runs only on this machine. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with approvalGate ${allowed.gateId}.` };
   }
   const jobKey = `${root}\0${initiative}\0${slice}`;
@@ -733,7 +775,7 @@ function dependentsQuestion(scope: any, pairs: any, key: any) {
  * or { approved: false, status, gateId, pending } while it waits for an answer or the answer was only a note.
  * A gate allows exactly the pairs it listed, and an existing gate is reused only while the pairs it lists that are not allowed yet are exactly those still to allow.
  */
-async function dependentsApproval({ root, initiative, scope, pairs, approvalGate, dataDirectory }: { root: string; initiative: string; scope: any; pairs: any; approvalGate: any; dataDirectory: any }) {
+async function dependentsApproval({ root, initiative, scope, pairs, approvalGate, chatApproval, dataDirectory }: { root: string; initiative: string; scope: any; pairs: any; approvalGate: any; chatApproval?: any; dataDirectory: any }) {
   const earlier = await readEarlierApprovals(dataDirectory);
   return withSandboxAsks(async (asks) => {
     const allowedBy = new Map<string, any>();
@@ -741,12 +783,28 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       for (const pair of pairs) { const resolution = allowedResolution(asks, earlier, pair.key); if (resolution) allowedBy.set(pair.key, resolution); }
       return pairs.filter((pair: any) => !allowedBy.has(pair.key));
     };
-    const pending = allowedNow();
-    if (!pending.length) return { approved: true, declined: new Set(), gateId: null, allowedBy };
+    let pending = allowedNow();
     // A gate is reused only while the pairs it lists that are not allowed yet are exactly the pairs still to allow, so the result names every pair that answering it allows.
-    const wanted = pending.map((pair: any) => pair.key).sort().join("\n");
-    const covers = (ask: SandboxAsk | null) => Boolean(ask && !ask.allowedBy && ask.initiative === initiative && ask.scope === scope && ask.commands.filter((item) => !allowedResolution(asks, earlier, item.key)).map((item) => item.key).sort().join("\n") === wanted);
-    const named = approvalGate ? asks.find((ask) => ask.gate === approvalGate && !ask.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    const wantedOf = (list: any[]) => list.map((pair: any) => pair.key).sort().join("\n");
+    const covers = (ask: SandboxAsk | null) => Boolean(ask && !ask.allowedBy && ask.initiative === initiative && ask.scope === scope && ask.commands.filter((item) => !allowedResolution(asks, earlier, item.key)).map((item) => item.key).sort().join("\n") === wantedOf(pending));
+    // This machine keeps each pair with its real working folder, as the run placed it.
+    const placedCommands = (ask: SandboxAsk) => ask.commands.map((item) => { const pair = pairs.find((candidate: any) => candidate.key === item.key); return pair ? { key: pair.key, command: pair.command, cwd: pair.cwd, folder: pair.folder } : item; }).filter((item) => item.cwd);
+    let chatEnded = false;
+    if (chatApproval) {
+      const own = ownChatAsk(asks, approvalGate);
+      if (!covers(own)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
+      const quoted = await chatAllow(root, own, chatApproval.quote);
+      if (quoted) {
+        asks.splice(asks.indexOf(own), 1, { ...own, commands: placedCommands(own), allowedBy: quoted });
+        allowedNow();
+        return { approved: true, declined: new Set(), gateId: own.gate, allowedBy };
+      }
+      asks.splice(asks.indexOf(own), 1);
+      chatEnded = true;
+      pending = allowedNow();
+    }
+    if (!pending.length) return { approved: true, declined: new Set(), gateId: null, allowedBy };
+    const named = approvalGate && !chatEnded ? asks.find((ask) => ask.gate === approvalGate && !ask.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
     if (named && !covers(named)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
     let ask: SandboxAsk | null = named ?? asks.find((item) => covers(item)) ?? null;
     if (!ask) {
@@ -758,8 +816,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
     }
     if (ask) {
       const own = asks.includes(ask);
-      // This machine keeps each pair with its real working folder, as the run placed it.
-      const commands = ask.commands.map((item) => { const pair = pairs.find((candidate: any) => candidate.key === item.key); return pair ? { key: pair.key, command: pair.command, cwd: pair.cwd, folder: pair.folder } : item; }).filter((item) => item.cwd);
+      const commands = placedCommands(ask);
       const standing: any = await askStanding(root, ask);
       if (standing?.allowedBy) {
         const kept = { ...ask, commands, allowedBy: standing.allowedBy };
@@ -776,7 +833,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
       if (standing?.status === "declined") return { approved: true, declined: new Set(pending.map((pair: any) => pair.key)), gateId: ask.gate, note: standing.note, allowedBy };
       if (standing) return { approved: false, status: "approval_unclear", gateId: ask.gate, pending, note: standing.note };
     }
-    const key = digest(pending.map((pair: any) => pair.key).sort().join("\n"));
+    const key = digest(wantedOf(pending));
     const operation = { op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: DEPENDENTS_CONTEXT, artifacts: [".prism/workflow.md"], options: [
       { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there on this machine." },
       { id: DECLINE, label: "Decline", consequence: "Prism runs none of them, and the components they test block shipping until a later run passes." }
@@ -795,7 +852,7 @@ async function dependentsApproval({ root, initiative, scope, pairs, approvalGate
  * Each distinct pair of command and working folder runs once, in dependency order, after one approval gate for the pairs not yet allowed, and the run is recorded on the scope.
  * A dependency on another repository's component never runs here.
  */
-async function dependentsRun({ root, initiative, scope, approvalGate, contractDefects, dataDirectory, signal, onProgress, maxWaitMs }: { root: string; initiative: string; scope: any; approvalGate: any; contractDefects: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs: any }) {
+async function dependentsRun({ root, initiative, scope, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs }: { root: string; initiative: string; scope: any; approvalGate: any; chatApproval?: any; contractDefects: any; dataDirectory: any; signal: any; onProgress: any; maxWaitMs: any }) {
   if (contractDefects) throw fail("validation_failed", "A dependents' run takes no contract defects. Report a wrong contract clause with verify_slice on the slice whose contract it is, without dependents.");
   const { fitScopes, readInitiative, scopeDependents, scopeLeaves } = await import("./initiative.mjs");
   const { loaded } = await readInitiative(root, initiative);
@@ -832,11 +889,12 @@ async function dependentsRun({ root, initiative, scope, approvalGate, contractDe
     pair.components.push(component.identity);
     placed.push({ name: component.identity, pair });
   }
-  const allowed: any = await dependentsApproval({ root, initiative, scope, pairs, approvalGate, dataDirectory });
+  const allowed: any = await dependentsApproval({ root, initiative, scope, pairs, approvalGate, chatApproval, dataDirectory });
   if (!allowed.approved) {
     const commands = listed(allowed.pending);
     if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, scope, commands, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the commands, so nothing ran. Read the note, then call verify_slice with dependents and without approvalGate to ask again." };
     const asked = commands.map((item: any) => `${item.command} in ${item.folder === "" ? "the project root" : `the folder ${item.folder}`} (${item.components.join(", ")})`).join("; ");
+    if (noReviewApp()) return { status: "approval_needed", gateId: allowed.gateId, scope, commands, chatApproval: true, message: `No review app is reachable from this session. Ask the person in the conversation whether Prism may run each of these exact test commands in the folder named: ${asked}. Then call verify_slice again with dependents true, approvalGate ${allowed.gateId}, and chatApproval quoting their answer word for word; Prism keeps it as an agent's record of their words, and the commands then run only on this machine.` };
     return { status: "approval_needed", gateId: allowed.gateId, scope, commands, message: `The person must allow the dependents' test commands in a review app first, on this or any machine that shares the records; they then run only on this machine: ${asked}. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with dependents true and approvalGate ${allowed.gateId}.` };
   }
   const declined = allowed.declined;

@@ -10,7 +10,7 @@ import { readCoordinationState } from "./state.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // The ask to run a test command outside a harness's sandbox is a decision gate whose asking's resolution record says it is a sandbox-exit gate,
-// which only the person's answer in a review app allows. An allow counts only on the machine whose verification asked: this machine's review app folder
+// which the person's answer in a review app allows, or, where no review app is reachable, the person's chat answer that verify_slice records as a quoted answer for this machine's own ask. An allow counts only on the machine whose verification asked: this machine's review app folder
 // keeps its asks in sandbox-asks.json, readable only by its owner, and a sandbox-exit resolution that a store sync brings for an asking this file does not name allows nothing here.
 // The approval file that verification kept before this change is read and never written, so every approval it holds still counts, and Prism keeps no approval store of its own.
 
@@ -172,5 +172,9 @@ export async function askResolution(root: string, ask: { gate: string; initiativ
   return gateResolution(root, { initiative: ask.initiative, gate: ask.gate, askedAt: ask.askedAt }, gate, { kind: SANDBOX_EXIT, history: gate ? found!.history : [] });
 }
 
-/** Whether a resolution allows: only the person's answer in a review app with the choice allow does. */
-export const allows = (resolution: any) => resolution?.resolver === "review-app" && resolution.outcome === "answered" && resolution.choice === ALLOW;
+/**
+ * Whether a resolution allows: the person's answer in a review app with the choice allow, or, for this machine's own ask, the person's quoted chat answer with the choice allow
+ * that verify_slice recorded here for it, which a store sync never brings for an ask this machine made.
+ */
+export const allows = (resolution: any, { ownAsk = false }: { ownAsk?: boolean } = {}) => resolution?.outcome === "answered" && resolution.choice === ALLOW
+  && (resolution.resolver === "review-app" || (ownAsk && resolution.resolver === "quoted-answer" && resolution.recorded === true && resolution.recordedBy?.machine === hostLabel()));

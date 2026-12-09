@@ -1356,7 +1356,7 @@ async function refuseReusedGateIds(projectRoot: string, initiative: string, befo
  * Each resolver is checked against what the gate's kind accepts before anything is written, so a refused one leaves every record as it was.
  * recordThen(write) records them, then writes the state; a record or state write that fails takes back the records it wrote and fails the update, so the gates stay as they were.
  */
-async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Map<string, string>, autonomy: string, state: any, quoted: Map<string, string> = new Map()) {
+async function endingResolutions(projectRoot: string, initiative: string, ended: any[], decided: Map<string, string>, autonomy: string, state: any, quoted: Map<string, string> = new Map(), { sandboxQuote = false }: { sandboxQuote?: boolean } = {}) {
   if (!ended.length) return { recordThen: async (write: () => Promise<unknown>) => { await write(); } };
   const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
   // A policy resolution names the autonomy entry in force, the one that who set autonomy reads now, or null where none was recorded.
@@ -1386,6 +1386,8 @@ async function endingResolutions(projectRoot: string, initiative: string, ended:
     const kind = gateKindOf(gate, { workItems, record });
     const quote = quoted.get(gate.id);
     const resolver = decided.has(gate.id) ? "policy" : quote !== undefined ? "quoted-answer" : "agent";
+    // The ask to run a test command outside a sandbox takes a quote only through verify_slice, which checks it against the question this machine asked, whatever the review app's reach.
+    if (resolver === "quoted-answer" && kind === "sandbox-exit" && !sandboxQuote) refuseSandboxQuote(gate.id);
     assertAccepted(gate.id, kind, resolver);
     // A quote rests on the agent's word alone, so Prism takes it only where this session cannot reach a review app in which the person could answer.
     if (resolver === "quoted-answer") assertReviewAppUnreachable();
@@ -1429,6 +1431,46 @@ const QUOTE_REFUSED_MESSAGE = "This session can reach a review app, or Prism can
 function assertReviewAppUnreachable() {
   const reviewApp = reviewAppReach();
   if (reviewApp.reachable !== "unreachable") throw error("quote_refused", QUOTE_REFUSED_MESSAGE, { reviewApp });
+}
+
+function refuseSandboxQuote(gate: string): never {
+  const accepts = [...KIND_ACCEPTS["sandbox-exit"]];
+  throw error("resolution_not_accepted", `The sandbox-exit gate ${gate} takes the person's quoted chat answer only through verify_slice with chatApproval, which checks it against the question this machine's verification asked, so a resolve with quote cannot resolve it.`, { gate, kind: "sandbox-exit", resolver: "quoted-answer", accepts });
+}
+
+/**
+ * Answers this machine's own sandbox ask with the person's chat answer that an agent quoted, under the state's lock, for verify_slice alone.
+ * A gate the person already answered in a review app is refused with gate_answered. A gate that no longer reads as the question Prism asked, by matches, closes with
+ * the reason that the quote did not count and records an agent's closing, and { counted: false } returns; otherwise the gate closes with the choice allow and the quote,
+ * and its asking records a quoted-answer resolution, { counted: true }. A gate that is no longer pending at its ask time changes nothing and returns { counted: false }.
+ */
+export async function answerSandboxAskInChat({ projectRoot, initiative, id, askedAt, quote, matches, choice, notCounted }: { projectRoot: string; initiative: string; id: string; askedAt: string; quote: string; matches: (gate: any) => boolean; choice: string; notCounted: string }) {
+  await refuseShipped(projectRoot, initiative);
+  const resolved = await resolveState(projectRoot, initiative);
+  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+    const current = await loadState(resolved.path);
+    if (!current.exists || !current.valid) return { counted: false };
+    const position = current.state.pending.findIndex((item: any) => isRecord(item) && item.id === id && item.askedAt === askedAt);
+    if (position === -1) return { counted: false };
+    const gate = current.state.pending[position];
+    const record = await readResolutionRecord(resolved.root, askingKey(initiative, gate));
+    if (gate.answer || (hasResolutionRecord(record) && record.resolver === "review-app")) {
+      throw error("gate_answered", `The person already answered the gate ${id} in a review app, so a quoted chat answer cannot answer it; call verify_slice with approvalGate ${id} and without chatApproval to act on that answer.`, { gate: id });
+    }
+    const text = quote.trim();
+    const counted = matches(gate);
+    const closedOne = counted ? closedGate(gate, `The person answered in the conversation, as the agent quoted: "${text}"`, choice) : closedGate(gate, notCounted);
+    const pending = [...current.state.pending];
+    pending.splice(position, 1);
+    const closed = [...(current.state.closed ?? []), closedOne].slice(-CLOSED_LIMIT);
+    const candidate = normalizeState({ ...current.state, pending, closed });
+    const validation = validateStateValue(candidate);
+    if (validation.errors.length > 0) throw error("invalid_state", "The state with the answered ask is invalid and was not written.", { errors: validation.errors });
+    const quoted = counted ? new Map([[id, text]]) : new Map<string, string>();
+    const ending = await endingResolutions(resolved.root, resolved.initiative, [closedOne], new Map(), effectiveSettings(current.state).autonomy, current.state, quoted, { sandboxQuote: true });
+    await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
+    return { counted };
+  }, error));
 }
 
 /** Refuses a resolver that a gate's kind does not accept, naming the gate, its kind, the resolver, and what the kind accepts. */
