@@ -1457,16 +1457,15 @@ export async function answerSandboxAskInChat({ projectRoot, initiative, id, aske
     if (gate.answer || (hasResolutionRecord(record) && record.resolver === "review-app")) {
       throw error("gate_answered", `The person already answered the gate ${id} in a review app, so a quoted chat answer cannot answer it; call verify_slice with approvalGate ${id} and without chatApproval to act on that answer.`, { gate: id });
     }
-    const text = quote.trim();
     const counted = matches(gate);
-    const closedOne = counted ? closedGate(gate, `The person answered in the conversation, as the agent quoted: "${text}"`, choice) : closedGate(gate, notCounted);
+    const closedOne = counted ? closedGate(gate, `The person answered in the conversation, as the agent quoted: "${quote}"`, choice) : closedGate(gate, notCounted);
     const pending = [...current.state.pending];
     pending.splice(position, 1);
     const closed = [...(current.state.closed ?? []), closedOne].slice(-CLOSED_LIMIT);
     const candidate = normalizeState({ ...current.state, pending, closed });
     const validation = validateStateValue(candidate);
     if (validation.errors.length > 0) throw error("invalid_state", "The state with the answered ask is invalid and was not written.", { errors: validation.errors });
-    const quoted = counted ? new Map([[id, text]]) : new Map<string, string>();
+    const quoted = counted ? new Map([[id, quote]]) : new Map<string, string>();
     const ending = await endingResolutions(resolved.root, resolved.initiative, [closedOne], new Map(), effectiveSettings(current.state).autonomy, current.state, quoted, { sandboxQuote: true });
     await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
     return { counted };

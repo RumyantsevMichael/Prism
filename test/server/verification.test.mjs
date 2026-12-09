@@ -136,6 +136,19 @@ test("in a cloud session the ask offers the chat path, and the person's quoted a
   await assert.rejects(readFile(path.join(privateData, "verification-approvals.json"), "utf8"), { code: "ENOENT" });
 });
 
+test("a quoted chat answer is kept exactly as passed", async (context) => {
+  const root = await project(context);
+  await accept(root);
+  inCloud(context);
+  const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  const quote = "  Yes, run it.\n";
+  const passed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote } });
+  assert.equal(passed.status, "passed");
+  assert.deepEqual(passed.allowedBy.evidence, { quote });
+  const closed = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.closed.find((item) => item.id === asked.gateId);
+  assert.ok(closed.reason.includes(`"${quote}"`), "the closed gate's reason quotes the answer as passed");
+});
+
 test("a session that can open the review browser refuses chat approval", async (context) => {
   const root = await project(context);
   await accept(root);
