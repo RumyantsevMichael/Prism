@@ -169,10 +169,13 @@ test("a clone Prism 0.16 kept under plugin data moves to the app folder with its
   const root = await project(parent, "project", remoteConfig(url));
   assert.deepEqual(await listInitiatives(root), []);
   assert.equal(await exists(legacy), false);
-  // The first access registers the repository name, which the store's sync commits on top of the unpushed commit,
-  // and local.txt is no file Prism writes, so the commit the sync pushes leaves it out while the file stays on disk.
-  assert.equal(git(clone, "merge-base", "--is-ancestor", head, "HEAD"), "");
+  // The move keeps the clone with its commit, and the first access registers the repository name with a sync.
+  // That 0.16 commit carries no Prism-Writes: own trailer, so the sync takes it off the branch and pushes neither it nor local.txt, which is no file Prism writes,
+  // while the commit stays in the moved clone and local.txt stays on disk with its bytes.
+  assert.equal(git(clone, "cat-file", "-t", head), "commit");
+  assert.throws(() => git(clone, "merge-base", "--is-ancestor", head, "HEAD"));
   assert.equal(git(clone, "ls-tree", "HEAD", "local.txt"), "");
+  assert.throws(() => git(path.join(parent, "remote.git"), "cat-file", "-e", head));
   assert.equal(await readFile(path.join(clone, "local.txt"), "utf8"), "not pushed\n");
 });
 
