@@ -46,7 +46,7 @@ import { canonicalJson, sharedRequests } from "./shared-requests.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
-import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
+import { onRecordStoreSynced, onStoreFilesChanged } from "../workflow/record-store-sync.mjs";
 import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1141,6 +1141,18 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   // A GET of the same route, query, and write permission, or an action of the same write session and fields, that arrives while an identical one
   // is still answered shares its one computation and its status and body, so a page polled from several tabs, or an action sent twice, is computed once.
   const inFlight = sharedRequests();
+  // GETs share a table of their own, which readsChanged empties whenever the server writes, a sync or another process changes the records, or the page
+  // reads another checkout, so a GET that arrives after that never takes the answer of a computation that began before it.
+  const inFlightReads = sharedRequests();
+  function readsChanged() {
+    inFlightReads.forget();
+  }
+  // Every write this process makes drops its computed views and the GETs in flight together.
+  function forgetViews() {
+    forgetWorkspace();
+    readsChanged();
+  }
+  const stopSyncChanges = onStoreFilesChanged(readsChanged);
 
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
   // write-session checks as an applied action, before anything is read or written. The mark stays on this machine and records no history.
@@ -1174,7 +1186,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         : archiving ? await archiveLaunch({ projectRoot, id: body.launch, env })
           : await unarchiveLaunch({ projectRoot, id: body.launch, env });
       // Archiving resolves the session's no-result gate in the coordination state, so Attention reads it again.
-      forgetWorkspace();
+      forgetViews();
       sendJson(response, 200, result);
     } catch (error) {
       if (error?.code === "unknown_launch") sendJson(response, 404, { code: error.code, message: error.message });
@@ -1218,7 +1230,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     workspace?.viewers?.(viewers.size + hub.count(hubKey));
   }
 
+  // An event tells the pages that something they read changed, so the GETs in flight no longer answer a later request.
   function notify(event: any, data: any) {
+    readsChanged();
     hub.notify(hubKey, event, data);
     for (const response of viewers.keys()) {
       try {
@@ -1938,11 +1952,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     if (root === projectRoot) return;
     projectRoot = root;
     fingerprint = null;
+    readsChanged();
   }
 
   function closeViewerStreams() {
     stopComputerRecord();
     stopSyncContinues();
+    stopSyncChanges();
     clearViewerOpenLease();
     if (recordsWatch) clearInterval(recordsWatch);
     recordsWatch = null;
@@ -1957,13 +1973,15 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   // A page's reads resolve the record store and its folders once per request; the event streams stay open for the page's life, so they read afresh.
   // A workspace's page reads every scope's store artifacts in its libraries, and a checkout's own page reads the checkout's paths.
   // An API GET other than an event stream is answered from the in-flight computation of an identical request when one runs.
+  // Any other request may write, such as the preferences, the personal settings, or the open tabs, so once it is answered no GET in flight is shared further.
   function handle(request: any, response: any, route: string, url: any) {
     const read = (target: any) => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, target, route, url) : withRecordReads(() => serve(request, target, route, url));
     const answer = (target: any) => workspace ? asWorkspaceView(() => read(target)) : read(target);
     if (request.method === "GET" && route.startsWith("/api/") && !route.startsWith("/api/events")) {
-      return inFlight.answer(response, JSON.stringify(["GET", route, url.search, writableRequest(request)]), answer);
+      return inFlightReads.answer(response, JSON.stringify(["GET", route, url.search, writableRequest(request)]), answer);
     }
-    return answer(response);
+    if (request.method === "GET" || request.method === "HEAD") return answer(response);
+    return Promise.resolve(answer(response)).finally(readsChanged);
   }
 
   async function serve(request: any, response: any, route: string, url: any) {
@@ -2134,7 +2152,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         try {
           const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
           // A wake changes what the page shows even when its history entry could not be recorded.
-          if (result.applied || result.wake !== undefined) forgetWorkspace();
+          if (result.applied || result.wake !== undefined) forgetViews();
           // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
           // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
           // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.

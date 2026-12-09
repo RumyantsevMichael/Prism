@@ -1,6 +1,7 @@
 // Identical requests that arrive while the first is still answered share its one computation and its one answer.
 // A request's identity is a key its caller builds, such as a GET's route, query, and write permission, or an action's write session and canonical JSON;
-// an entry lasts only while its computation runs, so a request that arrives after it settled computes afresh.
+// an entry lasts only while its computation runs, so a request that arrives after it settled computes afresh,
+// and forget() ends every entry at once, so a request that arrives after a write computes afresh even while an earlier computation still runs.
 
 /** JSON of a value whose object keys are sorted at every depth, so two values that differ only in key order give the same text. */
 export function canonicalJson(value: unknown): string {
@@ -104,6 +105,8 @@ export function sharedRequests() {
   return {
     run,
     answer,
+    /** Stops sharing every computation in flight: the requests that already share one still get its answer, and a request that arrives afterwards computes afresh. */
+    forget() { inFlight.clear(); },
     /** The number of computations in flight. */
     get size() { return inFlight.size; }
   };
