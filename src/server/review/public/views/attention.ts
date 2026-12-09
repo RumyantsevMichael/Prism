@@ -583,7 +583,8 @@ function detailSheet({ head = "", title, body = "", className = "" }: { head?: s
 // Where an answered question stands, as its row in Answered says it.
 function answeredState(item: any) {
   const state = item.continuation?.state;
-  if (state === "delivered" || state === "started") return "the work continued";
+  // A continuation that was delivered or started takes nothing until its session reads the answer.
+  if (state === "delivered" || state === "started") return "waiting for the session to read the answer";
   if (state === "claimed" || state === "pending") return "waiting for another computer";
   if (state === "none") return "nothing continues the work";
   if (state === "failed") return "the work did not continue";
@@ -616,12 +617,13 @@ function gateTaken(item: any) {
   </section>`;
 }
 
-// An answered row shows a spinner in place of its time while the answer still waits for an agent or another computer to take it, and the time
-// it was answered once the work continued with it or its continuation failed; a taken answer shows when it was taken.
+// An answered row shows a spinner in place of its time while no session has taken the answer, also while a continuation's session has yet to
+// read it, and the time it was answered once its continuation failed; a taken answer shows when it was taken.
 function answeredEnd(item: any) {
   if (item.taken) return shortTime(item.taken.at);
   const state = item.continuation?.state;
-  if (state === "delivered" || state === "started" || state === "failed") return shortTime(item.answer.answeredAt);
+  if (state === "failed") return shortTime(item.answer.answeredAt);
+  if (state === "delivered" || state === "started") return `<prism-spinner label="Waiting for the session that continues the work to read the answer"></prism-spinner>`;
   if (state === "claimed" || state === "pending") return `<prism-spinner label="Waiting for another computer to continue the work"></prism-spinner>`;
   return `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>`;
 }
