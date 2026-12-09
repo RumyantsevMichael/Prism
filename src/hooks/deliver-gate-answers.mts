@@ -175,8 +175,8 @@ async function startedGates(projectRoot: string, environment: NodeJS.ProcessEnv,
     userSection(`The user already answered these gates in the review browser; act on each answer. ${TAKEN_HOOK_NOTE}`, answered, (gateAnswer as any)),
     approvalSection("The user already answered these approval gates that this checkout asked, in the review browser.", approved, approvalAnswer, APPROVAL_ACT)
   ]);
-  // Only a resumed session's context lists answered gates of an initiative, and only the gates the context's bound kept are taken.
-  if (resumed) await takeListed(projectRoot, environment, hookInput, answered.filter((item: any) => shown.includes(item)), approved.filter((item: any) => shown.includes(item)));
+  // Every start takes each answer its context lists, a new session's approval answers included, and only the gates the context's bound kept.
+  await takeListed(projectRoot, environment, hookInput, answered.filter((item: any) => shown.includes(item)), approved.filter((item: any) => shown.includes(item)));
   await approvals.receive(approved.filter((item: any) => shown.includes(item)));
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
 }
