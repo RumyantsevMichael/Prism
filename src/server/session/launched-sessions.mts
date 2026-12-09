@@ -804,7 +804,12 @@ async function pageViewer(projectRoot: string, at: number) {
     // That supervisor marked its result check before it recorded the end, and its result before it exited, so marks read before the end
     // may hold neither: they are read again after the record, and the ended run never shows as finished before Prism checked its result.
     if (current !== record) read = await factsOf(folder, current);
-    return launchView(current, { now: at, ...read });
+    const view = launchView(current, { now: at, ...read });
+    // A check mark read just before its supervisor recorded the run's result and exited names a process that is gone by the time the view
+    // asks whether it lives, so the run would show as finished; the marks are read once more, and then hold the result the supervisor recorded.
+    const token = current.runs.at(-1)?.token;
+    if (view.state === "finished" && read.results.checks.some((check: any) => check.run === token)) return launchView(current, { now: at, ...(await factsOf(folder, current)) });
+    return view;
   };
   return { checkout, store, viewOf };
 }
