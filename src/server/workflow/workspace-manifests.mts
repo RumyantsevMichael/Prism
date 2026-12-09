@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStoreJson } from "./store-json.mjs";
+import { JSON_DEPTH_MAX, parseStoreJson } from "./store-json.mjs";
 
 // A ## Components block proposed from the workspace manifests at a project root: the folders that their workspace patterns match,
 // each named after its own manifest, with a test command from its package.json test script and dependencies on the other proposed folders.
@@ -57,7 +57,7 @@ export function parseJson(text: string) {
 
 /**
  * Parse the TOML that Cargo manifests use: tables, arrays of tables, dotted and quoted keys, strings of every kind, arrays, inline tables,
- * and other scalars kept as their text. Anything else throws Unreadable, so a manifest is never guessed at.
+ * and other scalars kept as their text. Anything else, arrays and inline tables nested deeper than JSON_DEPTH_MAX levels included, throws Unreadable, so a manifest is never guessed at.
  */
 export function parseToml(text: string): Toml {
   const root: Toml = {};
@@ -144,16 +144,17 @@ export function parseToml(text: string): Toml {
       index += 1;
     }
   };
-  const value = (): unknown => {
+  const value = (depth = 1): unknown => {
     const character = text[index];
     if (character === "\"" || character === "'") return string();
+    if ((character === "[" || character === "{") && depth > JSON_DEPTH_MAX) fail(`arrays and inline tables nested deeper than ${JSON_DEPTH_MAX} levels`);
     if (character === "[") {
       index += 1;
       const items: unknown[] = [];
       for (;;) {
         space();
         if (text[index] === "]") { index += 1; return items; }
-        items.push(value());
+        items.push(value(depth + 1));
         space();
         if (text[index] === ",") { index += 1; continue; }
         if (text[index] === "]") { index += 1; return items; }
@@ -170,7 +171,7 @@ export function parseToml(text: string): Toml {
         if (text[index] !== "=") fail("an inline table key without =");
         index += 1;
         blank();
-        assign(inline, parts, value());
+        assign(inline, parts, value(depth + 1));
         space();
         if (text[index] === ",") { index += 1; continue; }
         if (text[index] === "}") { index += 1; return inline; }

@@ -24,6 +24,7 @@ export type DerivedDependencies = {
 
 const MANIFESTS = new Set(["package.json", "Cargo.toml", "go.mod"]);
 const MANIFEST_MAX_BYTES = 1024 * 1024;
+const BATCH_BYTES_MAX = 48 * 1024 * 1024;
 const EVIDENCE_PER_KIND = 5;
 const KIND_ORDER = ["manifest", "code", "runtime"];
 const CONFIG_FILES = [".prism/workflow.yaml", ".prism/workflow.md"];
@@ -42,20 +43,43 @@ async function treeEntries(root: string, commit: string) {
   });
 }
 
-async function blobText(root: string, object: string) {
-  const { stdout } = await execGitAsync(["cat-file", "blob", object], { cwd: root, encoding: "buffer", maxBuffer: 2 * MANIFEST_MAX_BYTES });
-  return stdout.toString("utf8");
+// The bytes of blobs by object id, read through one git cat-file --batch for each 48 MiB of them, so the number of Git commands stays bounded however many manifests a commit holds;
+// a blob that Git does not print is left out.
+async function blobBytes(root: string, entries: Entry[]) {
+  const found = new Map<string, Buffer>();
+  const objects = [...new Map(entries.map((entry) => [entry.object, entry.size])).entries()];
+  for (let first = 0; first < objects.length;) {
+    let last = first;
+    let bytes = 0;
+    while (last < objects.length && (last === first || bytes + objects[last][1] <= BATCH_BYTES_MAX)) bytes += objects[last++][1];
+    const batch = objects.slice(first, last);
+    const { stdout } = await execGitAsync(["cat-file", "--batch"], { cwd: root, encoding: "buffer", input: batch.map(([object]) => `${object}\n`).join(""), maxBuffer: bytes + batch.length * 128 + 1024 });
+    for (let at = 0; at < stdout.length;) {
+      const end = stdout.indexOf(10, at);
+      if (end === -1) break;
+      const header = /^([0-9a-f]{40,64}) (\S+) (\d+)$/.exec(stdout.subarray(at, end).toString("latin1"));
+      if (!header) { at = end + 1; continue; }
+      const size = Number(header[3]);
+      if (header[2] === "blob") found.set(header[1], stdout.subarray(end + 1, end + 1 + size));
+      at = end + 1 + size + 1;
+    }
+    first = last;
+  }
+  return found;
 }
 
-// The components a commit's configuration declares, or the given declaration when the commit holds no configuration.
-async function declarationAt(root: string, entries: Entry[], fallback: ComponentDeclaration) {
-  const bytes: (Buffer | null)[] = [];
-  for (const file of CONFIG_FILES) {
-    const entry = entries.find((item) => item.path === file && item.type === "blob");
-    bytes.push(entry ? Buffer.from(await blobText(root, entry.object), "utf8") : null);
-  }
-  if (bytes.every((item) => item === null)) return fallback;
-  return readComponents(workflowConfigOf(bytes[0], bytes[1]).config);
+// The components a commit's configuration declares; a commit that holds no configuration declares none, so its root component owns every file.
+// The checkout's configuration is never read in its place, so the same commit gives the same ownership in every checkout.
+async function declarationAt(root: string, commit: string, entries: Entry[]) {
+  const files = CONFIG_FILES.map((file) => entries.find((item) => item.path === file && item.type === "blob") ?? null);
+  const blobs = await blobBytes(root, files.filter((entry): entry is Entry => entry !== null));
+  const [yaml, markdown] = files.map((entry) => {
+    if (entry === null) return null;
+    const bytes = blobs.get(entry.object);
+    if (bytes === undefined) throw new Error(`Git could not read ${entry.path} at the commit ${commit}.`);
+    return bytes;
+  });
+  return readComponents(workflowConfigOf(yaml, markdown).config);
 }
 
 /** The full commit that a revision of the checkout names, such as HEAD. */
@@ -66,26 +90,31 @@ export async function resolveCommit(root: string, revision = "HEAD") {
 
 /**
  * Derive the dependencies between the components of the repository at root from the content of one commit: { commit, declaration, dependencies, skipped, unreadCode, droppedRuntime },
- * where declaration holds the components that the commit's configuration declares, or the given declaration when the commit holds none,
+ * where declaration holds the components that the commit's configuration declares, only the root component when the commit holds none, whatever the given declaration says,
  * dependencies lists every derived dependency as { component, dependsOn, evidence, omitted } sorted by component and then by dependency in declaration order,
  * evidence lists { kind, file, detail } ordered by kind, file, and detail, at most 5 of each kind, omitted counting those left out,
  * and skipped lists each manifest Prism could not read as { path, reason }, which gives no dependency.
  */
-export async function deriveDependencies({ root, commit, declaration }: { root: string; commit: string; declaration: ComponentDeclaration }): Promise<DerivedDependencies> {
+export async function deriveDependencies({ root, commit }: { root: string; commit: string; declaration?: ComponentDeclaration }): Promise<DerivedDependencies> {
   const entries = await treeEntries(root, commit);
-  const owned = await declarationAt(root, entries, declaration);
+  const owned = await declarationAt(root, commit, entries);
   const skipped: Skipped[] = [];
   const packages: { file: string; owner: Component; name: string | null; dependencies: string[] }[] = [];
   const crates: { file: string; folder: string; owner: Component; name: string | null; dependencies: { key: string; crate: string; path: string | null }[] }[] = [];
   const modules: { file: string; owner: Component; module: string | null; requires: string[] }[] = [];
-  for (const entry of entries.filter((item) => MANIFESTS.has(path.posix.basename(item.path)) && !excluded(item.path)).sort((left, right) => byCodePoint(left.path, right.path))) {
+  const manifests = entries.filter((item) => MANIFESTS.has(path.posix.basename(item.path)) && !excluded(item.path)).sort((left, right) => byCodePoint(left.path, right.path));
+  const readable = (entry: Entry) => entry.type === "blob" && (entry.mode === "100644" || entry.mode === "100755") && entry.size <= MANIFEST_MAX_BYTES;
+  const blobs = await blobBytes(root, manifests.filter(readable));
+  for (const entry of manifests) {
     const file = entry.path;
     const owner = componentOf(owned, file);
     const folder = path.posix.dirname(file) === "." ? "" : path.posix.dirname(file);
     try {
       if (entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755")) throw new Unreadable("is not a regular file.");
       if (entry.size > MANIFEST_MAX_BYTES) throw new Unreadable("is larger than 1 MiB.");
-      const text = await blobText(root, entry.object);
+      const bytes = blobs.get(entry.object);
+      if (bytes === undefined) throw new Unreadable("could not be read from the commit.");
+      const text = bytes.toString("utf8");
       const base = path.posix.basename(file);
       if (base === "package.json") packages.push({ file, owner, ...readPackageManifest(text) });
       else if (base === "Cargo.toml") crates.push({ file, folder, owner, ...readCargoManifest(text, folder) });
@@ -96,31 +125,47 @@ export async function deriveDependencies({ root, commit, declaration }: { root: 
     }
   }
 
-  const found = new Map<string, Map<string, Evidence[]>>();
+  // Evidence is kept by component, then dependency, then its kind, file, and detail, so each item is added once in constant time.
+  const found = new Map<string, Map<string, Map<string, Evidence>>>();
   const add = (component: Component, dependsOn: Component, evidence: Evidence) => {
     if (component.identity === dependsOn.identity) return;
-    const targets = found.get(component.identity) ?? new Map<string, Evidence[]>();
+    const targets = found.get(component.identity) ?? new Map<string, Map<string, Evidence>>();
     found.set(component.identity, targets);
-    const items = targets.get(dependsOn.identity) ?? [];
+    const items = targets.get(dependsOn.identity) ?? new Map<string, Evidence>();
     targets.set(dependsOn.identity, items);
-    if (!items.some((item) => item.kind === evidence.kind && item.file === evidence.file && item.detail === evidence.detail)) items.push(evidence);
+    const key = `${evidence.kind}\0${evidence.file}\0${evidence.detail}`;
+    if (!items.has(key)) items.set(key, evidence);
+  };
+  const index = <T,>(items: T[], keyOf: (item: T) => string | null) => {
+    const keyed = new Map<string, T[]>();
+    for (const item of items) {
+      const key = keyOf(item);
+      if (key === null) continue;
+      const list = keyed.get(key) ?? [];
+      keyed.set(key, list);
+      list.push(item);
+    }
+    return keyed;
   };
 
+  const packagesByName = index(packages, (item) => item.name);
   for (const user of packages) {
     for (const name of user.dependencies) {
-      for (const used of packages.filter((item) => item.name === name)) add(user.owner, used.owner, { kind: "manifest", file: user.file, detail: name });
+      for (const used of packagesByName.get(name) ?? []) add(user.owner, used.owner, { kind: "manifest", file: user.file, detail: name });
     }
   }
+  const cratesByFolder = index(crates, (item) => item.folder);
+  const cratesByName = index(crates, (item) => item.name);
   for (const user of crates) {
     for (const dependency of user.dependencies) {
-      for (const used of crates.filter((item) => (dependency.path !== null && item.folder === dependency.path) || (item.name !== null && item.name === dependency.crate))) {
-        add(user.owner, used.owner, { kind: "manifest", file: user.file, detail: dependency.key });
-      }
+      const used = new Set([...(dependency.path === null ? [] : cratesByFolder.get(dependency.path) ?? []), ...(cratesByName.get(dependency.crate) ?? [])]);
+      for (const item of used) add(user.owner, item.owner, { kind: "manifest", file: user.file, detail: dependency.key });
     }
   }
+  const modulesByPath = index(modules, (item) => item.module);
   for (const user of modules) {
     for (const required of user.requires) {
-      for (const used of modules.filter((item) => item.module === required)) add(user.owner, used.owner, { kind: "manifest", file: user.file, detail: required });
+      for (const used of modulesByPath.get(required) ?? []) add(user.owner, used.owner, { kind: "manifest", file: user.file, detail: required });
     }
   }
 
@@ -129,7 +174,7 @@ export async function deriveDependencies({ root, commit, declaration }: { root: 
   for (const component of [...found.keys()].sort(byCodePoint)) {
     const targets = found.get(component)!;
     for (const dependsOn of [...targets.keys()].sort((left, right) => position.get(left)! - position.get(right)!)) {
-      dependencies.push({ component, dependsOn, ...limitedEvidence(targets.get(dependsOn)!) });
+      dependencies.push({ component, dependsOn, ...limitedEvidence([...targets.get(dependsOn)!.values()]) });
     }
   }
   return { commit, declaration: owned, dependencies, skipped, unreadCode: [], droppedRuntime: [] };
@@ -139,9 +184,12 @@ export async function deriveDependencies({ root, commit, declaration }: { root: 
 function limitedEvidence(items: Evidence[]) {
   const sorted = [...items].sort((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind) || byCodePoint(left.file, right.file) || byCodePoint(left.detail, right.detail));
   const kept: Evidence[] = [];
+  const perKind = new Map<string, number>();
   let omitted = 0;
   for (const item of sorted) {
-    if (kept.filter((other) => other.kind === item.kind).length < EVIDENCE_PER_KIND) kept.push(item);
+    const count = perKind.get(item.kind) ?? 0;
+    perKind.set(item.kind, count + 1);
+    if (count < EVIDENCE_PER_KIND) kept.push(item);
     else omitted += 1;
   }
   return { evidence: kept, omitted };

@@ -812,7 +812,7 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   const commit = await resolveCommit(root).catch(() => "");
   if (!commit) throw fail("validation_failed", `The checkout has no commit at HEAD, so Prism cannot derive the dependents of ${scope}. Commit the scope's work first.`, { scope });
   const checkout = readComponents(config);
-  const derived = await deriveDependencies({ root, commit, declaration: checkout });
+  const derived = await deriveDependencies({ root, commit });
   const dependents = scopeDependents(record, scope, derived);
   if (!dependents.length) return dependentsResult(await recordNoDependents({ root, initiative, scope, startedAt, derived }));
   // Every dependent's command and folder is checked, in run order, before anything is asked or run.

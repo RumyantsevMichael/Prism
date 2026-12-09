@@ -443,6 +443,7 @@ A scope inside one component runs them too, while a leaf without a component, a 
 
 Prism works out the dependencies afresh each time a dependents' run starts, from the content of the commit at `HEAD`, never from the work tree, from hand-written `Depends on` items, or from earlier runs, so the same commit gives the same dependencies on every machine and checkout.
 Commit your changes before the run, because an uncommitted manifest is not read.
+A commit without a configuration declares no components, so its root component owns every file and nothing depends on anything, even when the checkout holds an uncommitted configuration.
 The commit's configuration says which component owns each file, and its manifests say which component uses which:
 
 - A component depends on another when a `package.json` it owns lists, in `dependencies`, `devDependencies`, `peerDependencies`, or `optionalDependencies`, the `name` of a `package.json` the other owns.
@@ -450,6 +451,7 @@ The commit's configuration says which component owns each file, and its manifest
 - A component depends on another when a `go.mod` it owns requires the `module` path of a `go.mod` the other owns.
 
 Prism reads the manifests outside `node_modules` and folders whose names start with a dot, and a manifest it cannot read gives no dependency and is listed under `skipped` as `{ path, reason }` while the run goes on.
+A manifest larger than 1 MiB, or a `Cargo.toml` whose arrays and inline tables nest deeper than 64 levels, is one Prism cannot read.
 The members of a dependency cycle depend on each other, and nothing refuses a cycle.
 Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
 Which components run is the commit's to say, while each one's test command comes from the configuration in your checkout, as a slice's own command does.
