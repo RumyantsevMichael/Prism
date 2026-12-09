@@ -269,6 +269,38 @@ A module that is not in the list fails with one `<path>:<line>: <function>` line
 A module below its count fails too, until `npm run check:store-access -- --update` lowers the count, and `--update` never raises one, so the list only shrinks.
 `--root <dir>` checks another source tree against its own `scripts/store-access-known.json`.
 
+### Store read performance
+
+`npm run check:store-read-performance` measures the personal server's store read budgets, and `npm test` never runs it, because it takes minutes.
+It generates a synced store of 5,000 files, 2,000 of them run records, on one clone of a local remote, and runs the personal server in a child process on a second clone, counting the store files the server opens.
+While a review page polls as an open tab does, the first clone changes a slice document and records a run each sync interval, and both clones sync.
+It measures these budgets:
+
+| Budget | Limit | What it measures |
+| --- | --- | --- |
+| `idle-cpu-percent` | 5 | The server's CPU use, in percent of one core, over the whole idle window. |
+| `warm-page-ms` | 1000 | An item page while no sync has changed records since the last page. |
+| `synced-page-ms` | 3000 | The first item page after a sync that changed records. |
+| `warm-action-ms` | 1000 | An approval answer while no sync has changed records since the last page. |
+| `synced-action-ms` | 3000 | The first approval answer after a sync that changed records. |
+| `sync-file-reads` | 0 | The store files that the page right after a sync opens beyond those the sync changed, the most of any run. |
+
+Each time is the median of its runs.
+The check prints one `<name> measured <value> budget <limit> ok` or `... over` line per budget, then `over budget: <names>` and exits 1 when a value is above its budget, and exits 2 when it cannot measure.
+When `GITHUB_STEP_SUMMARY` names a file, it appends a table of the budgets and one of every run's measurements.
+
+Run it by hand with smaller sizes and shorter windows while you work, and with a budget file of your own to try a limit:
+
+```bash
+npm run check:store-read-performance -- --files 500 --run-records 200 --idle-seconds 20 --sync-seconds 5 --runs 3
+npm run check:store-read-performance -- --budgets '{"warm-page-ms": 500}'
+npm run check:store-read-performance -- --print-defaults
+```
+
+`--budgets` takes a JSON object, or a file that holds one, and overrides the default budgets by name.
+The `Store read performance` workflow, `.github/workflows/store-read-performance.yml`, runs the check daily and when a maintainer starts it from the Actions tab, and no push or pull request runs it.
+A failed scheduled run opens the one open issue labelled `store-read-performance`, or comments on it, naming each passed budget with its measured value and linking the run.
+
 ### Review app design values
 
 Every design value of the review app, such as a color, size, radius, shadow, blur, layer, font, or motion duration, lives in `src/server/review/public/kit/tokens.css`.
