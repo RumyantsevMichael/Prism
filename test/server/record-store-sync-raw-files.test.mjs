@@ -98,7 +98,7 @@ test("files Prism does not write that the store's history holds stay as the remo
 });
 
 for (const diverged of [false, true]) {
-  test(`a local commit that holds a file Prism does not write or a link never puts it on the remote${diverged ? " after the remote moved" : ""}`, async (context) => {
+  test(`a local commit made by hand that holds a file Prism does not write, a link, or a file Prism writes never puts any of them on the remote${diverged ? " after the remote moved" : ""}`, async (context) => {
     const { parent, remote, storeA, storeB } = await stores(context);
     // A commit that an earlier Prism made, or one made by hand, which never reached the remote.
     await writeFile(path.join(storeB, ".DS_Store"), "finder\n");
@@ -111,7 +111,7 @@ for (const diverged of [false, true]) {
     const tree = remoteTree(remote);
     assert.equal(tree[".DS_Store"], undefined);
     assert.equal(tree["artifacts/plans/link.md"], undefined);
-    assert.equal(remoteBytes(remote, "artifacts/plans/local.md").toString(), "# Local\n", "the file Prism writes still reaches the remote");
+    assert.equal(tree["artifacts/plans/local.md"], undefined, "the file Prism writes reaches the remote only once it is taken in");
     assert.equal(await readFile(path.join(storeB, ".DS_Store"), "utf8"), "finder\n", "the local file stays on disk");
     git(storeA, ["pull", "-q", "origin", "main"]);
     await ok(storeA);
@@ -244,12 +244,13 @@ test("a store file whose object Git's object check refuses is never committed, t
   assert.equal(remoteBytes(remote, ".gitattributes").toString(), "* -text\n");
 });
 
-test("a sync refuses to push a commit made by hand whose objects Git's object check refuses, and names the file", async (context) => {
+test("a sync refuses to push a commit that claims a sync made it and whose objects Git's object check refuses, and names the file", async (context) => {
   const { parent, remote, storeB } = await stores(context);
   const before = git(remote, ["rev-parse", "main"]);
   await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
   git(storeB, ["add", ".gitattributes"]);
-  git(storeB, ["commit", "-q", "-m", "by hand"]);
+  // The trailer that every commit of a sync carries keeps the commit on the branch, so only the push check stands between it and the remote.
+  git(storeB, ["commit", "-q", "-m", "by hand", "-m", "Prism-Writes: own"]);
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.ok(status.message.includes("\".gitattributes\"") && status.message.includes("gitattributesLineLength"), status.message);

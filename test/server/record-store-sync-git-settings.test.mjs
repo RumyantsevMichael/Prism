@@ -115,16 +115,20 @@ test("a replace ref that hides a link at the branch tip leaves the sync reading 
   assert.equal((await syncWith(storeA)).state, "ok", "every other machine keeps syncing");
 });
 
+// The trailer that every commit of a sync carries.
+const OWN = ["-m", "Prism-Writes: own"];
+
 test("a replace ref or a grafts file that hides a commit of the branch's history leaves the history check reading the real commits, so the push is refused", async (context) => {
   for (const hide of ["replace", "graft"]) {
     const { remote, storeB } = await stores(context);
     const before = git(remote, ["rev-parse", "main"]);
     const head = git(storeB, ["rev-parse", "HEAD"]);
     const blob = git(storeB, ["hash-object", "-w", "--stdin"], "notes\n");
-    const holding = git(storeB, ["commit-tree", git(storeB, ["mktree"], `${git(storeB, ["ls-tree", "HEAD"])}\n040000 tree ${git(storeB, ["mktree"], `100644 blob ${blob}\t.GitAttributes\n`)}\tnotes\n`), "-p", head, "-m", "by hand"]);
-    const tip = git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+    // The commits claim with their trailer that a sync made them, so the sync keeps them on the branch and only the push check stands between them and the remote.
+    const holding = git(storeB, ["commit-tree", git(storeB, ["mktree"], `${git(storeB, ["ls-tree", "HEAD"])}\n040000 tree ${git(storeB, ["mktree"], `100644 blob ${blob}\t.GitAttributes\n`)}\tnotes\n`), "-p", head, "-m", "by hand", ...OWN]);
+    const tip = git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand", ...OWN]);
     git(storeB, ["update-ref", "HEAD", tip]);
-    if (hide === "replace") git(storeB, ["replace", tip, git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", head, "-m", "removed by hand"])]);
+    if (hide === "replace") git(storeB, ["replace", tip, git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", head, "-m", "removed by hand", ...OWN])]);
     else await writeFile(path.join(storeB, ".git", "info", "grafts"), `${tip} ${head}\n`);
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
     await takeHandChanges(storeB, ["roadmap.json"]);
