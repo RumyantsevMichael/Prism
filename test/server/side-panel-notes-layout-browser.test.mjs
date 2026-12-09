@@ -3,10 +3,11 @@ import { rm } from "node:fs/promises";
 import test from "node:test";
 import { isolateGit, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { skip as noBrowser } from "./fixtures/kit-browser.mjs";
-import { settled } from "./fixtures/wait.mjs";
-import { openInPanel, panel, project, tab } from "./fixtures/side-panel-notes.mjs";
+import { repainted, settled } from "./fixtures/wait.mjs";
+import { INDEX, openInPanel, panel, project, selectInPanel, tab } from "./fixtures/side-panel-notes.mjs";
 
-// Where notes in the side panel draw around the document: a heading the panel scrolls to stops below the sticky document toolbar.
+// Where notes in the side panel draw around the document: a heading the panel scrolls to stops below the sticky document toolbar,
+// and the message about a selection across two blocks stays out of that selection and reaches assistive technology through a live region.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -38,3 +39,36 @@ for (const width of [1440, 390]) {
     assert.deepEqual(page.errors, []);
   });
 }
+
+test("the message about a selection across two blocks is not part of that selection and is announced by a live region that was there before it", { skip: noBrowser, timeout: 180000 }, async (context) => {
+  const { review } = await project(context);
+  const page = await tab(context, review, INDEX, { width: 1440 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openInPanel(page, "the billing plan");
+  const live = panel(page).locator("[role='status'][data-note-cross-live]");
+  assert.equal(await live.count(), 1, "the live region is in the panel before any selection");
+  assert.equal((await live.textContent()).trim(), "");
+  await live.evaluate((element) => { element.dataset.before = "yes"; });
+  await selectInPanel(page, 2, "payer waits", 3, "First item.");
+  const message = panel(page).locator("[data-note-cross]");
+  await message.waitFor({ timeout: 15000 });
+  assert.equal(await message.getAttribute("role"), null, "the message itself is no second live region");
+  await settled(() => live.textContent(), (text) => text.includes("A note covers words within one block."));
+  assert.match(await live.textContent(), /A note covers words within one block\./);
+  assert.equal(await live.getAttribute("data-before"), "yes", "the live region is the one that was there before the message");
+  assert.equal(await message.evaluate((element) => getComputedStyle(element).userSelect), "none", "the message is not painted as selected");
+  const selected = await page.evaluate(() => getSelection().toString());
+  assert.match(selected, /payer waits/);
+  assert.doesNotMatch(selected, /A note covers/, "the selection's text leaves the message out");
+  await page.keyboard.press("Control+C");
+  await repainted(page);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, /payer waits/);
+  assert.doesNotMatch(copied, /A note covers/, "a copy of the selection leaves the message out");
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  await panel(page).locator("prism-doc [data-block='1']").click();
+  await repainted(page);
+  assert.equal(await message.count(), 0);
+  assert.equal((await live.textContent()).trim(), "", "the live region empties with the message");
+  assert.deepEqual(page.errors, []);
+});
