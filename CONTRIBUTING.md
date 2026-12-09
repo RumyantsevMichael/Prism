@@ -261,7 +261,13 @@ Put every input of a derived value that does not come from the store, such as th
 `shared(key, compute)` gives identical computations in flight one result, and the review server shares identical GET requests through it.
 A hand edit of a file in the clone shows after the next sync that changes the file, or after the server restarts.
 Git's own data under `.git/` and the sync's state under `.prism-sync/` stay outside the layer, and so does the Git work of `src/server/workflow/record-store-sync.mts`.
-`scripts/store-access-known.json` counts the direct file system calls that each module which locates the store still makes, and a change may lower a count but never raise one.
+`npm run check:store-access` keeps code from reading the store around the layer, and the `checks` job runs it.
+It scans the `.mts` files under `src/server`, leaving out `store-reads.mts` and `record-store-sync.mts`.
+In `record-store.mts`, in `store-artifacts.mts`, and in each module that imports `recordStoreOf`, `seenScopes`, `storeSyncBase`, `resolveRecordFile`, `resolveArtifactFile`, `resolveStatusFile`, `resolveLedgerFile`, or `statusFileResolver`, it counts each call of a function imported from `node:fs` or `node:fs/promises`, leaving out comments and string literals.
+`scripts/store-access-known.json` maps each module that still makes such calls to its known count.
+A module that is not in the list fails with one `<path>:<line>: <function>` line per call, and a module above its count fails with `<path>: <n> store file calls, <known> known`.
+A module below its count fails too, until `npm run check:store-access -- --update` lowers the count, and `--update` never raises one, so the list only shrinks.
+`--root <dir>` checks another source tree against its own `scripts/store-access-known.json`.
 
 ### Review app design values
 
