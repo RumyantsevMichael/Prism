@@ -1155,6 +1155,8 @@ A store document opened in the side panel, such as a requirement, ADR, glossary,
 The toolbar at the top of the panel counts its open notes, steps through them with Previous open note and Next open note, scrolling only the panel, and counts the addressed notes; it stays in view while the document scrolls.
 In the panel you write, reply to, edit, address, and reopen notes, mention work items and sessions, and answer a question, as on the document's page, and Escape in a note's box keeps the panel open and your text.
 A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
+When the panel and the selected tab show the same document, a note you write, reply to, edit, address, or reopen in one shows in the other at once.
+A note that an agent, another window, or a store sync changes shows in the open panel at the page's next check, and the panel keeps its scroll position, your unsent text, and the notes you expanded.
 
 Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
 The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
