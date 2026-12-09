@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="A prism refracting a beam of white light into a spectrum" width="640">
+  <img src="assets/banner.png" alt="Prism by unhumankind: the Prism mark beside the name" width="100%">
 </p>
 
 # Prism
@@ -13,7 +13,7 @@ For a change that fits in one session, plain Claude Code or Codex is faster and 
 ## Highlights
 
 - **Frozen contracts.** Design fixes the observable interface, probes its assumptions against the real system, and writes acceptance tests that implementers may not change.
-- **Verified completion.** Prism runs your configured test command itself, after you allow it once, and a slice is done only on a fresh passing run.
+- **Verified completion.** Prism runs each slice's test command itself, a command that an agent other than the implementer discovers and you confirm, and a slice is done only on a fresh passing run.
 - **Review where it pays.** Design marks risky slices, such as security-heavy ones, for an independent review in a fresh context.
 - **Local semantic search.** A bundled index searches code and docs by meaning, on your machine, with nothing else to install.
 - **Review browser.** Roadmap board, slice graphs, rendered PlantUML diagrams, verification runs, and review findings on `127.0.0.1`.

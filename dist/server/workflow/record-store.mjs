@@ -20,8 +20,8 @@ const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
 const PROJECT_SETTINGS_RECORD = `${RECORD_DIRECTORY}/project-settings.json`;
-const RECORD_FILES = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
-const SLICE_KINDS = /* @__PURE__ */ new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
+const RECORD_FILES = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json", "test-command": "test-command.json" });
+const SLICE_KINDS = /* @__PURE__ */ new Set(["review", "change-map", "design-view", "frozen-tests", "test-command", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
 const CLAIMS = "claims";
 const ASKERS = "askers";
@@ -38,6 +38,7 @@ const FORMAT_MIGRATION_FILE = /^(?:migration-[0-9a-f]{8,64}|run-[0-9a-f]{16})\.j
 const FORMAT_FINDINGS = "format-findings";
 const FORMAT_FINDING_ID = /^finding-[0-9a-f]{16,64}$/;
 const FORMAT_FINDING_FILE = /^finding-[0-9a-f]{16,64}\.json$/;
+const TEST_COMMANDS = "test-commands";
 const HOUSEKEEPING = Object.freeze({
   ".gitattributes": "# Prism writes these records through its MCP tools; hosts collapse them in pull request diffs.\n/roadmap.json linguist-generated=true gitlab-generated\n/initiatives/** linguist-generated=true gitlab-generated\n",
   ".gitignore": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
@@ -87,6 +88,10 @@ function recordPath(key) {
     if (typeof key.id !== "string" || !FORMAT_FINDING_ID.test(key.id)) throw fail("invalid_path", "A format finding id is finding- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/${key.id}.json`;
   }
+  if (key?.kind === "test-commands") {
+    if (typeof key.repository !== "string" || !COMPONENT_NAME.test(key.repository) || typeof key.component !== "string" || !COMPONENT_NAME.test(key.component)) throw fail("invalid_path", "A test command record names a repository and a component, each lowercase letters, digits, hyphens, or underscores.");
+    return `${RECORD_DIRECTORY}/${TEST_COMMANDS}/${key.repository}/${key.component}.json`;
+  }
   if (key?.kind === "computer") {
     if (typeof key.id !== "string" || !COMPUTER_ID.test(key.id)) throw fail("invalid_path", "A computer record id is machine- and 16 hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${COMPUTERS}/${key.id}.json`;
@@ -106,6 +111,7 @@ function parseRecordPath(relative) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
   if (relative === PROJECT_SETTINGS_RECORD) return { kind: "project-settings" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_CONTINUATIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "continuation", gate: parts[2].slice(0, -5) };
@@ -122,11 +128,12 @@ function parseRecordPath(relative) {
   if (parts.length === 6 && [RECORD_FILES["change-map"], LEGACY_CHANGE_MAP].includes(parts[5])) return { kind: "change-map", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["design-view"]) return { kind: "design-view", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["frozen-tests"]) return { kind: "frozen-tests", ...base };
+  if (parts.length === 6 && parts[5] === RECORD_FILES["test-command"]) return { kind: "test-command", ...base };
   if (parts[5] === "runs") return { kind: "runs", ...base };
   return null;
 }
 function isManagedRecordFile(relative) {
-  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 const MIGRATION_FILE = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}|[0-9a-f]{40,64})\.json$/;
@@ -149,6 +156,7 @@ function isStoreFile(relative) {
   if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
   if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
   if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
   if (names[0] !== "initiatives") return false;
@@ -178,11 +186,13 @@ const STORE_FILE_BOUNDS = Object.freeze({
   review: 4 * MiB,
   "design-view": 4 * MiB,
   "frozen-tests": 4 * MiB,
+  "test-command": 64 * KiB,
   claim: 64 * KiB,
   asker: 64 * KiB,
   continuation: 64 * KiB,
   computer: 64 * KiB,
   runs: 4 * MiB,
+  "test-commands": 4 * MiB,
   "root-text": MiB,
   "root-git": 64 * KiB,
   "store-format": STORE_FORMAT_BYTES_MAX
@@ -206,7 +216,8 @@ function storeFileBound(relative) {
 function isStoreFolder(relative) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
@@ -1468,6 +1479,7 @@ export {
   RecordStoreError,
   STORE_FILE_BOUNDS,
   STORE_TREE_FILES_MAX,
+  TEST_COMMANDS,
   appendRecord,
   artifactPathTest,
   artifactsInCheckout,

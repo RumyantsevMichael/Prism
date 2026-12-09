@@ -2094,7 +2094,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }
       return { entry, ...definition.change(context, checked.after) };
-    } })).entry;
+    }, env })).entry;
     try {
       applied = parsed.kind === "gate" && definition.id === "gate.answer" ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record }) : await record();
     } catch (error) {
@@ -2197,7 +2197,7 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const wake = { ...outcome.wake === void 0 ? {} : { wake: outcome.wake }, ...outcome.continuation === void 0 ? {} : { continuation: outcome.continuation } };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
-    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }) });
+    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }), env });
   } catch (error) {
     if (outcome.wake !== void 0 || outcome.continuation !== void 0 && !outcome.started) {
       const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);

@@ -905,6 +905,7 @@ function createProjectReview({
   openWriteTab = null,
   workspace = null,
   hub: sharedHub = null,
+  actionEnv = process.env,
   rebuildIndex = (root, component, options = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...component ? { component: { identity: component.identity, folder: component.folder } } : {}, ...options })),
   autoRebuild = (root) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)),
   rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS }
@@ -1776,7 +1777,7 @@ function createProjectReview({
         return;
       }
       try {
-        const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
+        const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
         if (result.applied || result.wake !== void 0) forgetWorkspace();
         sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {} });
         if (result.applied) {
@@ -1968,7 +1969,7 @@ async function startReviewServer(options = {}) {
   const baseUrl = `http://127.0.0.1:${address.port}${prefix}`;
   const writeSessions = await createWriteSessions();
   const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
-  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...options.privateServer ? { privateServer: options.privateServer } : {}, ...options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {} });
+  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...options.env ? { actionEnv: options.env } : {}, ...options.privateServer ? { privateServer: options.privateServer } : {}, ...options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {} });
   return {
     baseUrl,
     projectRoot,

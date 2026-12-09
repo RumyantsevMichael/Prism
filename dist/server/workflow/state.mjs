@@ -12,6 +12,7 @@ import { revisionMismatch } from "./revision.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { initiativeDirectory, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { writeGateAnswer } from "./gate-answers.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
@@ -536,7 +537,7 @@ function droppedGates(before, replacement) {
   }
   return dropped.map((gate) => closedGate(gate, null));
 }
-function applyGateOperations(pending, operations, standing = null, autonomy = "conservative") {
+function applyGateOperations(pending, operations, standing = null, autonomy = "conservative", prism = false) {
   const next = [...pending];
   const opened = [];
   const closed = [];
@@ -583,7 +584,7 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      closed.push(decidedGate(operation, index, autonomy));
+      closed.push(decidedGate(operation, index, autonomy, prism));
     } else if (operation.op === "resolve") {
       const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
       if (unknown.length) {
@@ -614,8 +615,8 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
   });
   return { pending: next, opened, closed, superseded: superseded.sort() };
 }
-function decidedGate(operation, index, autonomy) {
-  if (autonomy !== "full") {
+function decidedGate(operation, index, autonomy, prism = false) {
+  if (autonomy !== "full" && !(prism && autonomy === "broad")) {
     throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
   }
   const unknown = Object.keys(operation).filter((key) => !DECIDE_KEYS.includes(key));
@@ -1022,7 +1023,7 @@ async function readCoordinationState({ projectRoot, initiative }) {
 async function validateCoordinationState({ projectRoot, initiative }) {
   return readCoordinationState({ projectRoot, initiative });
 }
-async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes }) {
+async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes, prism = false }) {
   validateChanges(changes);
   if (expectedRevision !== null && typeof expectedRevision !== "string") {
     throw error("invalid_revision", "The expectedRevision argument must be a state revision string or null.");
@@ -1034,7 +1035,7 @@ async function updateCoordinationState({ projectRoot, initiative, expectedRevisi
   const standing = await askedStanding(resolved, changes);
   const result = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     await refuseShipped(projectRoot, initiative);
-    return applyStateChange(resolved, expectedRevision, changes, standing);
+    return applyStateChange(resolved, expectedRevision, changes, standing, prism);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   const opened = (Array.isArray(result.openedGates) ? result.openedGates : []).map((gate) => gate?.id).filter((id) => typeof id === "string");
@@ -1056,7 +1057,7 @@ function resolvesGatesOnly(changes) {
   const keys = Object.keys(changes ?? {});
   return keys.length === 1 && keys[0] === "gateOperations" && changes.gateOperations.length > 0 && changes.gateOperations.every((operation) => operation?.op === "resolve");
 }
-async function applyStateChange(resolved, expectedRevision, changes, standing = null) {
+async function applyStateChange(resolved, expectedRevision, changes, standing = null, prism = false) {
   const current = await loadState(resolved.path);
   if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
     throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
@@ -1070,7 +1071,7 @@ async function applyStateChange(resolved, expectedRevision, changes, standing = 
     const activeResult = await applyActiveOperations(resolved.root, resolved.initiative, before.active, changes.activeOperations ?? []);
     if (Array.isArray(changes.pending)) assertAnsweredGatesUnchanged(before.pending, changes.pending, []);
     const dropped = droppedGates(before.pending, changes.pending);
-    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy);
+    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy, prism);
     assertAnsweredGatesUnchanged(before.pending, gateResult.pending, gateResult.opened);
     const closed = [...before.closed ?? [], ...dropped, ...gateResult.closed].slice(-CLOSED_LIMIT);
     const requested = changes.settings === void 0 ? null : keepPersonSettings(before, changes.settings);
@@ -1121,7 +1122,7 @@ async function closeShipGate(projectRoot, initiative, id) {
   await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
   return true;
 }
-async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord }) {
+async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord, env = process.env }) {
   await refuseShipped(projectRoot, initiative);
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
@@ -1146,18 +1147,20 @@ async function answerUserGate({ projectRoot, initiative, id, choice = null, note
       throw error("invalid_answer", `The answer is invalid: ${problem}.`);
     }
     const pending = [...current.state.pending];
-    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt: (/* @__PURE__ */ new Date()).toISOString() } };
+    const answeredAt = (/* @__PURE__ */ new Date()).toISOString();
+    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt } };
     const candidate = normalizeState({ ...current.state, pending });
     const validation = validateStateValue(candidate);
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
+    await writeGateAnswer({ projectRoot, initiative, gate, choice, note: normalizedNote, answeredAt, env });
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
   }, error));
 }
-async function recordPersonAction({ projectRoot, initiative, prepare }) {
+async function recordPersonAction({ projectRoot, initiative, prepare, env = process.env }) {
   const decide = async (resolved2, current) => {
     const change = await prepare({ exists: current.exists, revision: current.revision, state: current.state, valid: current.valid });
     if (change !== null && current.exists && !current.valid) {
@@ -1208,6 +1211,7 @@ async function recordPersonAction({ projectRoot, initiative, prepare }) {
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
+    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: before.pending.find((item) => isRecord(item) && item.id === answer.id), choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));

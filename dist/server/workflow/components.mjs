@@ -177,6 +177,10 @@ function checkedDeclaration(repositoryName, root, declared, sharedPaths, file) {
   const components = declared.map(view);
   return { repository: repository.name, root: rootComponent, declared: components, components: [rootComponent, ...components], sharedPaths };
 }
+function configuredCommand(declaration, component) {
+  const own = component.identity !== declaration.root.identity && component.testCommand !== null;
+  return { command: own ? component.testCommand : declaration.root.testCommand, folder: own ? component.folder : "" };
+}
 function listsComponents(config) {
   const data = yamlData(config);
   if (data) return data.components !== null && typeof data.components === "object" && Object.keys(data.components).length > 0;
@@ -247,6 +251,7 @@ export {
   ComponentError,
   componentOf,
   componentPath,
+  configuredCommand,
   dependencyOrder,
   dependentsOf,
   findComponent,

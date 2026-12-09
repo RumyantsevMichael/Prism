@@ -58,11 +58,12 @@ import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
 import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
-import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
+import { VERIFY_SLICE_SCHEMA, cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
 import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs, recordSyncsEnded } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { updateDesignView } from "./workflow/design-view.mjs";
+import { getTestCommands, recordTestCommand } from "./workflow/test-commands.mjs";
 import { ArtifactCheckError, checkArtifacts } from "./workflow/artifact-check.mjs";
 import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
@@ -392,8 +393,8 @@ function stateErrorData(error) {
   if (error instanceof PersonalSettingsError) {
     return { code: error.code, ...error.setting === void 0 ? {} : { setting: error.setting } };
   }
-  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
-    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError", "TestCommandError"].includes(error?.name)) {
+    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "gate", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
   }
   if (error?.name !== "CoordinationStateError") {
     if (["validation_failed", "invalid_path", "lock_timeout", "stale_snapshot", "preparation_failed", "unsupported_runtime", "corrupt_asset", "resource_limit", "incomplete_structure", "evidence_missing", "gate_blocked", "revision_conflict", "deferral_refused"].includes(error.code)) return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "expectedSnapshot", "currentSnapshot", "evidenceId"].filter((key) => error[key] !== void 0).map((key) => [key, Array.isArray(error[key]) && !(error.code === "deferral_refused" && key === "problems") ? error[key].slice(0, 100) : error[key]])) };
@@ -449,6 +450,7 @@ function stopDeferredHold(timer) {
 let clientName = null;
 let clientVersion = null;
 let clientHarness = null;
+let harnessSandboxPolicy = null;
 function olderThan(version, minimum) {
   const parts = String(version ?? "").split(/[.-]/).slice(0, 3).map(Number);
   if (parts.length < 3 || parts.some((part) => !Number.isInteger(part))) return false;
@@ -598,7 +600,7 @@ async function callStateTool(name, argumentsValue) {
   } else if (name === "validate_coordination_state") {
     resultValue = await validateCoordinationState(input2);
   } else if (name === "update_coordination_state") {
-    resultValue = await updateCoordinationState(input2);
+    resultValue = await updateCoordinationState({ ...input2, prism: false });
     const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
   } else if (name === "checkpoint_pause") {
@@ -793,6 +795,12 @@ async function callRepositoryTool(name, argumentsValue) {
 }
 const VERIFY_EARLY_RETURN_MS = 45e3;
 async function callVerifySlice(argumentsValue, metadata, requestId) {
+  try {
+    assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments");
+  } catch (error) {
+    error.code = "validation_failed";
+    throw error;
+  }
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const controller = new AbortController();
   if (requestId !== void 0) pendingWaits.set(requestId, controller);
@@ -801,7 +809,9 @@ async function callVerifySlice(argumentsValue, metadata, requestId) {
     const value = await verifySlice({
       ...argumentsValue,
       projectRoot,
+      dataDirectory: void 0,
       signal: controller.signal,
+      harness: { name: clientHarness, host: clientHost(), policy: harnessSandboxPolicy },
       maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
       onProgress: progressToken === void 0 ? void 0 : (seconds) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
     });
@@ -1138,6 +1148,7 @@ const STORE_WRITE_TOOLS = /* @__PURE__ */ new Set([
   "update_design_view",
   "record_workflow_decision",
   "verify_slice",
+  "record_test_command",
   "report_format_finding",
   "propose_migration",
   "finish_migration_run",
@@ -1298,6 +1309,11 @@ async function callTool(name, argumentsValue = {}, metadata, requestId) {
     if (history) value = { ...value, shippedHistory: history };
     return { content: [{ type: "text", text: JSON.stringify(value) }, ...await historyMarksContent(projectRoot, history)], structuredContent: value };
   }
+  if (name === "get_test_commands" || name === "record_test_command") {
+    const input2 = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = name === "get_test_commands" ? await getTestCommands(input2) : await recordTestCommand(input2);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
   if (name === "update_design_view") {
     const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -1428,7 +1444,8 @@ input.on("line", async (line) => {
       configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
-        capabilities: { tools: {} },
+        // A harness that sandboxes its agent can report its policy, so verification knows whether to ask before a command leaves that sandbox.
+        capabilities: { tools: {}, experimental: { "codex/sandbox-state": { version: "1.0.0" } } },
         serverInfo: { name: "prism-review", version: pluginManifest.version }
       });
     } else if (request.method === "tools/list") {
@@ -1475,6 +1492,10 @@ input.on("line", async (line) => {
       } finally {
         if (deliveries && !committed) deliveries.release();
       }
+    } else if (request.method === "codex/sandbox-state/update") {
+      const params = request.params ?? {};
+      if (params.sandboxPolicy && typeof params.sandboxPolicy === "object") harnessSandboxPolicy = { sandboxPolicy: params.sandboxPolicy, sandboxCwd: typeof params.sandboxCwd === "string" ? params.sandboxCwd : null };
+      if (request.id !== void 0) result(request.id, {});
     } else if (request.method === COMMAND_ENVIRONMENT_METHOD) {
       setSessionCommandEnvironment(request.params?.environment);
     } else if (request.method === "notifications/cancelled") {
