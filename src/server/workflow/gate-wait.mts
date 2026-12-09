@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { forgetAskedGates } from "./approval-deliveries.mjs";
-import { readCoordinationState } from "./state.mjs";
+import { readCoordinationState, TAKEN_REASON } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates, readGateAsker, type GateTarget } from "./gate-askers.mjs";
 import { resolutionsOf, resolvedByLine, withdrawnInReviewApp } from "./gate-resolutions.mjs";
@@ -90,7 +90,8 @@ function withdrawnOf(initiative: string, gateIds: string[], state: any, history:
   const closed = Array.isArray(state?.closed) ? state.closed : [];
   const entries = Array.isArray(history) && history.length ? history : Array.isArray(state?.history) ? state.history : [];
   return gateIds.flatMap((id) => {
-    const gate = closed.findLast((item: any) => isRecord(item) && item.id === id && item.reason === WITHDRAWN_REASON && !item.answer);
+    // A withdrawn gate whose answer no session took keeps that answer, and still reads as withdrawn.
+    const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
     // An agent's resolve can give the withdrawal's reason too, so only a gate the person withdrew in a review app reads as withdrawn.
     if (!gate || !withdrawnInReviewApp(initiative, gate, entries)) return [];
     const entry = entries.findLast((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === `gate:${initiative}/${id}`);
@@ -134,9 +135,16 @@ export function changedText(value: any) {
   return [personChangesText(value.changes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n");
 }
 
+// An initiative's gate that Prism closed as a session took its answer, which a wait returns as answered.
+function takenGate(state: any, id: string) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+  return gate?.reason === TAKEN_REASON && isRecord(gate.answer) ? gate : null;
+}
+
 function outcome(initiative: string, gateIds: any, state: any, history: any, shown: any, held: any, known: any, first: any, watchChanges: any) {
   const pending = state?.pending ?? [];
-  const present = gateIds.map((id: string) => pending.find((item: any) => isRecord(item) && item.id === id)).filter(Boolean);
+  const present = gateIds.map((id: string) => pending.find((item: any) => isRecord(item) && item.id === id) ?? takenGate(state, id)).filter(Boolean);
   const answered = present.filter((gate: any) => gate.answer);
   // A gate the person withdrew ends the wait at once, before resolved and unknown_gate, unless another waited gate has an answer to return.
   const withdrawn = answered.length ? [] : withdrawnOf(initiative, gateIds.filter((id: string) => !present.some((gate: any) => gate.id === id)), state, history);

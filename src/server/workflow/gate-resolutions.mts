@@ -262,9 +262,10 @@ export function reviewAppResolution({ kind, answer = null, entry }: { kind: stri
 /**
  * Whether a closed gate with the withdrawal reason reads as the person's withdrawal in a review app: with its gate.withdraw history entry,
  * or where the history no longer reaches back to the closing; the reason alone is words an agent's resolve can give too.
+ * A gate whose answer no session took keeps that answer when the person withdraws it, so an answer does not tell against the withdrawal.
  */
 export function withdrawnInReviewApp(initiative: string, gate: any, history: any[]) {
-  if (!isRecord(gate) || gate.reason !== WITHDRAWN_REASON || gate.answer || typeof gate.closedAt !== "string") return false;
+  if (!isRecord(gate) || gate.reason !== WITHDRAWN_REASON || typeof gate.closedAt !== "string") return false;
   const entries = Array.isArray(history) ? history : [];
   const target = resolutionTarget({ initiative, gate: gate.id });
   return entries.some((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === target) || !historyReaches(entries, gate.closedAt);

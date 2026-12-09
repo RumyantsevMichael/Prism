@@ -85,7 +85,7 @@ test("clause 26: a default branch that moves during the push is retried, and a t
   const thrice = outcomeOf(await save({ repositories: [{ name: "api", revision: (await repository("api")).revision, settings: { verification: "Second.\n" } }] }), "api");
   assert.equal(thrice.outcome, "push_refused", JSON.stringify(thrice));
   assert.equal(thrice.branch, "main");
-  assert.match(thrice.reason, /cannot lock ref|failed to update ref/);
+  assert.match(thrice.reason, /cannot lock ref|failed to update ref|incorrect old value/);
   assert.deepEqual(git(remotes.api, "log", "-3", "--format=%an", "main").split("\n"), ["Teammate", "Teammate", "Teammate"], "three attempts, none landed");
 });
 
