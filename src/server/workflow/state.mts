@@ -1510,7 +1510,8 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
   await mkdir(path.dirname(resolved.path), { recursive: true });
-  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+  let shown: ShownAnswer = null;
+  const answered = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     await refuseShipped(projectRoot, initiative);
     const current = await loadState(resolved.path);
     if (!current.exists || !current.valid) {
@@ -1537,10 +1538,12 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
-    await recordReviewAppResolution(resolved.root, resolved.initiative, gate, { answer: { choice, note: normalizedNote }, entry: { id: null, by: null, at: pending[position].answer.answeredAt } });
+    shown = await recordReviewAppResolution(resolved.root, resolved.initiative, gate, { answer: { choice, note: normalizedNote }, entry: { id: null, by: null, at: pending[position].answer.answeredAt } });
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
   }, error));
+  await keepShownAnswer(shown);
+  return answered;
 }
 
 /**
@@ -1566,7 +1569,8 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
   await mkdir(path.dirname(resolved.path), { recursive: true });
-  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+  let shown: ShownAnswer = null;
+  const recorded = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     const current = await loadState(resolved.path);
     const change = await decide(resolved, current);
     if (change === null) return { ...publicStateResult(resolved, current), entry: null };
@@ -1606,22 +1610,33 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
     // An answer or withdrawal records its review app resolution in the same action, with the action's history entry and author.
     const ended = answer ?? withdraw;
-    if (ended) await recordReviewAppResolution(resolved.root, resolved.initiative, before.pending.find((item: any) => isRecord(item) && item.id === ended.id), { answer: answer ? { choice: answer.choice, note: answer.note } : null, entry });
+    if (ended) shown = await recordReviewAppResolution(resolved.root, resolved.initiative, before.pending.find((item: any) => isRecord(item) && item.id === ended.id), { answer: answer ? { choice: answer.choice, note: answer.note } : null, entry });
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));
+  await keepShownAnswer(shown);
+  return recorded;
 }
 
-// The review app resolution of a gate the person answered or withdrew, recorded once beside the gate.
-async function recordReviewAppResolution(projectRoot: string, initiative: string, gate: any, { answer, entry }: { answer: { choice: any; note: any } | null; entry: any }) {
-  if (!isRecord(gate)) return;
+// The answer to this machine's ask of a sandbox exit as the review page showed it, which the caller keeps once it releases the state's lock.
+type ShownAnswer = { initiative: string; gate: any; choice: any } | null;
+
+// The review app resolution of a gate the person answered or withdrew, recorded once beside the gate, and the shown answer to keep for an answered ask of a sandbox exit.
+async function recordReviewAppResolution(projectRoot: string, initiative: string, gate: any, { answer, entry }: { answer: { choice: any; note: any } | null; entry: any }): Promise<ShownAnswer> {
+  if (!isRecord(gate)) return null;
   const key = askingKey(initiative, gate);
   const kind = gateKindOf(gate, { workItems: await workItemGates(projectRoot, initiative), record: await readResolutionRecord(projectRoot, key) });
   await recordResolution(projectRoot, key, reviewAppResolution({ kind, answer, entry }));
-  // This machine's ask of a sandbox exit keeps the question and option as this page showed them, which verification compares with the question Prism asked.
-  if (kind === "sandbox-exit" && answer) {
-    const { recordShownAnswer } = await import("./sandbox-asks.mjs");
-    await recordShownAnswer(initiative, gate, answer.choice).catch(() => {});
-  }
+  return kind === "sandbox-exit" && answer ? { initiative, gate, choice: answer.choice } : null;
+}
+
+/**
+ * Keeps the question and option of this machine's ask of a sandbox exit as the review page showed them, which verification compares with the question Prism asked.
+ * It runs after the state's lock is released, because verification holds this machine's asks' lock while it takes the state's lock, and one lock order keeps the two from waiting on each other.
+ */
+async function keepShownAnswer(shown: ShownAnswer) {
+  if (!shown) return;
+  const { recordShownAnswer } = await import("./sandbox-asks.mjs");
+  await recordShownAnswer(shown.initiative, shown.gate, shown.choice).catch(() => {});
 }
 
 // The recovery note is a human document, so it sits in the slice's plans folder beside slice.md, in the record store when the project names one.

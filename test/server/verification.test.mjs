@@ -20,6 +20,8 @@ const { checkSliceGate } = await import("../../dist/server/workflow/slice-gate.m
 const { callConservationTool } = await import("../../dist/server/conservation/conservation-tools.mjs");
 const { getReview, updateReview } = await import("../../dist/server/review/review-ledger.mjs");
 const { answerUserGate, readCoordinationState, updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
+const { withFileLock } = await import("../../dist/server/workflow/artifact-store.mjs");
+const { reviewAppDirectory } = await import("../../dist/server/review/review-app-discovery.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
 const INITIATIVE = "reports";
@@ -110,6 +112,26 @@ test("the first run of a command waits for the user's browser approval, and a de
   assert.equal(declined.note, "Not this command.");
   assert.equal((await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.length, 0, "the answered gate is resolved");
   await assert.rejects(readdir(path.join(root, ".prism/initiatives/reports/slices/download/runs")), { code: "ENOENT" });
+});
+
+// Verification holds this machine's asks' lock while it takes the state's lock, so a review app answer must not hold the state's lock while it takes the asks' lock.
+test("a review app answer to a sandbox ask releases the state's lock before it keeps what the page showed", async (context) => {
+  const root = await project(context);
+  await accept(root);
+  const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(asked.status, "approval_needed");
+  const asksFile = path.join(reviewAppDirectory(), "sandbox-asks.json");
+  let answering;
+  await withFileLock(asksFile, async () => {
+    answering = answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: asked.gateId, choice: "allow" });
+    await settled(async () => (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.find((item) => item.id === asked.gateId)?.answer, Boolean);
+    // Another state write while the asks' lock is held stands for verification taking the state's lock in that order.
+    const { revision } = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
+    await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: revision, changes: { activeOperations: [{ op: "start", entry: { slice: "download", activity: "implementation", workers: ["Develop download"], workspace: "." } }] } });
+  });
+  await answering;
+  const kept = JSON.parse(await readFile(asksFile, "utf8")).asks.find((ask) => ask.gate === asked.gateId && ask.initiative === INITIATIVE && ask.root === root);
+  assert.equal(kept.answered?.chosen?.id, "allow", "the answer as the page showed it is kept once the asks' lock is free");
 });
 
 function inCloud(context) {
