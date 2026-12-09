@@ -22,6 +22,7 @@ import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, qu
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { waitsOnPerson } from "../workflow/gate-continuations.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
@@ -1045,11 +1046,7 @@ async function withTakes(projectRoot: string, entries: any[], listed: any[]) {
 
 // Whether an answered gate waits on the person: its continuation failed, or a teammate answered the person's own gate and the answer waits with no target.
 function needsPerson(item: any) {
-  const continuation = item.continuation;
-  if (!continuation) return false;
-  if (continuation.teammate && item.deliver?.own === false) return false;
-  if (continuation.state === "failed") return true;
-  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+  return waitsOnPerson(item.continuation, item.deliver?.own !== false);
 }
 
 // Continues, apart from the request that listed them, each answered gate whose continuation waits for this computer; each gate runs

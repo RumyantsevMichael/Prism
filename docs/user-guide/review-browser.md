@@ -305,7 +305,7 @@ A continuation alone takes nothing, so an answer that woke, resumed, or started 
 Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
 An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
 An answer stays under **Answered** for 7 days.
-An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
+An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, unless its continuation failed, which keeps it in **Needs you**, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
 Withdrawing it closes the question and keeps your answer, starts no session, and a session that later waits on it learns that you withdrew it.
 A taken answer older than 7 days moves to **Earlier questions**.
 
@@ -320,7 +320,7 @@ An answer recorded without a target, as by an agent or by an earlier release, is
 It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
 The card of an answered question shows it in the same **Deliver** group, with the **Goes to** picker and that button at the group's right end, so the card of an answer that waits for another computer shows that wait, the picker preset to its target, and **Send**.
 A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
-**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
+**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, with `A session already took this answer.` once a session took the answer, once the work continued, while another computer continues it, and when no target is available, each with why.
 
 A teammate's answer starts nothing by itself on any computer.
 When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
