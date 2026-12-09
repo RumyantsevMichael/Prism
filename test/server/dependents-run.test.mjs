@@ -153,7 +153,9 @@ test("clause 27: each distinct command and folder runs once, in dependency order
 
   const commandless = await oneSlice(context, { config: workflow({ components: DEPENDENTS, stack: null }) });
   await finish(commandless, INITIATIVE);
-  assert.equal((await refusal(dependents(commandless, INITIATIVE), "test_command_missing")).component, "root/web");
+  const needed = await dependents(commandless, INITIATIVE);
+  assert.equal(needed.status, "test_command_needed", "a dependent without a command needs one and nothing runs");
+  assert.deepEqual(needed.components.map(({ component }) => component), ["root/web", "root/admin"], "it lists every dependent that needs a command");
   const folderless = await oneSlice(context);
   await finish(folderless, INITIATIVE);
   await rm(path.join(folderless, "packages/billing"), { recursive: true, force: true });
@@ -170,7 +172,7 @@ test("clause 28: one gate lists every pair not yet allowed, a decline blocks its
   const asked = await dependents(root, "values");
   assert.equal(asked.status, "approval_needed");
   assert.equal(asked.scope, "values");
-  assert.deepEqual(asked.commands, [{ command: command("billing"), folder: "packages/billing", components: ["root/billing"] }], "the repository's command in the project root was allowed for the tools slice");
+  assert.deepEqual(asked.commands.map(({ command, folder, components }) => ({ command, folder, components })), [{ command: command("billing"), folder: "packages/billing", components: ["root/billing"] }], "the repository's command in the project root was allowed for the tools slice");
   assert.equal((await dependents(root, "values")).gateId, asked.gateId, "an unanswered gate is reused");
   await allow(root, asked.gateId, "decline", "Not billing.");
   const declined = await dependents(root, "values", { approvalGate: asked.gateId });

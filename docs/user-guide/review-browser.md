@@ -188,6 +188,9 @@ A tab in the background checks nothing until you show it again, and then it catc
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
 Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
+When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
+That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
+A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -985,6 +988,7 @@ Under its title a tag line names the slice's phase with its gate or status, such
 The tabs are Design, Views, Verification, Review, and Files.
 The Views tab counts the views, the Review tab the open findings, and the Files tab the slice folder's files.
 The Verification tab shows the latest verification run, and each frozen test, each failing test, and the run's log open in the side panel.
+Its Chosen by row says who chose the run's command: `confirmed by a person`, `decided under autonomy`, or `set in the project configuration`, followed by `, reused from <slice>` when the command was first recorded for another slice; a run from before Prism recorded test commands has no such row.
 A frozen test shows the content the design froze: the work tree's file, the copy Prism keeps for a slice that has not started, or, with a note, the changed file when no frozen copy is left.
 A failing test opens its frozen test at the line that names it when exactly one frozen test names it, and otherwise stays plain text, so it never opens a test that only shares its name.
 Open the log opens the run's output at its end: the whole log, or its last 2 MB when it is larger, on the machine that ran the command, and elsewhere the last 4,000 characters that the run record keeps, with a note naming the machine and where the full log is.
@@ -1159,6 +1163,8 @@ In a note's popover, write in **Reply** and select **Reply** to answer it, selec
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
 An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+On Attention, **Open in side panel** on a question's document opens it in the side panel with the question's block at the top, just below the panel's toolbar, and the question's note under it, expanded and focused, and the toolbar's count at that note; pressing it again brings you back to the note.
+A question whose text is gone opens at its note under Notes whose text is gone, and a question whose note the document no longer holds, or an approval's file, opens at the document's top.
 Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
