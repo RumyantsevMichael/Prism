@@ -2030,3 +2030,12 @@ a.code-link:hover {
 .library-table.is-glossary {
   --prism-lib-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1.2fr);
 }
+
+/* A store document in the side panel: what its changes are compared with, at the end of its toolbar, and the banner of an approval waiting on it above the document. */
+.side-panel-baseline {
+  align-items: center;
+}
+
+.side-panel-gate {
+  margin-block-end: var(--prism-space-4);
+}

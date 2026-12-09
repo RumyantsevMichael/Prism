@@ -2915,6 +2915,7 @@ prism-inline-note {
 }
 
 prism-inline-note[tone="warning"] { color: var(--prism-color-warning); }
+prism-inline-note[tone="muted"] { color: var(--prism-color-ink-muted); }
 
 prism-inline-note > [slot="start"] {
   flex: none;
@@ -3584,6 +3585,11 @@ prism-doc > :is(ul, ol) > li[data-diff="removed"] {
 
 prism-doc [data-diff="changed"] {
   --diff-edge: var(--prism-color-warning);
+  --diff-fill: transparent;
+}
+
+/* Beside notes, a marked block takes no fill of its own, so a note's highlight and a change never compete: the edge bar, the struck text, and the marked words stay. */
+prism-doc[notes] [data-diff] {
   --diff-fill: transparent;
 }
 
