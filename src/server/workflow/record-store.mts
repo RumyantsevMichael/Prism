@@ -314,7 +314,7 @@ const readScope = new AsyncLocalStorage<ReadScope>();
 
 /** Runs `action` as one burst of record reads: what it reads is resolved as of its start, and writes it makes resolve the store again. */
 export async function withRecordReads<T>(action: () => T) {
-  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), missing: new Set() };
+  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), missing: new Set(), tables: new Map() };
   try {
     return await readScope.run(scope, action);
   } finally {
@@ -324,6 +324,8 @@ export async function withRecordReads<T>(action: () => T) {
     scope.synced.clear();
     scope.configs.clear();
     scope.missing.clear();
+    for (const table of scope.tables.values()) scopeTables.delete(table);
+    scope.tables.clear();
   }
 }
 
@@ -365,8 +367,10 @@ export async function recordStoreSummary(projectRootPath: string) {
 }
 
 export type RecordStore = { root: string; base: string; contain: string; external: boolean; sync: boolean; checkoutless?: boolean; repository?: string | null };
-export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string> };
-type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; missing: Set<string> };
+// epoch counts the drops of a folder table, so a check that began before a drop on its path records nothing in it.
+export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string>; epoch?: { n: number } };
+type FolderTable = { folders: Set<string>; reals: Map<string, string>; epoch: { n: number } };
+type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; missing: Set<string>; tables: Map<string, FolderTable> };
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
@@ -566,11 +570,14 @@ export async function resolveRecordFile(projectRootPath: string, relative: strin
 }
 
 // Every existing ancestor must resolve inside the project, or inside the record store, so a symlink cannot redirect writes.
-// With checks, a folder whose real path one check found is not resolved again: a read scope takes them from its store's folder table, which outlives the scope.
+// With checks, a folder whose real path one check found is not resolved again; null checks resolve every folder.
+// Without checks, a read keeps what it resolves for its read scope only, because root may be a project root, whose folders Git and hand edits change unseen:
+// only a caller that names an external store's folder table keeps results beyond the scope.
 // A write checks its folders again and drops the table's entries on its path first, also when it is refused, so a symlink placed since cannot redirect it or a later read.
-async function assertContained(root: string, target: string, label = "the project root", checks: FolderChecks | null = null, { write = false } = {}) {
+async function assertContained(root: string, target: string, label = "the project root", checks: FolderChecks | null | undefined = undefined, { write = false } = {}) {
   if (write) storePathsChanged([target]);
-  checks ??= write ? null : scopedChecks(root);
+  if (checks === undefined) checks = write ? null : scopeOnlyChecks(root);
+  const epoch = checks?.epoch?.n;
   let current = path.dirname(target);
   while (true) {
     try {
@@ -578,7 +585,7 @@ async function assertContained(root: string, target: string, label = "the projec
       const real = checks?.reals.get(current) ?? await realpath(current);
       if (!inside(root, real)) storePathsChanged([current]);
       if (!inside(root, real)) throw fail("invalid_path", label === "the record store" && inside(root, current) && current !== root ? `The store folder ${storeRelative_(root, current)} resolves outside the record store.` : `The record location resolves outside ${label}.`);
-      checks?.reals.set(current, real);
+      if (checks?.epoch?.n === epoch) checks?.reals.set(current, real);
       return;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -1206,7 +1213,14 @@ async function locate(projectRootPath: string, key: any, options?: any) {
   const store = await openStore(projectRootPath, options);
   const relative = recordPath(key);
   const target = physical(store, relative);
-  await assertContained(store.contain, target, storeLabel(store));
+  // In an external store no folder on the record's path, nor the record itself, may be a link, also one that resolves inside the store,
+  // and its folder results last in the store's folder table; a write looks at every folder again.
+  // A checkout's records lie in the project, whose folders a checkout or pull changes unseen, so their results last one read scope only.
+  if (store.external) {
+    const checks = options?.write ? null : scopedChecks(store.base);
+    await assertUnlinked(store.base, target, checks);
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else await assertContained(store.contain, target, storeLabel(store));
   const located = { root: store.root, path: relative, target };
   if (key.kind === "runs" || await regularFile(target)) return { store, located };
   // Before the first write moves them, a record is read where an older Prism kept it.
@@ -1224,8 +1238,15 @@ export async function locateRecord(projectRootPath: string, key: any) {
 
 /** Read a record's bytes, or null when it does not exist; a record above its kind's bound throws artifact_too_large unread, which its reader treats as a damaged record. */
 export async function readRecord(projectRootPath: string, key: any, { maxBytes = STORE_FILE_BOUNDS[key?.kind] ?? STORE_FILE_BOUNDS.artifact } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  return { ...located, bytes: await readBytes(located.target, maxBytes) };
+  const { store, located } = await locate(projectRootPath, key);
+  try { return { ...located, bytes: await readBytes(located.target, maxBytes) }; }
+  catch (error) {
+    // A store record swapped for a link after its check is refused by the open, which names it as the check would.
+    if (error.code === "invalid_path" && store.external && !("legacy" in located) && (await lstat(located.target).catch(() => null))?.isSymbolicLink()) {
+      throw fail("invalid_path", `The store file ${storeRelative_(store.base, located.target)} is a symbolic link, which Prism does not follow.`);
+    }
+    throw error;
+  }
 }
 
 /** Replace a record atomically. */
@@ -1533,6 +1554,7 @@ export async function repositoryScopes(seen: any, repository: string) {
 // Without checks, a read scope takes them from the store's folder table, and outside one every folder is looked at.
 async function assertUnlinked(base: string, target: string, checks: FolderChecks | null | undefined = undefined) {
   if (checks === undefined) checks = scopedChecks(base);
+  const epoch = checks?.epoch?.n;
   const relative = path.relative(base, target);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) throw fail("invalid_path", "The artifact location resolves outside the record store.");
   let current = base;
@@ -1552,7 +1574,8 @@ async function assertUnlinked(base: string, target: string, checks: FolderChecks
     // A link found by any check, such as a write's, drops what the tables kept on its path, so a later read finds it too.
     if (info.isSymbolicLink()) storePathsChanged([current]);
     if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
-    if (above && info.isDirectory()) checks?.folders.add(current);
+    // A folder whose check began before a drop on its path is not kept, since the drop may have changed it after the look.
+    if (above && info.isDirectory() && checks?.epoch?.n === epoch) checks?.folders.add(current);
   }
 }
 
@@ -1565,13 +1588,15 @@ const storeRelative_ = (base: string, target: string) => path.relative(base, tar
  * and it is kept in memory only, so a newly started server checks every folder again.
  * A folder found missing is never kept beyond one read scope or one update, so a folder that appears later is always checked.
  */
-const folderTables = new Map<string, { folders: Set<string>; reals: Map<string, string> }>();
+const folderTables = new Map<string, FolderTable>();
+// The folder tables of the open read scopes, which a write or sync in the scope drops entries of as it drops those of folderTables.
+const scopeTables = new Set<FolderTable>();
 // The real folder of each configured store location that a read found, which read scopes take until a sync that Git could not describe drops it.
 const locatedStores = new Map<string, string>();
 
 const tableOf = (base: string) => {
   let table = folderTables.get(base);
-  if (!table) folderTables.set(base, table = { folders: new Set(), reals: new Map() });
+  if (!table) folderTables.set(base, table = { folders: new Set(), reals: new Map(), epoch: { n: 0 } });
   return table;
 };
 
@@ -1587,6 +1612,18 @@ function scopedChecks(base: string): FolderChecks | null {
   return scope ? { ...tableOf(base), missing: scope.missing } : null;
 }
 
+// The checks of the current read scope for a folder whose results must not outlive the scope, such as a project root, or null outside one.
+function scopeOnlyChecks(root: string): FolderChecks | null {
+  const scope = currentScope();
+  if (!scope) return null;
+  let table = scope.tables.get(root);
+  if (!table) {
+    scope.tables.set(root, table = { folders: new Set(), reals: new Map(), epoch: { n: 0 } });
+    scopeTables.add(table);
+  }
+  return { ...table, missing: scope.missing };
+}
+
 /**
  * Note that the server changed, or tried to change, these absolute paths in a store, or that a sync changed them: every folder table drops each entry at or above each path and each entry below it,
  * so the next read checks those folders again. targets null drops every entry of the store at base.
@@ -1594,15 +1631,19 @@ function scopedChecks(base: string): FolderChecks | null {
 export function storePathsChanged(targets: string[] | null, base: string | null = null) {
   if (targets === null) {
     for (const [root, table] of folderTables) {
-      if (base === null || root === base || inside(base, root) || inside(root, base)) { table.folders.clear(); table.reals.clear(); }
+      if (base === null || root === base || inside(base, root) || inside(root, base)) { table.epoch.n++; table.folders.clear(); table.reals.clear(); }
     }
+    for (const table of scopeTables) { table.epoch.n++; table.folders.clear(); table.reals.clear(); }
     for (const [resolved, located] of locatedStores) if (base === null || located === base) locatedStores.delete(resolved);
     return;
   }
-  if (!folderTables.size) return;
+  if (!folderTables.size && !scopeTables.size) return;
   for (const target of targets) {
     const affected = (folder: string) => folder === target || target.startsWith(`${folder}${path.sep}`) || folder.startsWith(`${target}${path.sep}`);
-    for (const table of folderTables.values()) {
+    // A check in flight in a table whose folders this path is at, above, or below, which began before this drop, records nothing in it.
+    for (const [root, table] of folderTables) if (affected(root)) table.epoch.n++;
+    for (const table of scopeTables) table.epoch.n++;
+    for (const table of [...folderTables.values(), ...scopeTables]) {
       for (const folder of table.folders) if (affected(folder)) table.folders.delete(folder);
       for (const folder of table.reals.keys()) if (affected(folder)) table.reals.delete(folder);
     }
