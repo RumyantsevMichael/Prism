@@ -93,19 +93,39 @@ const NARROW = "(max-width: 720px)";
 
 const controlsOf = (root: any) => [...root.querySelectorAll("button, a[href], input, textarea, select, summary, [tabindex], prism-button")];
 
-// The control focused in the panel's body before a redraw, by its data-focus-key when its view names one, such as the changes toggle, and otherwise by its place among the body's controls.
+// A note and a document block keep their identity through a redraw, so a control inside one is found again within it,
+// never by its place among the body's controls, which the approval banner or the changes toggle shift when they come or go.
+const SCOPES = "prism-note[data-note], [data-block]";
+const scopeOf = (control: any) => {
+  const scope = control.closest(SCOPES);
+  if (!scope) return null;
+  return scope.matches("prism-note[data-note]") ? `prism-note[data-note="${CSS.escape(scope.dataset.note)}"]` : `[data-block="${CSS.escape(scope.dataset.block)}"]`;
+};
+const nameOf = (control: any) => `${control.tagName}|${(control.getAttribute("aria-label") || control.textContent || "").trim()}`;
+// The controls of one scope, or of the body outside every note and block, that carry the same name, in document order.
+function namesakes(body: any, scope: string | null, name: string) {
+  const root = scope ? body.querySelector(scope) : body;
+  if (!root) return [];
+  return controlsOf(root).filter((control: any) => nameOf(control) === name && scopeOf(control) === scope);
+}
+
+// The control focused in the panel's body before a redraw: by its data-focus-key when its view names one, such as the changes toggle,
+// and otherwise by the note or block it sits in, its name, and its place among the controls there with the same name.
 function captureFocus(body: any) {
   const active = document.activeElement;
   if (!active || !body.contains(active)) return null;
   const key = (active.closest("[data-focus-key]") as any)?.dataset.focusKey ?? null;
-  return { key, index: controlsOf(body).indexOf(active) };
+  const scope = scopeOf(active);
+  const name = nameOf(active);
+  return { key, scope, name, nth: namesakes(body, scope, name).indexOf(active) };
 }
 
 // After a redraw the same control takes focus again, so a keyboard or screen reader user keeps their place.
+// When that control is gone, focus is not moved onto another control, which Enter or Space would then act on.
 function restoreFocus(body: any, focus: any) {
   if (!focus || body.contains(document.activeElement)) return;
   const keyed = focus.key ? [...body.querySelectorAll("[data-focus-key]")].find((control: any) => control.dataset.focusKey === focus.key) : null;
-  const target: any = keyed ?? (focus.index >= 0 ? controlsOf(body)[focus.index] : null);
+  const target: any = keyed ?? (focus.nth >= 0 ? namesakes(body, focus.scope, focus.name)[focus.nth] : null);
   target?.focus({ preventScroll: true });
 }
 

@@ -5,7 +5,7 @@ import { answerGate, checkout, closeServers, git, isolateGit, ok, reviewBrowser,
 import { skip as noBrowser } from "./fixtures/kit-browser.mjs";
 import { repainted } from "./fixtures/wait.mjs";
 import { defer } from "./fixtures/teardown.mjs";
-import { openInPanel, panel, tab } from "./fixtures/side-panel-notes.mjs";
+import { openInPanel, panel, project as notesProject, tab, write } from "./fixtures/side-panel-notes.mjs";
 
 // A keyboard user who shows or hides a panel document's changes keeps focus on the toggle that the panel draws again,
 // and a redraw after a check of the store keeps focus on the same control.
@@ -69,5 +69,46 @@ test("the panel's changes toggle keeps keyboard focus after Enter and Space, and
   assert.deepEqual(await focusedToggle(page), { isToggle: true, pressed: "false", tag: "PRISM-BUTTON" }, "a redraw after a store check keeps focus on the same control");
   // The banner keeps the kit banner's grid, with its icon beside the heading and the text and action in the column beside it.
   assert.equal(await panel(page).locator("prism-banner[data-panel-gate]").evaluate((banner) => getComputedStyle(banner).display), "grid");
+  assert.deepEqual(page.errors, []);
+});
+
+// Focus on a control of a note stays on that note's same control when a redraw after a check of the store removes or adds the approval banner and the changes toggle,
+// and never moves onto another control, such as a section's fold button, that Enter or Space would then act on.
+test("a store-check redraw that removes or adds the approval banner keeps focus on the same note's control", { skip: noBrowser, timeout: 300000 }, async (context) => {
+  const { prism, review } = await notesProject(context);
+  const LINKS = "docs/plans/billing/links.md";
+  const written = await writeArtifact(prism, FILE, req("Retries", SENTENCE));
+  await writeArtifact(prism, LINKS, "# Links\n\nRead [the retry rules](../../requirements/retries.md) now.\n");
+  const noteId = await write(prism, written.version, 9, "Agent comment on the problem.", {}, FILE);
+  const gate = ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: FILE, context: "Retries for the client." }] })).artifacts[0].gate;
+  const page = await tab(context, review, LINKS);
+  await openInPanel(page, "the retry rules");
+  const banner = panel(page).locator("prism-banner[data-panel-gate]");
+  await banner.waitFor({ timeout: 30000 });
+  const markAddressed = () => panel(page).locator(`prism-note[data-note='${noteId}']`).getByRole("button", { name: "Mark addressed" });
+  await markAddressed().waitFor({ timeout: 15000 });
+  await repainted(page);
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return { tag: active?.tagName ?? null, note: active?.closest?.("prism-note")?.getAttribute("data-note") ?? null, name: (active?.getAttribute?.("aria-label") || active?.textContent || "").trim() };
+  });
+  const expected = { tag: "PRISM-BUTTON", note: noteId, name: "Mark addressed" };
+
+  // The answer ends the wait: the next check removes the banner, and focus stays on the note's Mark addressed.
+  await markAddressed().focus();
+  assert.deepEqual(await focused(), expected);
+  assert.equal((await answerGate(review, { id: gate, choice: "approve" })).status, 200);
+  await banner.waitFor({ state: "detached", timeout: 30000 });
+  await repainted(page);
+  assert.deepEqual(await focused(), expected, "removing the banner keeps focus on the same note's control");
+
+  // A change and a new approval: the next check adds the banner and the changes toggle, and focus stays on the note's Mark addressed.
+  await markAddressed().focus();
+  const now = ok(await prism.call("get_artifact", { path: FILE }));
+  ok(await prism.call("update_artifact", { operations: [{ op: "write", path: FILE, content: now.content.replace("Recover from short failures.", "Recover from short and long failures."), expectedVersion: now.version }] }));
+  ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: FILE, context: "Retries again." }] }));
+  await banner.waitFor({ timeout: 30000 });
+  await repainted(page);
+  assert.deepEqual(await focused(), expected, "adding the banner keeps focus on the same note's control");
   assert.deepEqual(page.errors, []);
 });
