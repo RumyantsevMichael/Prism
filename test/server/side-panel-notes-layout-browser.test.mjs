@@ -45,8 +45,8 @@ test("the message about a selection across two blocks is not part of that select
   const page = await tab(context, review, INDEX, { width: 1440 });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await openInPanel(page, "the billing plan");
-  const live = panel(page).locator("[role='status'][data-note-cross-live]");
-  assert.equal(await live.count(), 1, "the live region is in the panel before any selection");
+  const live = page.locator("[role='status'][data-note-cross-live='panel']");
+  assert.equal(await live.count(), 1, "the panel's live region is in the page before any selection");
   assert.equal((await live.textContent()).trim(), "");
   await live.evaluate((element) => { element.dataset.before = "yes"; });
   await selectInPanel(page, 2, "payer waits", 3, "First item.");
