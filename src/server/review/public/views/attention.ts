@@ -159,6 +159,8 @@ const ASKER_STATES: Record<string, { label: string; icon: string; tone: string; 
   }
 };
 
+const TAKEN_TIP = "A session already took your answer.";
+
 const askerName = (asker: any) => asker.known ? `${asker.harness ?? "An unnamed harness"} on ${asker.machine ?? "an unnamed machine"}` : "An unknown session";
 
 // A cloud asker whose record names no Claude account, as an older Prism asked: Prism knows the session but not whose it is, so its unknown state says so.
@@ -226,7 +228,8 @@ function gateAsker(item: any) {
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
   const unverified = look === ASKER_STATES.unknown && asker.cloud && asker.accountKnown === false;
   const label = unverified ? UNVERIFIED_OWNER.label : look.label;
-  const tip = unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
+  // On a taken card the state's tooltip says only that a session already took the answer, never how the asker would read it later.
+  const tip = item.taken ? `${label}. ${TAKEN_TIP}` : unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
   const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(label)}" tip="${escapeHtml(tip)}" tabindex="0"></prism-icon>`;
   const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
   const name = escapeHtml(askerName(asker));
@@ -629,7 +632,8 @@ function answeredEnd(item: any) {
 }
 
 function answeredDetail(item: any, ctx: any) {
-  const sent = ctx.state.sentAnswers?.[item.id];
+  // A taken answer already reached its session, so the confirmation that an agent will pick it up gives way to the Taken by group.
+  const sent = item.taken ? null : ctx.state.sentAnswers?.[item.id];
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
