@@ -12,7 +12,7 @@ import { readCargoManifest, readGoManifest, readPackageManifest, Unreadable } fr
 import { workflowConfigOf } from "./workflow-config.mjs";
 
 // The dependencies between a repository's components, derived afresh from the content of one commit: its configuration, which says who owns each file,
-// its package.json, Cargo.toml, and go.mod manifests outside node_modules and dot folders, and, when a native runtime is given, the imports that each
+// its package.json, Cargo.toml, and go.mod manifests outside node_modules and dot folders, the runtime dependencies it records whose files hold their evidence, and, when a native runtime is given, the imports that each
 // component's structure index of that commit's files names.
 // Nothing here reads the work tree, the hand-written dependencies the configuration may still hold, earlier runs, or any per-checkout state,
 // so the same commit gives the same dependencies on every machine and checkout.
@@ -39,7 +39,7 @@ const excluded = (file: string) => file.split("/").slice(0, -1).some((segment) =
 
 type Entry = TreeEntry;
 
-// The components a commit's configuration declares; a commit that holds no configuration declares none, so its root component owns every file.
+// The components a commit's configuration declares, and the runtime dependencies it records; a commit that holds no configuration declares none, so its root component owns every file.
 // The checkout's configuration is never read in its place, so the same commit gives the same ownership in every checkout.
 async function declarationAt(root: string, commit: string, entries: Entry[]) {
   const files = CONFIG_FILES.map((file) => entries.find((item) => item.path === file && item.type === "blob") ?? null);
@@ -50,7 +50,41 @@ async function declarationAt(root: string, commit: string, entries: Entry[]) {
     if (bytes === undefined) throw new Error(`Git could not read ${entry.path} at the commit ${commit}.`);
     return bytes;
   });
-  return readComponents(workflowConfigOf(yaml, markdown).config);
+  const { config } = workflowConfigOf(yaml, markdown);
+  const recorded = config.format === "yaml" ? config.yaml!.data.runtimeDependencies : null;
+  const runtime: RuntimeEntry[] = Array.isArray(recorded) ? recorded.map(({ component, dependsOn, file, evidence }: RuntimeEntry) => ({ component, dependsOn, file, evidence })) : [];
+  return { declaration: readComponents(config), runtime };
+}
+
+type RuntimeEntry = { component: string; dependsOn: string; file: string; evidence: string };
+type DroppedRuntime = RuntimeEntry & { reason: "evidence_missing" | "file_missing" | "component_unknown" };
+
+/**
+ * The runtime dependencies a commit's configuration records, checked against that commit's files: an entry whose components are both declared and whose file,
+ * a regular file of the commit, holds its evidence as text counts with the evidence { kind: "runtime", file, detail: <evidence> };
+ * every other entry is dropped, in configuration order, with the reason component_unknown, file_missing, or evidence_missing.
+ */
+async function runtimeDependencies(root: string, owned: ComponentDeclaration, entries: Entry[], recorded: RuntimeEntry[]) {
+  const counted: { component: Component; dependsOn: Component; evidence: Evidence }[] = [];
+  const dropped: DroppedRuntime[] = [];
+  const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+  const fileOf = (file: string) => {
+    const entry = byPath.get(path.posix.normalize(file.trim().replaceAll("\\", "/")));
+    return entry && entry.type === "blob" && (entry.mode === "100644" || entry.mode === "100755") ? entry : null;
+  };
+  const files = await blobBytes(root, recorded.map((item) => fileOf(item.file)).filter((entry): entry is Entry => entry !== null));
+  for (const item of recorded) {
+    const component = findComponent(owned, item.component);
+    const dependsOn = findComponent(owned, item.dependsOn);
+    const entry = fileOf(item.file);
+    const bytes = entry === null ? undefined : files.get(entry.object);
+    const reason = component === null || dependsOn === null ? "component_unknown"
+      : bytes === undefined ? "file_missing"
+      : !bytes.toString("utf8").includes(item.evidence) ? "evidence_missing" : null;
+    if (reason !== null) dropped.push({ ...item, reason });
+    else counted.push({ component: component!, dependsOn: dependsOn!, evidence: { kind: "runtime", file: item.file, detail: item.evidence } });
+  }
+  return { counted, dropped };
 }
 
 /** The full commit that a revision of the checkout names, such as HEAD. */
@@ -65,13 +99,15 @@ export async function resolveCommit(root: string, revision = "HEAD") {
  * dependencies lists every derived dependency as { component, dependsOn, evidence, omitted } sorted by component and then by dependency in declaration order,
  * evidence lists { kind, file, detail } ordered by kind, file, and detail, at most 5 of each kind, omitted counting those left out,
  * and skipped lists each manifest Prism could not read as { path, reason }, which gives no dependency.
+ * Each runtime dependency the commit's configuration records counts while its file holds its evidence at the commit, and droppedRuntime lists every other one,
+ * in configuration order, as { component, dependsOn, file, evidence, reason } with reason evidence_missing, file_missing, or component_unknown.
  * With `code`, each component that owns a JavaScript, TypeScript, Go, Rust, or Python file also depends on every other component that an import of such a file resolves into,
  * read from the component's structure index of the commit's files, which `code.runtime` prepares within `code.waitMs`; unreadCode lists each component whose index failed,
  * was not ready within the wait, or could not be started, as { component, reason }, and the dependencies its code would give are left out.
  */
 export async function deriveDependencies({ root, commit, code = null }: { root: string; commit: string; declaration?: ComponentDeclaration; code?: CodeOptions | null }): Promise<DerivedDependencies> {
   const entries = await treeEntries(root, commit);
-  const owned = await declarationAt(root, commit, entries);
+  const { declaration: owned, runtime: recorded } = await declarationAt(root, commit, entries);
   const skipped: Skipped[] = [];
   const packages: { file: string; owner: Component; name: string | null; dependencies: string[] }[] = [];
   const crates: { file: string; folder: string; owner: Component; name: string | null; dependencies: { key: string; crate: string; path: string | null }[] }[] = [];
@@ -160,6 +196,9 @@ export async function deriveDependencies({ root, commit, code = null }: { root: 
     }
   }
 
+  const runtime = await runtimeDependencies(root, owned, entries, recorded);
+  for (const { component, dependsOn, evidence } of runtime.counted) add(component, dependsOn, evidence);
+
   const position = new Map(owned.components.map((component, index) => [component.identity, index]));
   const dependencies: Dependency[] = [];
   for (const component of [...found.keys()].sort(byCodePoint)) {
@@ -168,7 +207,7 @@ export async function deriveDependencies({ root, commit, code = null }: { root: 
       dependencies.push({ component, dependsOn, ...limitedEvidence([...targets.get(dependsOn)!.values()]) });
     }
   }
-  return { commit, declaration: owned, dependencies, skipped, unreadCode, droppedRuntime: [] };
+  return { commit, declaration: owned, dependencies, skipped, unreadCode, droppedRuntime: runtime.dropped };
 }
 
 /** The native runtime that prepares each component's structure index of a commit, and how long a run waits for all of them in milliseconds. */

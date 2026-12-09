@@ -23,7 +23,7 @@ const KEYS = [
   "repository", "store", "storeSync",
   "paths.requirements", "paths.adrs", "paths.plans", "paths.features", "paths.roadmap", "paths.glossary", "paths.userGuide", "paths.productStrategy",
   "stack.languages", "stack.testCommand", "stack.bddHarness", "stack.typecheck", "stack.lint",
-  "repositoryIntelligence.codenibCommand", "verification", "components", "sharedPaths",
+  "repositoryIntelligence.codenibCommand", "verification", "components", "sharedPaths", "runtimeDependencies",
   "project.product.name", "project.product.description", "project.tracker.kind", "project.tracker.address", "project.tracker.labels",
   "project.commits.scopes", "project.commits.notes", "project.constraints", "project.runStatistics.collection"
 ];

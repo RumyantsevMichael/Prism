@@ -442,7 +442,7 @@ The dependents are every component of this repository that depends, directly or 
 A scope inside one component runs them too, while a leaf without a component, a leaf whose component the declaration no longer holds, and a change under a shared path add none.
 
 Prism works out the dependencies afresh each time a dependents' run starts, from the content of the commit at `HEAD`, never from the work tree, from hand-written `Depends on` items, or from earlier runs, so the same commit gives the same dependencies on every machine and checkout.
-Commit your changes before the run, because an uncommitted manifest or import is not read.
+Commit your changes before the run, because an uncommitted manifest, import, or runtime dependency is not read.
 A commit without a configuration declares no components, so its root component owns every file and nothing depends on anything, even when the checkout holds an uncommitted configuration.
 The commit's configuration says which component owns each file, and its manifests say which component uses which:
 
@@ -471,6 +471,23 @@ Another machine prepares its own indexes the same way from the same commit.
 A component whose index failed, was not ready within the wait, or could not be started is listed in `unreadCode` as `{ component, reason }`, with the reason `Its code graph was not ready within <n> minutes.` or the failure's message, and the result's `message` names it and says that the dependencies its imports would give are left out.
 The run goes on with every other dependency, and nothing stands in for the unread component's imports, so a component that reaches the scope only through them is not a dependent of that run, and a run left with none is `no_dependents` with the same `unreadCode` and message.
 
+A component can also call another at run time in a way that no manifest or import shows, such as an HTTP request or a queued message.
+An agent records such a call as a runtime dependency in the `runtimeDependencies` setting of `.prism/workflow.yaml`, through `update_project_settings`:
+
+```yaml
+runtimeDependencies:
+  - component: orders
+    dependsOn: payments
+    file: services/orders/client.ts
+    evidence: /payments/charge
+```
+
+`component` is the component that calls and `dependsOn` the one it calls, each bare or as `<repository>/<component>`, `file` is a project-relative file that `component` owns, and `evidence` is one line of at most 200 characters that the file holds, such as the called route or topic.
+`update_project_settings` refuses an entry that breaks any of these with `setting_invalid`, key `runtimeDependencies`, and rule `runtime_dependency`, and an entry naming the same component twice too.
+A runtime dependency counts while `file` holds `evidence` as text at the tested commit, with the evidence `{ kind: "runtime", file, detail }`, `detail` being the evidence.
+Any other recorded entry is left out of the run and listed under `droppedRuntime`, in the order the setting lists them, as `{ component, dependsOn, file, evidence, reason }` with the entry's values as written, where `reason` is `component_unknown` when the commit's configuration declares no such component, `file_missing` when the commit holds no such file, and `evidence_missing` when the file no longer holds the evidence.
+The setting keeps a dropped entry, so update or remove it once the call has moved or gone.
+
 The members of a dependency cycle depend on each other, and nothing refuses a cycle.
 Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
 Which components run is the commit's to say, while each one's test command comes from the configuration in your checkout, as a slice's own command does.
@@ -493,7 +510,7 @@ A call with the gate of a finished run whose commands were all allowed runs the 
 The run is recorded on the scope, and its result has `status` `passed` when every dependent passed and `failed` otherwise, with `components` in run order as `{ name, folder, command, status }`, `blocked` naming each dependent that failed or was declined, and `run`, the record of the run.
 Every finished result, `no_dependents` included, and its record also name the tested commit as `commit` and list `dependencies`, `skipped`, `unreadCode`, and `droppedRuntime`.
 `dependencies` lists every dependency Prism found in the repository as `{ component, dependsOn, evidence, omitted }`, where `evidence` gives the proof as `{ kind, file, detail }`, such as `{ kind: "manifest", file: "apps/web/package.json", detail: "@shop/billing" }`, at most 5 items of each kind, and `omitted` counts the items left out.
-Reading recorded runtime calls is Planned, so `droppedRuntime` is empty.
+`droppedRuntime` lists the recorded runtime dependencies that the run left out, as described above.
 A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 
@@ -741,7 +758,7 @@ components:
 sharedPaths: [package-lock.json]
 ```
 
-Its keys are `repository`, `store`, `storeSync`, `paths` (`requirements`, `adrs`, `plans`, `features`, `roadmap`, `glossary`, `userGuide`, `productStrategy`), `stack` (`languages`, `testCommand`, `bddHarness`, `typecheck`, `lint`), `repositoryIntelligence.codenibCommand`, `verification`, `components`, `sharedPaths`, `interaction`, `notes`, and `project`.
+Its keys are `repository`, `store`, `storeSync`, `paths` (`requirements`, `adrs`, `plans`, `features`, `roadmap`, `glossary`, `userGuide`, `productStrategy`), `stack` (`languages`, `testCommand`, `bddHarness`, `typecheck`, `lint`), `repositoryIntelligence.codenibCommand`, `verification`, `components`, `sharedPaths`, `runtimeDependencies`, `interaction`, `notes`, and `project`.
 `project` holds the project-wide settings, `product` (`name`, `description`), `tracker` (`kind`, `address`, `labels`), `commits` (`scopes`, `notes`), `constraints`, and `runStatistics.collection`, and Prism reads it only when the file names no record store.
 `tracker.kind` is `github`, `gitlab`, `jira`, `linear`, or `other`, and `tracker.address` is the https address of the project in that tracker, such as `https://github.com/acme/exports/issues`.
 `tracker.labels` and `commits.scopes` are lists, such as `labels: [type:bug, area:exports]`.
@@ -757,7 +774,7 @@ Each setting also carries its label and a one- or two-sentence description of wh
 
 #### Where each setting is kept
 
-Settings that name the code, its folders, its commands, and its store are code-bound and stay in the repository's `.prism/workflow.yaml`: the repository name, the record store and store sync, the paths, the stack, the CodeNib command, verification, components, and shared paths.
+Settings that name the code, its folders, its commands, and its store are code-bound and stay in the repository's `.prism/workflow.yaml`: the repository name, the record store and store sync, the paths, the stack, the CodeNib command, verification, components, shared paths, and runtime dependencies.
 The product name and description, the tracker and its labels, the commit scopes and notes, the constraints, and run statistics are project-wide.
 When the YAML configuration names a record store, Prism keeps the project-wide settings once in that store, for every repository and branch of the workspace, and store sync carries a change to every machine that shares the store.
 A `project` key in such a file is ignored, and `get_project_settings` reports `project_settings_in_store`.

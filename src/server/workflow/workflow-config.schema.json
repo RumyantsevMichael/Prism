@@ -61,6 +61,21 @@
       }
     },
     "sharedPaths": { "description": "Shared paths, which belong to every component.", "type": ["array", "null"], "items": { "type": "string" } },
+    "runtimeDependencies": {
+      "description": "Runtime dependencies that agents record: a component that calls another at run time, and a file of the caller that holds the evidence as text.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["component", "dependsOn", "file", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "component": { "description": "The component that calls, bare or as <repository>/<component>.", "type": "string" },
+          "dependsOn": { "description": "The component it calls, bare or as <repository>/<component>.", "type": "string" },
+          "file": { "description": "A project-relative file of the calling component that holds the evidence.", "type": "string" },
+          "evidence": { "description": "One line of text, at most 200 characters, that the file holds.", "type": "string" }
+        }
+      }
+    },
     "interaction": {
       "description": "The repository's recorded values of the personal settings, which a person adopts as their own.",
       "type": ["object", "null"],
