@@ -187,7 +187,7 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention.
+Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -317,7 +317,7 @@ A teammate's answer starts nothing by itself on any computer.
 When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
 Which computer continued an answer, how, and how far it got is a shared record beside the question that names the answer's history entry and holds no session id, launch, choice, or note, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
 An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays under Answered, or under **Needs you** while its continuation failed, with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
-Under **Needs you**, after the permission requests, the questions, each format migration run that asks you, and each failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
+Under **Needs you**, after the permission requests, the questions, each group of a format migration run that asks you, and each group of a failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
 Attention also lists blocked slices, open findings, failed verifications, and active work.
 In a window as narrow as a phone, Attention opens on its list, and picking an item shows its card in place of the list, with **All items** to go back.
 A slice that is not done is a failed verification while its latest verification run failed, with the reason in words, such as `The tests failed, 2 tests failed`, until a later run passes or the slice is done.
@@ -326,7 +326,7 @@ Each filtered item opens where it is handled: a question opens Attention with th
 Questions are the recorded questions that wait for an answer and the notes left for you; problems are unreadable or invalid records, a missing or invalid roadmap, initiatives with a record that the roadmap does not list, the roadmap's open questions, and workflow settings warnings.
 Format findings are the requirement files, ADRs, glossaries, and feature files that break their Prism format, one item per kind of file, as `check_artifacts` reports them, in the checkout and in every record store scope the checkout sees.
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
-A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, one whose migration asks you offers **Answer**, and one whose migration runs or waits for a host offers **Open the run**.
+A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
@@ -342,28 +342,16 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 ### Format migration runs
 
-A [format migration run](workflow.md#format-migrations) that holds a point waiting for your answer is a question on Attention, also while Prism already applies another of its files, and Attention counts only those open points and lists only the files that hold one.
-A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
-A run that applied some of its files and not the others is partly applied, and lists as a failed run does, with only the files that did not apply and a card that says how many applied, such as `Prism applied 1 of the run's 2 files. Its 1 other file still breaks the format.`
-Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
-The page is titled `Format migration` with the kind of file, and for a record store scope its scope label, and shows the run's status, why Prism started it, when, and each file of the run with its path and scope.
-For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
-Text that an agent wrote, such as a summary, a recommendation, or a path inside it, is shown as plain text and never becomes a link.
-
-While the run holds a point that waits for your answer, the page shows its question under **Answer each point on its own**.
-It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press the point's own **Send answer**, which records that one point and shows `Answer recorded.`
-**Accept Prism's recommendations** on a file records Prism's recommendation as the answer to each of that file's points that has none yet.
-An answered point shows `Answered by` with who answered and when, and each answer it replaced, and its button reads **Change answer**, so you can change it until its file's last point is answered.
-Once a file's last point is answered, Prism applies that file with the files linked to it, while the run's other files keep asking: the file shows `Prism applies your answers` with each answer and who gave it, and takes no further answer.
-A file that fails holds back only itself, and when Prism refuses a send or an accept, the page shows why at that point or file and shows the run as it is now.
-The files that Prism already applied, because none of their points asked you, are listed under **1 file already applied**, or the number of files.
-A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
-When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.
-After the run applied, the page shows each statement map, each point Prism settled with its reason, and each point you answered with your answer and who answered when.
-After the run failed, the page shows the reason and offers **Run again**, which starts a new run of the files that still break their format.
-After the run partly applied, the page says `Partly applied` with how many of its files now keep the format and why the others did not, shows each applied file as an applied run shows it, lists each file that did not apply with its own reason, and offers **Run again**, which starts a new run of only the files that did not apply and still break their format.
-A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date and a link to the run's page.
+A [format migration run](workflow.md#format-migrations) lists on Attention one item for each group of linked migrations, the files that one migration reads and writes together, and never one for the run as a whole.
+A group that holds a point waiting for your answer is a question, also while Prism already applies another group of the run, and counts only its open points.
+A group whose migrations failed, in a failed or partly applied run, is a failed item with its reason until a later run of its files follows it, and a group that applied or holds no open point lists no item.
+A run that waits for a host is a problem with the reason.
+Each item is titled `Format migration · <first file>`, with `and <n> more` when its group reads or writes more than one file.
+Its card lists every file of the group, each source and each target, with how the group uses it, such as `rewritten in place` or `source, its text moves into ledger.md`, and its open points, as a row that opens that file's page.
+An asking group's card offers **Open the file**, where you answer each point as [Review a file in the record store](#review-a-file-in-the-record-store) describes.
+A failed group's card shows the reason, says that nothing of the group was applied and whether the run's other files applied, and offers **Run again**, which starts a new run of the run's files that still break their format after you confirm it.
+The review app has no page for a run, and nothing links to one.
+A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date, and its **Made from** row names the files it was made from.
 
 ## Changes you make in the page
 
@@ -721,7 +709,7 @@ It works on the initiative as an agent you started in a terminal would, and you 
 At the start of each launch and each resume, Prism tells the run that no person reads its messages.
 The run then asks you only through a gate that the review page shows, or it decides by itself where its autonomy lets it.
 Claude Code gets this note as an appended system prompt, Codex as the instructions of its thread, and an ACP agent as the last text block of its prompt.
-Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the run's own page.
+Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the pages of the files it proposes.
 
 ### Launch an initiative
 
@@ -872,7 +860,7 @@ Its groups come in this order, each with the count of what the Show choice shows
 Under a claim's own name the row shows the claim's label, and under a launched session's name it says when the session started, how its last run ended, and how many runs it had when more than one.
 **Host · model** names the harness and the model as `<harness> · <model>`, such as `Codex · gpt-5.5`, the harness alone without a model, and `Agent` when nothing names them.
 The harness reads by the label of Prism's list of hosts, so a launched session and a claim of one harness read the same, and a name a client gave itself is never shown as the harness.
-**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, which opens the run's page.
+**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, as text without a link, since a run has no page.
 Under it the row says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and a link to the slice that opens it, such as `design · Retention policy`, or the session's reason.
 **Time** is how long a launched session has run, which counts every second while it runs, `<n> min left` for a live claim, and `expired <time> ago` for an expired one.
 A session that waits offers **Answer**, which opens Attention with the question it waits on selected and its answer form shown; a running session offers **Stop**; any other session offers **Open**, which unfolds its details under its row.
@@ -1099,11 +1087,41 @@ A maximized document keeps its Restore button in view while it scrolls, in its c
 In a project whose `.prism/workflow.md` names a record store, a requirement, ADR, plan file, glossary, or roadmap view opens with a Review card above its content.
 The card names the file's scope, `workspace`, the repository, or `<repository>/<component>`, and says whether a person accepted the file and whether it changed since.
 A file is accepted when a person approves it, when the design of the slices whose folder holds it is accepted, when its initiative ships, or when it moves in from the checkout with a status that a person already moved on, such as `Approved`.
-When the file changed since the accepted version, or no version was accepted yet, a line above the file's text says so, and **Show changes** names how many blocks changed.
+A line above the file's text names the version the page compares it with, the version you last decided on: the accepted version, otherwise the version last answered at an approval or at a question on the file, otherwise none.
+It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
+A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
+Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
 It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
-A file that no version was accepted for shows every block as added.
-While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text; **Hide changes** shows the file as it is.
-The changes stay shown, in the way you chose, while notes arrive and the file changes.
+An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
+The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
+While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
+A file that waits for your approval opens with its changes shown, and any other file opens with them hidden.
+The changes stay shown or hidden, in the way you chose, while the page is open, notes arrive, and the file changes.
+
+While an approval waits on the file, a **Waiting for your approval** panel above the Review card shows its question and context, how many notes on the file are still open, and the answer controls that Attention shows: **Approve** or **Request changes**, an optional note, and **Send answer**.
+The answer is recorded exactly as an answer on Attention is, and open notes never take it away.
+
+While a format migration run waits for your answers, the page of each file it writes shows the file as the migration proposes it, also a file that does not exist yet, instead of the stored text.
+A **Proposed** chip in the page head and a banner that says `Proposed by a format migration, not applied yet` mark it, and the banner says how many of the file's points wait for your answer.
+The line above the text says `Compared with <source path> as the migration read it` with when the migration proposed the file, and its changes against that source stay hidden until you press **Show changes**.
+Each point about a missing value, an entry the source and the file both hold, or a definition they disagree on shows under its block as a question by Prism, with Prism's recommendation and an answer that already holds it.
+Change the answer if you disagree and press **Send answer**, which records that one point with your name and the time.
+An answered point shows the answer with who gave it and when, and **Change answer** lets you change it until the file's last point is answered.
+When Prism refuses an answer, the question shows why.
+A point that Prism settled without asking shows at its block as an addressed note by Prism, collapsed, whose text is Prism's reason.
+Prism's questions take no reply, so to say more about a block, write a note of your own on it.
+A note you write on a proposed file is a note of that file, so it stays on the file once the migration applies, at the block that best matches the one you wrote it on, and is marked as written on text that changed since when your answers changed that block.
+You and agents can reply to it, edit it, and mark it addressed or reopen it while the run asks, also when the file does not exist yet.
+If the run ends before it creates the file, because it fails or because you change its source while it asks, your notes show again when the run that follows it proposes the file and stay on the file that run creates, and a different file that someone else later creates at that path does not show them.
+**Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
+Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
+
+A **Made from** row in the page head names the files a format migration made the file from, while it is proposed and after it applied, each as a link to that file's page.
+The file itself is named `this file before the migration` when the migration rewrote it in place, and a source that the migration removed is named as removed, without a link.
+The page of a source whose text moves into other files names them in a **Text moves to** row.
+While the migration asks whether to remove that source, a **Prism asks about this file** panel below the page head asks `Remove the source document?` with Prism's recommendation and **Send answer**.
+After the source's text, **Text with no place in the new files** lists each statement of the source that the new files leave out, as written.
+Each one shows Prism's question `Where does this text belong?` with its recommended home and an answer that already holds it, or the home Prism settled with its reason, or your answer with who gave it and when.
 
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
 The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.

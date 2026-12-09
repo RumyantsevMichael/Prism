@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { FILES, manifestPath, project, oncePrepared } from "./fixtures/component-indexes.mjs";
 import { embeddingKey, fakeVector, stagedRuntime, until } from "./fixtures/staged-runtime.mjs";
+import { READY_WAIT_MS } from "./fixtures/wait.mjs";
 
 // Acceptance tests of index-preparation.md §2-§4 for the index-preparation contract, clauses 2-4, 7, 8, 10-14.
 process.env.PLUGIN_DATA ||= mkdtempSync(path.join(os.tmpdir(), "prism-index-resume-data-"));
@@ -23,7 +24,16 @@ const RECORD = 32 + 384 * 4;
 // The files of the fixture project in path order, which is the order in which the staged runtime embeds them.
 const ORDER = [".prism/workflow.md", "README.md", "packages/app/client.ts", "packages/net/retry.ts", "packages/net/timeout.ts"];
 const prepare = async (runtime, root) => runtime.prepare(await openNativeRepositoryIntelligence(root), undefined, 0);
-const statusIs = (runtime, root, value) => until(async () => { const status = await runtime.status(root); return status.status === value && status; }, `The index did not become ${value}.`, STALL_WAIT);
+// A ready build may take as long as any other build to finish, so only a wait for a stall is bounded by the stall period; a failed wait names the last status.
+const statusIs = async (runtime, root, value) => {
+  let last = null;
+  try {
+    return await until(async () => { last = await runtime.status(root); return last.status === value && last; }, `The index did not become ${value}.`, value === "ready" ? { timeoutMs: Math.max(READY_WAIT_MS, STALL_WAIT.timeoutMs) } : STALL_WAIT);
+  } catch (error) {
+    error.message += ` Its last status: ${JSON.stringify({ status: last?.status, diagnostics: last?.diagnostics })}`;
+    throw error;
+  }
+};
 const contentOf = async (root, file) => readFile(path.join(root, file), "utf8");
 const keysOf = async (root, files) => Promise.all(files.map(async (file) => embeddingKey(await contentOf(root, file))));
 const storeOf = async (runtime, root, component) => path.join((await runtime.location(root, component)).directory, "embeddings.bin");

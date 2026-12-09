@@ -23,7 +23,6 @@ const SETTINGS = ["host", "autonomy", "commit", "push", "continuation", "review"
 const NEXT_AGENT = "Applies to agents started after the change.";
 const KINDS = ["coordinator", "designImplementation", "codeReview", "securityReview", "gateSummary"];
 const emptyEntry = () => ({ provider: null, ...Object.fromEntries(KINDS.map((kind) => [kind, { model: null, effort: null, typed: false }])) });
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 // An initiative lists the launch actions of launched sessions after its settings; these tests read the settings alone.
 const LAUNCHES = ["launch.run"];
 const settingsOnly = (actions) => actions.filter((action) => action.group === "Initiative settings");
@@ -218,7 +217,7 @@ test("an input the action does not accept is refused with the accepted values", 
   assert.equal((await state(root)).settings.autonomy, undefined);
 });
 
-test("models store host defaults or an assignment, and an unchanged value records nothing", { skip: posixOnly }, async (context) => {
+test("models store host defaults or an assignment, and an unchanged value records nothing", async (context) => {
   const { root, base, headers } = await runOptionsReview(context);
   const target = `initiative:${INITIATIVE}`;
   let models = actionOf(await listing(base, target, headers), "initiative.models");

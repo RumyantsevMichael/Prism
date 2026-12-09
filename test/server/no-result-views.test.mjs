@@ -12,7 +12,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-n
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 const sessions = () => import("../../dist/server/session/launched-sessions.mjs");
 const ctx = { hasArtifact: () => true, renderMarkdown: (text) => `<p>${text}</p>` };
@@ -27,7 +26,7 @@ async function ended(fixture, host) {
   }, { what: `launch ${id} to end` });
 }
 
-test("§13 on this machine Attention lists the no-result gate with its launch, and its card shows the session, the last message, the answer form, and Archive session", { skip: posixOnly }, async (t) => {
+test("§13 on this machine Attention lists the no-result gate with its launch, and its card shows the session, the last message, the answer form, and Archive session", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50 }] } });
   fixture.useAsProcessEnv();
   const view = await ended(fixture, "claude-code");
@@ -63,7 +62,7 @@ test("§13 a card of a run that left no message says so, and a gate without its 
   assert.equal(answerState(base).submitLabel, "Mark as done");
 });
 
-test("§14 the agents list puts a session that ended without a result in Needs you after failed ones, with Answer, and counts it apart", { skip: posixOnly }, async (t) => {
+test("§14 the agents list puts a session that ended without a result in Needs you after failed ones, with Answer, and counts it apart", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50, isError: true }], codex: [{ hold: 50 }] } });
   fixture.useAsProcessEnv();
   const failed = await ended(fixture, "claude-code");
@@ -84,7 +83,7 @@ test("§14 the agents list puts a session that ended without a result in Needs y
   assert.equal(archivable(entry), true, "§16 the Agents page offers Archive on it");
 });
 
-test("§14 an archived session that ended without a result leaves Needs you and every count", { skip: posixOnly }, async (t) => {
+test("§14 an archived session that ended without a result leaves Needs you and every count", async (t) => {
   const fixture = await launchFixture(t, { plans: { codex: [{ hold: 50 }] } });
   fixture.useAsProcessEnv();
   const unresolved = await ended(fixture, "codex");

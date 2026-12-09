@@ -9,11 +9,10 @@ import { answeredApproval } from "./fixtures/approval-askers.mjs";
 // Contract: docs/plans/late-gate-answers/slice.md clauses 13 and 22; docs/plans/answer-continues-work/slice.md clauses 2 and 11.
 // A person who asks for changes to a requirement that a cloud session asked them to approve wakes that cloud session by answering.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
-test("clauses 13, 22: an answered approval gate of a cloud session wakes it", { skip: posixOnly }, async (t) => {
+test("clauses 13, 22: an answered approval gate of a cloud session wakes it", async (t) => {
   const { gate, review } = await answeredApproval(t, { client: CLAUDE_CLIENT, env: CLOUD_ASKER_ENV });
   const continuation = await eventually(async () => {
     const data = (await browserRequest(review, "/api/entity?ref=attention")).body.data;

@@ -84,7 +84,8 @@ test("clause 16: another session answers a report from a structure that this ses
   await first.control.reached(HELD);
   await until(async () => (await pointer(first.runtime, root, NET).catch(() => null))?.stage === "structure", "The net structure was not published.");
   const later = await stagedRuntime(storage);
-  const found = await findSameNameUnits({ projectRoot: root, filters: { paths: ["packages/net/is.ts"] } }, { runtime: later.runtime, waitMs: 500 });
+  // The call's wait ends once it can answer from the structure; the first session's embeddings stay held, so a call that waited for them would still be preparing after its whole wait.
+  const found = await findSameNameUnits({ projectRoot: root, filters: { paths: ["packages/net/is.ts"] } }, { runtime: later.runtime, waitMs: 10000 });
   const net = found.components.find((item) => item.component === "root/net");
   assert.equal(net.status, "included");
   assert.equal(net.indexRevision, (await pointer(first.runtime, root, NET)).revision);

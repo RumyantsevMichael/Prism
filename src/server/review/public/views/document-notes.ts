@@ -22,8 +22,9 @@ export function deliveryReason(mention: any, delivery: any, now = Date.now()) {
 const PHONE_REPLIES = 3;
 // The tags whose boundary a reader sees as a break between words, as the block module reads rendered HTML.
 const BREAKING = new Set(["P", "LI", "UL", "OL", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "DIV", "PRE", "BR", "PRISM-CODE"]);
-// The note controls a block holds, which are no part of its text.
-const CONTROLS = "prism-note-marker, .md-note, .md-fold, prism-note, .note-inline, .md-anchor";
+// The note controls a block holds, and the words a change mark puts back that the version no longer has, which are no part of its text,
+// so highlights and new notes on a block marked as changed read the words of the current version.
+const CONTROLS = "prism-note-marker, .md-note, .md-fold, prism-note, .note-inline, .md-anchor, del.prism-doc-del";
 const MENTION_TOKEN = /@(item|session):([^\s@]+)/g;
 const HOVER_DELAY_MS = 300;
 
@@ -172,7 +173,17 @@ type Options = {
   layout?: "narrow";
   // The element that scrolls the notes' document, when it is not the page, so stepping to a note scrolls only it.
   scroller?: HTMLElement | null;
+  // Notes that the page supplies beside the stored ones, such as Prism's questions about a format migration's proposed file.
+  supplied?: SuppliedNote[];
 };
+
+/**
+ * A note that the page supplies beside the artifact's stored notes, such as Prism's question about one point of a format migration:
+ * it is placed as a stored note is, highlighted, counted in its block's marker and the note navigator, and opened in a popover on a wide window, and under its block on a phone,
+ * authored as author says, with its text and the nodes body draws, and takes no reply, since no session waits on it.
+ * An addressed one starts collapsed; block null, or a block the page does not hold, puts it after the document.
+ */
+export type SuppliedNote = { id: string; block: number | null; type: "question" | "comment"; state: "open" | "addressed"; author: any; at: string | null; text: string; body?: () => Node[] };
 
 // The sessions the picker lists, kept across redraws so a reopened composer lists them at once, and read again once they are this old.
 const SESSIONS_FRESH_MS = 15000;
@@ -207,8 +218,13 @@ class Controller {
 
   constructor(options: Options) {
     this.options = options;
-    this.notes = options.data.artifact?.notes ?? [];
     this.blocks = options.data.artifact?.blocks ?? [];
+    // A supplied note joins the stored ones at its block, so it is highlighted, counted, opened, and stepped through as they are.
+    const supplied = (options.supplied ?? []).map((note) => ({
+      id: note.id, type: note.type, state: note.state, author: note.author, at: note.at ?? "", text: note.text, supplied: note,
+      placement: Number.isInteger(note.block) && this.blocks[note.block!] ? { index: note.block, status: "kept" } : null
+    }));
+    this.notes = [...(options.data.artifact?.notes ?? []), ...supplied];
     this.doc = options.root.querySelector("prism-doc[notes]");
     this.view = (options.state.notes ??= { open: null, current: null, expanded: [], earlier: [], folded: {}, drafts: {}, tapped: null, phoneComposer: null });
     this.narrow = options.layout === "narrow" || narrow();
@@ -304,6 +320,7 @@ class Controller {
       if (this.narrow) this.drawInline();
     }
     this.drawAfter();
+    this.drawSupplied();
     this.bindDocument();
     if (!this.narrow) this.reopen();
     else this.restorePhoneComposer();
@@ -696,7 +713,8 @@ class Controller {
     for (const note of notes) {
       const popover = this.popover(`note:${note.id}`, `${note.type === "question" ? "Question" : "Note"} on ${this.noteSection(note)}`);
       popover.append(this.noteElement(note, { popover: true }));
-      popover.append(this.replyComposer(note, { slot: "foot" }));
+      // A supplied note takes no reply, since no session waits on it.
+      if (!note.supplied) popover.append(this.replyComposer(note, { slot: "foot" }));
       const anchor = this.anchorOf(note);
       if (!anchor) { this.popovers.delete(`note:${note.id}`); popover.remove(); continue; }
       popover.anchorTo(anchor, this.column());
@@ -808,7 +826,8 @@ class Controller {
     const agent = author?.type === "agent";
     const name = author?.name ?? "An unknown author";
     const span = make("span", { slot: "author" });
-    const avatar = make("prism-avatar", agent ? { name } : { kind: "person", name, hue: hueOf(name) });
+    // Prism itself is no person and no agent session: its avatar shows the Prism mark and offers no agent facts.
+    const avatar = make("prism-avatar", author?.type === "prism" ? { kind: "prism", name } : agent ? { name } : { kind: "person", name, hue: hueOf(name) });
     const strong = make("strong", {}, name);
     span.append(avatar, strong);
     if (agent) {
@@ -911,6 +930,7 @@ class Controller {
   }
 
   noteElement(note: any, { popover = false, collapsible = false, inline = false }: { popover?: boolean; collapsible?: boolean; inline?: boolean } = {}) {
+    if (note.supplied) return this.suppliedElement(note.supplied);
     const status = note.placement?.status;
     const wordsGone = Boolean(note.words) && status !== "gone" && note.placement?.words?.status === "gone";
     const element: any = make("prism-note", { type: note.type === "question" ? "question" : "comment", state: note.state, "data-note": note.id });
@@ -1373,7 +1393,7 @@ class Controller {
       slot.append(section);
       return;
     }
-    const gone = this.notes.filter((note) => !this.placed(note));
+    const gone = this.notes.filter((note) => !this.placed(note) && !note.supplied);
     if (!gone.length) return;
     const section = make("section", { class: "notes-after notes-gone", "aria-labelledby": "notes-gone-heading" });
     section.append(
@@ -1382,6 +1402,28 @@ class Controller {
     );
     for (const note of gone) section.append(this.noteElement(note, { collapsible: true, inline: true }));
     slot.append(section);
+  }
+
+  // ---------- Supplied notes ----------
+
+  // A supplied note at no block the page holds follows the document; the others are placed with the stored notes, and a diagram's view lists every note already.
+  drawSupplied() {
+    if (this.isFile()) return;
+    const unplaced = this.notes.filter((note) => note.supplied && !this.placed(note));
+    if (!unplaced.length) return;
+    const after = make("section", { class: "notes-after", "data-supplied-notes": "" });
+    for (const note of unplaced) after.append(this.suppliedElement(note.supplied));
+    this.options.root.querySelector("[data-notes-after]")?.append(after);
+  }
+
+  suppliedElement(note: SuppliedNote) {
+    const element: any = make("prism-note", { type: note.type, state: note.state, "data-note": note.id, "data-supplied": "" });
+    if (note.state === "addressed" && !this.view.expanded.includes(note.id)) element.setAttribute("collapsed", "");
+    element.addEventListener("toggle", (event: any) => {
+      if (event.detail?.open && !this.view.expanded.includes(note.id)) this.view.expanded.push(note.id);
+    });
+    element.append(this.authorHtml(note.author, note.at ?? ""), make("p", { class: "note-text" }, note.text), ...(note.body?.() ?? []));
+    return element;
   }
 
   // ---------- Applying ----------

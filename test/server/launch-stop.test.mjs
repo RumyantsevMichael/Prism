@@ -14,7 +14,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-l
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const module = () => import("../../dist/server/session/launched-sessions.mjs");
 
 async function viewOf(fixture, id) {
@@ -33,7 +32,7 @@ async function rejection(promise) {
 
 const firstRun = (fixture, host) => waitFor(() => fixture.runs(host)[0] ?? null, { what: `the ${host} stub to start` });
 
-test("a stop interrupts a Claude Code turn through its input, closes the input, and the host exits by itself while its detached work keeps running", { skip: posixOnly }, async (t) => {
+test("a stop interrupts a Claude Code turn through its input, closes the input, and the host exits by itself while its detached work keeps running", { skip: process.platform === "win32" ? "Windows ends the attached processes of a host when the host ends" : false }, async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever", children: ["attached", "detached"] }] } });
   fixture.env.PRISM_LAUNCH_STOP_GRACE_MS = "8000";
   const { startLaunch, stopLaunch } = await module();
@@ -58,7 +57,7 @@ test("a stop interrupts a Claude Code turn through its input, closes the input, 
   assert.equal((await viewOf(fixture, launch.id)).state, "stopped");
 });
 
-test("a stop interrupts a Codex turn with turn/interrupt, closes the input, and the app-server exits by itself", { skip: posixOnly }, async (t) => {
+test("a stop interrupts a Codex turn with turn/interrupt, closes the input, and the app-server exits by itself", async (t) => {
   const fixture = await launchFixture(t, { plans: { codex: [{ hold: "forever", children: ["detached"] }] } });
   fixture.env.PRISM_LAUNCH_STOP_GRACE_MS = "8000";
   const { startLaunch, stopLaunch } = await module();
@@ -80,7 +79,7 @@ test("a stop interrupts a Codex turn with turn/interrupt, closes the input, and 
   assert.equal(alive(run.children[0].pid), true, "a process the host detached keeps running");
 });
 
-test("a host that answers no interrupt is forcibly ended after the grace period counted from the request, and nothing else is", { skip: posixOnly }, async (t) => {
+test("a host that answers no interrupt is forcibly ended after the grace period counted from the request, and nothing else is", { skip: process.platform === "win32" ? "Windows ends the attached processes of a host when the host ends" : false }, async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever", ignoreInterrupt: true, children: ["attached"] }], codex: [{ hold: "forever", ignoreInterrupt: true, children: ["attached"] }] } });
   const { startLaunch, stopLaunch } = await module();
   const claude = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
@@ -100,7 +99,7 @@ test("a host that answers no interrupt is forcibly ended after the grace period 
   }
 });
 
-test("a stop while a Claude Code background task runs between turns interrupts through the input that is still open", { skip: posixOnly }, async (t) => {
+test("a stop while a Claude Code background task runs between turns interrupts through the input that is still open", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50, background: 60000 }] } });
   fixture.env.PRISM_LAUNCH_STOP_GRACE_MS = "8000";
   const { startLaunch, stopLaunch } = await module();
@@ -116,7 +115,7 @@ test("a stop while a Claude Code background task runs between turns interrupts t
   assert.deepEqual(fixture.closed(run.pid), { results: 1, interrupted: true });
 });
 
-test("a stop leaves other launched sessions running", { skip: posixOnly }, async (t) => {
+test("a stop leaves other launched sessions running", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever" }], codex: [{ hold: "forever" }] } });
   const { startLaunch, stopLaunch } = await module();
   const first = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
@@ -129,7 +128,7 @@ test("a stop leaves other launched sessions running", { skip: posixOnly }, async
   assert.equal(fixture.inputs(codex.pid).filter((message) => message.method === "turn/interrupt").length, 0);
 });
 
-test("a stop is refused for a session that is not running and for an unknown launch", { skip: posixOnly }, async (t) => {
+test("a stop is refused for a session that is not running and for an unknown launch", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50 }] } });
   const { startLaunch, stopLaunch } = await module();
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
@@ -141,7 +140,7 @@ test("a stop is refused for a session that is not running and for an unknown lau
   assert.equal((await rejection(stopLaunch({ id: "launch-0000000000000000", env: fixture.env }))).code, "unknown_launch");
 });
 
-test("a stop asked from another process ends the session too", { skip: posixOnly }, async (t) => {
+test("a stop asked from another process ends the session too", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever" }] } });
   const { startLaunch } = await module();
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
