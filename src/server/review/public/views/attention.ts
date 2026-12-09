@@ -372,13 +372,13 @@ function documentsBlock(item: any, ctx: any) {
   return `<div class="gate-block"><p class="label-caps">${escapeHtml(`Documents · ${artifacts.length}`)}</p>${list(rows.slice(0, SHOWN_DOCUMENTS), "Documents")}${more}${gone}</div>`;
 }
 
-// A document row's button opens its file in the side panel and keeps the question in view.
+// A document row's button opens its file in the side panel and keeps the question in view; a question's button lands on the question's note.
 function bindDocuments(container: any, ctx: any) {
   container.addEventListener("click", (event: any) => {
     const button = event.target.closest?.("[data-side-artifact]");
     if (!button || !container.contains(button) || !ctx.sidePanel) return;
     event.preventDefault();
-    void ctx.sidePanel.show(button.dataset.sideArtifact);
+    void ctx.sidePanel.show(button.dataset.sideArtifact, null, button.dataset.sideNote ? { note: button.dataset.sideNote } : {});
   });
 }
 
@@ -465,7 +465,8 @@ function questionSubject(item: any, ctx: any) {
   const path = item.artifact?.path ?? null;
   const name = item.artifact?.title || (path ?? item.artifact?.location ?? "").split("/").pop();
   const title = path && ctx.hasArtifact(path) ? `<a class="title-link" href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">${escapeHtml(name)}</a>` : `<span>${escapeHtml(name)}</span>`;
-  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"></prism-button>` : "";
+  const note = item.note ? ` data-side-note="${escapeHtml(item.note)}"` : "";
+  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"${note}></prism-button>` : "";
   const document = `<div class="prism-rows gate-documents" role="list" aria-label="Document"><prism-row wrap reveal icon="document" tone="accent">${title}<span slot="description"><span data-code-subject>${escapeHtml(path ?? item.artifact?.location ?? "")}</span></span>${open}</prism-row></div>`;
   const text = item.block?.text ?? null;
   const at = text !== null && item.words ? text.indexOf(item.words) : -1;

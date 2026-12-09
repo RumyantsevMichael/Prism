@@ -1171,6 +1171,8 @@ In a note's popover, write in **Reply** and select **Reply** to answer it, selec
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
 An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+On Attention, **Open in side panel** on a question's document opens it in the side panel with the question's block at the top, just below the panel's toolbar, and the question's note under it, expanded and focused, and the toolbar's count at that note; pressing it again brings you back to the note.
+A question whose text is gone opens at its note under Notes whose text is gone, and a question whose note the document no longer holds, or an approval's file, opens at the document's top.
 Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
@@ -1179,6 +1181,15 @@ A diagram or a structured view, such as an API view, takes notes on the whole vi
 On a window 720 pixels wide or narrower, such as a phone, each block's notes follow it in the document instead of opening in popovers, with their words still highlighted and quoted.
 A thread with more than three replies shows its three newest, and a button shows the earlier ones.
 Tap a block to show its **Note on this block** button.
+Selected words stay marked in their block while you write their note, until **Cancel** or **Add note**.
+A selection that spans more than one block takes no note, and a message after the block where it starts says so until you press elsewhere in the document or select again.
+
+A store document opened in the side panel, such as a requirement, ADR, glossary, plan file, or design view, shows and takes its notes there in the layout a phone shows, at every window width, beside the page's own notes.
+The toolbar at the top of the panel counts its open notes, steps through them with Previous open note and Next open note, scrolling only the panel, and counts the addressed notes; it stays in view while the document scrolls.
+In the panel you write, reply to, edit, address, and reopen notes, mention work items and sessions, and answer a question, as on the document's page, and Escape in a note's box keeps the panel open and your text.
+A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
+When the panel and the selected tab show the same document, a note you write, reply to, edit, address, or reopen in one shows in the other at once.
+A note that an agent, another window, or a store sync changes shows in the open panel at the page's next check, and the panel keeps its scroll position, your unsent text, and the notes you expanded.
 
 Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
 The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.

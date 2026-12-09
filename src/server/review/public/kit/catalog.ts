@@ -194,6 +194,13 @@ function composerOf(text: string, { choose = -1, kinds = mentionKinds }: { choos
 }
 const noteDoc = (blocks: string) => `<div class="catalog-notes"><prism-doc notes>${blocks}</prism-doc></div>`;
 
+// A document toolbar: the open-note navigator and the addressed count at its start, and with end, what the document is compared with and its changes toggle.
+function docToolbar(end = false, compared = "Changed since the accepted version") {
+  const start = `<prism-note-nav slot="start" index="1" total="3"></prism-note-nav><span slot="start">2 addressed</span>`;
+  const controls = end ? `<prism-badge slot="end" variant="status" tone="warning">${html(compared)}</prism-badge><prism-button slot="end" size="sm" pressed="false"><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>Show 4 changes</span></prism-button>` : "";
+  return `<prism-doc-toolbar>${start}${controls}</prism-doc-toolbar>`;
+}
+
 const SPECIMENS: Record<string, any> = {
   "prism-button": {
     default: `<prism-button>Apply</prism-button>`,
@@ -839,6 +846,14 @@ const third = 3;</code></pre></prism-code>`,
     "no-open-notes": `<prism-note-nav total="0"></prism-note-nav>`,
     "long-text": `<prism-note-nav index="12345" total="123456"></prism-note-nav>`,
     "unbroken-name": `<div class="catalog-narrow"><prism-note-nav index="99999" total="123456"></prism-note-nav></div>`
+  },
+  "prism-doc-toolbar": {
+    navigator: `<div class="catalog-document">${docToolbar()}</div>`,
+    "with-end": `<div class="catalog-document">${docToolbar(true)}</div>`,
+    wide: `<div class="catalog-document">${docToolbar(true)}</div>`,
+    narrow: `<div class="catalog-narrow">${docToolbar(true)}</div>`,
+    "long-text": `<div class="catalog-narrow">${docToolbar(true, LONG)}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${docToolbar(true, UNBROKEN)}</div>`
   },
   "prism-note": {
     open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
