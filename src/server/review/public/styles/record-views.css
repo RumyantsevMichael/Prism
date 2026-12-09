@@ -452,8 +452,17 @@
 
 .note-reply > .note-text,
 .note-reply > .note-earlier-texts,
-.note-reply-actions {
+.note-reply-actions,
+.note-answer > p {
   margin-inline-start: calc(var(--prism-avatar-size) + var(--prism-space-2));
+}
+
+/* An answered question's answer, the first item of its thread: the chosen option, then the words. */
+.note-answer > p {
+  margin-block: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .note-earlier-texts {
@@ -532,6 +541,22 @@
 }
 
 .note-gate-form {
+  min-width: 0;
+}
+
+/* A question at its block reads as a conversation: its recommendation and its option chips follow its text with no rule above them. */
+.note-gate.is-conversation {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.note-gate .note-gate-consequence {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+.note-goes-to-slot {
+  display: flex;
   min-width: 0;
 }
 
