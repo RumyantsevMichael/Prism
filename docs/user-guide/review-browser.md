@@ -1091,7 +1091,8 @@ A line above the file's text names the version the page compares it with, the ve
 It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
 A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
 Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
-It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+It marks the changes on the rendered text: an added block has a green bar, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+A marked block takes no fill of its own beside the notes, so a note's highlight on it shows as it does on any other block.
 An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
 The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
 While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
@@ -1173,6 +1174,15 @@ A store document opened in the side panel, such as a requirement, ADR, glossary,
 The toolbar at the top of the panel counts its open notes, steps through them with Previous open note and Next open note, scrolling only the panel, and counts the addressed notes; it stays in view while the document scrolls.
 In the panel you write, reply to, edit, address, and reopen notes, mention work items and sessions, and answer a question, as on the document's page, and Escape in a note's box keeps the panel open and your text.
 A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
+
+A requirement, ADR, glossary, or plan file in the side panel also names, at the end of that toolbar, the version its page compares it with, in the page's words, such as `Compared with the accepted version`.
+When and by whom that version was decided, and the note of a request for changes, show as the words' tooltip.
+While the file differs from that version, the toolbar's end also holds the page's button, **Show 3 changes** or **Hide changes**, which marks the changes on the panel's document as the page marks them, with the notes still at their blocks.
+The panel leaves out the page's **Source lines** choice and its color legend, and on a narrow panel the words and the button wrap under the notes' navigator.
+A file that waits for your approval opens in the panel with its changes shown, and any other file with them hidden.
+The panel keeps its own choice for each file while the page stays loaded, when you show other files in the panel and come back, apart from the choice on the file's page.
+While an approval waits on the file, a **Waits for your approval** banner above the document says you answer it on the document's page, and **Open page to answer** opens that page with the approval's answer controls and closes the panel.
+The banner appears and goes away, and the words and button follow, as an approval is asked or answered, without reopening the file, while questions in the panel stay answerable there.
 
 Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
 The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
