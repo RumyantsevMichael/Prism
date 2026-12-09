@@ -74,17 +74,19 @@ test("clause 41: a repository whose registration lists no remote cannot take cod
   assert.equal(refused.json.code, "no_remote");
 });
 
-test("clause 42: turning code content off deletes the clone, and the choice survives a restart", async (context) => {
+test("clause 42 and settings clauses 1, 5, and 6: Prism clones every registered repository without a request, refuses to turn code content off, and keeps the clone across a restart", async (context) => {
   const { where, prism, id, clone } = await codeWorkspace(context);
-  assert.equal((await enable(prism, id, "api")).status, 200);
+  const state = async (app) => (await app.get(`/w/${id}/api/index`)).json?.repositories?.find((entry) => entry.name === "api")?.code?.state;
+  assert.equal(await eventually(async () => (await state(prism)) === "on", 20000, "api cloned without any request"), true);
+  assert.equal(await exists(clone), true);
   const disabled = await enable(prism, id, "api", false);
-  assert.deepEqual(disabled.json.code, { state: "off" });
-  assert.equal(await exists(clone), false);
-  assert.equal((await enable(prism, id, "api")).status, 200);
+  assert.deepEqual([disabled.status, disabled.json?.code], [409, "code_always_on"], disabled.body);
+  assert.equal(await exists(clone), true, "the clone stays");
+  assert.equal(await exists(path.join(where.app, "code-content.json")), false, "no saved choice of code content");
   await prism.app.close();
   const again = await startApp(context, where);
-  const index = (await again.get(`/w/${id}/api/index`)).json;
-  assert.equal(index.repositories.find((entry) => entry.name === "api").code.state, "on");
+  assert.equal(await eventually(async () => (await state(again)) === "on", 20000, "api still cloned after the restart"), true);
+  assert.equal(await exists(path.join(where.app, "code-content.json")), false);
 });
 
 test("clauses 43 and 49: each workspace fetch brings new branches and drops removed ones with their declarations", async (context) => {
@@ -232,9 +234,8 @@ async function linkedWorkspace(context, { head = "main" } = {}) {
 const available = (file) => ({ line: 9, target: `code:api:${file}`, resolved: true });
 const unavailable = (file) => ({ line: 9, target: `code:api:${file}`, resolved: null, reason: "code_not_available" });
 
-test("clause 50: with code content on and no checkout, a link to a code file resolves from the clone's default branch", async (context) => {
+test("clause 50 and settings clauses 1, 5, and 7: with no checkout, a link to a code file resolves from the clone's default branch, and turning code content off keeps it", async (context) => {
   const { code, prism, id, links, open } = await linkedWorkspace(context);
-  assert.deepEqual((await links())["packages/billing/total.js"], unavailable("packages/billing/total.js"), "code content is still off");
   assert.equal((await enable(prism, id, "api")).status, 200);
   const on = await links();
   assert.deepEqual(on["packages/billing/total.js"], available("packages/billing/total.js"));
@@ -249,9 +250,12 @@ test("clause 50: with code content on and no checkout, a link to a code file res
   assert.deepEqual(file.json, { ref: "code:api:packages/billing/total.js", repository: "api", branch: "main", commit: git(code, "rev-parse", "main"), path: "packages/billing/total.js", blob: blobOf(TOTAL), bytes: Buffer.byteLength(TOTAL), content: TOTAL });
   assert.equal((await open("packages/web/page.js")).status, 404);
   assert.equal((await open("none.js")).status, 404);
-  assert.equal((await enable(prism, id, "api", false)).status, 200);
-  assert.deepEqual((await links())["packages/billing/total.js"], unavailable("packages/billing/total.js"), "code content is off again");
-  assert.equal((await open("packages/billing/total.js")).status, 404);
+  const disabled = await enable(prism, id, "api", false);
+  assert.deepEqual([disabled.status, disabled.json?.code], [409, "code_always_on"], disabled.body);
+  assert.deepEqual((await links())["packages/billing/total.js"], available("packages/billing/total.js"), "the clone stays");
+  const kept = await open("packages/billing/total.js");
+  assert.equal(kept.status, 200, kept.body);
+  assert.equal(kept.json.content, TOTAL, "the file still opens from the clone");
 });
 
 test("clause 50: a file opened through a link from the clone keeps clause 47's secret, binary, and size checks", async (context) => {
@@ -288,7 +292,7 @@ test("clause 50: a registered checkout that lists the path still answers the lin
   assert.equal(notes.json.content, NOTES);
 });
 
-test("clause 50: the page opens a link resolved from the clone as a tab with its branch's label", { skip }, async (context) => {
+test("clause 50: the page opens a link resolved from the clone in the Code place's file view", { skip }, async (context) => {
   const { prism, id } = await linkedWorkspace(context);
   assert.equal((await enable(prism, id, "api")).status, 200);
   const browser = await launch(context);
@@ -300,85 +304,10 @@ test("clause 50: the page opens a link resolved from the clone as a tab with its
   assert.equal(await page.locator('[data-link="unavailable"]').count(), 3, "page.js, none.js, and the secret .env are not available on this machine");
   assert.equal(await page.locator('a[data-doc-link="code:api:.env"]').count(), 0, "the page offers no link to a secret");
   await link.click();
-  await settle(page);
-  assert.match(await page.locator("body").innerText(), /export const total/);
-  assert.ok((await page.locator("[data-branch-label]").allTextContents()).some((label) => label.includes("main")), "the tab shows the default branch's label");
-});
-
-test("clause 46: the compare answer lists how every other branch differs from the compared branch, read from trees alone", async (context) => {
-  const { prism, id, clone } = await codeWorkspace(context);
-  assert.equal((await enable(prism, id, "api")).status, 200);
-  const fromDefault = await prism.get(`/w/${id}/api/code/compare?repository=api`);
-  assert.equal(fromDefault.status, 200, fromDefault.body);
-  assert.deepEqual(fromDefault.json, { repository: "api", base: "main", branches: [{ branch: "feature-x", changes: [
-    { path: ".prism/workflow.md", change: "modified" },
-    { path: "packages/web/page.js", change: "added" }
-  ] }] }, "without a base, the branch the remote's HEAD names is compared with");
-  const fromFeature = (await prism.get(`/w/${id}/api/code/compare?repository=api&base=feature-x`)).json;
-  assert.deepEqual(fromFeature.branches, [{ branch: "main", changes: [
-    { path: ".prism/workflow.md", change: "modified" },
-    { path: "packages/web/page.js", change: "deleted" }
-  ] }]);
-  assert.equal(present(clone, blobOf("export const page = 1;\n")), false, "comparing fetches no file's contents");
-  const unknown = await prism.get(`/w/${id}/api/code/compare?repository=api&base=gone`);
-  assert.equal(unknown.status, 404);
-  assert.equal(unknown.json.code, "branch_unknown");
-  assert.equal((await prism.get(`/w/${id}/api/code/compare?repository=web`)).status, 404, "a repository without a clone compares nothing");
-});
-
-test("clauses 25 and 46: the Code page lists every branch's files, marks where they differ from Compare with, and Branch picks the version shown", { skip, timeout: 120000 }, async (context) => {
-  const { prism, id } = await codeWorkspace(context);
-  assert.equal((await enable(prism, id, "api")).status, 200);
-  const browser = await launch(context);
-  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
-  await page.goto(`${prism.viewer}/w/${id}/review?artifact=code`);
-  await settle(page);
-  const tree = page.locator("[data-code-tree]");
-  await tree.waitFor();
-  const item = (value) => tree.locator(`prism-tree-item[value="${value}"]`);
-  const flagOf = (value) => item(value).locator(":scope > .prism-tree-row .prism-tree-flag").textContent();
-  assert.equal(await flagOf("packages"), "1 branch", "a folder whose files another branch changes says how many branches do");
-  assert.equal(await item("docs").locator(":scope > .prism-tree-row .prism-tree-flag").count(), 0, "a folder that is the same everywhere carries no mark");
-  await item("packages").locator(":scope > .prism-tree-row .prism-tree-twisty").click();
-  await item("packages/web").waitFor();
-  assert.equal(await flagOf("packages/web"), "1 branch", "a folder only feature-x holds is listed");
-  await item("packages/web").locator(":scope > .prism-tree-row .prism-tree-twisty").click();
-  await item("packages/web/page.js").waitFor();
-  assert.equal(await flagOf("packages/web/page.js"), "New on 1");
-  assert.match(await item("packages/web/page.js").getAttribute("tip"), /New on feature-x/);
-  await item("packages/web/page.js").locator(":scope > .prism-tree-row").click();
-  const view = page.locator("[data-code-view]");
-  await view.locator("prism-code").waitFor();
-  assert.match(await view.locator("prism-code").innerText(), /export const page = 1/);
-  assert.equal(await view.locator("[data-branch-label]").textContent(), "feature-x", "a file the chosen branch lacks shows from a branch that holds it");
-  assert.match(await view.locator("[data-code-elsewhere]").textContent(), /Not on main/);
-  assert.match(await view.locator("[data-code-standing]").textContent(), /New on this branch · 1 line/);
-  await tree.locator('prism-tree-item[value=".prism"] > .prism-tree-row .prism-tree-twisty').click();
-  await item(".prism/workflow.md").waitFor();
-  assert.equal(await flagOf(".prism/workflow.md"), "Differs on 1");
-  await item(".prism/workflow.md").locator(":scope > .prism-tree-row").click();
-  await view.getByText("Other branches differ: feature-x").waitFor();
-  assert.equal(await view.locator("[data-branch-label]").textContent(), "main");
-  assert.doesNotMatch(await view.locator("prism-code").innerText(), /web: packages\/web/);
-  await page.getByRole("button", { name: "Branch: main" }).click();
-  await page.locator("[data-code-branch-menu]").getByRole("menuitemradio", { name: "feature-x" }).click();
-  await view.getByText("Differs from main").waitFor();
-  assert.equal(await view.locator("[data-branch-label]").textContent(), "feature-x", "Branch picks the version the viewer shows");
-  assert.match(await view.locator("prism-code").innerText(), /web: packages\/web/);
-  await page.getByRole("button", { name: "Compare with: main" }).click();
-  await page.locator("[data-code-base-menu]").getByRole("menuitemradio", { name: "feature-x" }).click();
-  await page.getByRole("button", { name: "Compare with: feature-x" }).waitFor();
-  await item("packages/web/page.js").waitFor();
-  assert.equal(await flagOf("packages/web/page.js"), "Removed on 1", "compared with feature-x, main lacks the page");
-  assert.equal(await view.locator("[data-branch-label]").textContent(), "feature-x", "the open file stays open across a new comparison");
-  await page.getByRole("button", { name: "Repository: api" }).click();
-  await page.locator("[data-code-repository-menu]").getByRole("menuitemradio", { name: /web/ }).click();
-  await page.getByText("Code content is off").waitFor();
-  await page.locator("[data-code-repositories]").click();
-  const dialog = page.locator("[data-code-dialog]");
-  await dialog.locator('[data-code-repository-row="api"]').waitFor({ state: "visible" });
-  assert.match(await dialog.locator('[data-code-repository-row="api"]').innerText(), /On[\s\S]*2 branches[\s\S]*Turn code content off/);
-  assert.match(await dialog.locator('[data-code-repository-row="web"]').innerText(), /Off[\s\S]*Turn code content on/);
-  assert.equal(await dialog.locator('[data-code-switch="web"]').getAttribute("disabled"), "", "without a session that may write, the switch is off limits");
-  await dialog.getByText("This tab can only read").waitFor();
+  // The link opens the Code place's file view, which shows the file on the default branch as its base.
+  const versions = page.getByRole("group", { name: "Versions of this file" });
+  await versions.waitFor({ timeout: 20000 });
+  assert.equal(new URL(page.url()).searchParams.get("artifact"), "code:api:packages/billing/total.js");
+  assert.match((await versions.innerText()).replace(/\s+/g, " "), /main · base/, "the file shows the default branch as its base");
+  await page.getByText("export const total").first().waitFor({ timeout: 20000 });
 });

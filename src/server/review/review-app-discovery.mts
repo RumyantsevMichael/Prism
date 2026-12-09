@@ -8,7 +8,7 @@ import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // Raise this when a control route or field changes meaning, so a newer client replaces an older app.
 // The cross-version contract is review-app-protocol.schema.json beside this file.
-export const REVIEW_APP_PROTOCOL = 1;
+export const REVIEW_APP_PROTOCOL = 2;
 const DISCOVERY_FILE = "review-app.json";
 const PROJECTS_FILE = "review-app-projects.json";
 const PORT_FILE = "review-app-port.json";

@@ -23,14 +23,25 @@ const VIEWS: Record<string, any> = {
   agents: () => import("./agents.js"),
   diagrams: () => import("./library.js"),
   touched: () => import("./knowledge.js"),
-  changed: () => import("./knowledge.js"),
-  "migration-run": () => import("./format-migration.js")
+  changed: () => import("./knowledge.js")
 };
 
 // Knowledge's own pages by the part of their address after `knowledge:`.
 export const KNOWLEDGE_PAGES: Readonly<Record<string, any>> = Object.freeze({ diagrams: "Diagrams", touched: "Touched by my work", changed: "Changed this week" });
 
-// Mirrors the server's entity references: sections, Attention's filtered pages, Knowledge's pages, initiative:<id>, slice:<id>/<slug>, and migration-run:<run id>.
+/**
+ * The Code place's narrowing addresses: code:work/<initiative>, code:work/<initiative>/<slice>, and code:branch/<repository>/<branch>, whose branch may hold `/`,
+ * as the Code page with the work item, slice, or line of work it narrows to; a code file, code:<repository>:<path>, is a file and no entity.
+ */
+export function codeNarrowing(ref: any): any {
+  let match = /^code:work\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?$/.exec(ref ?? "");
+  if (match) return { kind: "code", work: { initiative: match[1], slice: match[2] ?? null } };
+  match = /^code:branch\/([^/:\s]+)\/(\S+)$/.exec(ref ?? "");
+  if (match) return { kind: "code", branch: { repository: match[1], branch: match[2] } };
+  return null;
+}
+
+// Mirrors the server's entity references: sections, the Code place's narrowing addresses, Attention's filtered pages, Knowledge's pages, initiative:<id>, and slice:<id>/<slug>.
 export function parseEntityRef(ref: any) {
   if (SECTIONS.includes(ref)) return { kind: ref };
   // The Launched sessions address, as a restored tab or an old link, opens the Agents page that replaced it; agents:<group> opens it with that Show choice made.
@@ -43,19 +54,17 @@ export function parseEntityRef(ref: any) {
   // Knowledge's own pages: the diagrams, the records behind the open slice, and this week's record changes.
   match = /^knowledge:(diagrams|touched|changed)$/.exec(ref ?? "");
   if (match) return { kind: "knowledge", page: match[1] };
+  const code = codeNarrowing(ref);
+  if (code) return code;
   match = /^initiative:([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "initiative", id: match[1] };
   match = /^slice:([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "slice", id: match[1], slug: match[2] };
-  // A format migration run's page.
-  match = /^migration-run:(run-[0-9a-f]{16})$/.exec(ref ?? "");
-  if (match) return { kind: "migration-run", id: match[1] };
   return null;
 }
 
 // Prism's own records by kind, matched on their path; a record's name is its kind and the title of the initiative or slice that owns it, never its file name.
 const RECORD_KINDS: [RegExp, any][] = [
-  [/(^|\/)change-map\.json$/i, "Change map"],
   [/(^|\/)review\.json$/i, "Review ledger"],
   [/(^|\/)state\.json$/i, "Coordination state"],
   [/(^|\/)initiative\.json$/i, "Initiative record"],
@@ -73,7 +82,7 @@ const RECORD_KINDS: [RegExp, any][] = [
 ];
 const NAMED_BY_KIND = new Set(["Roadmap", "Glossary", "Workflow settings"]);
 
-/** The kind of one of Prism's records or documents at `path`, such as Design, Diagram, or Change map, or null for another file. */
+/** The kind of one of Prism's records or documents at `path`, such as Design, Diagram, or Review ledger, or null for another file. */
 export function recordKind(path: any) {
   return RECORD_KINDS.find(([pattern]) => pattern.test(String(path ?? "")))?.[1] ?? null;
 }
@@ -113,7 +122,6 @@ export function entityLabel(entity: any) {
   if (entity.kind === "roadmap") return { eyebrow: "Roadmap", title: "Roadmap", lead: data.serves || null, subtitle: data.recordPath ?? null };
   if (entity.kind === "initiative") return { eyebrow: "Initiative", title: data.roadmapItem?.title ?? data.id, subtitle: data.recordPath };
   if (entity.kind === "slice") return { eyebrow: `Slice · ${data.initiativeTitle}`, title: data.slice.title, subtitle: data.artifacts?.folder ?? null };
-  if (entity.kind === "migration-run") return { eyebrow: "Format migration", title: `${data.title} ${data.scope?.label ? `in scope ${data.scope.label}` : "in this checkout"}`, lead: null, subtitle: null };
   if (entity.kind === "agents") return { title: ENTITY_LABELS.agents, lead: "Every agent working on this workspace, and every session launched on this computer.", subtitle: null };
   if (entity.kind === "glossary") return { eyebrow: "Library", title: "Glossary", subtitle: data.path };
   if (entity.kind === "code") return { eyebrow: "Library", title: "Code", subtitle: null };
@@ -130,9 +138,23 @@ export async function renderEntity(container: any, entity: any, ctx: any) {
   }
 }
 
-/** A roadmap state as a kit prism-status. */
+// What each roadmap state means, which its badge's tooltip says.
+const STATE_TIPS: Readonly<Record<string, string>> = Object.freeze({
+  emerging: "Emerging: still being shaped, with no approved requirements confirmed ready for design",
+  envisioned: "Envisioned: on the roadmap, and its design has not begun",
+  planned: "Planned: design has begun, and no slice has started yet",
+  "in-progress": "In progress: at least one slice has started",
+  shipped: "Shipped: all of its work is done and recorded as shipped",
+  superseded: "Superseded: replaced by another initiative",
+  killed: "Killed: dropped from the roadmap",
+  merged: "Merged: folded into another initiative",
+  split: "Split: divided into other initiatives"
+});
+
+/** A roadmap state as a kit prism-status, whose tooltip says what the state means. */
 export function stateBadge(state: any) {
-  return status(state);
+  const tip = STATE_TIPS[state];
+  return status(state, tip ? { attributes: ` tip="${escapeHtml(tip)}"` } : {});
 }
 
 export function progressBar(progress: any) {

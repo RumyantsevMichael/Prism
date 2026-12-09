@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { demoProject, escapes, launch, openPage, reviewUrl, serveProject, skip, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
@@ -10,7 +10,7 @@ import { demoProject, escapes, launch, openPage, reviewUrl, serveProject, skip, 
 const INITIATIVE = "retry-hardening";
 const SLICE = "timeout-retries";
 
-/** The demo slice with an accepted design and one passing run whose test command carries the given provenance, or none. */
+/** The demo slice with an accepted design and, in place of the demo's own run, one passing run whose test command carries the given provenance, or none. */
 async function sliceWithRun(root, testCommand) {
   const record = path.join(root, ".prism", "initiatives", INITIATIVE, "initiative.json");
   const initiative = JSON.parse(await readFile(record, "utf8"));
@@ -23,6 +23,8 @@ async function sliceWithRun(root, testCommand) {
   };
   const runs = path.join(root, ".prism", "initiatives", INITIATIVE, "slices", SLICE, "runs");
   await mkdir(runs, { recursive: true });
+  // The demo's own verification run is newer, so it goes, and the card shows this run.
+  for (const name of await readdir(runs)) if (name.startsWith("verification-")) await rm(path.join(runs, name));
   await writeFile(path.join(runs, "verification-001795220000000-abc123.json"), `${JSON.stringify(run, null, 2)}\n`);
 }
 

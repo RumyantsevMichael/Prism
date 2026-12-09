@@ -7,32 +7,44 @@ import { listComponents } from "./components.mjs";
 import { appendIndexHistory } from "./index-history.mjs";
 import { readInitiativeWithClaims } from "./initiative.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { isStoreWithoutCheckout, recordStoreOf } from "./record-store.mjs";
+import { isStoreWithoutCheckout, recordStoreOf, storeFormatOf } from "./record-store.mjs";
 import { runGit } from "./record-store-sync.mjs";
+import { storeFormatMessage } from "./store-format.mjs";
 import { REPOSITORY_NAME } from "./repository-names.mjs";
 import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readRoadmap } from "./roadmap.mjs";
+import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
 import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
-import { RUN_ID, allRuns, answerMigrationRun, continueMigrationRun, failContinuation, followedRun, readRun, rerunMigration, settledRunLaunches } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, answerArtifactApproval, answeredApprovalGates, commentOnArtifact, pendingApprovalGates, storeArtifactTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
+import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { NOTE_ID } from "./artifact-paths.mjs";
+import { continueDeliveries } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
+import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
+import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
+import { parseStoreJson } from "./store-json.mjs";
 import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
-import { sessionLinkView } from "../session/session-links.mjs";
+import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
+import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
+import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } from "../session/launch-records.mjs";
 import { AUTOMATIC, AUTOMATIC_LABEL, PrismRunsError, readPrismRunsChoice, writePrismRunsChoice } from "../session/prism-runs.mjs";
 import { choiceReasons, nameRuleBreach, NAME_RULE_MESSAGES, readRunOptions, RUN_KINDS, validProvider } from "../session/run-options.mjs";
 import {
   answerLaunchGate,
+  gateOfLaunch,
   hostAvailability,
   initiativeRunning,
   launchRunStatus,
@@ -52,6 +64,7 @@ import {
 
 const GATE_ID = /^gate-[0-9a-f]{8,32}$/;
 const APPROVAL_ID = /^approval-[0-9a-f]{8,32}$/;
+const QUESTION_GATE_ID = /^gate-[0-9a-f]{16}$/;
 const NOTE_LIMIT = 4000;
 // A scope label is workspace, a repository name, or <repository>/<component>, and neither a label nor an artifact path holds a ":".
 const SCOPE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
@@ -100,6 +113,12 @@ export function parseTarget(reference: any): any {
   if (match && APPROVAL_ID.test(match[1])) return { kind: "approval", reference, gate: match[1] };
   match = /^artifact:([^:]+):([^:]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1])) return { kind: "artifact", reference, scope: match[1], path: match[2] };
+  // A note is named by its artifact's scope label, the artifact's location below that scope's folder, and its id, none of which holds a "#".
+  match = /^note:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3])) return { kind: "note", reference, scope: match[1], location: match[2], note: match[3] };
+  // A question gate kept with an artifact's notes is named as its note is, by the artifact's scope label and location below that scope's folder, and by its gate id.
+  match = /^note-gate:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && QUESTION_GATE_ID.test(match[3])) return { kind: "note-gate", reference, scope: match[1], location: match[2], gate: match[3] };
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -110,6 +129,9 @@ export function parseTarget(reference: any): any {
   if (match && ACP_ID_PATTERN.test(match[1])) return { kind: "agent", reference, agent: match[1] };
   // A machine target is a choice that belongs to this computer, kept in the review app folder rather than in any record.
   if (MACHINE_TARGETS.includes(reference)) return { kind: "machine", reference, machine: reference.slice("machine:".length) };
+  // A settings target names the workspace's project-wide settings, or the whole workspace that its settings window saves, never a checkout.
+  if (reference === "settings:project") return { kind: "settings-project", reference };
+  if (reference === "settings:workspace") return { kind: "settings-workspace", reference };
   return null;
 }
 
@@ -185,6 +207,7 @@ async function seenArtifact(projectRoot: string, parsed: any) {
 // Reads what a target's actions need: the initiative's coordination state and record, the index component, the approval gate, the store artifact, or the launched session, and refuses a target that does not exist.
 // readOptions, when given, is the run options reader of the apply that reads the target again, so its reads are not repeated.
 async function readTarget(projectRoot: string, parsed: any, indexer: any, state = undefined, env = process.env, checkouts = null, readOptions: any = null) {
+  if (SETTINGS_KINDS.includes(parsed.kind)) return readSettingsTarget(projectRoot, parsed, env);
   if (parsed.kind === "migration-run") {
     // A format migration run lives in its own record, in the record store when one is configured.
     const root = await realpath(projectRoot);
@@ -192,7 +215,7 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
       throw typeof error?.code === "string" ? storeRefusal(error) : error;
     });
     if (!record) throw unknownTarget(parsed.reference);
-    const followed = record.status === "failed" ? followedRun(await allRuns(root).catch(() => []), record) : false;
+    const followed = RERUNNABLE.has(record.status) ? followedRun(await allRuns(root).catch(() => []), record) : false;
     return { ...parsed, runRecord: record, followed };
   }
   if (parsed.kind === "artifact") {
@@ -200,15 +223,48 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!artifact) throw unknownTarget(parsed.reference);
     return { ...parsed, artifact };
   }
+  if (parsed.kind === "note") {
+    // A note lives beside its artifact in the store; the person who lists its actions is who the applying checkout's Git names, on this host.
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    if (!found) throw unknownTarget(parsed.reference);
+    const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
+    return { ...parsed, artifact: found, noteRecord: found.note, person };
+  }
+  if (parsed.kind === "note-gate") {
+    // A question gate lives with its artifact's notes in the store: a pending one is a target, and an answered one whose asker Prism recorded, or whose answer Prism continued,
+    // stays one while Attention lists it, so the person can continue the work from it; a withdrawn one is none.
+    const found = await storeQuestionTarget(projectRoot, parsed.scope, parsed.location, parsed.gate).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    const asker = await askerOf(projectRoot, { gate: parsed.gate, target: parsed.reference }, env);
+    const answeredRecently = found?.gate.status === "answered" && Date.now() - (Date.parse(found.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS;
+    const listed = answeredRecently && (asker.known || (await readContinuation(projectRoot, { gate: parsed.gate, target: parsed.reference })) !== null);
+    if (!found || !(found.gate.status === "pending" || listed)) throw unknownTarget(parsed.reference);
+    const gateRecord = { ...found.gate, artifact: { path: found.path, scope: found.scope } };
+    const context: any = { ...parsed, gateRecord, question: found, revision: found.revision, asker };
+    await withContinuationRecord(projectRoot, context, env);
+    if (state === undefined) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
+    return context;
+  }
   if (parsed.kind === "approval") {
     // An approval gate lives in its artifact's status record in the store, so an answered or replaced one is no target.
-    // An answered one whose asker Prism recorded stays a target while Attention lists it, so the person can continue the work from it.
+    // An answered one whose asker Prism recorded, or whose answer Prism continued, stays a target while Attention lists it, so the person can continue the work from it.
     const pending = await pendingApprovals(projectRoot, parsed.gate);
     const asker = await askerOf(projectRoot, { gate: parsed.gate }, env);
-    const gates = pending.length ? pending : asker.known ? await answeredApprovals(projectRoot, parsed.gate) : [];
+    const listed = pending.length === 0 && (asker.known || (await readContinuation(projectRoot, { gate: parsed.gate })) !== null);
+    const gates = pending.length ? pending : listed ? await answeredApprovals(projectRoot, parsed.gate) : [];
     if (!gates.length) throw unknownTarget(parsed.reference);
     const context: any = { ...parsed, gateRecord: gates[0], ambiguous: gates.length > 1 ? ambiguousApprovalMessage(parsed.gate, gates) : null, asker };
-    if (state === undefined) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    await withContinuationRecord(projectRoot, context, env);
+    if (state === undefined) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
     return context;
   }
   if (parsed.kind === "launch") {
@@ -242,6 +298,9 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     const status = await Promise.resolve(indexer.status(component.root, component)).catch(() => null);
     return { ...parsed, component, indexState: status?.state ?? null };
   }
+  // Whether a launched session of the initiative runs is read first, beside the records, so the one-session rule reads the moment the page asked.
+  const running = parsed.kind === "initiative" ? initiativeRunning({ projectRoot, initiative: parsed.initiative, env }) : null;
+  running?.catch(() => {});
   const coordination = state ?? await readCoordinationState({ projectRoot, initiative: parsed.initiative }).then((read) => ({ exists: read.exists, revision: read.revision, state: read.state, valid: read.valid }));
   const { loaded } = await readInitiativeWithClaims(projectRoot, parsed.initiative).catch(() => ({ loaded: { exists: false, record: null } }));
   const record = loaded.exists ? loaded.record : null;
@@ -255,7 +314,7 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     context.readOptions = readOptions ?? runOptionsReader(projectRoot, env);
   }
   if (parsed.kind === "initiative") {
-    context.launchRunning = await initiativeRunning({ projectRoot, initiative: parsed.initiative, env });
+    context.launchRunning = await running;
     // An ACP host that needs a sign-in or cannot run Prism's workflow makes the launch unavailable with its report's reason.
     const host = launchHostOf(context);
     if (isAcpHost(host) && context.hosts.find((item: any) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
@@ -268,21 +327,35 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
+    // A gate that a launched session of this machine marked as its own resumes from that session, also without an asker record.
+    context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
+    await withContinuationRecord(projectRoot, context, env);
     // The ways to continue read the initiative's launch and this machine's hosts, which only a listing or a continuation needs, never an answer under the state lock.
-    if (state === undefined) context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+    if (state === undefined) {
+      context.continuation = await continuationOf(projectRoot, context, env, readOptions);
+      context.targeting = await targetingOf(projectRoot, context, env);
+    }
   }
   return context;
 }
 
 // The state of a gate's asker as its card reads it, { state, reason }: waiting while a wait holds it, then open, not-running, or unknown from this machine's kept session.
-async function askerOf(projectRoot: string, key: { initiative?: string; gate: string }, env: NodeJS.ProcessEnv) {
+async function askerOf(projectRoot: string, key: { initiative?: string; gate: string; target?: string }, env: NodeJS.ProcessEnv) {
   const [{ readGateAsker, targetOf }, { askerState, readAskerSessions }] = await Promise.all([import("./gate-askers.mjs"), import("../session/asker-sessions.mjs")]);
   const read = await readGateAsker(projectRoot, key as any);
   const kept: Record<string, any> = await readAskerSessions(env).catch(() => ({}));
   const target = targetOf(key as any);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, cloud: read.cloud, cloudSession: read.cloudSession, launched: read.launched, kept: own };
+  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+}
+
+// The gate's shared continuation record and this computer as records name it, which Continue's label and reasons read.
+async function withContinuationRecord(projectRoot: string, context: any, env: NodeJS.ProcessEnv) {
+  const key = gateKey(context);
+  const [record, machine] = await Promise.all([readContinuation(projectRoot, key as any), thisMachine(env).catch(() => null)]);
+  context.continuationRecord = record;
+  context.machine = machine;
 }
 
 // The answered approval gates whose id is the given one; a project without a store has none.
@@ -570,7 +643,7 @@ const GATE_ANSWER = {
   group: "Question",
   effect: "Records your answer, and the agent waiting on the question resumes with it.",
   target: (context: any) => context.reference,
-  fields: (context: any) => gateFields(context.gateRecord),
+  fields: (context: any) => [...gateFields(context.gateRecord), ...goesToFields(context)],
   value: () => null,
   context: (context: any) => typeof context.gateRecord.context === "string" && context.gateRecord.context ? context.gateRecord.context : null,
   recommended: (context: any) => gateRecommendation(context.gateRecord),
@@ -588,7 +661,7 @@ const APPROVAL_ANSWER = {
   ...GATE_ANSWER,
   kinds: ["approval"],
   effect: "Records your answer; approving sets the file's status, and the agent that asked resumes with it.",
-  fields: () => gateFields({ kind: "approval" }),
+  fields: (context: any) => [...gateFields({ kind: "approval" }), ...goesToFields(context)],
   context: (context: any) => context.ambiguous ? null : GATE_ANSWER.context(context),
   recommended: () => null,
   // An id that several pending gates hold names no version to answer against.
@@ -625,6 +698,16 @@ const GATE_WITHDRAW = {
   change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
 };
 
+// A question at a block is answered as a decision gate is, against its note's newest change, and the answer marks its note addressed by the person who answered.
+const QUESTION_ANSWER = {
+  ...GATE_ANSWER,
+  kinds: ["note-gate"],
+  effect: "Records your answer and marks the question's note addressed; the agent that asked resumes with it.",
+  revision: (context: any) => context.revision,
+  unavailable: (context: any) => context.gateRecord.answer ? "The question already has an answer." : null,
+  change: undefined
+};
+
 const APPROVAL_WITHDRAW = {
   ...GATE_WITHDRAW,
   kinds: ["approval"],
@@ -635,30 +718,144 @@ const APPROVAL_WITHDRAW = {
   change: undefined
 };
 
-// A comment names a line by its number, so it is refused unless it is decimal digits naming a whole number of at least 1.
-function commentLine(value: any) {
-  const line = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
-  if (!Number.isSafeInteger(line) || line < 1) throw invalid("line", "Decimal digits naming a whole number of at least 1.", "Line must be a whole number of at least 1.");
-  return line;
+const QUESTION_WITHDRAW = {
+  ...GATE_WITHDRAW,
+  kinds: ["note-gate"],
+  effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
+  revision: (context: any) => context.revision,
+  change: undefined
+};
+
+// ---- Notes ----
+
+// A person's note records the host name of the machine beside the Git user name.
+const personHost = () => os.hostname().slice(0, 255);
+// The characters that a JSON input of words or mentions may take: words of at most 1000 characters, and mentions whose tokens take at most 4000, each with its JSON around it.
+const WORDS_INPUT_LIMIT = 8192;
+const MENTIONS_INPUT_LIMIT = 32768;
+const REPLY_INPUT_LIMIT = 64;
+
+// A block is named by its index, so it is refused unless it is decimal digits naming a whole number.
+function blockIndex(value: any) {
+  const index = /^[0-9]+$/.test(value ?? "") ? Number(value) : NaN;
+  if (!Number.isSafeInteger(index)) throw invalid("block", "Decimal digits naming a block's 0-based index.", "Block must be a whole number of at least 0.");
+  return index;
 }
 
-// A comment on a store artifact is made against the version the page shows, so a page that read an older version is refused as stale.
-const ARTIFACT_COMMENT = {
-  id: "artifact.comment",
+// Words are a JSON { text, start } on the block's shown text, or empty for a note on the whole block.
+function wordsInput(value: any) {
+  if (value === null) return null;
+  let parsed;
+  try { parsed = parseStoreJson(value); } catch { parsed = undefined; }
+  if (parsed === null) return null;
+  if (!isRecord(parsed) || Object.keys(parsed).length !== 2 || typeof parsed.text !== "string" || !Number.isSafeInteger(parsed.start) || parsed.start < 0) {
+    throw invalid("words", "A JSON { text, start } with start a whole number, or empty for the whole block.", "Words must be the selected text and where it starts in the block.");
+  }
+  return { text: parsed.text, start: parsed.start };
+}
+
+// Mentions are a JSON array of { kind, id }, with kind item or session, or empty for none.
+function mentionsInput(value: any) {
+  if (value === null) return [];
+  let parsed;
+  try { parsed = parseStoreJson(value); } catch { parsed = undefined; }
+  const accepted = 'A JSON array of { "kind": "item" or "session", "id" }, or empty for none.';
+  if (!Array.isArray(parsed) || !parsed.every((item: any) => isRecord(item) && Object.keys(item).length === 2 && (item.kind === "item" || item.kind === "session") && typeof item.id === "string")) {
+    throw invalid("mentions", accepted, "Mentions must be a list of work items and sessions.");
+  }
+  return parsed.map((item: any) => ({ kind: item.kind, id: item.id }));
+}
+
+const mentionsField = () => text("mentions", "Mentions", MENTIONS_INPUT_LIMIT);
+const noteTextField = (label: string) => text("text", label, NOTE_LIMIT, { required: true, multiline: true });
+// Whether the person who lists a note's actions wrote an author record: the same Git user name and host name.
+const isPerson = (author: any, person: any) => author?.type === "person" && person.name !== null && author.name === person.name && author.host === person.host;
+
+// A note is written on the version the page shows, so a page that read an older version is refused as stale.
+const NOTE_WRITE = {
+  id: "note.write",
   kinds: ["artifact"],
-  label: "Comment",
-  group: "Review",
-  effect: "Adds your comment on that line for everyone whose checkout sees this file; the file itself does not change.",
+  label: "Add note",
+  group: "Notes",
+  effect: "Adds your note on that block, or on the words you selected in it, for everyone whose checkout sees this file; the file itself does not change.",
   target: (context: any) => context.reference,
-  fields: () => [text("line", "Line", LINE_LIMIT, { required: true }), text("text", "Comment", NOTE_LIMIT, { required: true, multiline: true })],
+  fields: () => [text("block", "Block", LINE_LIMIT, { required: true }), text("words", "Words", WORDS_INPUT_LIMIT), noteTextField("Note"), mentionsField()],
   value: () => null,
   context: () => null,
   recommended: () => null,
   confirm: () => null,
   revision: (context: any) => context.artifact.version,
   unavailable: () => null,
-  after: (values: any, context: any) => ({ version: context.artifact.version, line: commentLine(values.line), text: values.text })
+  after: (values: any, context: any) => ({ version: context.artifact.version, block: blockIndex(values.block), words: wordsInput(values.words), text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any) => ({ op: "place", version: after.version, block: after.block, words: after.words, text: after.text, mentions: after.mentions })
 };
+
+// Every change to a note is made against the newest change file of the note that the page read, so a page that missed a reply, an edit, or a state change is refused as stale.
+const noteAction = (definition: any) => ({
+  kinds: ["note"],
+  group: "Notes",
+  target: (context: any) => context.reference,
+  fields: () => [],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => context.artifact.revision,
+  unavailable: () => null,
+  ...definition
+});
+
+const NOTE_REPLY = noteAction({
+  id: "note.reply",
+  label: "Reply",
+  effect: "Adds your reply to the note's thread for everyone whose checkout sees this file.",
+  fields: () => [noteTextField("Reply"), mentionsField()],
+  after: (values: any) => ({ text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any, context: any) => ({ op: "reply", note: context.note, text: after.text, mentions: after.mentions })
+});
+
+// Only the author edits a text, so the action is available to whoever wrote the note or one of its replies, and the store refuses an edit of another author's text.
+const NOTE_EDIT = noteAction({
+  id: "note.edit",
+  label: "Edit",
+  effect: "Changes the text of your note or reply and keeps the earlier text, which everyone can still read.",
+  fields: () => [text("reply", "Reply", REPLY_INPUT_LIMIT), noteTextField("Text"), mentionsField()],
+  unavailable: (context: any) => isPerson(context.noteRecord.author, context.person) || context.noteRecord.replies.some((reply: any) => isPerson(reply.author, context.person)) ? null : "Only the author of a note or reply edits its text.",
+  after: (values: any) => ({ reply: values.reply, text: values.text, mentions: mentionsInput(values.mentions) }),
+  operation: (after: any, context: any) => ({ op: "edit", note: context.note, ...(after.reply === null ? {} : { reply: after.reply }), text: after.text, mentions: after.mentions })
+});
+
+const NOTE_ADDRESS = noteAction({
+  id: "note.address",
+  label: "Mark addressed",
+  effect: "Marks the note addressed for everyone; it stays readable and can be reopened.",
+  unavailable: (context: any) => context.noteRecord.state === "open" ? null : "The note is already addressed.",
+  after: () => ({ state: "addressed" }),
+  operation: (_after: any, context: any) => ({ op: "set_state", note: context.note, state: "addressed" })
+});
+
+const NOTE_REOPEN = noteAction({
+  id: "note.reopen",
+  label: "Reopen",
+  effect: "Opens the addressed note again for everyone.",
+  unavailable: (context: any) => context.noteRecord.state === "addressed" ? null : "The note is open.",
+  after: () => ({ state: "open" }),
+  operation: (_after: any, context: any) => ({ op: "set_state", note: context.note, state: "open" })
+});
+
+// Whether the roadmap holds an entry that a mention names, read once per applied action.
+function roadmapHolds(projectRoot: string) {
+  let ids: Promise<Set<string>> | null = null;
+  return async (id: string) => {
+    ids ??= readRoadmap(projectRoot).then((read: any) => new Set<string>((read?.loaded?.record?.initiatives ?? []).map((item: any) => item.id)), () => new Set<string>());
+    return (await ids).has(id);
+  };
+}
+
+// The refusals of a note change: a malformed or misplaced note is the person's input to fix, a note another author wrote or a full artifact conflicts with the store,
+// and a change that lands after the page's read is stale.
+const NOTE_INPUT_REFUSALS = new Set(["block_not_found", "words_not_found", "text_invalid", "mention_unknown", "invalid_input"]);
+const NOTE_CONFLICTS = new Set(["not_author", "note_limit", "note_open_on_block", "agent_mention_session"]);
 
 const INDEX_REBUILD = {
   id: "index.rebuild",
@@ -762,12 +959,16 @@ const LAUNCH_RUN = {
 
 // ---- Continuing an answered gate ----
 
-// Once an answer cannot reach the session that asked, the person picks how the work continues; every way starts a session or sends a
-// turn only after the confirmation outside the page, and an answer alone starts nothing.
+// Answering a gate continues its work in the same press, on this computer, with no confirmation outside the page: Prism wakes the
+// asking cloud session, resumes the asker, or starts a new orchestration session, whichever applies first. The write session of the
+// review page is the only guard, and the shared continuation record says which computer continued the answer and how far it got.
 const NO_INITIATIVE = "The question names no initiative, so a new session has nothing to resume from.";
 const NOT_LISTED = "The roadmap does not list this initiative, so a new session has nothing to resume from.";
 const SUPERSEDED = "The initiative was superseded, so it is history.";
 const LAUNCHED_ASKER = "Prism launched the session that asked, so answering resumes it from its launched session.";
+const NO_LOCAL_ACCOUNT = "Prism cannot tell which Claude account this computer is signed in to, so it does not wake the cloud session that asked.";
+const OTHER_ACCOUNT = "Another Claude account started the cloud session that asked, so this computer does not wake it.";
+const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Prism wakes the cloud session that asked, resumes the session that asked, or starts a new orchestration session, whichever applies first.";
 
 // What the ways to continue read: the initiative the gate names, its roadmap entry, whether it shipped, the launch a new session runs
 // and why it is unavailable, this machine's hosts, and whether a launched session of the initiative runs here.
@@ -779,7 +980,9 @@ async function continuationOf(projectRoot: string, context: any, env: NodeJS.Pro
   // A resumed asker runs as a launched session under its own id, so a second resume would run beside it.
   const sessionId = context.asker?.kept?.sessionId;
   const askerRunning = typeof sessionId === "string" && sessionId ? await hostSessionRunning(env, sessionId).catch(() => false) : false;
-  if (named === null) return { initiative: null, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning };
+  // A wake applies only to a cloud session that the Claude account this computer is signed in to started.
+  const account = context.asker?.cloud ? await signedInClaudeAccount(env) : null;
+  if (named === null) return { initiative: null, inRoadmap: false, listed: false, superseded: false, shipped: null, launch: null, hosts, running: false, remote, askerRunning, account };
   const [{ entry }, shipped, running] = await Promise.all([
     roadmapEntry(projectRoot, named).catch(() => ({ entry: undefined })),
     context.kind === "gate" ? context.shipped : shippedDecision(projectRoot, named).catch(() => null),
@@ -792,8 +995,101 @@ async function continuationOf(projectRoot: string, context: any, env: NodeJS.Pro
     const target = initiative ? await readTarget(projectRoot, initiative, null, undefined, env, null, readOptions ?? runOptionsReader(projectRoot, env)).catch(() => null) : null;
     launch = target ? { context: target, reason: LAUNCH_RUN.unavailable(target) } : null;
   }
-  return { initiative: named, listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning };
+  return { initiative: named, inRoadmap: Boolean(entry), listed: Boolean(entry) && launch !== null, superseded, shipped, launch, hosts, running, remote, askerRunning, account };
 }
+
+// The new-session reason that names no computer: the initiative that the gate does not name, the roadmap does not list, shipped, or was superseded.
+function initiativeReason(c: any) {
+  if (c.initiative === null) return NO_INITIATIVE;
+  if (c.superseded) return SUPERSEDED;
+  if (c.shipped) return shippedActionReason(c.shipped);
+  return c.inRoadmap ? null : NOT_LISTED;
+}
+
+/**
+ * Whose the gate is and where its answer can go: { owner, options, preset }, where options are the Goes to targets of a gate that
+ * counts here as the person's own and null for a teammate's; null while a wait holds the gate or its asker is open or launched, or
+ * while this computer cannot name itself.
+ */
+async function targetingOf(projectRoot: string, context: any, env: NodeJS.ProcessEnv) {
+  const c = context.continuation;
+  if (!c || !context.asker || !continuesHere(context) || !context.machine) return null;
+  const account = await thisClaudeAccount(env);
+  const asker = context.asker;
+  const owner = gateOwner(asker, { machineId: context.machine.id, account });
+  if (owner === "teammate") return { owner, options: null, preset: null };
+  const computers = await readComputers(projectRoot);
+  const persons = personsComputers(computers, { machineId: context.machine.id, account });
+  const launchContext = c.launch?.context ?? null;
+  const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item: any) => item.available)?.label ?? "a session host";
+  // A question at a block that names no initiative offers only the asker's wake or resume, since a new session would have nothing to resume from.
+  const offered = (option: any) => !(context.kind === "note-gate" && c.initiative === null && option.group === "new-session");
+  const options = answerTargets(
+    { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
+    { machine: context.machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: asker.known && !asker.cloud ? resumeReason(context, c) : null, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
+    computers,
+    persons
+  ).filter(offered);
+  return { owner, options, preset: presetTarget(options) };
+}
+
+// The Goes to field of an answer, listed after its other fields for a gate that counts here as the person's own.
+function goesToFields(context: any) {
+  const targeting = context.targeting;
+  if (!targeting?.options) return [];
+  return [choice("goesTo", "Goes to", targeting.options, { required: false, preset: targeting.preset })];
+}
+
+/**
+ * Where an answer goes, from the Goes to value it was sent with or the preset: { mode: "target", option } for a target, "teammate"
+ * for a teammate's gate, and "none" when no target is available; null where no continuation runs. An unavailable target is refused.
+ */
+function answerGoal(context: any, value: string | null) {
+  const targeting = context.targeting;
+  if (!targeting) return null;
+  if (targeting.owner === "teammate") return { mode: "teammate" };
+  const chosen = value ?? targeting.preset;
+  const option = chosen === null ? null : targeting.options.find((item: any) => item.value === chosen) ?? null;
+  if (option && option.reason !== null) throw notOffered("Goes to", option.reason);
+  if (!option) {
+    // With no target available, nothing continues the work: the wake's reason for a cloud asker, else the new session's here.
+    const fallback = targeting.options.find((item: any) => (context.asker?.cloud ? item.kind === "wake" : item.kind === "new-session" && item.machine?.thisMachine));
+    return { mode: "none", reason: fallback?.reason ?? nothingReason(context) };
+  }
+  return { mode: "target", option };
+}
+
+/**
+ * Where an answer goes, decided on context, the read that decides whether this computer claims the answer, with the targets that
+ * the page listed: the Goes to value is checked against those targets, a gate that context's asker makes a teammate's only records
+ * the answer whatever the page listed, and an answer of the person's own for which the page listed no targets is "deferred", to go
+ * to the preset of the read after the answer, so it never continues by a way that no ownership check chose. Null where no
+ * continuation runs here.
+ */
+export function claimedGoal(context: any, targeting: any, value: string | null, here: { machineId: string | null; account: string | null }) {
+  const listed = targeting?.options ? answerGoal({ ...context, targeting }, value) : null;
+  if (!continuesHere(context)) return listed;
+  const asker = context.asker ?? { known: false, machineId: null, account: null };
+  if (gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) === "teammate") return { mode: "teammate" };
+  return listed ?? { mode: "deferred" };
+}
+
+// This computer as an answer's ownership check names it: its machine id and its Claude account by clause 1.
+const hereOf = async (context: any, env: NodeJS.ProcessEnv) => ({ machineId: context.machine?.id ?? null, account: await thisClaudeAccount(env).catch(() => null) });
+
+/** Whether a goal continues on this computer, so that it needs the read after the answer; a teammate's, another computer's, or no target settles without it. */
+export const goalRunsHere = (goal: any) => goal === null || goal.mode === "deferred" || (goal.mode === "target" && Boolean(goal.option.machine?.thisMachine));
+
+// The goal of a deferred answer from the read after it: its preset, a teammate's record for a teammate's gate, and no continuation
+// when that read lists no targets, never the first way that applies.
+function settledGoal(context: any, goal: any) {
+  if (goal?.mode !== "deferred") return goal;
+  if (context.targeting) return answerGoal(context, null);
+  return { mode: "none", reason: context.continuation ? nothingReason(context) : "Prism cannot read how this question continues." };
+}
+
+// The target a continuation record names for a goal, or null.
+const goalTarget = (goal: any) => (goal?.mode === "target" && goal.option.machine ? { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } : null);
 
 function newSessionReason(c: any) {
   if (c.initiative === null) return NO_INITIATIVE;
@@ -822,109 +1118,282 @@ function resumeReason(context: any, c: any) {
   return null;
 }
 
-// A wake posts a pointer into the asking cloud session, which only a computer of the person's own can send.
+// A wake posts a pointer into the asking cloud session, which only a computer signed in to a Claude account sends, and never into a
+// session whose record names another account, since the shared asker record that names the session is not proof of whose it is;
+// a record that names no account is woken, and Claude Code itself refuses a session that another account started.
 function wakeReason(context: any, c: any) {
   if (!context.asker.cloud) return "The session that asked is not a cloud session.";
   if (c.remote) return "A wake must be sent from your own computer, not from a cloud session.";
   const claude = c.hosts.find((item: any) => item.host === "claude-code");
   if (!claude?.available) return claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
+  if (!c.account) return NO_LOCAL_ACCOUNT;
+  if (context.asker.cloudAccount && c.account !== context.asker.cloudAccount) return OTHER_ACCOUNT;
   return null;
 }
 
-function continuationOptions(context: any) {
+// An answer continues here only while no wait holds the gate, its asker is not open, and Prism did not launch it; a launched asker, also one
+// whose launched session of this machine marked the gate without an asker record, resumes from its launched session.
+const continuesHere = (context: any) => !["waiting", "open"].includes(context.asker?.state) && !context.asker?.launched && !context.launchedGate;
+
+// The key of the gate's shared records, and its target; a question at a block keeps its records beside the approval gates' under its own note-gate target.
+const gateKey = (context: any) => (context.kind === "gate" ? { initiative: context.initiative, gate: context.gate } : context.kind === "note-gate" ? { gate: context.gate, target: context.reference } : { gate: context.gate });
+
+// Why nothing continues the work: the wake's reason for a cloud asker, else the new session's.
+const nothingReason = (context: any) => (context.asker?.cloud ? wakeReason(context, context.continuation) : newSessionReason(context.continuation));
+
+/** The way the work continues on this computer: { way } for the first of wake, resume, and new-session that applies, else { state: "none", reason }. */
+function chooseWay(context: any): any {
   const c = context.continuation;
-  if (!c) return [];
-  return [
-    { value: "new-session", label: "New orchestration session", consequence: "Starts a new orchestration session of the initiative on this computer that acts first on your answer; you confirm it outside the browser.", reason: newSessionReason(c) },
-    { value: "resume", label: "Resume the session that asked", consequence: "Resumes the session that asked, headless on this computer, with a message that your answer is in Prism's records; you confirm it outside the browser.", reason: resumeReason(context, c) },
-    { value: "wake", label: "Wake the cloud session that asked", consequence: "Sends the cloud session that asked a pointer to your answer from this computer; you confirm it outside the browser.", reason: wakeReason(context, c) }
-  ];
+  // The session that asked a teammate's gate is the teammate's, so this computer never wakes or resumes it; a read that could not tell
+  // whose the gate is counts it as a teammate's.
+  const own = context.targeting?.owner === "own";
+  if (own && wakeReason(context, c) === null) return { way: "wake" };
+  if (own && resumeReason(context, c) === null) return { way: "resume" };
+  if (newSessionReason(c) === null) return { way: "new-session" };
+  return { state: "none", reason: nothingReason(context) };
 }
 
-// A session that waits on the question, or an open asker, reads the answer itself, and a launched asker resumes from its launched session.
+/**
+ * The way that a goal continues the work: a target on this computer with its kind alone, failed with that kind's reason when it does
+ * not apply here now; a target on another computer waits for it; a teammate's answer waits for the person whose session asked.
+ */
+function goalWay(context: any, goal: any): any {
+  if (goal.mode === "teammate") return { state: "pending", kind: null, reason: TEAMMATE_NOTE };
+  if (goal.mode === "none") return { state: "none", kind: null, reason: goal.reason };
+  const { kind, machine } = goal.option;
+  if (!machine?.thisMachine) return { state: "pending", kind, reason: waitingReason(machine.host, kind) };
+  // A record that another computer sent here only ever fails, with the reason read before its claim, so nothing starts for it.
+  if (typeof goal.failure === "string") return { state: "failed", kind, reason: goal.failure };
+  const c = context.continuation;
+  const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
+  return reason === null ? { way: kind } : { state: "failed", kind, reason };
+}
+
+// The record's state as this computer reads it now: a lapsed claim counts as pending.
+const recordState = (context: any) => effectiveState(context.continuationRecord ?? null);
+
+// Continue is unavailable while the answer reaches the asker by itself, before an answer, once the work continued, while another
+// computer continues it, and when no way applies on this computer.
 function continueUnavailable(context: any) {
   const c = context.continuation;
-  if (c?.shipped && context.kind === "approval") return shippedActionReason(c.shipped);
+  if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
+  if (!context.gateRecord.answer) return "Answer the question first.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
-  if (!context.gateRecord.answer) return "Answer the question first.";
-  if (context.asker?.launched) return LAUNCHED_ASKER;
-  if (continuationOptions(context).every((item: any) => item.reason)) return "No way to continue applies to this question.";
+  if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
+  if (context.targeting?.owner === "teammate") return TEAMMATE_CONTINUE;
+  const record = context.continuationRecord ?? null;
+  const state = recordState(context);
+  if (state === "delivered" || state === "started") return `The work already continued on ${record.machine.host}.`;
+  if (state === "claimed" && record.machine.id !== context.machine?.id) return `${record.machine.host} is continuing the work.`;
+  // With Goes to targets, Continue is unavailable only while none of them is.
+  if (context.targeting?.options) {
+    const goal = answerGoal(context, null);
+    return goal?.mode === "none" ? `Nothing continues the work from this computer: ${goal.reason}` : null;
+  }
+  if (!c || chooseWay(context).way === undefined) return `Nothing continues the work from this computer: ${c ? nothingReason(context) : "Prism cannot read how this question continues."}`;
   return null;
+}
+
+// The Goes to value of a record's target, which Continue presets while that target is available, else the preset of the targets.
+function continuePreset(context: any) {
+  const targeting = context.targeting;
+  if (!targeting?.options) return null;
+  const target = context.continuationRecord?.target ?? null;
+  const value = target ? `${target.kind}@${target.machine.id}` : null;
+  return targeting.options.some((option: any) => option.value === value && option.reason === null) ? value : targeting.preset;
+}
+
+// Continue's Goes to field, for a gate that counts here as the person's own while Continue is available.
+function continueFields(context: any) {
+  const targeting = context.targeting;
+  if (!targeting?.options || continueUnavailable(context) !== null) return [];
+  return [choice("goesTo", "Goes to", targeting.options, { required: false, preset: continuePreset(context) })];
+}
+
+// Where Continue sends the answer: the picked Goes to target or Continue's preset, or null without targets, where the first way that applies here continues it.
+function continueGoal(context: any, value: string | null) {
+  if (!context.targeting?.options) return null;
+  return answerGoal(context, value ?? continuePreset(context));
+}
+
+// Continue's label: Try again after a failure, Send while the answer waits for another computer, and Continue otherwise.
+function continueLabel(context: any) {
+  const state = recordState(context);
+  if (state === "failed") return "Try again";
+  const target = context.continuationRecord?.target ?? null;
+  if (state === "pending" && target && target.machine.id !== context.machine?.id) return "Send";
+  return "Continue";
+}
+
+const LOCAL_SYNC = new Set(["no_upstream", "not_a_repository"]);
+const CONTINUATION_CHANGED = "The answer's continuation changed since the page read it; read it again.";
+const CLAIM_UNREACHABLE = "The record store's remote could not be reached, so this computer did not continue the work; try again once it is reachable.";
+
+/**
+ * Confirms this computer's claim on continuing an answer with the record store's remote: "won" without store sync, or when the record
+ * that the sync leaves still holds the claim's nonce; "lost" when another write won; and "unreachable" when the remote cannot be
+ * reached, after the record that the claim replaced is put back.
+ */
+async function confirmContinuationClaim(projectRoot: string, key: any, claim: { record: any; previous: any }) {
+  const { storeSyncBase } = await import("./store-artifacts.mjs");
+  const store = await storeSyncBase(projectRoot).catch(() => null);
+  if (!store?.sync) return "won";
+  const { syncRecordStoreNow } = await import("./record-store-sync.mjs");
+  const status: any = await syncRecordStoreNow(store.base).catch(() => ({ state: "git_failed" }));
+  if (LOCAL_SYNC.has(status?.state)) return "won";
+  if (status?.state !== "ok" && status?.state !== "conflicts") {
+    await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+    return "unreachable";
+  }
+  return (await readContinuation(projectRoot, key))?.nonce === claim.record.nonce ? "won" : "lost";
+}
+
+// Whether a claim made now could be confirmed: the store has no sync, has not synced yet, or its last sync reached its remote or needs none.
+async function remoteLastReached(projectRoot: string) {
+  const { storeSyncBase } = await import("./store-artifacts.mjs");
+  const store = await storeSyncBase(projectRoot).catch(() => null);
+  if (!store?.sync) return true;
+  const { readSyncStatus } = await import("./record-store-sync.mjs");
+  const status: any = await readSyncStatus(store.base);
+  return !status || LOCAL_SYNC.has(status.state) || status.state === "ok" || status.state === "conflicts";
+}
+
+// The id of the history entry of the gate's answer: the continuation record's, else the latest gate.answer entry of the initiative or the approval's own.
+function answerEntryOf(context: any) {
+  if (context.continuationRecord?.answer) return context.continuationRecord.answer;
+  if (context.kind === "gate") {
+    const entries = (context.coordination?.state?.history ?? []).filter((item: any) => item?.action === "gate.answer" && item.target === context.reference);
+    if (entries.length) return entries.at(-1).id;
+  }
+  const answer = context.gateRecord.answer;
+  return (isRecord(answer) && (typeof answer.entry === "string" ? answer.entry : isRecord(answer.entry) && typeof answer.entry.id === "string" ? answer.entry.id : null)) || context.gate;
 }
 
 const GATE_CONTINUE = {
   ...launchBase,
   id: "gate.continue",
-  kinds: ["gate", "approval"],
-  label: "Continue",
+  kinds: ["gate", "approval", "note-gate"],
+  label: continueLabel,
   group: "Question",
-  effect: "Continues the work with your answer in the way you pick; nothing starts until you confirm outside the browser.",
+  effect: CONTINUE_EFFECT,
   target: (context: any) => context.reference,
-  fields: (context: any) => [choice("continuation", "Continue with", continuationOptions(context), { required: true })],
-  recommended: (context: any) => context.continuation && newSessionReason(context.continuation) === null ? { value: "new-session", reason: "A new session reads your answer from the records and needs no live session." } : null,
-  revision: (context: any) => context.kind === "approval" ? (context.ambiguous ? null : context.gateRecord.current) : context.coordination.revision,
+  fields: continueFields,
+  revision: (context: any) => context.kind === "approval" ? (context.ambiguous ? null : context.gateRecord.current) : context.kind === "note-gate" ? context.revision : context.coordination.revision,
   unavailable: continueUnavailable,
   unavailableCode: (context: any) => context.ambiguous ? "approval_ambiguous" : "action_unavailable",
-  after: (values: any) => ({ continuation: values.continuation }),
-  async launch({ projectRoot, context, env, values }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; values: any }) {
-    const picked = continuationOptions(context).find((item: any) => item.value === values.continuation);
-    if (!picked || picked.reason) throw fail("action_unavailable", picked?.reason ?? "No way to continue applies to this question.", { reason: picked?.reason ?? null });
-    if (picked.value === "resume") return resumeAsker({ projectRoot, context, env });
-    if (picked.value === "wake") return wakeAsker({ projectRoot, context, env });
-    // A new session is the initiative's launch, with its run configuration, confirmation, and one-session rule, whose start names the answered gate.
+  after: () => null,
+  async launch({ projectRoot, context, env, input }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; input: any }) {
+    const key = gateKey(context);
+    const earlier = context.continuationRecord ?? null;
+    // An unavailable target is refused before anything is written; a target on another computer is only recorded for it, with this computer as the one that sent it.
+    const goal = continueGoal(context, input?.goesTo ?? null);
+    // The claim is written only while the record is still the one this decision read, so a switch or a claim that a sync brought here since is never overwritten.
+    const claim = await claimContinuation(projectRoot, key as any, answerEntryOf(context), env, { ...(earlier ? { answeredBy: earlier.answeredBy } : {}), target: goal ? goalTarget(goal) : earlier?.target ?? null, expected: earlier });
+    if (!claim) {
+      const now = await readContinuation(projectRoot, key as any);
+      const reason = liveClaim(now) && now!.machine.id !== context.machine?.id ? `${now!.machine.host} is continuing the work.` : CONTINUATION_CHANGED;
+      throw fail("action_unavailable", reason, { reason });
+    }
+    // A continuation on this computer holds only once the store's remote confirms the claim.
+    if (goalRunsHere(goal)) {
+      const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
+      if (confirmed === "unreachable") throw fail("action_unavailable", CLAIM_UNREACHABLE, { reason: CLAIM_UNREACHABLE });
+      if (confirmed === "lost") {
+        const winner = await readContinuation(projectRoot, key as any);
+        const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
+        throw fail("action_unavailable", reason, { reason });
+      }
+    }
+    const record = claim.record;
+    const done = await continueClaimed({ projectRoot, context, env, claimed: record, goal });
+    const initiative = context.continuation.initiative;
+    return {
+      launch: done.launch,
+      after: { continuation: done.continuation.kind, state: done.continuation.state, launch: done.continuation.launch },
+      initiative,
+      started: done.continuation.state === "started" ? done.continuation.launch : null,
+      continuation: done.continuation,
+      ...(done.wake ? { wake: done.wake } : {}),
+      ...(initiative === null ? { record: false } : {})
+    };
+  }
+};
+
+/**
+ * Continues a claimed answer: with a goal, the way its target names, or leaves it waiting for the computer the target names or for
+ * the person whose session asked; without one, by the first way that applies on this computer. It writes the record's final state,
+ * and answers { continuation: { kind, state, reason, at, machine, launch }, launch, wake }.
+ * A way that fails is recorded as failed with why, and never throws, since the answer it continues already stands.
+ */
+async function continueClaimed({ projectRoot, context, env, claimed, goal, record = null }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv; claimed: any; goal: any; record?: ((outcome: any) => Promise<unknown>) | null }) {
+  // A goal that runs on no way of this computer settles without reading how the work continues here.
+  const chosen = goal && !goalRunsHere(goal) ? goalWay(context, goal) : !context.continuation ? { state: "none", kind: null, reason: "Prism cannot read how this question continues." } : goal ? goalWay(context, goal) : chooseWay(context);
+  let outcome: any;
+  if (chosen.way === "wake") outcome = await wakeAsker({ projectRoot, context, env });
+  else if (chosen.way === "resume") outcome = await resumeAsker({ context, env });
+  else if (chosen.way === "new-session") outcome = await startAnsweredSession({ projectRoot, context, env });
+  else outcome = { kind: chosen.kind ?? null, state: chosen.state, reason: chosen.reason, launch: null };
+  const at = outcome.wake?.at ?? new Date().toISOString();
+  // A goal names its target, also one that a deferred answer took from the read after it; Continue keeps the claimed record's.
+  const finished = finishContinuation(projectRoot, gateKey(context) as any, claimed, { state: outcome.state, kind: outcome.kind, reason: outcome.reason, at, ...(goal ? { target: goalTarget(goal) } : {}) }).catch(() => {});
+  // The history entry is written beside the record's final state, which names nothing it holds.
+  if (record) await Promise.all([finished, record(outcome)]);
+  else await finished;
+  return {
+    continuation: { kind: outcome.kind, state: outcome.state, reason: outcome.reason, at, machine: claimed.machine.host, launch: outcome.launch?.id ?? null },
+    launch: outcome.launch ?? null,
+    wake: outcome.wake ?? null
+  };
+}
+
+const failedWay = (kind: string, error: any) => ({ kind, state: "failed", reason: String(error?.message ?? error).slice(0, 300) || "The continuation failed.", launch: null });
+
+// A new session is the initiative's launch, with its run configuration and one-session rule, whose start names the answered gate.
+async function startAnsweredSession({ projectRoot, context, env }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv }) {
+  try {
     const target = context.continuation.launch.context;
     const host = launchHostOf(target);
     const coordinator = await checkedLaunchChoices(target, host);
     const checkout = await realpath(projectRoot);
-    await confirmLaunch({ initiative: target.initiative, host, checkout, env });
     const { launch }: any = await startLaunch({ projectRoot: checkout, initiative: target.initiative, host, coordinator, answeredGate: context.gate, env });
-    const { provider, model, effort } = coordinator;
-    return { launch, after: { continuation: "new-session", launch: launch.id, host, coordinator: { provider, model, effort } }, initiative: target.initiative, started: launch.id };
+    return { kind: "new-session", state: "started", reason: null, launch };
+  } catch (error) {
+    return failedWay("new-session", error);
   }
-};
-
-// A resume continues the asker itself under its kept id in its kept checkout, as a launched session of this machine, once the person
-// confirmed it outside the page; the confirmation may take minutes, so every reason of the option is checked again after it.
-async function resumeAsker({ projectRoot, context, env }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv }) {
-  const kept = context.asker.kept;
-  const initiative = context.continuation.initiative;
-  const resume = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
-  await confirmLaunch({ initiative, host: kept.host, checkout: kept.checkout, resume, env });
-  const again = await readTarget(projectRoot, parseTarget(context.reference), null, undefined, env);
-  const reason = continueUnavailable(again) ?? resumeReason(again, again.continuation);
-  if (reason) throw fail("action_unavailable", reason, { reason });
-  const current = again.asker.kept;
-  const { launch }: any = await startAskerResume({ checkout: current.checkout, host: current.host, hostSessionId: current.sessionId, resume, env });
-  // The history entry names the launch and its host, never the host session id; a gate that names no initiative has no history to record it in.
-  return { launch, after: { continuation: "resume", launch: launch.id, host: current.host }, initiative, started: launch.id, ...(initiative === null ? { record: false } : {}) };
 }
 
-// A wake posts only a pointer to the answer into the asking cloud session, from this checkout, once the person confirmed it outside the
-// page; the confirmation may take minutes, so every reason of the option is checked again after it. A wake that Claude Code refuses is
-// still applied, and its result and the card say why it was not delivered.
-async function wakeAsker({ projectRoot, context, env }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv }) {
-  const initiative = context.continuation.initiative;
-  const subject = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
-  const cloud = context.asker.cloudSession;
-  const link = isCloudSessionId(cloud) ? sessionLinkView({ kind: "claude-code-web", id: cloud })?.url ?? null : null;
-  if (!link) throw fail("action_unavailable", "The session that asked is not a cloud session.", { reason: "The session that asked is not a cloud session." });
-  const checkout = await realpath(projectRoot);
-  await confirmLaunch({ initiative, host: "claude-code", checkout, wake: { subject, link }, env });
-  const again = await readTarget(projectRoot, parseTarget(context.reference), null, undefined, env);
-  const reason = continueUnavailable(again) ?? wakeReason(again, again.continuation);
-  if (reason) throw fail("action_unavailable", reason, { reason });
-  const claude = await resolveHost("claude-code", env);
-  if (!claude?.available || !claude.command) {
-    const missing = claude?.reason ?? "Claude Code was not found: no claude executable on PATH.";
-    throw fail("action_unavailable", missing, { reason: missing });
+// A resume continues the asker itself under its kept id in its kept checkout, as a launched session of this machine.
+async function resumeAsker({ context, env }: { context: any; env: NodeJS.ProcessEnv }) {
+  try {
+    const kept = context.asker.kept;
+    const initiative = context.continuation.initiative;
+    const resume = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
+    const { launch }: any = await startAskerResume({ checkout: kept.checkout, host: kept.host, hostSessionId: kept.sessionId, resume, env });
+    return { kind: "resume", state: "started", reason: null, launch };
+  } catch (error) {
+    return failedWay("resume", error);
   }
-  const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud, pointer: wakePointer(subject), checkout, env });
-  // The card reads this machine's latest wake of the gate; a wake that cannot be kept was still sent, so its result stands.
-  await keepGateWake(context.reference, wake, env).catch(() => {});
-  // The history entry says that a wake was sent and whether it arrived, never the pointer; a gate that names no initiative has no history.
-  return { launch: null, wake, after: { continuation: "wake", delivered: wake.delivered }, initiative, started: null, ...(initiative === null ? { record: false } : {}) };
+}
+
+// A wake posts only a pointer to the answer into the asking cloud session, from this checkout; a wake that Claude Code refuses fails with the reason it gave.
+async function wakeAsker({ projectRoot, context, env }: { projectRoot: string; context: any; env: NodeJS.ProcessEnv }) {
+  try {
+    const initiative = context.continuation.initiative;
+    const subject = { gate: context.gate, initiative, artifact: initiative === null ? context.gateRecord.artifact?.path ?? null : null };
+    const cloud = context.asker.cloudSession;
+    if (!isCloudSessionId(cloud)) throw new Error("The session that asked is not a cloud session.");
+    const claude = await resolveHost("claude-code", env);
+    if (!claude?.available || !claude.command) throw new Error(claude?.reason ?? "Claude Code was not found: no claude executable on PATH.");
+    const checkout = await realpath(projectRoot);
+    const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud, pointer: wakePointer(subject), checkout, env });
+    // The card reads this machine's latest wake of the gate; a wake that cannot be kept was still sent, so its result stands.
+    await keepGateWake(context.reference, wake, env).catch(() => {});
+    return { kind: "wake", state: wake.delivered ? "delivered" : "failed", reason: wake.reason, launch: null, wake };
+  } catch (error) {
+    return failedWay("wake", error);
+  }
 }
 
 const LAUNCH_STOP = {
@@ -975,12 +1444,10 @@ const LAUNCH_RESUME = {
 
 // ---- Format migration runs ----
 
-// A run's answer takes one field per asked point, named by the point's id; a separate source's removal takes none, since the run removes the source once every statement has a home.
+// A run's answer takes one field per point of its question that is open or answered in a group that has not started to continue, named by the point's id,
+// and none is required, since the person sends each point on its own; a separate source's removal takes remove alone.
 const POINT_TEXT_MAX = 500;
-const askedPoints = (context: any) => (context.runRecord.question?.points ?? []).filter((point: any) => isRecord(point) && typeof point.id === "string");
-const answeredPoints = (context: any) => askedPoints(context).filter((point: any) => point.kind !== "remove-source");
-// A point's place in the run's question, counted from 1 across every migration of the run, as the page numbers it.
-const pointNumber = (context: any, point: any) => askedPoints(context).indexOf(point) + 1;
+const answerablePoints = (context: any) => questionPoints(context.runRecord).filter((entry: any) => !entry.closed);
 
 const ENTRY_OPTIONS = [
   option("same", "They mean the same", "The target keeps its words, and the source's text counts as kept."),
@@ -988,67 +1455,127 @@ const ENTRY_OPTIONS = [
   option("source", "They differ: take the source's", "The source's text replaces the target's entry.")
 ];
 const CONFLICT_OPTIONS = [option("target", "Keep the target's definition", "The target's entry stays as it is."), option("source", "Take the source's definition", "The source's version replaces the target's entry.")];
+const REMOVE_OPTIONS = [option("remove", "Remove the source", "The source file is removed once its file applies, since its statements now live in the target.")];
 
-function pointField(context: any, point: any) {
-  const label = `Point ${pointNumber(context, point)}`;
-  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { required: true, point: point.kind });
-  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { required: true, point: point.kind });
-  return text(point.id, label, POINT_TEXT_MAX, { required: true, multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
+function pointField({ point, number }: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "entry") return choice(point.id, label, ENTRY_OPTIONS, { point: point.kind });
+  if (point.kind === "conflict") return choice(point.id, label, CONFLICT_OPTIONS, { point: point.kind });
+  if (point.kind === "remove-source") return choice(point.id, label, REMOVE_OPTIONS, { point: point.kind });
+  return text(point.id, label, POINT_TEXT_MAX, { multiline: point.kind === "leftover", point: point.kind, ...(point.kind === "unknown" ? { allowsUnknown: point.allowsUnknown === true } : {}) });
 }
 
-// Each field's default: a leftover's recommended home, an unknown value's recommendation, which is the value itself, and a choice's recommended option.
-function pointDefault(point: any) {
+// Each field's value: the point's answer when it has one, and otherwise its recommendation: a leftover's recommended home, an unknown value's recommendation,
+// which is the value itself, a choice's recommended option, and remove for a separate source's removal.
+function pointValue({ point, answer }: any) {
+  if (answer) return point.kind === "entry" || point.kind === "conflict" || point.kind === "remove-source" ? answer.choice ?? null : answer.value ?? null;
   if (point.kind === "entry" || point.kind === "conflict") return recommendedChoice(point.kind, point.recommendation);
+  if (point.kind === "remove-source") return "remove";
   return typeof point.recommendation === "string" ? point.recommendation : null;
 }
 
+// One point's answer as the run records it, { choice, value }, from the field's value, or a refusal of a value that cannot stand as the point's answer.
+function pointAnswer({ point, number }: any, given: any) {
+  const label = `Point ${number}`;
+  if (point.kind === "remove-source") return { choice: given, value: null };
+  if (point.kind === "entry" || point.kind === "conflict") return { choice: given, value: null };
+  if (typeof given !== "string" || !given.trim()) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} needs an answer of 1 to ${POINT_TEXT_MAX} characters.`);
+  if (given.length > POINT_TEXT_MAX) throw invalid(point.id, `Text of 1 to ${POINT_TEXT_MAX} characters.`, `${label} takes at most ${POINT_TEXT_MAX} characters.`);
+  if (point.kind === "unknown") {
+    if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
+    if (given.trim().toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
+    return { choice: "value", value: given };
+  }
+  return { choice: null, value: given };
+}
+
 const RUN_NOT_ASKING = (record: any) => `The format migration run is ${record.status === "waiting-for-host" ? "waiting for a host" : record.status}, so it asks nothing to answer.`;
-const answerRefusal = (record: any) => record.answers !== null && record.answers !== undefined ? "The format migration run already has its answers." : record.status !== "asking" ? RUN_NOT_ASKING(record) : null;
+const answerRefusal = (record: any) => takesAnswers(record) ? null : RUN_NOT_ASKING(record);
+
+// The refusal of an input that answers a closed point, or accepts the recommendations of a migration without an open point, which comes before the revision is compared.
+function closedRefusal(definition: any, context: any, input: any) {
+  if (!isRecord(input)) return null;
+  const entries = questionPoints(context.runRecord);
+  if (definition.id === "migration-run.answer") {
+    const closed = entries.find((entry: any) => entry.closed && Object.hasOwn(input, entry.point.id));
+    return closed ? { reason: closedReason(closed), point: closed.point.id } : null;
+  }
+  const migration = (context.runRecord.migrations ?? []).find((item: any) => item.id === input.migration);
+  if (!migration) return null;
+  const own = entries.filter((entry: any) => entry.point.migration === migration.id);
+  if (own.some((entry: any) => entry.open)) return null;
+  const closed = own.find((entry: any) => entry.closed);
+  return { reason: closed ? closedReason(closed) : `${migration.source.path} holds no open point: each of its points already has an answer.`, point: closed?.point.id ?? null };
+}
 
 const MIGRATION_RUN_ANSWER = {
   id: "migration-run.answer",
   kinds: ["migration-run"],
-  label: "Send answers",
+  label: "Send answer",
   group: "Format migration",
-  effect: "Records your answers, and Prism continues the run with them; it then applies every file of the run together, or none of them.",
+  effect: "Records your answer to this one point. Prism applies its file, with the files linked to it, once their last point is answered, and you can change the answer until then.",
   target: (context: any) => context.reference,
-  fields: (context: any) => answeredPoints(context).map((point: any) => pointField(context, point)),
-  value: (context: any) => Object.fromEntries(answeredPoints(context).map((point: any) => [point.id, pointDefault(point)])),
-  // Every answer is recorded, also one that takes each recommendation as it stands.
+  fields: (context: any) => answerablePoints(context).map(pointField),
+  value: (context: any) => Object.fromEntries(answerablePoints(context).map((entry: any) => [entry.point.id, pointValue(entry)])),
+  // Every answer is recorded, also one that takes the recommendation or repeats the recorded answer.
   stored: () => null,
   context: () => null,
   recommended: () => null,
-  confirm: () => ({ field: null, values: [], message: "Prism continues the run with your answers and applies every file of the run together, or none of them. You cannot change the answers afterwards." }),
-  revision: (context: any) => context.runRecord.question?.askedAt ?? context.runRecord.status,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
   unavailable: (context: any) => answerRefusal(context.runRecord),
-  unavailableCode: (context: any) => context.runRecord.answers !== null && context.runRecord.answers !== undefined ? "already_answered" : "run_not_asking",
+  unavailableCode: () => "run_not_asking",
   after(values: any, context: any) {
     const answers: Record<string, any> = {};
-    for (const point of askedPoints(context)) {
-      if (point.kind === "remove-source") {
-        answers[point.id] = { choice: "remove", value: null };
-        continue;
+    for (const entry of answerablePoints(context)) {
+      const given = values[entry.point.id];
+      if (given === null || given === undefined) continue;
+      answers[entry.point.id] = pointAnswer(entry, given);
+    }
+    if (!Object.keys(answers).length) throw invalid(null, "One or more fields named by a point's id.", "Answer at least one point.");
+    return answers;
+  }
+};
+
+// The migrations of a run that hold an open point, whose recommendations the person can accept in one step.
+const acceptableMigrations = (context: any) => {
+  const open = new Set(questionPoints(context.runRecord).filter((entry: any) => entry.open).map((entry: any) => entry.point.migration));
+  return (context.runRecord.migrations ?? []).filter((migration: any) => open.has(migration.id));
+};
+
+const MIGRATION_RUN_ACCEPT = {
+  id: "migration-run.accept",
+  kinds: ["migration-run"],
+  label: "Accept Prism's recommendations",
+  group: "Format migration",
+  effect: "Records Prism's recommendation as your answer to each point of this file that has none yet. Prism applies the file, with the files linked to it, once their last point is answered.",
+  target: (context: any) => context.reference,
+  fields: (context: any) => [choice("migration", "File", acceptableMigrations(context).map((migration: any) => option(migration.id, migration.source.path)), { required: true })],
+  value: () => null,
+  stored: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => answerRevision(context.runRecord),
+  unavailable: (context: any) => answerRefusal(context.runRecord),
+  unavailableCode: () => "run_not_asking",
+  // Each open point of the migration takes Prism's recommendation, and a recommendation that cannot stand as its answer refuses the whole step.
+  after(values: any, context: any) {
+    const answers: Record<string, any> = {};
+    for (const entry of questionPoints(context.runRecord).filter((item: any) => item.open && item.point.migration === values.migration)) {
+      const recommended = pointValue({ point: entry.point, answer: null });
+      try {
+        answers[entry.point.id] = pointAnswer(entry, recommended);
+      } catch (error: any) {
+        throw invalid(entry.point.id, error.accepted, `Prism's recommendation for point ${entry.number} cannot stand as its answer: ${error.message} Answer it on its own.`);
       }
-      const given = values[point.id];
-      const label = `Point ${pointNumber(context, point)}`;
-      if (point.kind === "entry" || point.kind === "conflict") {
-        answers[point.id] = { choice: given, value: null };
-        continue;
-      }
-      if (point.kind === "unknown") {
-        if (/[\r\n]/.test(given)) throw invalid(point.id, "One line of 1 to 500 characters.", `${label} is one line: write the missing value without a line break.`);
-        if (given.toLowerCase() === "unknown" && point.allowsUnknown !== true) throw invalid(point.id, "A value other than unknown.", `${label} needs a real value: this file is decided, so unknown cannot stay in it.`);
-        answers[point.id] = { choice: "value", value: given };
-        continue;
-      }
-      answers[point.id] = { choice: null, value: given };
     }
     return answers;
   }
 };
 
-// A failed run runs again as a new run of the artifacts of its set that still break their format.
-const runNotFailed = (context: any) => context.runRecord.status !== "failed" ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
+// A failed or partly applied run runs again as a new run of the artifacts of its set that still break their format.
+const runNotFailed = (context: any) => !RERUNNABLE.has(context.runRecord.status) ? `The format migration run is ${context.runRecord.status === "waiting-for-host" ? "waiting for a host" : context.runRecord.status}, and only a failed or partly applied run runs again.` : context.followed ? "A later format migration run already follows this one." : null;
 
 const MIGRATION_RUN_RERUN = {
   id: "migration-run.rerun",
@@ -1203,8 +1730,409 @@ const MACHINE_PRISM_RUNS = {
   }
 };
 
+// ---- Project and workspace settings ----
+
+// The settings screen changes project-wide settings in the record store, and the workspace settings window checks and saves a workspace's whole change at once:
+// the name and the project-wide settings in the store, and each repository's code-bound settings, committed and pushed through the clone that Prism keeps of it, never through a checkout.
+// Git runs only through settings-clone with arguments Prism builds, and no setting's value ever becomes part of a command line.
+const SETTINGS_KINDS = ["settings-project", "settings-workspace"];
+const SETTING_VALUE_LIMIT = 20000;
+const CHANGES_LIMIT = 200000;
+const NO_STORE_REASON = "This workspace has no record store, so each repository keeps its project-wide settings in its own configuration.";
+const NO_WORKSPACE = "Only a workspace of the review app has its settings window, which reads and saves its settings through the store and the clones Prism keeps.";
+
+const settingsView = () => import("../review/project-settings-view.mjs");
+const workspaceSettings = () => import("../review/workspace-settings.mjs");
+
+// The workspace of the review app whose settings a listing or an apply reads and saves, as the review app hands it over: its store's address, registrations, and clones.
+const workspaceAccess = new AsyncLocalStorage<any>();
+
+// The settings a target's key field offers, by key and label in the settings' order.
+const keyField = (keys: string[]) => choice("key", "Setting", keys.map((key) => option(key, SETTINGS.find((item) => item.key === key)!.label)), { required: true });
+const valueField = () => text("value", "Value", SETTING_VALUE_LIMIT, { multiline: true, hint: "An empty value clears the setting, so its default applies." });
+const PROJECT_KEYS = SETTINGS.filter((item) => item.kept === "project").map((item) => item.key);
+
+// What a settings target's actions read: the store revision and whether the workspace has a store, or the workspace's settings access.
+async function readSettingsTarget(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  if (parsed.kind === "settings-workspace") {
+    const access = workspaceAccess.getStore() ?? null;
+    if (!access) throw fail("unknown_target", NO_WORKSPACE);
+    return { ...parsed, root: projectRoot, access };
+  }
+  const screen = await settingsView();
+  const checkouts = await screen.settingsCheckouts(projectRoot, env);
+  const own = checkouts.find((item) => item.current) ?? checkouts[0] ?? null;
+  const root = own?.root ?? projectRoot;
+  const config = await readWorkflowConfig(root).catch(() => null);
+  const settings = await readProjectSettings(root).catch(() => null);
+  return { ...parsed, root, hasStore: (config?.workspace?.store ?? null) !== null, storeRevision: settings?.revision.store ?? null };
+}
+
+const settingsBase = {
+  target: (context: any) => context.reference,
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  after: () => null,
+  settings: true
+};
+
+const SETTINGS_SET = {
+  ...settingsBase,
+  id: "settings.set",
+  kinds: ["settings-project"],
+  label: "Change a project-wide setting",
+  group: "Project settings",
+  effect: "The change is kept in the record store and reaches everyone who shares it.",
+  fields: () => [keyField(PROJECT_KEYS), valueField()],
+  revision: (context: any) => context.storeRevision ?? "none",
+  unavailable: (context: any) => (context.hasStore ? null : NO_STORE_REASON)
+};
+
+const workspaceBase = {
+  ...settingsBase,
+  kinds: ["settings-workspace"],
+  group: "Workspace settings",
+  fields: () => [text("changes", "Changes", CHANGES_LIMIT, { multiline: true, required: true, hint: "The window's changes as JSON: { workspaceName, project, repositories }." })],
+  revision: () => "workspace",
+  unavailable: () => null,
+  workspace: true
+};
+
+const SETTINGS_CHECK = {
+  ...workspaceBase,
+  id: "settings.check",
+  label: "Check settings",
+  effect: "Checks every changed value against its rules and writes nothing."
+};
+
+const SETTINGS_SAVE = {
+  ...workspaceBase,
+  id: "settings.save",
+  label: "Save settings",
+  effect: "Writes the workspace name and the project-wide settings to the record store, and commits and pushes each repository's settings with this computer's Git credentials."
+};
+
+// Adding and removing a repository of the workspace, each asking first, since an add clones with this computer's Git credentials and a removal deletes Prism's clone.
+const repositoryBase = { ...workspaceBase, workspace: false, repositories: true };
+const REPOSITORY_ADD = {
+  ...repositoryBase,
+  id: "repository.add",
+  label: "Add repository",
+  effect: "Clones the repository into Prism's own folder with this computer's Git credentials, then registers it in the record store.",
+  fields: () => [
+    text("address", "Repository address", 2000, { required: true, hint: "The address you would clone it from, HTTPS or SSH. Your own Git access is used, so you must be able to clone it." }),
+    text("name", "Name in this workspace", 64, { required: true, hint: "How agents and pages refer to it. Taken from the address; change it if another repository already has this name." })
+  ]
+};
+const REPOSITORY_REMOVE = {
+  ...repositoryBase,
+  id: "repository.remove",
+  label: "Remove repository",
+  effect: "Ends the repository's registration in the record store, keeping its records, and deletes Prism's own clone of its code.",
+  fields: () => [text("name", "Repository", 64, { required: true })]
+};
+
+// A settings action's input: exactly the fields it takes, a key among those the target offers, and a value kept as written, the empty value meaning null.
+function settingsInput(definition: any, context: any, input: any) {
+  const fields = definition.fields(context);
+  if (!isRecord(input)) throw invalid(null, `The input maps field names to values: ${fields.map((item: any) => item.name).join(", ") || "none"}.`, "The input must be an object of field values.");
+  for (const name of Object.keys(input)) {
+    if (!fields.some((item: any) => item.name === name)) throw invalid(name, `The action takes ${fields.map((item: any) => item.name).join(", ") || "no fields"}.`, `The action has no field ${name}.`);
+  }
+  const key = input.key;
+  if (typeof key !== "string" || !SETTINGS.some((item) => item.key === key)) throw fail("setting_unknown", `${typeof key === "string" ? key : "The key"} is not a Prism setting.`, { key: typeof key === "string" ? key : null });
+  if (!fields[0].options.some((item: any) => item.value === key)) throw fail("setting_unknown", `${key} cannot be changed here, because it is kept in each repository's configuration.`, { key });
+  const value = input.value;
+  if (value !== undefined && value !== null && typeof value !== "string") throw invalid("value", "Text.", "Value must be text.");
+  if (typeof value === "string" && value.length > SETTING_VALUE_LIMIT) throw invalid("value", `Text of at most ${SETTING_VALUE_LIMIT} characters.`, `Value takes at most ${SETTING_VALUE_LIMIT} characters.`);
+  return { key, value: typeof value === "string" && value !== "" ? value : null };
+}
+
+// A refusal of the settings modules as an action refusal with its own code, the key, rule, and line it names, and no path of this machine.
+function settingsRefusal(error: any) {
+  if (error?.name === "ActionError") return error;
+  if (error?.name === "ArtifactError" && typeof error.code === "string") return storeRefusal(error);
+  if (typeof error?.code !== "string" || !["ProjectSettingsError", "SettingError", "ConfigError", "ComponentError", "ProjectRecordError", "SettingsGitError", "ConversionError"].includes(error.name)) return error;
+  const data = error.data ?? {};
+  const details: any = {};
+  for (const name of ["key", "rule", "line"]) {
+    const found = data[name] ?? error[name];
+    if (found !== undefined) details[name] = found;
+  }
+  return fail(error.code, withoutCredentials(error.message), details);
+}
+
+/**
+ * Apply settings.set: check the revision, availability, and the input, in that order, then change the store's record.
+ * Answers { applied, actions, settings }, settings being { diff, commit, branch, pushed, takesEffect }.
+ */
+async function applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env }: { projectRoot: string; parsed: any; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  if (definition.workspace) return applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env });
+  if (definition.repositories) return applyRepositoryChange({ definition, read, request, entryOf });
+  const screen = await settingsView();
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The project-wide settings changed since the page read them.", { current });
+  if (!current.available) throw fail("action_unavailable", current.reason, { reason: current.reason, current });
+  const values: any = settingsInput(definition, read, request.input);
+  const settings: any = { diff: null, commit: null, branch: null, pushed: null, takesEffect: null };
+  let before: any = null;
+  let after: any = null;
+  try {
+    const found = SETTINGS.find((item) => item.key === values.key)!;
+    const value = checkSetting(found, values.value) as string | string[] | null;
+    // The value before is the store record's own, never a Markdown checkout's file value, and null where the record holds none.
+    const { record } = await readProjectRecord(read.root);
+    if (values.key === "project.tracker.kind" || values.key === "project.tracker.address") {
+      const held = storeProjectSettings(record);
+      const now = (key: string) => key === values.key ? value : held.find((item) => item.key === key)!.value;
+      checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address"));
+    }
+    before = record && Object.hasOwn(record.settings, values.key) ? record.settings[values.key] : null;
+    await writeProjectRecord(read.root, { expectedRevision: read.storeRevision, changes: [{ key: values.key, value }], via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the page read them.", { current }) });
+    after = { key: values.key, value };
+    before = { key: values.key, value: before };
+  } catch (error) {
+    throw settingsRefusal(error);
+  }
+  const applied = await entryOf({ current: { ...current, value: before }, after }, read);
+  settings.takesEffect = (await screen.runningSessions(projectRoot, env)).notice;
+  const actions = (await listActions({ projectRoot, target: parsed.reference, env })).actions;
+  return { applied, actions, settings };
+}
+
+// ---- The workspace settings window's check and save ----
+
+const badRequest = (message: string) => fail("invalid_request", message);
+const exactKeys = (value: any, allowed: string[], required: string[] = []) => isRecord(value) && Object.keys(value).every((key) => allowed.includes(key)) && required.every((key) => Object.hasOwn(value, key));
+const settingRefused = (repository: string | null, key: string, rule: string, message: string) => fail("setting_invalid", message, { repository, key, rule });
+const REPOSITORY_SETTING_KEYS = ["verification", "components"];
+
+/**
+ * The changes field read into its form, { workspaceName, project, repositories }, each part only when given: a field, key, repository, or value of another form
+ * throws invalid_request, before any value is checked against its rules.
+ */
+function readChanges(input: any, registered: Set<string>) {
+  if (!exactKeys(input, ["changes"], ["changes"])) throw badRequest("The input takes one field, changes, a JSON text of the window's changes.");
+  if (typeof input.changes !== "string" || input.changes.length > CHANGES_LIMIT) throw badRequest(`changes is a JSON text of at most ${CHANGES_LIMIT} characters.`);
+  let changes: any;
+  try { changes = parseStoreJson(input.changes); } catch { throw badRequest("changes is not valid JSON, or nests deeper than Prism reads."); }
+  if (!exactKeys(changes, ["workspaceName", "project", "repositories"])) throw badRequest("changes is { workspaceName?, project?, repositories? }.");
+  if (changes.workspaceName !== undefined && !(exactKeys(changes.workspaceName, ["revision", "value"], ["revision", "value"]) && typeof changes.workspaceName.revision === "string" && (typeof changes.workspaceName.value === "string" || changes.workspaceName.value === null))) {
+    throw badRequest("workspaceName is { revision, value }, value the name as text or null.");
+  }
+  if (changes.project !== undefined) {
+    const project = changes.project;
+    if (!exactKeys(project, ["revision", "settings"], ["revision", "settings"]) || typeof project.revision !== "string" || !isRecord(project.settings)) throw badRequest("project is { revision, settings }, settings mapping project-wide keys to values.");
+    for (const key of Object.keys(project.settings)) if (!PROJECT_KEYS.includes(key)) throw badRequest(`${key} is not a project-wide setting.`);
+  }
+  if (changes.repositories !== undefined) {
+    if (!Array.isArray(changes.repositories)) throw badRequest("repositories lists { name, revision, settings, convert, push }.");
+    const seen = new Set<string>();
+    for (const item of changes.repositories) {
+      if (!exactKeys(item, ["name", "revision", "settings", "convert", "push"], ["name", "revision", "settings"]) || typeof item.name !== "string" || typeof item.revision !== "string" || !isRecord(item.settings)) {
+        throw badRequest("Each repository is { name, revision, settings, convert, push }.");
+      }
+      if (!registered.has(item.name)) throw badRequest(`The workspace registers no repository ${JSON.stringify(item.name)}.`);
+      if (seen.has(item.name)) throw badRequest(`The repository ${item.name} is listed twice.`);
+      seen.add(item.name);
+      for (const key of Object.keys(item.settings)) if (!REPOSITORY_SETTING_KEYS.includes(key)) throw badRequest(`${key} is not a setting the window changes in a repository.`);
+      if (item.convert !== undefined && typeof item.convert !== "boolean") throw badRequest("convert is true or false.");
+      if (item.push !== undefined && item.push !== "default" && item.push !== "new-branch") throw badRequest("push is default or new-branch.");
+    }
+  }
+  return {
+    workspaceName: changes.workspaceName ?? null,
+    project: changes.project ?? null,
+    repositories: (changes.repositories ?? []).map((item: any) => ({ name: item.name, revision: item.revision, settings: item.settings, convert: item.convert === true, push: item.push ?? "default" }))
+  };
+}
+
+// A workspace name as the roadmap keeps it, its spaces folded, the empty name clearing it; a name the roadmap's rule refuses throws setting_invalid.
+async function checkedWorkspaceName(value: string | null) {
+  const name = (value ?? "").trim().replace(/\s+/g, " ");
+  if (!name) return null;
+  const problem = workspaceNameProblem(name);
+  if (problem) throw settingRefused(null, "workspaceName", "workspace_name", problem.replace("workspaceName", "The workspace name"));
+  return name;
+}
+
+// The project-wide values checked by their rules, the tracker's address against the kind the settings hold after the change.
+function checkedProjectValues(settings: Record<string, unknown>, record: any) {
+  const values = new Map<string, any>();
+  for (const [key, value] of Object.entries(settings)) {
+    try { values.set(key, checkSetting(SETTINGS.find((item) => item.key === key)!, value)); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  if (values.has("project.tracker.kind") || values.has("project.tracker.address")) {
+    const held = storeProjectSettings(record);
+    const now = (key: string) => values.has(key) ? values.get(key) : held.find((item) => item.key === key)!.value;
+    try { checkTracker(SETTINGS.find((item) => item.key === "project.tracker.address")!, now("project.tracker.kind"), now("project.tracker.address")); }
+    catch (error) {
+      if (error?.name !== "SettingError") throw error;
+      throw settingRefused(null, error.key, error.rule, error.message);
+    }
+  }
+  return values;
+}
+
+// A repository's values checked by their rules and against the configuration they would produce at its clone's default branch tip, which a check reads without fetching.
+async function checkRepositoryValues(access: any, change: any, record: any) {
+  const [{ plannedSave, checkedRepositoryValues }, { configurationAt, defaultTip }] = await Promise.all([import("./settings-writes.mjs"), import("./settings-clone.mjs")]);
+  const refused = (error: any) => {
+    if (error?.name === "SettingError") return settingRefused(change.name, error.key, error.rule, error.message);
+    if (error?.name === "ProjectSettingsError" || error?.name === "ComponentError") return settingRefused(change.name, error.data?.key ?? REPOSITORY_SETTING_KEYS.find((key) => Object.hasOwn(change.settings, key)) ?? null, error.code, withoutCredentials(error.message));
+    return error;
+  };
+  try { checkedRepositoryValues(change.settings); } catch (error) { throw refused(error); }
+  const clone = await access.clone(change.name);
+  const tip = clone ? await defaultTip(clone) : null;
+  if (!tip) return;
+  const files = await configurationAt(clone, tip.tip).catch(() => null);
+  if (!files || files.unsafe) return;
+  try {
+    await plannedSave({ name: change.name, address: access.address(), yaml: files.yaml, markdown: files.markdown, record, settings: change.settings, convert: change.convert });
+  } catch (error) {
+    throw refused(error);
+  }
+}
+
+// The confirmation that a save holding a repository asks for, naming the repositories and their distinct default branches in the request's order.
+async function saveConfirmation(access: any, repositories: any[]) {
+  const { defaultTip } = await import("./settings-clone.mjs");
+  const branches: string[] = [];
+  for (const change of repositories) {
+    const clone = await access.clone(change.name);
+    const tip = clone ? await defaultTip(clone) : null;
+    const branch = tip?.branch ?? "its default branch";
+    if (!branches.includes(branch)) branches.push(branch);
+  }
+  return `Prism commits and pushes the settings of ${repositories.map((change) => change.name).join(", ")} to ${branches.join(", ")} with this computer's Git credentials.`;
+}
+
+// The workspace name written to the store's roadmap record as update_roadmap's set_workspace_name writes it, while its revision is still the one the window read:
+// saved, or stale_revision when the name changed; a roadmap that moved for another reason meanwhile is read again, a few times at most.
+async function saveWorkspaceName(root: string, revision: string, name: string | null, settingsRead: any) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await settingsRead.workspaceNameOf(root)).revision !== revision) return "stale_revision";
+    const roadmap = await readRoadmapRecord(root);
+    try {
+      await updateRoadmap({ projectRoot: root, expectedRevision: roadmap.revision, actor: "review-app", operations: [{ op: "set_workspace_name", name: name ?? "" }] });
+      return "saved";
+    } catch (error) {
+      if (error?.code !== "revision_conflict") throw storeRefused(error) ? storeRefusal(error) : error;
+    }
+  }
+  return "stale_revision";
+}
+
+/**
+ * Apply settings.check or settings.save of the workspace settings window. Both read the changes' form and check every value first, refusing the whole request
+ * with setting_invalid and { repository, key, rule, message } at the first value that breaks a rule. check then answers problems: [] and writes nothing.
+ * save asks for confirmation when the request holds a repository, then writes the name and the project-wide settings to the store, each against its own revision,
+ * and handles each repository on its own, so one repository's outcome never stops another's. Answers the action result plus problems, or save
+ * { workspaceName, project, repositories, takesEffect }.
+ */
+async function applyWorkspaceSettings({ projectRoot, definition, read, request, entryOf, env }: { projectRoot: string; definition: any; read: any; request: any; entryOf: any; env: NodeJS.ProcessEnv }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const access = read.access;
+  const registered = new Set<string>((await access.registrations()).keys());
+  const changes = readChanges(request.input, registered);
+  const settingsRead = await workspaceSettings();
+  const project = await settingsRead.projectRecordOf(read.root);
+  const name = changes.workspaceName ? await checkedWorkspaceName(changes.workspaceName.value) : null;
+  const projectValues = changes.project ? checkedProjectValues(changes.project.settings, project.record) : new Map();
+  for (const change of changes.repositories) await checkRepositoryValues(access, change, project.record);
+  if (definition.id === "settings.check") return { applied: null, actions: [view(definition, read)], problems: [] };
+  if (changes.repositories.length && request.confirmed !== true) {
+    const message = await saveConfirmation(access, changes.repositories);
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  const save: any = { workspaceName: "unchanged", project: "unchanged", repositories: [], takesEffect: null };
+  if (changes.workspaceName) save.workspaceName = await saveWorkspaceName(read.root, changes.workspaceName.revision, name, settingsRead);
+  if (changes.project) {
+    const expected = changes.project.revision === "none" ? null : changes.project.revision;
+    const stored: { key: string; value: any }[] = [...projectValues].map(([key, value]) => ({ key, value }));
+    // A kind that is set replaces the legacy system text the record holds, so a cleared kind is not read from that text again.
+    if (projectValues.has("project.tracker.kind") && project.record && Object.hasOwn(project.record.settings, "project.tracker.system")) stored.push({ key: "project.tracker.system", value: null });
+    if ((project.record ? project.revision : "none") !== changes.project.revision) save.project = "stale_revision";
+    else if (stored.length) {
+      try {
+        await writeProjectRecord(read.root, { expectedRevision: expected, changes: stored, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed since the window read them.") });
+        save.project = "saved";
+      } catch (error) {
+        if (error?.code !== "stale_revision") throw settingsRefusal(error);
+        save.project = "stale_revision";
+      }
+    } else save.project = "saved";
+  }
+  const { saveRepositorySettings } = await import("./settings-clone.mjs");
+  for (const change of changes.repositories) {
+    const record = (await settingsRead.projectRecordOf(read.root)).record;
+    const entry = async () => settingsRead.repositoryEntry(access, change.name, (await access.registrations()).get(change.name) ?? [], (await settingsRead.projectRecordOf(read.root)).record);
+    const clone = await access.clone(change.name);
+    if (!clone) {
+      const state = await access.state(change.name);
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(state.message ?? `Prism keeps no clone of ${change.name} yet, so it cannot save its settings.`), current: null });
+      continue;
+    }
+    // A conversion's project-wide values join the store only where it still holds none, as a convert writes them.
+    const writeStore = async (stored: { key: string; value: any }[]) => {
+      const now = await readProjectRecord(read.root);
+      const missing = stored.filter((item) => !now.record || !Object.hasOwn(now.record.settings, item.key));
+      if (missing.length) await writeProjectRecord(read.root, { expectedRevision: now.revision, changes: missing, via: "review-app", stale: () => fail("stale_revision", "The project-wide settings changed meanwhile.") });
+    };
+    try {
+      save.repositories.push(await saveRepositorySettings({ clone, change, address: access.address(), record, current: entry, writeStore, directory: access.directory }));
+    } catch (error) {
+      save.repositories.push({ name: change.name, outcome: "push_failed", commit: null, branch: null, link: null, reason: withoutCredentials(String(error?.message ?? error)), current: null });
+    }
+  }
+  // The notice tells when a saved change takes effect, so it comes with every save that changed something, and a save that changed nothing gives none.
+  const changed = save.workspaceName === "saved" || save.project === "saved" || save.repositories.some((item: any) => item.outcome === "saved" || item.outcome === "pushed_branch");
+  save.takesEffect = changed ? (await settingsView()).SETTINGS_NOTICE : null;
+  const applied = await entryOf({ current: { ...current, value: null }, after: { workspaceName: save.workspaceName, project: save.project, repositories: save.repositories.map((item: any) => ({ name: item.name, outcome: item.outcome, commit: item.commit, branch: item.branch })) } }, read);
+  return { applied, actions: [view(definition, read)], save };
+}
+
+/**
+ * Apply repository.add or repository.remove of the workspace settings window: check the input before any Git command, ask for confirmation,
+ * then clone and register, or end the registration. An add answers the action result plus repository, the repository's entry of the window's read.
+ */
+async function applyRepositoryChange({ definition, read, request, entryOf }: { definition: any; read: any; request: any; entryOf: any }) {
+  const current = view(definition, read);
+  if ((request.revision ?? null) !== current.revision) throw fail("stale_revision", "The window's revision is workspace.", { current });
+  const values: any = readInput(current.fields, request.input);
+  const repositories = await import("../review/workspace-repositories.mjs");
+  const name = String(values.name ?? "").trim();
+  if (definition.id === "repository.add") {
+    const address = String(values.address ?? "").trim();
+    await repositories.checkAdd({ projectRoot: read.root, address, name, fail });
+    if (request.confirmed !== true) {
+      const message = `Prism clones ${address} with this computer's Git credentials and adds it to this workspace as ${name}.`;
+      throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+    }
+    const repository = await repositories.addRepository({ projectRoot: read.root, access: read.access, address, name, fail });
+    const applied = await entryOf({ current: { ...current, value: null }, after: { repository: name, address } }, read);
+    return { applied, actions: [view(definition, read)], repository };
+  }
+  await repositories.checkRemove({ projectRoot: read.root, name, fail });
+  if (request.confirmed !== true) {
+    const message = `Prism removes ${name} from this workspace. Its records stay, and Prism deletes its own copy of ${name}'s code.`;
+    throw fail("confirmation_required", message, { confirm: { field: null, values: [], message } });
+  }
+  await repositories.removeRepository({ projectRoot: read.root, access: read.access, name, fail });
+  const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
+  return { applied, actions: [view(definition, read)] };
+}
+
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_RERUN, ARTIFACT_COMMENT, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -1213,7 +2141,7 @@ function view(definition: any, context: any) {
   const reason = context.shipped && !definition.ownsShipped ? shippedActionReason(context.shipped) : definition.unavailable(context);
   return {
     id: definition.id,
-    label: definition.label,
+    label: typeof definition.label === "function" ? definition.label(context) : definition.label,
     group: definition.group,
     target: definition.target(context),
     value: definition.value(context),
@@ -1255,12 +2183,26 @@ export const prismIndexer = Object.freeze({
 
 // ---- Listing ----
 
-/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names. */
-export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any }) {
+// The targets whose actions change only this computer's index, settings, or agents, so a store that refuses writes leaves them available.
+const LOCAL_TARGET_KINDS = new Set(["index", "machine", "agent"]);
+
+/** The refusal message while the project's record store holds a newer format than this process understands and the target's actions would change it, or null. */
+async function storeFormatRefusal(projectRoot: string, parsed: any) {
+  if (LOCAL_TARGET_KINDS.has(parsed.kind)) return null;
+  const check = await storeFormatOf(projectRoot).catch(() => null);
+  return check?.refused ? storeFormatMessage(check) : null;
+}
+
+/** The actions that apply to a target: { target, actions }, available or not; reads, when given, answers the record reads that listingReads names, and while the store refuses writes, each store action is unavailable with the refusal as its reason. */
+export async function listActions({ projectRoot, target, indexer = prismIndexer, env = process.env, checkouts = null, reads = null, workspace = undefined }: { projectRoot: string; target: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; reads?: any; workspace?: any }): Promise<{ target: string; actions: any[] }> {
+  // workspace, given by the review app, is the access to a workspace's store and clones that its settings window's actions read and save through.
+  if (workspace !== undefined) return workspaceAccess.run(workspace, () => listActions({ projectRoot, target, indexer, env, checkouts, reads }));
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
   const context = await listingReads.run(reads ?? {}, () => readTarget(projectRoot, parsed, indexer, undefined, env, checkouts));
-  return { target, actions: definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context)) };
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  const actions = definitionsFor(parsed.kind).filter((definition: any) => definition.listed !== false).map((definition) => view(definition, context));
+  return { target, actions: refusal === null ? actions : actions.map((item: any) => ({ ...item, available: false, reason: refusal })) };
 }
 
 // ---- Input ----
@@ -1359,7 +2301,7 @@ function sameValue(left: any, right: any): boolean {
 }
 
 // The author is what the applying checkout's Git configuration claims, with the checkout's label on this host; nothing checks it.
-// A comment on a store artifact is the store's change, so its author is what the Git configuration of the store's clone claims, or the checkout's where the clone names no user.
+// A note on a store artifact is the store's change, so its author is what the Git configuration of the store's clone claims, or the checkout's where the clone names no user.
 async function authorOf(projectRoot: string, { store = false }: any = {}) {
   const clone = store ? await recordStoreOf(projectRoot).then((found) => found.external ? found.base : null, () => null) : null;
   const read = async (where: any, key: any) => {
@@ -1388,16 +2330,34 @@ async function check(definition: any, context: any, { revision, input, confirmed
   if (current.confirm && (current.confirm.field === null || current.confirm.values.includes(values[current.confirm.field] ?? null)) && confirmed !== true) {
     throw fail("confirmation_required", current.confirm.message, { confirm: current.confirm });
   }
-  return { current, after };
+  return { current, after, values };
 }
 
 /**
  * Applies one action to a target: { applied, actions }, where applied is the history entry or null for an unchanged value, and actions the target's listing after it;
- * an approval's or a comment's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a comment's result names its stored comment's id as comment.
+ * an approval's or a note's result also names its artifact as artifact { path, scope }, since its entry belongs to no initiative, and a note action's result names the note it touched as note.
  */
-export async function applyAction({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
+export async function applyAction(request: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any; workspace?: any }): Promise<any> {
+  if (request.workspace !== undefined) {
+    const { workspace, ...rest } = request;
+    return workspaceAccess.run(workspace, () => applyAction(rest));
+  }
+  const parsed = parseTarget(request.target);
+  // An answer and a continuation of one gate run one after another on this computer, each reading the gate after the one before it,
+  // so a second press, also from another checkout that shares the gate's records, never continues the same answer twice or writes
+  // its refusal over the first's started continuation.
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.continue")) {
+    return serializeContinuation(request.projectRoot, gateKey(parsed) as any, () => applyActionNow(request));
+  }
+  return applyActionNow(request);
+}
+
+async function applyActionNow({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }: { projectRoot: string; target: string; action: any; input: any; revision: string; confirmed: any; via?: string; indexer?: any; env?: NodeJS.ProcessEnv; checkouts?: any }) {
   const parsed = parseTarget(target);
   if (!parsed) throw unknownTarget(target);
+  // A store that refuses writes refuses a store action before its revision or input is checked, so the page learns why at once and nothing changes.
+  const refusal = await storeFormatRefusal(projectRoot, parsed);
+  if (refusal !== null) throw fail("store_format_newer", refusal);
   const definition: any = definitionsFor(parsed.kind).find((item) => item.id === action);
   const readOptions = runOptionsReader(projectRoot, env);
   const read = await readTarget(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions);
@@ -1410,13 +2370,17 @@ export async function applyAction({ projectRoot, target, action, input, revision
     before: checked.current.value,
     after: checked.after,
     at: new Date().toISOString(),
-    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" }),
+    by: await authorOf(projectRoot, { store: parsed.kind === "artifact" || parsed.kind === "note" || parsed.kind === "note-gate" }),
     via: typeof via === "string" && via ? via : "review-app"
   });
+  if (definition.settings) return applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
   let applied = null;
-  // The comment as stored, whose id names its own file, so the review app hands it to another checkout's tabs by reading that one file.
-  let stored = null;
+  // This computer's claim on continuing an answer, written before the answer is recorded: { record, previous }, and where the answer goes.
+  let claim: any = null;
+  let goal: any = null;
+  // The ids that a note action touched, { note, reply? }.
+  let stored: any = null;
   if (parsed.kind === "approval") {
     // An ambiguous id is refused before any other check, whatever revision and input the request holds.
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
@@ -1434,6 +2398,10 @@ export async function applyAction({ projectRoot, target, action, input, revision
     }
     // An approval records who gave it, so a checkout whose Git names no user is refused rather than recording an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who approved; set one with git config user.name and answer again.");
+    // Where the answer goes is checked before anything is recorded, and the continuation is claimed before the answer is recorded,
+    // and an answer that is refused puts the earlier record back.
+    goal = definition.id === "gate.answer" ? claimedGoal(read, read.targeting ?? null, checked!.values.goesTo ?? null, await hereOf(read, env)) : null;
+    if (continuesHere(read)) claim = await claimContinuation(projectRoot, { gate: parsed.gate }, applied.id, env, { target: goalTarget(goal) });
     // The store update repeats the gate and version checks under the artifact lock, so a change that lands after the read above is refused, never overwritten.
     await answerArtifactApproval(projectRoot, { path: gate.artifact.path, scope: gate.artifact.scope, id: gate.id, choice: checked!.after.choice, note: checked!.after.note, by: { name: applied.by.name, host: os.hostname() }, entry: applied }).catch((error) => {
       if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
@@ -1443,44 +2411,99 @@ export async function applyAction({ projectRoot, target, action, input, revision
       // An approval that would leave the file breaking its format conflicts with the file as it is, and the gate stays pending.
       if (error?.code === "artifact_nonconforming") throw fail("artifact_nonconforming", error.message, { reason: error.message, artifacts: error.artifacts });
       throw storeRefused(error) ? storeRefusal(error) : error;
+    }).catch(async (error) => {
+      if (claim) await restoreContinuation(projectRoot, { gate: parsed.gate }, claim.record, claim.previous).catch(() => {});
+      throw error;
     });
-  } else if (parsed.kind === "artifact") {
+  } else if (parsed.kind === "note-gate") {
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
-    // A comment records who wrote it, so a checkout whose Git names no user is refused rather than storing an anonymous one.
-    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the comment cannot record who wrote it; set one with git config user.name and comment again.");
-    // The store write repeats the artifact and version checks under the artifact lock, so a change that lands after the read above is refused as stale.
+    const withdrawn = definition.id === "gate.withdraw";
+    // An answer records who gave it and marks the note addressed by them, so a checkout whose Git names no user is refused rather than recording an anonymous one.
+    if (!applied.by.name) throw fail("author_unknown", `Git names no user.name for this checkout, so the ${withdrawn ? "withdrawal" : "answer"} cannot record who gave it; set one with git config user.name and try again.`);
+    // Where the answer goes is checked before anything is recorded, and the continuation is claimed before the answer is recorded,
+    // and an answer that is refused puts the earlier record back, as an approval's does.
+    const key = gateKey(read);
+    goal = withdrawn ? null : claimedGoal(read, read.targeting ?? null, checked!.values.goesTo ?? null, await hereOf(read, env));
+    if (!withdrawn && continuesHere(read)) claim = await claimContinuation(projectRoot, key as any, applied.id, env, { target: goalTarget(goal) });
+    // The store write repeats the gate's state and the note's newest change under the artifact lock, so an answer that lands after the read above is refused, never overwritten.
+    const recorded = await answerStoreQuestion(projectRoot, {
+      label: parsed.scope, below: parsed.location, id: parsed.gate, choice: withdrawn ? null : checked!.after.choice, note: withdrawn ? null : checked!.after.note,
+      withdrawn, by: { name: applied.by.name, host: personHost() }, revision: read.revision
+    }).catch((error) => {
+      if (error?.code === "unknown_gate" || error?.code === "gate_answered") throw unknownTarget(target);
+      if (error?.code === "note_changed") throw fail("stale_revision", "The question changed since the page read it.");
+      if (error?.code === "invalid_answer") throw fail("invalid_input", error.message, { field: null });
+      if (error?.code === "note_limit") throw fail(error.code, error.message, { reason: error.message });
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    }).catch(async (error) => {
+      if (claim) await restoreContinuation(projectRoot, key as any, claim.record, claim.previous).catch(() => {});
+      throw error;
+    });
+    // The answer's history entry is the one that its change file gives every reader, as a note action's is, and the continuation record names that entry.
+    const { initiative: _initiative, artifact: _artifact, ...entry } = recorded.applied;
+    applied = entry;
+    // An answer that no wait, open asker, or launched asker reads continues its work on this computer in the same request.
+    const continued = claim ? await continueAnswer({ projectRoot, parsed, read, claimed: { ...claim.record, answer: entry.id ?? claim.record.answer }, goal, env, indexer, checkouts, readOptions, by: entry.by ?? applied.by, via: entry.via ?? via }) : null;
+    const actions = withdrawn ? [] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions, artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, note: recorded.note, ...(withdrawn ? {} : { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null }) };
+  } else if (parsed.kind === "artifact" || parsed.kind === "note") {
+    const checked = await check(definition, read, request);
+    applied = await entryOf(checked, read);
+    // A note records who wrote it, so a checkout whose Git names no user is refused rather than storing an anonymous one.
+    if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the note cannot record who wrote it; set one with git config user.name and write again.");
     const { artifact } = read;
-    stored = await commentOnArtifact(projectRoot, { path: artifact.path, location: artifact.location ?? null, label: artifact.scope.label, version: checked!.after.version, line: checked!.after.line, text: checked!.after.text, author: { name: applied.by.name, host: os.hostname().slice(0, 255) }, entry: applied }).catch((error) => {
-      if (error?.code === "artifact_not_found") throw unknownTarget(target);
-      if (error?.code === "comment_limit") throw fail("comment_limit", error.message);
-      if (error?.code === "version_conflict") throw fail("stale_revision", "The file changed since the page read it.", { current: view(definition, { ...read, artifact: { ...artifact, version: error.version ?? null } }) });
+    const author = { type: "person", name: applied.by.name, host: personHost() };
+    // The store write repeats the artifact's version or the note's newest change under the artifact lock, so a change that lands after the read above is refused as stale.
+    const written = await applyPersonNote(projectRoot, {
+      location: artifact.location, label: artifact.scope.label, version: parsed.kind === "artifact" ? checked!.after.version : null, revision: parsed.kind === "note" ? artifact.revision : null,
+      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot)
+    }).catch((error) => {
+      if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
+      if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
+      if (NOTE_INPUT_REFUSALS.has(error?.code)) throw fail(error.code, error.message, { field: null });
+      if (NOTE_CONFLICTS.has(error?.code)) throw fail(error.code, error.message, { reason: error.message });
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
+    stored = written.results[0];
+    // A person's own note or reply that was sent to sessions continues each that is not running, apart from the response; a change that a store sync brings starts nothing.
+    if (written.deliveries?.sent.length) continueDeliveries({ projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, env });
+    // The note action's history entry is the one that its change file gives every reader, so Recent changes lists it alike on this page, after a reload, and in every checkout that sees the artifact.
+    const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
+    applied = entry;
   } else if (parsed.kind === "migration-run") {
-    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw.
+    // A run's state refuses an answer or a rerun before the page's revision is compared, so an answered run reads as answered whatever the page last saw,
+    // and so does an answer to a point whose file already continues or ended.
     const reason = definition.unavailable(read);
     if (reason) throw fail(definition.unavailableCode(read), reason, { reason });
+    const answering = definition.id === "migration-run.answer" || definition.id === "migration-run.accept";
+    const closed = answering ? closedRefusal(definition, read, input) : null;
+    if (closed) throw fail("answer_closed", closed.reason, closed);
     const checked = await check(definition, read, request);
     applied = await entryOf(checked, read);
     // An answer records who gave it, so a checkout whose Git names no user is refused rather than recording an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the answer cannot record who gave it; set one with git config user.name and answer again.");
     const runRefusal = (error: any) => {
-      if (["already_answered", "run_not_asking", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (["run_not_asking", "answer_closed", "run_not_failed", "migration_run_conforming", "migration_run_closed"].includes(error?.code)) throw fail(error.code, error.message, { reason: error.message });
+      if (error?.code === "stale_revision") throw fail("stale_revision", "The run's answers changed since the page read them.");
+      if (error?.code === "invalid_input") throw fail("invalid_input", error.message, { field: error.point ?? null });
       if (error?.code === "migration_run_unknown") throw unknownTarget(target);
       throw typeof error?.code === "string" && error.name === "FormatMigrationError" ? storeRefusal(error) : error;
     };
-    if (definition.id === "migration-run.answer") {
+    if (answering) {
       const by = { name: applied.by.name, email: applied.by.email, checkout: applied.by.checkout };
-      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at }]));
-      // The record's lock repeats the answered and asking checks, so an answer that lands after the read above is refused, never overwritten.
-      await answerMigrationRun(projectRoot, parsed.run, answers, { askedAt: read.runRecord.question?.askedAt }).catch(runRefusal);
-      // The answer is recorded and the run already continues, so a continuation that cannot start fails the run with why, where the person can run it again,
-      // and the answer still succeeds rather than telling the page that it was lost.
-      await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
-        if (error?.code === "migration_run_closed") return;
-        await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
-      });
+      const accepted = definition.id === "migration-run.accept";
+      const answers = Object.fromEntries(Object.entries<any>(checked!.after).map(([id, answer]) => [id, { ...answer, by, at: applied!.at, accepted }]));
+      // The record's lock repeats the asking, closed, and revision checks, so an answer that lands after the read above is refused, never overwritten.
+      const { continued } = await answerMigrationRun(projectRoot, parsed.run, answers, { revision: checked!.current.revision }).catch(runRefusal);
+      // Only an answer that started a group's continuation continues the run. The answer is recorded and its group already continues,
+      // so a continuation that cannot start fails the continuing groups with why, and the answer still succeeds rather than telling the page that it was lost.
+      if (continued) {
+        await continueMigrationRun(projectRoot, parsed.run, { env }).catch(async (error: any) => {
+          if (error?.code === "migration_run_closed") return;
+          await failContinuation(projectRoot, parsed.run, error?.message || String(error)).catch(() => {});
+        });
+      }
     } else {
       await rerunMigration(projectRoot, parsed.run, { name: applied.by.name, email: applied.by.email }, { env }).catch(runRefusal);
       // The new run's session launches apart from the call; the action waits for it to start, as continuing a run does, so nothing of the launch lands after the response.
@@ -1511,28 +2534,140 @@ export async function applyAction({ projectRoot, target, action, input, revision
     }
   } else {
     // The checks repeat under the state lock on the state it holds, so a change that lands between the read above and the write is never overwritten.
-    const written = await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination: any) => {
+    // guard, which a work item's kill passes, refuses an answer under the state's lock before anything is recorded.
+    const record = async (guard?: (after: any, coordination: any) => Promise<void>) => (await recordPersonAction({ projectRoot, initiative: parsed.initiative, prepare: async (coordination: any) => {
       const context = await readTarget(projectRoot, parsed, indexer, coordination, env, checkouts, readOptions);
+      // Where an answer can go is read with the page's listing, outside the state lock, so the answer is checked against the same targets.
+      if (definition.id === "gate.answer") context.targeting = read.targeting ?? null;
       const checked = await check(definition, context, request);
       if (!checked) return null;
+      if (guard) await guard(checked.after, coordination);
+      // An unavailable target is refused before anything is recorded, and whose the gate is comes from this read, which decides the claim.
+      if (definition.id === "gate.answer") goal = claimedGoal(context, read.targeting ?? null, checked.values.goesTo ?? null, await hereOf(context, env));
       const entry = await entryOf(checked, context);
+      // The continuation is claimed before the answer is recorded; the first claim keeps the record it replaced, so a refusal puts that back.
+      if (definition.id === "gate.answer" && continuesHere(context)) {
+        const claimed = (await claimContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, entry.id, env, { target: goalTarget(goal) }))!;
+        claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
+      }
       return { entry, ...definition.change(context, checked.after) };
-    }, env });
-    applied = written.entry;
+    }, env })).entry;
+    // An answer to a work item's question is recorded on the question in the same action, so the shaping record holds what the person said,
+    // and an answer to a work item's ready, merge, split, or kill gate applies its proposal in the same action, so no agent applies a choice the person did not make;
+    // an answer to a kill's gates that withdraws or declines an artifact still in use, or kills before every artifact is answered or without a reason, is refused and records nothing.
+    try {
+      applied = parsed.kind === "gate" && definition.id === "gate.answer"
+        ? await recordWorkItemAnswer({ projectRoot, item: parsed.initiative, gate: parsed.gate, write: record })
+        : await record();
+    } catch (error) {
+      if (claim) await restoreContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, claim.record, claim.previous).catch(() => {});
+      throw error;
+    }
+    // An answer that changed nothing records nothing, so its claim goes back too.
+    if (claim && !applied) {
+      await restoreContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, claim.record, claim.previous).catch(() => {});
+      claim = null;
+    }
   }
+  // An answer that no wait, open asker, or launched asker reads continues its work on this computer in the same request.
+  const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, goal, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
   // An answered approval gate leaves its artifact's pending gates, so its target has no actions left, and the result names the artifact the answer applied to.
-  if (parsed.kind === "approval") return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope } };
-  // A comment leaves its artifact unchanged, so the target lists its action again, and the result names the artifact it commented on.
-  if (parsed.kind === "artifact") return { applied, actions: [view(definition, read)], artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, comment: stored.id };
+  if (parsed.kind === "approval") {
+    return { applied, actions: [], artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, ...(definition.id === "gate.answer" ? { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null } : {}) };
+  }
+  // A note leaves its artifact unchanged, so the target lists its actions again, and the result names the artifact and the note it wrote.
+  if (parsed.kind === "artifact" || parsed.kind === "note") {
+    const actions = parsed.kind === "artifact" ? [view(definition, read)] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied, actions, artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, note: stored.note };
+  }
   // A withdrawn gate leaves the pending gates, so its target has no actions left.
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
   const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
   // An answer to a gate that a launched session of this machine asked is recorded for that session, which it may resume.
   if (parsed.kind === "gate") {
-    const launch = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;
-    return { applied, actions, launch };
+    const asked = applied ? await answerLaunchGate({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, entry: applied.id, env }).catch(() => null) : null;
+    return { applied, actions, launch: asked ?? continued?.launch ?? null, ...(definition.id === "gate.answer" ? { continuation: continued?.continuation ?? null } : {}) };
   }
   return { applied, actions };
+}
+
+// The history entry that a continuation which starts, sends, or fails adds to the gate's initiative, naming no session id.
+function continueHistory({ projectRoot, reference, initiative, by, via }: { projectRoot: string; reference: string; initiative: string | null; by: any; via: string }) {
+  return async (outcome: any) => {
+    if (initiative === null || !["delivered", "started", "failed"].includes(outcome.state)) return;
+    const entry = { id: randomBytes(16).toString("hex"), action: "gate.continue", target: reference, before: null, after: { continuation: outcome.kind, state: outcome.state, launch: outcome.launch?.id ?? null }, at: new Date().toISOString(), by, via };
+    // The continuation already took effect, so a history entry that cannot be recorded leaves it as it is.
+    await recordPersonAction({ projectRoot, initiative, prepare: async () => ({ entry }) }).catch(() => {});
+  };
+}
+
+/**
+ * Continues an answer that waits for this computer, as its review app does each time it lists Attention and after each store sync:
+ * the answered gate's record must count as pending, name this computer as its target, and have been sent by this computer by its
+ * machine id or Claude account, while no wait holds the gate and its asker is neither open nor launched. It continues with the
+ * target's kind alone, after a claim that the store's remote confirms, and a kind that does not apply here fails with its reason.
+ * A record that another computer sent starts nothing here. Answers the continuation, or null where nothing continued.
+ */
+export async function continueTargeted({ projectRoot, reference, env = process.env }: { projectRoot: string; reference: string; env?: NodeJS.ProcessEnv }) {
+  const parsed = parseTarget(reference);
+  if (!parsed || (parsed.kind !== "gate" && parsed.kind !== "approval" && parsed.kind !== "note-gate")) return null;
+  const key: any = gateKey(parsed);
+  return serializeContinuation(projectRoot, key, async () => {
+    const context: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
+    if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    const record = context.continuationRecord ?? null;
+    if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
+    const kind = record.target.kind;
+    const c = context.continuation;
+    const reason = kind === "wake" ? wakeReason(context, c) : kind === "resume" ? resumeReason(context, c) : newSessionReason(c);
+    // Only an answer that one of the person's computers sent starts anything here; any record whose kind does not apply here fails with why.
+    const sentHere = partyIsHere(record.sentBy, { machineId: context.machine.id, account: await thisClaudeAccount(env).catch(() => null) });
+    if (!sentHere && reason === null) return null;
+    // The remote confirms every claim, so while the store's last sync could not reach it a look claims nothing and writes nothing;
+    // its next look after a sync that reaches the remote claims again.
+    if (!(await remoteLastReached(projectRoot))) return null;
+    // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
+    const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
+    if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+    const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
+    const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
+    return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
+  });
+}
+
+// Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
+// starts, sends, or fails adds a gate.continue entry to the history of the gate's initiative, which names no session id.
+// readAgain reads the gate after the answer, readTarget unless a caller names another.
+export async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via, readAgain = readTarget }: any) {
+  let context: any;
+  let unread: any = null;
+  if (!goalRunsHere(goal)) {
+    // A goal that runs on another computer, or for the person whose session asked, or nowhere, needs no read of the gate after the answer.
+    context = { kind: parsed.kind, reference: parsed.reference, initiative: parsed.kind === "gate" ? parsed.initiative : undefined, gate: parsed.gate, continuation: read.continuation ?? null };
+  } else if (parsed.kind === "approval" || parsed.kind === "note-gate") {
+    // An answered approval leaves its pending gates, and an answered question stays a target only while its asker or continuation is recorded,
+    // so its read before the answer, with the answer, is what the continuation reads.
+    context = { ...read, gateRecord: { ...read.gateRecord, answer: read.gateRecord.answer ?? { entry: claimed.answer } } };
+  } else {
+    context = await readAgain(projectRoot, parsed, indexer, undefined, env, checkouts, readOptions).catch((error: any) => {
+      unread = error;
+      return null;
+    });
+  }
+  const initiative = context ? context.continuation?.initiative ?? null : parsed.initiative;
+  const record = continueHistory({ projectRoot, reference: parsed.reference, initiative, by, via });
+  // A gate that cannot be read again after its answer continues by no way, so its claim finishes as failed with why, which Try again retries.
+  if (!context) return finishUnread({ projectRoot, key: gateKey(parsed), claimed, error: unread, record });
+  return continueClaimed({ projectRoot, context, env, claimed, goal: settledGoal(context, goal), record });
+}
+
+async function finishUnread({ projectRoot, key, claimed, error, record }: any) {
+  const detail = withoutCredentials(String(error?.message ?? error ?? "")).trim();
+  const reason = `Prism could not read the question again after the answer${detail ? `: ${detail}` : "."}`.slice(0, 300);
+  const outcome = { kind: null, state: "failed", reason, launch: null };
+  const at = new Date().toISOString();
+  await Promise.all([finishContinuation(projectRoot, key, claimed, { state: "failed", kind: null, reason, at }).catch(() => {}), record(outcome)]);
+  return { continuation: { kind: null, state: "failed", reason, at, machine: claimed.machine.host, launch: null }, launch: null, wake: null };
 }
 
 // A launched session's refusal answers as an action refusal with its own code and message.
@@ -1549,19 +2684,19 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const checked = await check(definition, context, request);
   let outcome;
   try {
-    outcome = await definition.launch({ projectRoot, context, env, values: checked?.after ?? null });
+    outcome = await definition.launch({ projectRoot, context, env, values: checked?.after ?? null, input: checked?.values ?? null });
   } catch (error) {
     throw launchRefusal(error);
   }
   const entry = await entryOf({ ...checked, after: outcome.after }, context);
-  const wake = outcome.wake === undefined ? {} : { wake: outcome.wake };
+  const wake = { ...(outcome.wake === undefined ? {} : { wake: outcome.wake }), ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }) };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
     await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }), env });
   } catch (error: any) {
     // A wake already posted its turn and cannot be taken back, so its result stands and the missing history entry is only a warning;
     // answering with an error would invite the person to wake the session again and post a second turn.
-    if (outcome.wake !== undefined) {
+    if (outcome.wake !== undefined || (outcome.continuation !== undefined && !outcome.started)) {
       const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
       // No entry was written, so none is named.
       return { applied: null, actions, launch: outcome.launch, ...wake, warnings: [wakeHistoryWarning(error)] };

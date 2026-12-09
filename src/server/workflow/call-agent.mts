@@ -4,6 +4,7 @@ import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { claimHolder } from "./slice-claims.mjs";
+import { codexTurnMetadata } from "./codex-turn-metadata.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // Which agent of a host session made a Prism tool call.
@@ -56,23 +57,12 @@ async function recordedUse(session: any, toolUseId: any, directory: string, now:
   }
 }
 
-function turnMetadata(meta: any) {
-  const value = meta?.["x-codex-turn-metadata"];
-  if (typeof value !== "string") return value && typeof value === "object" ? value : null;
-  try {
-    const parsed = parseStoreJson(value);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The agent of a call within its session: a Codex sub-agent thread, a Claude Code sub-agent that the hook recorded, or the session's main agent.
  * Run inside the call's session, so the hook's record is looked up under the same holder that claims use.
  */
 export async function callAgent(meta: any, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() }: any = {}) {
-  const turn = turnMetadata(meta);
+  const turn = codexTurnMetadata(meta);
   const thread = text(turn?.thread_id) ?? text(meta?.threadId);
   if (turn && thread && (text(turn.parent_thread_id) || turn.thread_source === "subagent")) return threadAgent(thread);
   if (turn || text(meta?.threadId)) return MAIN_AGENT;
@@ -87,7 +77,7 @@ export async function callAgent(meta: any, { session = claimHolder(), directory 
  * Every other call, such as one whose tool use no hook recorded, is unknown, while callAgent still counts it as the main agent's for run attribution.
  */
 export async function callAgentRole(meta: any, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() }: any = {}) {
-  const turn = turnMetadata(meta);
+  const turn = codexTurnMetadata(meta);
   if (turn) {
     if (text(turn.parent_thread_id) || turn.thread_source === "subagent") return "subagent";
     return text(turn.thread_id) ? "main" : "unknown";
@@ -97,6 +87,15 @@ export async function callAgentRole(meta: any, { session = claimHolder(), direct
   const use = toolUseId ? await recordedUse(session, toolUseId, directory, now) : null;
   if (!use) return "unknown";
   return use.agentId ? "subagent" : "main";
+}
+
+/**
+ * Whether Prism's Claude Code PreToolUse hook recorded the call's tool use for the call's claim holder less than 24 hours ago, whether the main agent's or a sub-agent's,
+ * so the call positively runs in Claude Code; a tool use id that no hook recorded, as a script's own Prism server sends, names nothing.
+ */
+export async function toolUseRecorded(meta: any, { session = claimHolder(), directory = callAgentDirectory(), now = Date.now() }: any = {}) {
+  const toolUseId = text(meta?.["claudecode/toolUseId"]);
+  return toolUseId ? (await recordedUse(session, toolUseId, directory, now)) !== null : false;
 }
 
 /** Run one tool call as its agent, so every step of the call reads the same agent. */

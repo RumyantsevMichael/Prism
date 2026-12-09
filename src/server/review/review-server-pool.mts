@@ -73,7 +73,8 @@ async function appBackedReview(client: any, projectRoot: string, { startSession,
       const answer = await client.present(projectRoot, { tabs: normalizeTabs(tabs), ...(group === undefined ? {} : { group }), ...(by ? { by } : {}), open: true });
       // The app never opens a browser; this session opens it in its own environment, with the app's grant in the fragment of only the URL it opens.
       const opened = answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false;
-      return { url: answer.url, opened, ...answer.session };
+      // A granted open that no browser took leaves the person with only the URL, which opens a tab that can only read, so the answer says so.
+      return { url: answer.url, opened, ...(answer.open && !opened ? { openFailed: true } : {}), ...answer.session };
     }, (review: any) => review.open(tabs, { ...(group === undefined ? {} : { group }), ...(by ? { by } : {}) })),
     viewerCount: async () => {
       if (!session && !former.length) return 1;
@@ -178,7 +179,13 @@ export function createReviewServerPool({ start = startReviewServer, app }: any =
     void client?.start().catch(() => {});
   }
 
-  return { get, close, register, startApp };
+  // A format migration run that a check in a personal server's session context starts is launched by the app, never by the context.
+  function launchRun(projectRoot: string, run: string, settings: Record<string, string> = {}) {
+    if (!client) return Promise.reject(new Error("No review app launches runs for this session."));
+    return client.launchRun(projectRoot, run, settings);
+  }
+
+  return { get, close, register, startApp, launchRun };
 }
 
 /** prism review --workspaces opens the review app's root, its workspace list, with a write grant, from any folder; it needs the shared review app. */
@@ -188,7 +195,7 @@ export async function startWorkspacesReview({ env = process.env, openBrowser: br
   try {
     const answer = await client.presentRoot();
     const opened = answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false;
-    return { url: answer.url, opened };
+    return { url: answer.url, opened, ...(answer.open && !opened ? { openFailed: true } : {}) };
   } finally {
     await client.close();
   }

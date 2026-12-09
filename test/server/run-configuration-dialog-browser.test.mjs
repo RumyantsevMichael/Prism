@@ -8,6 +8,8 @@ import { startActionReview } from "./fixtures/review-actions.mjs";
 import { INITIATIVE, runOptionsFixture } from "./fixtures/run-options-hosts.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
+const posixDialogs = process.platform === "win32" ? "the stub dialogs are POSIX scripts" : false;
+
 // Requirements: docs/requirements/launch-run-configuration.md §1, §2, §3, §12, §15, §17.
 // Launch on an initiative page opens one run configuration dialog: the latest run, the host, every initiative setting, and the
 // model choices, filled with the initiative's values; confirming saves them as the initiative's settings and then launches.
@@ -15,7 +17,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-r
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 
 const TARGET = `initiative:${INITIATIVE}`;
 const KINDS = ["Coordinator", "Design and implementation", "Code review", "Security review", "Design gate summary"];
@@ -57,7 +58,7 @@ const ready = (dialog, label) => settled(() => picker(dialog, label).evaluate((e
 const enabled = (locator) => locator.evaluate((element) => !element.hasAttribute("disabled") && element.getAttribute("aria-disabled") !== "true");
 const launchesOf = async (s) => (await fetch(`${s.base}/api/launches`)).json().then((body) => body.launches ?? []);
 
-test("clause 1: Launch opens one dialog with the host, how the run works, and the models, and starts nothing until the person confirms", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 1: Launch opens one dialog with the host, how the run works, and the models, and starts nothing until the person confirms", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t);
   await s.open();
   assert.equal(await s.page.getByRole("dialog", { name: "Launch an orchestration" }).count(), 0, "no popover of launches per host");
@@ -76,7 +77,7 @@ test("clause 1: Launch opens one dialog with the host, how the run works, and th
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 2: the dialog shows the initiative's current values, and each choice says what it does in plain words", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 2: the dialog shows the initiative's current values, and each choice says what it does in plain words", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t, {
     before: (fixture) => writeSettings(fixture.root, { autonomy: "broad", commit: "on", push: "off", continuation: "stepwise", review: "recommended", models: { "claude-code": { coordinator: { model: "fable", effort: "high" } } } })
   });
@@ -104,7 +105,7 @@ test("clause 2: the dialog shows the initiative's current values, and each choic
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 3: confirming saves every changed choice as the initiative's settings, under their confirmations, and then launches with them", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("clause 3: confirming saves every changed choice as the initiative's settings, under their confirmations, and then launches with them", { skip: skip || posixDialogs, timeout: 120000 }, async (t) => {
   const s = await runPage(t);
   await s.open();
   await pick(s.dialog, "Autonomy", "Broad");
@@ -132,11 +133,13 @@ test("clause 3: confirming saves every changed choice as the initiative's settin
   const actions = history.map((entry) => entry.action).filter(Boolean);
   assert.ok(actions.indexOf("launch.run") > actions.lastIndexOf("initiative.models"), `the settings are saved before the launch: ${JSON.stringify(actions)}`);
   await s.open();
-  assert.match(await s.dialog.locator("[data-launch-latest]").innerText(), /Latest run · Claude Code/, "the latest run leads the dialog once there is one");
+  // The dialog reads the run listing after it opens, so the latest run fills in a moment later.
+  const latest = await settled(() => s.dialog.locator("[data-launch-latest]").innerText(), (text) => /Latest run · Claude Code/.test(text));
+  assert.match(latest, /Latest run · Claude Code/, "the latest run leads the dialog once there is one");
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 4: Cancel and Escape discard the dialog's changes and launch nothing", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 4: Cancel and Escape discard the dialog's changes and launch nothing", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t, { before: (fixture) => writeSettings(fixture.root, { autonomy: "broad" }) });
   await s.open();
   await pick(s.dialog, "Autonomy", "Full");
@@ -155,7 +158,7 @@ test("clause 4: Cancel and Escape discard the dialog's changes and launch nothin
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 5: choosing another host names it on the launch button, shows its own choices, and launches it", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 5: choosing another host names it on the launch button, shows its own choices, and launches it", { skip: skip || posixDialogs, timeout: 90000 }, async (t) => {
   const s = await runPage(t, {
     before: (fixture) => writeSettings(fixture.root, { models: { codex: { provider: "openai", coordinator: { model: "gpt-5.5", effort: "high" } } } })
   });
@@ -172,20 +175,23 @@ test("clause 5: choosing another host names it on the launch button, shows its o
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 5: a host this computer lacks shows unavailable with its reason and cannot be chosen", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 5: a host this computer lacks shows unavailable with its reason and cannot be chosen", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t, { hosts: ["claude"] });
   await s.open();
   const options = await s.dialog.getByRole("radiogroup", { name: "Host" }).getByRole("radio").evaluateAll((items) => items.map((item) => [item.value, item.disabled]));
   assert.deepEqual(options, [["claude-code", false], ["codex", true]]);
-  assert.match(await s.dialog.innerText(), /Codex was not found: no codex executable on PATH\./);
+  const missing = /Codex was not found: no codex executable on PATH\./;
+  assert.match(await settled(() => s.dialog.innerText(), (text) => missing.test(text)), missing);
   assert.equal(await launchLabel(s.dialog), "Launch with Claude Code");
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 6: without any supported host the dialog says so, names the hosts Prism supports, and offers no launch", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 6: without any supported host the dialog says so, names the hosts Prism supports, and offers no launch", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t, { hosts: [] });
   await s.open();
-  assert.match(await s.dialog.innerText(), /No host that Prism supports was found on this computer\. Prism supports Claude Code and Codex\./);
+  // The dialog reads the hosts after it opens and says Loading… until then.
+  const none = /No host that Prism supports was found on this computer\. Prism supports Claude Code and Codex\./;
+  assert.match(await settled(() => s.dialog.innerText(), (text) => none.test(text)), none);
   const button = s.dialog.getByRole("button", { name: /^Launch/ });
   assert.equal(await button.count(), 1);
   assert.equal(await enabled(button), false, "the launch cannot be pressed");
@@ -195,7 +201,7 @@ test("clause 6: without any supported host the dialog says so, names the hosts P
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 7: a saved choice the host does not offer shows why and holds the launch until the person chooses an offered value", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("clause 7: a saved choice the host does not offer shows why and holds the launch until the person chooses an offered value", { skip, timeout: 120000 }, async (t) => {
   const s = await runPage(t, {
     before: (fixture) => writeSettings(fixture.root, { models: { "claude-code": { codeReview: { model: "claude-opus-3" } } } })
   });
@@ -215,7 +221,7 @@ test("clause 7: a saved choice the host does not offer shows why and holds the l
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 8: a declined launch shows its reason in the dialog and keeps it open", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: a declined launch shows its reason in the dialog and keeps it open", { skip: skip || posixDialogs, timeout: 90000 }, async (t) => {
   const s = await runPage(t);
   await s.open();
   await ready(s.dialog, "Coordinator");
@@ -227,7 +233,7 @@ test("clause 8: a declined launch shows its reason in the dialog and keeps it op
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 9: on a phone-wide window the dialog and its pickers stay inside the window", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 9: on a phone-wide window the dialog and its pickers stay inside the window", { skip, timeout: 90000 }, async (t) => {
   const s = await runPage(t, { viewport: { width: 390, height: 844 } });
   await s.open();
   await ready(s.dialog, "Design gate summary");

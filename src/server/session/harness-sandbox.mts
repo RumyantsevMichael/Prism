@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { personalContext, sessionCommandEnvironmentOf } from "../machine-environment.mjs";
 
 // Whether the harness that called verification runs its agent's commands in a sandbox.
 // A test command is code the agent may have written, and Prism runs no sandbox of its own, so verification asks the person before
@@ -29,20 +30,22 @@ export interface HarnessFacts {
 const result = (state: SandboxState, harness: string | null, source: SandboxSource, inherited = false): HarnessSandbox => ({ state, harness, source, inherited });
 
 /**
- * The calling harness's sandbox from the first source that answers: PRISM_HARNESS_SANDBOX in the server's environment, markers that
- * the server runs inside the harness's sandbox, a sandbox policy the harness sent over MCP, Claude Code's settings files, and otherwise unknown.
+ * The calling harness's sandbox from the first source that answers: PRISM_HARNESS_SANDBOX in the session's environment, markers that
+ * the harness started the session's server inside its sandbox, a sandbox policy the harness sent over MCP, Claude Code's settings files, and otherwise unknown.
+ * Under the personal server, the session's environment is the one its relay handed this context, and this process runs apart from the
+ * harness, outside any sandbox the harness started the relay in, so a command it runs never stays inside that sandbox.
  */
-export async function harnessSandbox({ root, facts = {}, env = process.env }: { root: string; facts?: HarnessFacts; env?: NodeJS.ProcessEnv }): Promise<HarnessSandbox> {
+export async function harnessSandbox({ root, facts = {}, env = sessionCommandEnvironmentOf() ?? process.env, apart = personalContext }: { root: string; facts?: HarnessFacts; env?: NodeJS.ProcessEnv | Readonly<Record<string, string>>; apart?: boolean }): Promise<HarnessSandbox> {
   const harness = facts.name ?? null;
   const stated = env.PRISM_HARNESS_SANDBOX?.trim().toLowerCase();
   if (stated === "none") return result("none", harness, "environment");
   if (stated === "sandboxed") return result("sandboxed", harness, "environment");
-  if (stated === "inherited") return result("sandboxed", harness, "environment", true);
-  // Claude Code sets SANDBOX_RUNTIME in the commands it sandboxes and Codex sets CODEX_SANDBOX, so either in the server's own
-  // environment shows that the harness started the server inside its sandbox.
-  if (env.SANDBOX_RUNTIME === "1" || env.CODEX_SANDBOX) return result("sandboxed", harness, "inherited", true);
+  if (stated === "inherited") return result("sandboxed", harness, "environment", !apart);
+  // Claude Code sets SANDBOX_RUNTIME in the commands it sandboxes and Codex sets CODEX_SANDBOX, so either in the session's
+  // environment shows that the harness started the session's server inside its sandbox.
+  if (env.SANDBOX_RUNTIME === "1" || env.CODEX_SANDBOX) return result("sandboxed", harness, "inherited", !apart);
   if (facts.policy?.sandboxPolicy && typeof facts.policy.sandboxPolicy === "object") return policySandbox(harness, facts.policy.sandboxPolicy);
-  if (facts.host === "claude-code") return claudeCodeSandbox(root, harness, env);
+  if (facts.host === "claude-code") return claudeCodeSandbox(root, harness, env, apart);
   return result("unknown", harness, "none");
 }
 
@@ -60,7 +63,7 @@ function managedSettings() {
 }
 
 /** Claude Code's settings files in precedence order: managed settings, the project's local and shared settings, then the user's. */
-export function claudeSettingsFiles(root: string, env: NodeJS.ProcessEnv = process.env) {
+export function claudeSettingsFiles(root: string, env: NodeJS.ProcessEnv | Readonly<Record<string, string>> = process.env) {
   const user = env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
   return [...managedSettings(), path.join(root, ".claude", "settings.local.json"), path.join(root, ".claude", "settings.json"), path.join(user, "settings.json")];
 }
@@ -75,7 +78,7 @@ async function readSettings(file: string): Promise<{ settings: any } | { unreada
 }
 
 // One folder's reading of Claude Code's settings: the first file that sets sandbox.enabled decides it, and a file it cannot read leaves it unknown.
-async function claudeSettingsState(folder: string, env: NodeJS.ProcessEnv): Promise<SandboxState> {
+async function claudeSettingsState(folder: string, env: NodeJS.ProcessEnv | Readonly<Record<string, string>>): Promise<SandboxState> {
   for (const file of claudeSettingsFiles(folder, env)) {
     const read = await readSettings(file);
     if (read === null) continue;
@@ -92,10 +95,11 @@ const realFolder = (folder: string) => realpath(folder).catch(() => path.resolve
  * Claude Code reads its project settings in the folder it started in, which it names to the server as CLAUDE_PROJECT_DIR and starts
  * the server in, while the agent names the project root of a call; every such folder is read, and folders that disagree leave the sandbox unknown.
  */
-async function claudeCodeSandbox(root: string, harness: string | null, env: NodeJS.ProcessEnv) {
+async function claudeCodeSandbox(root: string, harness: string | null, env: NodeJS.ProcessEnv | Readonly<Record<string, string>>, apart: boolean) {
   // Settings passed on Claude Code's command line override the files, and Prism cannot read them reliably, so the sandbox is unknown.
-  if (await parentHasSettingsFlag()) return result("unknown", harness, "settings");
-  const folders = [...new Set(await Promise.all([env.CLAUDE_PROJECT_DIR?.trim() || null, process.cwd(), root].filter((item): item is string => Boolean(item)).map(realFolder)))];
+  // A server apart from the harness has the personal server as its parent and starts in the home folder, so it reads neither.
+  if (!apart && await parentHasSettingsFlag()) return result("unknown", harness, "settings");
+  const folders = [...new Set(await Promise.all([env.CLAUDE_PROJECT_DIR?.trim() || null, apart ? null : process.cwd(), root].filter((item): item is string => Boolean(item)).map(realFolder)))];
   const readings = await Promise.all(folders.map((folder) => claudeSettingsState(folder, env)));
   const [first] = readings;
   if (readings.some((reading) => reading !== first) || first === "unknown") return result("unknown", harness, "settings");

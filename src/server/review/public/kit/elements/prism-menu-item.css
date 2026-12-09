@@ -56,6 +56,12 @@
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.text::after {
+  content: "";
+  display: block;
+}
+
 .detail {
   display: none;
   min-width: 0;
@@ -63,6 +69,12 @@
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.detail::after {
+  content: "";
+  display: block;
 }
 
 /* An item with a detail line grows to two lines. */
@@ -90,12 +102,31 @@
   font-size: var(--prism-font-size-xs);
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.hint::after {
+  content: "";
+  display: block;
+}
+
 /* Slotted detail and hint text stays inside its line and ends with an ellipsis itself, so a long folder path never reaches past the item. */
 .detail > slot::slotted(*),
 .hint > slot::slotted(*) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A trailing action stays whole at the item's end, so the item's text shortens before it, and the button's own fill takes the row's end padding. */
+.action {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-1);
+  margin-inline-end: calc(-1 * var(--prism-space-2));
+}
+
+:host([actioned]) .action {
+  display: inline-flex;
 }
 
 :host(:hover),
@@ -145,13 +176,13 @@
 :host([variant="tile"]:hover),
 :host([variant="tile"]:focus) {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="tile"][checked]) {
   border-color: var(--prism-color-accent);
   box-shadow: 0 0 0 var(--prism-stroke) var(--prism-color-accent);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
 }
 
@@ -176,11 +207,11 @@
 :host([variant="segment"]:hover),
 :host([variant="segment"]:focus) {
   background: transparent;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 :host([variant="segment"][checked]) {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }

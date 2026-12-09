@@ -13,7 +13,7 @@ Prose and duplicate representations of implementation details are not contracts.
 
 ## 1. Select the contract
 
-1. If `.prism/workflow.md` exists, read it first.
+1. Read the project's settings with `get_project_settings` first.
 2. Read applicable Approved requirements, ADRs, and the boundary's consuming code and tests, through `get_artifact` for [store artifacts](../workflow/SKILL.md#common-terms).
 3. Check existing and required production, generation, and verification consumers.
 4. When design asks for an `api` view of an HTTP or message API, write or declare its OpenAPI or AsyncAPI specification as the [API view](references/api-view.md) shows, also when no consumer needs a contract.

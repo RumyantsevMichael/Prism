@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CODEX_THREAD, FOREIGN_SESSION, INITIATIVE, LAUNCH_ID, STRIPPED, UUID_V4, launchFixture, processesNaming, stubBin, waitFor } from "./fixtures/launched-sessions.mjs";
+import { CODEX_THREAD, FOREIGN_SESSION, INITIATIVE, LAUNCH_ID, STRIPPED, UUID_V4, launchFixture, stubBin, supervisorsOf, waitFor } from "./fixtures/launched-sessions.mjs";
 import { pause } from "./fixtures/wait.mjs";
 import { actionProject } from "./fixtures/review-actions.mjs";
 
@@ -114,7 +114,7 @@ test("a Codex launch runs app-server, starts a thread with the automatic review 
   assert.equal(run.env.PRISM_LAUNCH, launch.id);
   for (const name of STRIPPED) assert.equal(run.env[name], null, `${name} must not reach the launched host`);
   assert.equal(finished.hostLabel, "Codex");
-  assert.deepEqual(finished.resumeCommand, { command: `codex resume ${CODEX_THREAD}`, cwd: fixture.root });
+  assert.deepEqual(finished.resumeCommand, { command: `codex resume --sandbox workspace-write ${CODEX_THREAD}`, cwd: fixture.root });
 });
 
 test("a second launch of an initiative is refused while one runs on this machine, and another initiative still launches", { skip: posixOnly }, async (t) => {
@@ -215,8 +215,8 @@ test("a session whose supervisor disappears shows failed instead of running", { 
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "forever" }] } });
   const { startLaunch } = await module();
   const { launch } = await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host: "claude-code", env: fixture.env });
-  const supervisors = processesNaming(path.join(fixture.app, "launches", launch.id));
-  assert.equal(supervisors.length, 1, "one supervisor names the launch folder on its command line");
+  const supervisors = supervisorsOf(launch.id);
+  assert.equal(supervisors.length, 1, "one supervisor names the launch in its process title");
   process.kill(supervisors[0], "SIGKILL");
   const lost = await settledIn(fixture, launch.id, ["failed"]);
   assert.equal(lost.reason, "Prism stopped supervising this session; its host process may still run.");

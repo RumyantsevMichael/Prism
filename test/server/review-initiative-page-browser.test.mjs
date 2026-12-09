@@ -39,7 +39,7 @@ test("the initiative page heads with its lane and rank, its state and intent, it
   const artifact = page.locator("#artifact");
   assert.equal(await artifact.locator("[data-page-eyebrow]").innerText(), "INITIATIVE · NOW · #1", "the eyebrow names the lane and the rank in it");
   assert.equal(await artifact.getByRole("heading", { level: 1 }).innerText(), "Harden request retries");
-  assert.match(await artifact.locator(".artifact-header").innerText(), /In progress\s+Make retries predictable so callers never wait past a total deadline\./, "the state leads the intent");
+  assert.deepEqual(await artifact.locator(".artifact-header").evaluate((header) => [header.querySelector("[data-page-eyebrow-row] prism-status")?.textContent.trim(), header.querySelector("[data-page-sub]").textContent.trim()]), ["In progress", "Make retries predictable so callers never wait past a total deadline."], "the state ends the eyebrow's row, and the intent stands alone under the title");
   const end = artifact.locator("[data-page-end]");
   assert.deepEqual((await end.locator(":scope > prism-button").allInnerTexts()).map((text) => text.trim()), ["3 h 55 min active · ≈ 19.9M tokens", "Launch", "Settings"]);
   const bar = artifact.locator("prism-slice-bar.initiative-progress");
@@ -49,7 +49,7 @@ test("the initiative page heads with its lane and rank, its state and intent, it
   assert.equal(await facts.getAttribute("open"), "", "the facts show by default");
   const factsText = await facts.innerText();
   assert.match(factsText, /Unblocks\s+Export activity reports/, "a dependency is named by its title");
-  assert.match(factsText, /Requirements\s+Retry requirements\s+1, 2, 3/, "the requirements of one file are one chip with their numbers");
+  assert.match(factsText, /Requirements\s+Retry requirements\s+§1\s+§2\s+§3/, "the requirements of one file are its chip followed by one chip per requirement");
   assert.equal(await artifact.locator(".initiative-frontier").innerText(), "1 slice can start once its prerequisites finish: Chart retries on the service dashboard");
   const view = artifact.locator(".initiative-toolbar").getByRole("radiogroup", { name: "View" });
   assert.deepEqual((await view.getByRole("radio").allInnerTexts()).map((text) => text.trim()), ["Board", "List", "Graph"]);
@@ -60,6 +60,25 @@ test("the initiative page heads with its lane and rank, its state and intent, it
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `the page does not scroll sideways at ${width} pixels`);
   }
   assert.deepEqual(page.errors, []);
+});
+
+test("the initiative page tabs its slices, its root slice's design and views, and its runs", { skip, timeout: 60000 }, async (context) => {
+  const { base, browser } = await placesDemo(context);
+  const page = await open(browser, base, INITIATIVE);
+  const artifact = page.locator("#artifact");
+  const tabs = artifact.getByRole("tablist", { name: "Initiative" });
+  assert.deepEqual((await eventually(async () => (await tabs.getByRole("tab").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim()), ["Slices 4", "Design", "Views 1", "Runs"])), ["Slices 4", "Design", "Views 1", "Runs"], "the Views tab counts the root slice's views once it is read");
+  assert.equal(await artifact.getByRole("tabpanel", { name: "Slices" }).locator(".initiative-toolbar").count(), 1, "the board, list, and graph choice stays on the Slices tab");
+  await tabs.getByRole("tab", { name: /Design/ }).click();
+  const design = artifact.getByRole("tabpanel", { name: "Design" });
+  await design.locator("[data-narrative] h2").first().waitFor();
+  assert.equal(await artifact.getByRole("tabpanel", { name: "Slices" }).isHidden(), true, "one tab's pane shows at a time");
+  await tabs.getByRole("tab", { name: /Views/ }).click();
+  await artifact.getByRole("tabpanel", { name: "Views" }).locator(".view-region").first().waitFor();
+  await tabs.getByRole("tab", { name: /Runs/ }).click();
+  const runs = artifact.getByRole("tabpanel", { name: "Runs" });
+  assert.equal(await runs.locator("[data-run-totals]").count(), 1, "the Runs tab shows the initiative's run totals");
+  assert.match(await runs.innerText(), /Open in Agents/);
 });
 
 test("the run totals open a popover, and Launch opens the run configuration of the initiative's host in place of a launch menu", { skip, timeout: 60000 }, async (context) => {

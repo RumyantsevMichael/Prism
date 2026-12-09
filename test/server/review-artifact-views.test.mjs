@@ -21,7 +21,7 @@ async function fixture(context) {
   await mkdir(slice, { recursive: true });
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans (scratch): docs/plans/\n");
-  // Records written before .prism sit beside the Markdown, one under the change map's earlier name; the review moves them.
+  // Records written before .prism sit beside the Markdown, including change maps, one under its earlier name, that earlier versions wrote.
   await writeFile(path.join(slice, "concept-delta.json"), examples);
   await mkdir(path.join(root, "docs", "plans", "demo", "deadline"), { recursive: true });
   await writeFile(path.join(root, "docs", "plans", "demo", "deadline", "change-map.json"), examples);
@@ -50,26 +50,26 @@ test("lists JSON artifacts and identifies Prism artifact kinds", async (context)
   const review = await startReviewServer({ projectRoot });
   try {
     const index = (await fetchReview(`${review.baseUrl}/api/index`)).json();
+    // Prism no longer makes change maps, so the review neither lists nor serves the ones that earlier versions wrote.
     assert.deepEqual(index.artifacts, [
       "docs/plans/demo/broken.json",
-      "docs/plans/demo/deadline/change-map.json",
       "docs/plans/demo/notes.json",
-      "docs/plans/demo/retry/concept-delta.json",
-      "docs/plans/demo/retry/review.json",
-      "docs/plans/demo/state.json"
-    ]);
+      "docs/plans/demo/retry/review.json"
+    ], "Prism's coordination state stays out of the listing");
+    assert.equal(index.artifacts.includes("docs/plans/demo/deadline/change-map.json"), false);
+    assert.equal(index.artifacts.includes("docs/plans/demo/retry/concept-delta.json"), false);
     const load = async (artifact) => (await fetchReview(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(artifact)}`)).json();
-    const delta = await load("docs/plans/demo/retry/concept-delta.json");
-    assert.equal(delta.kind, "change-map");
-    assert.equal((await load("docs/plans/demo/deadline/change-map.json")).kind, "change-map");
-    assert.equal(delta.data.concepts.length, 6);
-    assert.equal(delta.summary.totalCount, 6);
-    assert.equal(delta.summary.counts.REPLACE, 2);
-    assert.equal(typeof delta.summary.ready, "boolean");
-    assert.equal(Object.hasOwn(delta.summary, "concepts"), false);
-    assert.deepEqual(delta.diagrams, []);
+    const unlisted = (artifact) => fetchReview(`${review.baseUrl}/api/artifact?path=${encodeURIComponent(artifact)}`);
+    const delta = await unlisted("docs/plans/demo/retry/concept-delta.json");
+    assert.equal(delta.status, 404);
+    assert.match(delta.text, /not available for review/);
+    assert.equal((await unlisted("docs/plans/demo/deadline/change-map.json")).status, 404);
+    assert.equal(JSON.parse(await readFile(path.join(projectRoot, "docs/plans/demo/deadline/change-map.json"), "utf8")).concepts.length, 6, "the review leaves the old file in place");
+    const ledger = await load("docs/plans/demo/retry/review.json");
+    assert.equal(ledger.data.deltaPath, "docs/plans/demo/retry/concept-delta.json", "an old review keeps naming its change map");
+    assert.deepEqual(ledger.data.waves, []);
     assert.equal((await load("docs/plans/demo/retry/review.json")).kind, "review-ledger");
-    assert.equal((await load("docs/plans/demo/state.json")).kind, "coordination-state");
+    assert.equal((await fetchReview(`${review.baseUrl}/api/artifact?path=${encodeURIComponent("docs/plans/demo/state.json")}`)).status, 404, "the app does not show Prism's coordination state");
     assert.equal((await load("docs/plans/demo/notes.json")).kind, "json");
     const broken = await load("docs/plans/demo/broken.json");
     assert.equal(broken.kind, "json");
@@ -126,10 +126,11 @@ test("serves view modules by name only", async (context) => {
     assert.equal(registry.status, 200);
     assert.match(registry.headers["content-type"], /text\/javascript/);
     assert.match(registry.headers["content-security-policy"], /script-src 'self'/);
-    for (const name of ["change-map", "review-ledger", "coordination-state", "evidence", "graph", "json-tree", "json-view", "util"]) {
+    for (const name of ["review-ledger", "evidence", "graph", "json-tree", "json-view", "util"]) {
       assert.equal((await fetchReview(`${review.baseUrl}/views/${name}.js`)).status, 200, name);
     }
     assert.equal((await fetchReview(`${review.baseUrl}/views/missing.js`)).status, 404);
+    assert.equal((await fetchReview(`${review.baseUrl}/views/change-map.js`)).status, 404, "the change map view is gone");
     assert.equal((await fetchReview(`${review.baseUrl}/views/Registry.js`)).status, 404);
     assert.equal((await fetchReview(`${review.baseUrl}/views/%2e%2e%2freview-server.mjs`)).status, 404);
     const page = await fetchReview(`${review.baseUrl}/review`);

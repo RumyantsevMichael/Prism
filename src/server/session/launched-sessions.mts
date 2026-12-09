@@ -25,6 +25,7 @@ import {
   expired,
   GATE_ID_PATTERN,
   gateFacts,
+  confirmedLaunchRecord,
   lastRunStatus,
   launchCoordinator,
   launchFolder,
@@ -433,6 +434,23 @@ async function launchOf(env: NodeJS.ProcessEnv, id: string, { projectRoot, initi
 }
 
 /**
+ * The host of the launch that env.PRISM_LAUNCH names, when its record on this machine is of the record store of projectRoot and of the
+ * initiative given, or of any initiative when initiative is null; otherwise null. A claim takes it as a fact about the session's harness.
+ */
+export async function launchHost({ projectRoot, initiative, env = process.env }: { projectRoot: string; initiative: string | null; env?: NodeJS.ProcessEnv }) {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id) || typeof projectRoot !== "string") return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record || (initiative !== null && record.initiative !== initiative)) return null;
+    if (record.store !== (await storeLocation(await realpath(projectRoot)))) return null;
+    return typeof record.host === "string" ? record.host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Marks gates as asked by the launched session that env.PRISM_LAUNCH names, in that launch folder only, when the launch is of this
  * machine, of the same initiative, and in the record store of projectRoot; otherwise it marks nothing. It never changes the gate record.
  */
@@ -636,6 +654,12 @@ async function markingLaunch(env: NodeJS.ProcessEnv, { projectRoot, initiative, 
   return null;
 }
 
+/** Whether a launched session of this machine marked the gate as its own, so that its answer resumes that session. */
+export async function gateOfLaunch({ projectRoot, initiative, gate, env = process.env }: { projectRoot: string; initiative: string; gate: any; env?: NodeJS.ProcessEnv }) {
+  if (typeof gate !== "string" || !GATE_ID_PATTERN.test(gate)) return false;
+  return (await markingLaunch(env, { projectRoot, initiative, gate }).catch(() => null)) !== null;
+}
+
 /**
  * Records the person's answer to a gate on this machine in the launch folder of the session that marked it, and resumes that session
  * when none of its runs and no other launched session of the initiative runs: { id, resumed, reason }, or null for an unmarked gate.
@@ -765,11 +789,22 @@ async function pageViewer(projectRoot: string, at: number) {
     }
     return pendingOf.get(initiative);
   };
-  const viewOf = async (folder: string, record: any) => {
+  const factsOf = async (folder: string, record: any) => {
     // The gate record is read before the result marks, which settleRunResult writes first, so a marked no-result gate always has its mark here.
     const gates = await readGateRecord(folder);
     const results = await readResultMarks(folder);
-    return launchView(record, { now: at, gates: gateFacts(gates, await pending(record.initiative), noResultGates(results)), permission: (await launchRequests(folder, record, at))[0] ?? null, results });
+    const facts = gateFacts(gates, await pending(record.initiative), noResultGates(results));
+    const permission = (await launchRequests(folder, record, at))[0] ?? null;
+    return { gates: facts, permission, results };
+  };
+  const viewOf = async (folder: string, record: any) => {
+    let read = await factsOf(folder, record);
+    // The record was read before these reads, so a run whose supervisor recorded its end and exited meanwhile is read again rather than shown as lost.
+    const current = await confirmedLaunchRecord(folder, record);
+    // That supervisor marked its result check before it recorded the end, and its result before it exited, so marks read before the end
+    // may hold neither: they are read again after the record, and the ended run never shows as finished before Prism checked its result.
+    if (current !== record) read = await factsOf(folder, current);
+    return launchView(current, { now: at, ...read });
   };
   return { checkout, store, viewOf };
 }

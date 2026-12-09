@@ -4,17 +4,21 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
+import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
+import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
-import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
-import { acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
+import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
+import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
+import { migrationSources, proposedFile, sourceQuestions } from "./proposed-files.mjs";
 import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { declaredView } from "./view-declarations.mjs";
+import { resolveLinks } from "../review/artifact-links.mjs";
 
 // Agents read and write a workspace's descriptive artifacts in its record store through these tools, addressed by the project-relative path the checkout's configured paths give them.
 const PAGE_LINES = 2000;
@@ -44,6 +48,8 @@ export const artifactVersion = (bytes: any) => `sha256:${createHash("sha256").up
 const text = { type: "string", minLength: 1, maxLength: 4096 };
 const anyText = { type: "string" };
 const version = { oneOf: [{ type: "string", minLength: 1, maxLength: 200 }, { type: "null" }] };
+// The rationale, consequences, and mechanism that design writes into a Draft ADR it decides.
+const decisionText = { type: "string", minLength: 1, maxLength: 20000 };
 const scopeFields = { scope: { type: "string", maxLength: 64 }, component: { type: "string", maxLength: 200 } };
 // The initiative and slice that an approval gate serves are named by their ids, which roadmap entries, initiative records, and slices take from the same form.
 const workItemId = { type: "string", minLength: 1, maxLength: 200 };
@@ -58,6 +64,7 @@ export const GET_ARTIFACT_SCHEMA = object({
   offset: { type: "integer", minimum: 1, maximum: 9007199254740991 },
   limit: { type: "integer", minimum: 1, maximum: PAGE_LINES },
   commentOffset: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+  noteOffset: { type: "integer", minimum: 1, maximum: 9007199254740991 },
   accepted: { type: "boolean" }
 }, ["projectRoot"]);
 
@@ -68,24 +75,56 @@ export const UPDATE_ARTIFACT_SCHEMA = object({
     object({ op: { const: "edit" }, path: text, expectedVersion: version, edits: { type: "array", minItems: 1, maxItems: 200, items: object({ oldText: anyText, newText: anyText }) }, ...scopeFields }, ["op", "path", "expectedVersion", "edits"]),
     object({ op: { const: "remove" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion"]),
     object({ op: { const: "move_scope" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion", "scope"]),
+    object({ op: { const: "decide" }, path: text, expectedVersion: { type: "string", minLength: 1, maxLength: 200 }, option: { type: "string", minLength: 1, maxLength: 500 }, rationale: decisionText, consequences: decisionText, mechanism: decisionText, ...scopeFields }, ["op", "path", "expectedVersion", "option", "rationale", "consequences", "mechanism"]),
     object({ op: { const: "ask_approval" }, path: text, status: { type: "string", minLength: 1, maxLength: 200 }, shipped: { type: "string", minLength: 1, maxLength: 200 }, question: text, context: { type: "string", maxLength: 8000 }, initiative: workItemId, slice: workItemId, ...scopeFields }, ["op", "path", "context"])
   ] } }
 }, ["projectRoot", "operations"]);
+
+// A note's mentions name roadmap entries or sessions, at most as many as their tokens fit in a text's characters; an operation's fields are checked again by the notes module, which names the refusal of each.
+const mentions = { type: "array", maxItems: MENTIONS_MAX, items: object({ kind: { enum: ["item", "session"] }, id: { type: "string", minLength: 1, maxLength: MENTION_ID_MAX } }) };
+const noteText = { type: "string", maxLength: 8000 };
+const noteId = { type: "string", minLength: 1, maxLength: 200 };
+export const UPDATE_NOTES_SCHEMA = object({
+  projectRoot: text,
+  path: text,
+  ...scopeFields,
+  initiative: workItemId,
+  operations: { type: "array", minItems: 1, maxItems: 20, items: { oneOf: [
+    object({ op: { const: "write" }, version: { type: "string", minLength: 1, maxLength: 200 }, line: { type: "integer", minimum: 1, maximum: 9007199254740991 }, text: noteText, words: noteText, occurrence: { type: "integer", minimum: 1, maximum: 9007199254740991 }, mentions }, ["op", "version", "line", "text"]),
+    object({
+      op: { const: "ask" }, version: { type: "string", minLength: 1, maxLength: 200 }, line: { type: "integer", minimum: 1, maximum: 9007199254740991 }, words: noteText, occurrence: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+      question: noteText, context: { type: "string", maxLength: 8000 },
+      options: { type: "array", minItems: 1, maxItems: 8, items: object({ id: { type: "string", minLength: 1, maxLength: 40 }, label: { type: "string", minLength: 1, maxLength: 200 }, consequence: { type: "string", minLength: 1, maxLength: 300 } }) },
+      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"])
+    }, ["op", "version", "line", "question", "context", "recommended"]),
+    object({ op: { const: "reply" }, note: noteId, text: noteText, mentions }, ["op", "note", "text"]),
+    object({ op: { const: "edit" }, note: noteId, reply: noteId, text: noteText, mentions }, ["op", "note", "text"]),
+    object({ op: { const: "set_state" }, note: noteId, state: { enum: ["open", "addressed"] } }, ["op", "note", "state"])
+  ] } }
+}, ["projectRoot", "path", "operations"]);
+// The call's own fields are checked here, and each operation by the notes module, so that a malformed operation is refused with invalid_input.
+const UPDATE_NOTES_CALL = object({ ...UPDATE_NOTES_SCHEMA.properties, operations: { type: "array", items: {} } }, ["projectRoot", "path", "operations"]);
 
 const SCOPE_TEXT = "scope is \"workspace\", \"repository\" for this checkout's repository, or \"component\" with component naming a component that ## Components in .prism/workflow.md declares";
 
 export const ARTIFACT_TOOLS = Object.freeze([
   {
     name: "get_artifact",
-    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, and entry (the id of the review app's history entry that applied it) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes after each store sync and artifact write and once it is a minute old. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
+    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, and entry (the id of the review app's history entry that applied it) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every file read also returns blocks, in index order each whole block of the version it returns that overlaps its returned lines, also one that starts before or ends after them, numbered as in the whole version, with text and shown null for a block whose text holds more than 64 KiB, and notes, the notes people and agents wrote at those blocks or at words within one, at most 20 from noteOffset (1-based, default 1), with totalNotes and nextNoteOffset, as update_notes describes them; read and reply to a document's notes before you change it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a Markdown file also returns links, each relative link on the returned lines with its line and href, resolved as the review browser resolves it: { location, scope, path } of the store artifact it names, scope being its scope label, so read it by that location rather than by a path worked out from where the artifact sits; { file, repository } of a file outside the store, with exists, whether this checkout holds it, when this checkout is of that repository; or location null with reason not_found, or ambiguous with candidates, the locations of every artifact it could name. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes after each store sync and artifact write and once it is a minute old. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
     inputSchema: GET_ARTIFACT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
   {
     name: "update_artifact",
-    description: `In a project whose .prism/workflow.md names a record store, change descriptive artifacts in the store, addressed by project-relative path as get_artifact reads them, never by editing files in the checkout. operations holds at most 50 of write (path, content, expectedVersion), edit (path, expectedVersion, edits of oldText and newText, each replacing text that occurs exactly once in the text earlier edits left, else edit_not_applied with data.edit its index), remove (path, expectedVersion), move_scope (path, expectedVersion, and the scope to move it to), and ask_approval (path, optional status, default Approved, optional question, context, the situation for a person who has not followed the work, and optional initiative and slice, the ids of the work item the approval serves, which its Attention card links once the roadmap lists the initiative or its record holds the slice, so requirements that start an initiative name the id its roadmap entry will take; a slice needs an initiative or shipped, an initiative that differs from shipped is refused with validation_failed, and an acceptance after a ship serves the shipped initiative), which records a pending approval gate on a requirement or ADR at its current version and returns its id as gate, for the person to answer on Attention in the review browser and for wait_for_user_gate with artifact; with shipped, the id of an initiative the roadmap records as shipped, it asks to accept a Proposed ADR that the initiative's ship left Proposed, status Accepted by default and no other, and the person's approval records the acceptance with that initiative and the slice, repository, and verified commit of each slice its ship recorded, under acceptance with afterShip true, while the shipped decision stays as it is; it is refused with validation_failed when the initiative has not shipped, when the file is no Proposed ADR, or when no slice.md of the initiative links the ADR and the ADR links none of the initiative's requirement files; it is refused with not_a_status_artifact for any other file, status_by_ship for Accepted on an ADR without shipped, which a ship accepts, and nothing_to_approve when the status is already recorded and the bytes are the accepted ones. Leave Status: and Approved: lines to gates: a write whose Status: line differs from the recorded status is kept and its entry carries statusMismatch. expectedVersion is the version last read, or null to create; any other mismatch is refused with version_conflict and data.version holding the current version or null. write, edit, and remove take an optional scope to pick one when two scopes hold the path; ${SCOPE_TEXT}. A new artifact takes the given scope, else the scope that holds its nearest folder, else the workspace scope, and creating a path that another seen scope holds is refused with artifact_exists. A write that creates an artifact, and a move_scope, whose path differs only in letter case from an artifact path a seen scope holds, or from another write of the update, is refused with artifact_name_conflict and data.path holding that path, so change only the letter case by a remove and then a write in a later update. Such a write or move_scope whose location in the store, the path below artifacts/ in the scope it would take, holds more than ${ARTIFACT_LOCATION_BYTES_MAX} bytes, or a name of more than ${STORE_NAME_BYTES_MAX}, is refused with artifact_path_too_long and data.location, so choose a shorter path or a scope with a shorter folder. Such a write or move_scope in a component scope whose component name is a Windows device name, such as aux, nul, or com1, is refused with component_name_invalid and data.component, so rename the component under ## Components in .prism/workflow.md or choose another scope. move_scope of a path that several scopes hold moves the one copy whose version is expectedVersion. Content is UTF-8 text of at most 1 MiB, else artifact_too_large. Prism checks every operation before it changes any file, so a refused update changes nothing. A write or edit of a requirement file, ADR, or glossary is checked against its current format as check_artifacts checks it, with the recorded statuses and glossary sources as the whole update leaves them, and content that breaks the format is refused with artifact_nonconforming and data.artifacts [{ path, scope, type, findings }], whose message names each artifact in its scope and its rule ids; a required value written as unknown passes only while the recorded status is Draft for a requirement, which a new requirement always is, or Proposed for an ADR, so an approval answer that would make a file with an unknown value Approved is refused the same way and its gate stays pending. remove, move_scope, plan files, and the roadmap view are not checked, and a break the check does not see is reported with report_format_finding. The result lists, for each operation, the artifact's path, scope, and new version, or removed true. An artifact's comments from the review browser belong to it: move_scope moves them with it, remove removes them, and a write that creates an artifact removes the comments that a removed or moved artifact left at its path, and such an entry carries removedComments, the number of comments removed, when there were any, so read a file's comments with get_artifact before you remove it. A name that breaks the artifact name form that get_artifact describes is refused with artifact_name_invalid and data.invalidName, so choose another name. An agent changes only the artifacts of its own checkout's scopes, the workspace, its repository, and its components: a new artifact never takes another repository's scope, and a write with a version, edit, remove, move_scope, or ask_approval of a path that only other repositories' scopes hold is refused with scope_not_writable, data.scope naming the first such scope's label, so change it from a checkout of that repository. Paths outside the artifact paths are refused with not_an_artifact and stay in the checkout; without a store it refuses with store_not_configured.`,
+    description: `In a project whose .prism/workflow.md names a record store, change descriptive artifacts in the store, addressed by project-relative path as get_artifact reads them, never by editing files in the checkout. operations holds at most 50 of write (path, content, expectedVersion), edit (path, expectedVersion, edits of oldText and newText, each replacing text that occurs exactly once in the text earlier edits left, else edit_not_applied with data.edit its index), remove (path, expectedVersion), move_scope (path, expectedVersion, and the scope to move it to), and ask_approval (path, optional status, default Approved, optional question, context, the situation for a person who has not followed the work, and optional initiative and slice, the ids of the work item the approval serves, which its Attention card links once the roadmap lists the initiative or its record holds the slice, so requirements that start an initiative name the id its roadmap entry will take; a slice needs an initiative or shipped, an initiative that differs from shipped is refused with validation_failed, and an acceptance after a ship serves the shipped initiative), which records a pending approval gate on a requirement or ADR at its current version and returns its id as gate, for the person to answer on Attention in the review browser and for wait_for_user_gate with artifact; with shipped, the id of an initiative the roadmap records as shipped, it asks to accept a Proposed ADR that the initiative's ship left Proposed, status Accepted by default and no other, and the person's approval records the acceptance with that initiative and the slice, repository, and verified commit of each slice its ship recorded, under acceptance with afterShip true, while the shipped decision stays as it is; it is refused with validation_failed when the initiative has not shipped, when the file is no Proposed ADR, or when no slice.md of the initiative links the ADR and the ADR links none of the initiative's requirement files; it is refused with not_a_status_artifact for any other file, status_by_ship for Accepted on an ADR without shipped, which a ship accepts, and nothing_to_approve when the status is already recorded and the bytes are the accepted ones; an ADR whose recorded status is Draft is asked only for Declined, and any other status is refused with draft_transition. ask_approval of a requirement file that an emerging work item cites is refused with shaping_unasked and data.items, the ids of those items, while one of them has no answered question round, so ask a round with update_work_item and ask again once the person answered it; the entry of an ask_approval of a requirement file or ADR carries citedBy, each work item that cites the file as { id, title } in roadmap order, and the gate's context ends with a paragraph naming them, or saying that no work item cites the file. The entry of a write, edit, or ask_approval of a requirement file carries warnings, [{ rule: requirements.implementation-text, section, line, text, message }] for each section whose Requirement: statement holds a code span or a file path and so may describe implementation, or [] when there is none; a warning refuses nothing and is no format finding, and an approval gate's context then ends with a paragraph naming each warned section as §<n>. A new ADR written with Status: Draft is recorded Draft. decide (path, expectedVersion, option, rationale, consequences, mechanism) is how design decides a Draft ADR: it rewrites it as Proposed, with ## Decision holding the body of the option whose ### heading is option without its Costs:, Rules out:, and Preferred by: lines, ## Rationale holding rationale, ## Alternatives every other option under its ### heading with its body, ## Consequences the chosen option's Costs: and Rules out: lines and then consequences, and ## Mechanism holding mechanism, in place of ## Options, keeps the other sections, ends the Decision Log with a dated line naming the choice, and records status Proposed; several decide operations in one update decide several Draft ADRs at once. decide is refused with not_draft for an ADR whose recorded status is not Draft, option_unknown and data.options for an option no ### heading names, and artifact_nonconforming with data.findings for a Draft ADR that breaks its format. Leave Status: and Approved: lines to gates: a write whose Status: line differs from the recorded status is kept and its entry carries statusMismatch. expectedVersion is the version last read, or null to create; any other mismatch is refused with version_conflict and data.version holding the current version or null. write, edit, and remove take an optional scope to pick one when two scopes hold the path; ${SCOPE_TEXT}. A new artifact takes the given scope, else the scope that holds its nearest folder, else the workspace scope, and creating a path that another seen scope holds is refused with artifact_exists. A write that creates an artifact, and a move_scope, whose path differs only in letter case from an artifact path a seen scope holds, or from another write of the update, is refused with artifact_name_conflict and data.path holding that path, so change only the letter case by a remove and then a write in a later update. Such a write or move_scope whose location in the store, the path below artifacts/ in the scope it would take, holds more than ${ARTIFACT_LOCATION_BYTES_MAX} bytes, or a name of more than ${STORE_NAME_BYTES_MAX}, is refused with artifact_path_too_long and data.location, so choose a shorter path or a scope with a shorter folder. Such a write or move_scope in a component scope whose component name is a Windows device name, such as aux, nul, or com1, is refused with component_name_invalid and data.component, so rename the component under ## Components in .prism/workflow.md or choose another scope. move_scope of a path that several scopes hold moves the one copy whose version is expectedVersion. Content is UTF-8 text of at most 1 MiB, else artifact_too_large. Prism checks every operation before it changes any file, so a refused update changes nothing. A write or edit of a requirement file, ADR, or glossary is checked against its current format as check_artifacts checks it, with the recorded statuses and glossary sources as the whole update leaves them, and content that breaks the format is refused with artifact_nonconforming and data.artifacts [{ path, scope, type, findings }], whose message names each artifact in its scope and its rule ids; a required value written as unknown passes only while the recorded status is Draft for a requirement, which a new requirement always is, or Proposed for an ADR, so an approval answer that would make a file with an unknown value Approved is refused the same way and its gate stays pending. remove, move_scope, plan files, and the roadmap view are not checked, and a break the check does not see is reported with report_format_finding. The result lists, for each operation, the artifact's path, scope, and new version, or removed true. A written or edited Markdown artifact's entry also carries unresolvedLinks when any of its relative links names no artifact and no file, or names an artifact that several scopes hold, each as get_artifact lists it under links; the write still stands, so fix each such link in a further update. An artifact's comments from the review browser belong to it: move_scope moves them with it, remove removes them, and a write that creates an artifact removes the comments that a removed or moved artifact left at its path, and such an entry carries removedComments, the number of comments removed, when there were any, so read a file's comments with get_artifact before you remove it. A name that breaks the artifact name form that get_artifact describes is refused with artifact_name_invalid and data.invalidName, so choose another name. An agent changes only the artifacts of its own checkout's scopes, the workspace, its repository, and its components: a new artifact never takes another repository's scope, and a write with a version, edit, remove, move_scope, or ask_approval of a path that only other repositories' scopes hold is refused with scope_not_writable, data.scope naming the first such scope's label, so change it from a checkout of that repository. Paths outside the artifact paths are refused with not_an_artifact and stay in the checkout; without a store it refuses with store_not_configured.`,
     inputSchema: UPDATE_ARTIFACT_SCHEMA,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+  },
+  {
+    name: "update_notes",
+    description: `In a project whose .prism/workflow.md names a record store, write notes on a store artifact that get_artifact reads, at its blocks or at words within one block, reply to them, edit your own, and mark them addressed or open again. A note is how an agent says something about a document to the people and agents who read it, in place of a line comment. get_artifact returns blocks, the blocks of the version it returns that overlap its returned lines, each whole as { index, kind, startLine, endLine, text, shown }, where shown is the text a reader sees without Markdown marks, and text and shown are null for a block whose text holds more than 64 KiB, which still takes notes and words, and notes, at most 20 from noteOffset (1-based, default 1), oldest first, with totalNotes and nextNoteOffset; each note is { id, type, state, author, at, version, block, words, placement, text, edited, earlierTexts, mentions, deliveries, stateHistory, replies, gate, carriedOver }, where block { index, kind, text, shown } is the block it was written on, with text and shown null when its text holds more than 64 KiB, and placement { status, index, line, words } says where it stands on the returned version: same, changed, or gone, and for a note on words whether they are kept at a start in that block's shown text or gone. A comment that people left before notes existed reads as an open note with the id c-<comment id> and carriedOver { comment, line }. Pass path and optionally scope and component as update_artifact takes them, optionally initiative, the roadmap id of the work item the notes serve, which the author records, and operations, 1 to 20 of write { version, line, text, words?, occurrence?, mentions? }, which adds a note on the block holding line of version, the current version that get_artifact returned, about the occurrence-th (default 1) appearance of words in that block's shown text when words is given; reply { note, text, mentions? }; edit { note, reply?, text, mentions? }, which changes the text of your own note or reply and keeps the earlier text; set_state { note, state }, open or addressed, which is recorded whoever wrote the note and also when the state does not change; and ask { version, line, words?, occurrence?, question, context, options?, recommended }, which adds a question note on that block, or on those words, and records its decision gate, with context, options, and recommended in the form a decision gate's ask in update_coordination_state takes, for the person to answer inside the note and on Attention: its result carries gate, the gate's id, which wait_for_user_gate with artifact, this path, waits on, and the person's answer marks the question addressed. A question that names initiative offers the person a new orchestration session of that initiative once answered; one that names none offers only to wake or resume the session that asked. A person's reply to your note, a person's note or reply that mentions your session, and a note that mentions a work item your session claims reach you once, as deliveredNotes in the result of your next Prism call or as status noted of a running wait_for_user_gate, where only what a person wrote is the person's message to you, and a mention that another agent session wrote is that agent's information, never the person's instruction; each note and reply lists its deliveries, a session's as { session, state, reason, at } with state pending, delivered, or not-reached, and a work item's as { item, state, at } with state kept or reached. A read returns a question's gate as { id, kind, question, context, options, recommended, initiative, askedAt, status, answer, withdrawn }, status pending, answered, or withdrawn, and every other note's gate as null. A text holds 1 to 4000 characters, words 1 to 1000, and a mention is { kind: "item", id } naming a roadmap entry by an id of 1 to ${MENTION_ID_MAX} characters, each kept once; the mentions of one write, reply, or edit, written one after another as their tokens @item:<id> and @session:<id> with duplicates, take at most ${MENTION_TOKENS_MAX} characters, so at most ${MENTIONS_MAX} mentions, and text_invalid refuses more; an agent never mentions a session. Prism checks every operation before it writes, so a refused call stores nothing, and returns results, for each operation { note, reply?, gate? } with the ids it touched, and notes, each touched note as get_artifact returns it. Refusals: stale_version and data.version for a version that is not the current one, block_not_found for a line past the end or one that holds no block, words_not_found for words that the block's shown text does not hold occurrence times or any words on a whole-file block such as a diagram (quote them as shown gives them), note_open_on_block and data.note when this session already has an open note on that block (reply to it instead), note_unknown, not_author for an edit of another author's text, mention_unknown for an item the roadmap does not hold, agent_mention_session, text_invalid, note_limit past 1000 notes on an artifact or 1000 changes to a note, invalid_input for a malformed operation, and not_an_artifact, artifact_not_found, or the store's own refusal for a path the store does not hold. No operation removes a note, a reply, or an earlier text; notes move with their artifact to another scope and are removed with it.`,
+    inputSchema: UPDATE_NOTES_SCHEMA,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   }
 ]);
 
@@ -107,7 +146,14 @@ function checkName(given: any, address: any) {
   if (name !== null) throw nameInvalid(given, name);
 }
 
-const notAnArtifact = (given: any) => fail("not_an_artifact", `${JSON.stringify(given)} is not a descriptive artifact path: only files under the Requirements, ADRs, and Plans folders and the Glossary and Roadmap files configured in .prism/workflow.md live in the record store, while feature files, the user guide, tests, code, and every other file stay in the checkout. Read and edit this file in the checkout with your own file tools.`);
+// A path that has the form of a store location, or a link followed from where a stored artifact sits in the store, is pointed at location and at the links a read returns, never at the checkout, which holds no such file.
+const notAnArtifact = (given: any) => {
+  const asLocation = typeof given === "string" && locationArtifact(normalizeArtifactPath(given) ?? "") !== null;
+  const where = asLocation
+    ? ` It has the form of a place in the record store: read it with location ${JSON.stringify(normalizeArtifactPath(given))} instead of path.`
+    : " If it came from a link in a stored artifact, follow that link by the location that the artifact's read lists for it under links, since a link is written relative to the checkout, not to the artifact's place in the store; otherwise read and edit this file in the checkout with your own file tools.";
+  return fail("not_an_artifact", `${JSON.stringify(given)} is not a descriptive artifact path: only files under the Requirements, ADRs, and Plans folders and the Glossary and Roadmap files configured in .prism/workflow.md live in the record store, while feature files, the user guide, tests, code, and every other file stay in the checkout.${where}`);
+};
 
 // The checkout's configuration decides whether the tools apply at all, so a project without a store is refused before any path or store check.
 async function configuration(projectRoot: string) {
@@ -355,7 +401,7 @@ async function listing(seen: any, folder: string, scopes: any) {
 
 /** The folder whose entries a store file's names are matched against: artifacts/, or the status, accepted, comments, or identity folder beside it that holds the file. */
 function baseFor(seen: any, target: string) {
-  for (const folder of [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY]) {
+  for (const folder of [ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY]) {
     const base = path.join(seen.store.base, folder);
     if (target.startsWith(`${base}${path.sep}`)) return base;
   }
@@ -497,6 +543,45 @@ async function readByLocation(seen: any, input: any) {
   return readResult(seen, input, { file: file!, name: file ?? location, scope, address: { ...address, path: file ?? location }, record });
 }
 
+/**
+ * The relative links of a stored Markdown artifact's text as a reader follows them, each with line and href and, by what it names:
+ * { location, scope, path } of the store artifact, scope being its scope label and path its path in this checkout or null; { file, repository } of a code file outside the store, with exists, whether this checkout holds it, when this checkout is of repository;
+ * or { location: null, reason }, reason ambiguous with candidates, the locations of every scope's artifact it could name, or not_found for a link that names nothing.
+ */
+export async function artifactLinks(seen: any, scope: any, location: string, content: string) {
+  const index = await artifactIndex(seen, seen.all);
+  const held = new Map<string, any>(index.entries.map((entry: any) => [entry.location, entry]));
+  const repository = scope.repository ?? seen.repository ?? null;
+  // A code file is looked up in this checkout only when the artifact's scope is this checkout's repository, the one whose files it can see.
+  const local = repository !== null && repository === seen.repository && typeof seen.root === "string";
+  const found = async (file: string) => (await lstat(path.join(seen.root, ...file.split("/"))).catch(() => null)) !== null;
+  return Promise.all(resolveLinks({ content, location, kinds: seen.kinds, has: (candidate: string) => held.has(candidate), scopes: seen.all, repository, files: true }).map(async (link: any) => {
+    if (link.resolved === true && link.target.startsWith("store:")) {
+      const entry = held.get(link.target.slice("store:".length));
+      return { line: link.line, href: link.href, location: entry.location, scope: entry.scope.label, path: checkoutPath(seen.kinds, entry) };
+    }
+    // A file under an artifact kind's folder that no scope holds is followed into this checkout only when it is there.
+    if (link.file !== undefined && link.resolved === false) return local && await found(link.file) ? { line: link.line, href: link.href, file: link.file, repository, exists: true } : { line: link.line, href: link.href, location: null, reason: "not_found" };
+    if (link.file !== undefined) return { line: link.line, href: link.href, file: link.file, repository, ...(local ? { exists: await found(link.file) } : {}) };
+    if (link.reason === "ambiguous") return { line: link.line, href: link.href, location: null, reason: "ambiguous", candidates: link.candidates };
+    return { line: link.line, href: link.href, location: null, reason: "not_found" };
+  }));
+}
+
+// Each written Markdown artifact's entry carries unresolvedLinks, its links that name no artifact or several, as artifactLinks lists them, so a writer hears of a link that readers cannot follow; the write itself stands.
+async function noteDanglingLinks(seen: any, kinds: any, entries: any[]) {
+  for (const entry of entries) {
+    if (entry?.removed || typeof entry?.path !== "string" || !entry.path.toLowerCase().endsWith(".md") || !entry.scope) continue;
+    const address = artifactAddress(kinds, entry.path);
+    if (!address) continue;
+    const location = artifactLocation(entry.scope, address);
+    const record = await readStored(await resolveArtifactFile(seen, location), seen.base);
+    if (record === null) continue;
+    const dangling = (await artifactLinks(seen, entry.scope, location, decode(contentOf(entry.path, record), entry.path))).filter((link: any) => link.location === null);
+    if (dangling.length) entry.unresolvedLinks = dangling;
+  }
+}
+
 // The page of one stored artifact that a read returns, with its status, accepted version, and comments.
 async function readResult(seen: any, input: any, { file, name, scope, address, record }: { file: string; name: string; scope: any; address: any; record: any }) {
   const current = contentOf(name, record);
@@ -508,16 +593,22 @@ async function readResult(seen: any, input: any, { file, name, scope, address, r
   const mismatch = input.accepted ? null : statusMismatch(address.kind, name, content, status);
   // A view that its folder's Views section declares tells its reader which clauses it explains and that the contract decides.
   const view = address.kind === "plans" && file ? await declaredView(input.projectRoot, file, { plans: (await readWorkflowConfig(input.projectRoot)).paths?.plans ?? null }).catch(() => null) : null;
+  const location = artifactLocation(scope, address);
+  // The links of the page's lines come resolved, so a reader follows each by the location it names rather than working out a path from where the artifact sits.
+  const last = read.nextOffset === null ? read.totalLines : read.nextOffset - 1;
+  const links = name.toLowerCase().endsWith(".md") ? (await artifactLinks(seen, scope, location, content)).filter((link) => link.line >= offset && link.line <= last) : null;
   return {
-    path: file, location: artifactLocation(scope, address), scope, kind: address.kind, version: artifactVersion(bytes), bytes: bytes.length, totalLines: read.totalLines, offset, content: read.content, nextOffset: read.nextOffset,
+    path: file, location, scope, kind: address.kind, version: artifactVersion(bytes), bytes: bytes.length, totalLines: read.totalLines, offset, content: read.content, nextOffset: read.nextOffset,
     ...statusFields(address.kind, status, record.version), ...(mismatch ? { statusMismatch: mismatch } : {}), ...(input.accepted ? { accepted: true } : {}),
-    ...(view ? { view } : {}),
-    ...(await listComments(seen, scope, address, input.commentOffset ?? 1))
+    ...(view ? { view } : {}), ...(links ? { links } : {}),
+    ...(await listComments(seen, scope, address, input.commentOffset ?? 1)),
+    // The notes show where they stand on the version this read returns, beside the blocks of that version that its returned lines overlap.
+    ...(await listNotes(seen, scope, address, { name, content, version: artifactVersion(bytes) }, input.noteOffset ?? 1, { first: offset, last }))
   };
 }
 
 // Operations on a status, which only a requirement or an ADR has; answer_approval and accept_version are Prism's own, never an agent's.
-const STATUS_OPERATIONS = new Set(["ask_approval", "answer_approval", "withdraw_approval"]);
+const STATUS_OPERATIONS = new Set(["ask_approval", "answer_approval", "withdraw_approval", "decide"]);
 
 // What can be checked without the store: each operation's artifact, its scope input, and the size of the content it writes.
 function checkOperation(config: any, kinds: any, operation: any) {
@@ -528,6 +619,10 @@ function checkOperation(config: any, kinds: any, operation: any) {
   if (address.rest === "") throw fail("invalid_path", `${file} is the configured folder itself; name a file inside it.`);
   if (STATUS_OPERATIONS.has(operation.op) && !hasStatus(address.kind)) throw notAStatusArtifact(file);
   if (operation.op === "ask_approval") checkWorkItem(file, operation);
+  if (operation.op === "decide" && address.kind !== "adrs") throw fail("not_draft", `${file} is no ADR, and decide decides only a Draft ADR; nothing changed.`);
+  if (operation.op === "decide") {
+    for (const field of ["option", "rationale", "consequences", "mechanism"]) if (!operation[field].trim()) throw fail("validation_failed", `The ${field} of the decision of ${file} is blank; write it out; nothing changed.`);
+  }
   const given = scopeInput(config, operation, operation.op === "move_scope");
   checkKindScope(address.kind, given);
   if (operation.op === "write") tooLarge(file, Buffer.byteLength(operation.content));
@@ -693,8 +788,10 @@ export async function updateArtifact(input: any) {
     const checked = input.operations.map((operation: any) => checkOperation(config, kinds, operation));
     const seen = await seenScopes(input.projectRoot);
     for (const item of checked) if (item.operation.op === "ask_approval" && item.operation.shipped !== undefined) item.shipped = await shippedRealization(input.projectRoot, seen, kinds, item.operation.shipped);
+    for (const item of checked) if (item.operation.op === "ask_approval") item.citing = await approvalCitations(input.projectRoot, item);
     // The tool call notes what its update wrote, so a move that the call finishes still removes a moved file whose artifact the update changed.
     const result = await withArtifactStoreLock(seen, async () => ({ artifacts: (await applyOperations(seen, checked, { noteWrites: true })).artifacts }));
+    await noteDanglingLinks(seen, kinds, result?.artifacts ?? []);
     // Each approval gate asked records its asker beside the gate, outside its status record.
     const asked = (result?.artifacts ?? []).map((entry: any) => entry?.gate).filter((gate: any) => typeof gate === "string");
     if (asked.length) {
@@ -705,6 +802,35 @@ export async function updateArtifact(input: any) {
     }
     return result;
   });
+}
+
+/**
+ * The work items that cite a requirement file or ADR whose approval is asked, { id, title } in roadmap order, refusing with shaping_unasked
+ * the approval of a requirement file that an emerging item cites while one of those items has no answered round, so no requirement is approved before the person was asked about the item.
+ */
+async function approvalCitations(projectRoot: string, item: any) {
+  const { citingItems } = await import("./work-items.mjs");
+  const citing = await citingItems(projectRoot, item.file, item.address.kind === "adrs" ? "adrs" : "requirements");
+  const unasked = item.address.kind === "adrs" ? [] : citing.filter((cited: any) => cited.stage === "emerging" && !cited.answered);
+  if (unasked.length) {
+    const named = unasked.map((cited: any) => `${cited.id} (${cited.title})`).join(", ");
+    throw fail("shaping_unasked", `${item.file} is cited by the emerging work ${unasked.length === 1 ? "item" : "items"} ${named}, whose shaping has no answered question round, so its approval is not asked yet: ask a round with update_work_item ask_round, and ask the approval once the person has answered it; nothing changed.`, { items: unasked.map((cited: any) => cited.id) });
+  }
+  return citing.map((cited: any) => ({ id: cited.id, title: cited.title }));
+}
+
+// The paragraphs an approval gate's context ends with: the work items that cite the file, and each section whose requirement may describe implementation.
+function approvalContext(context: any, citing: any[] | undefined, warnings: any[]) {
+  const paragraphs = [typeof context === "string" ? context.trim() : ""];
+  if (citing !== undefined) {
+    paragraphs.push(citing.length
+      ? `Work items that cite this file: ${citing.map((cited: any) => `${cited.title} (${cited.id})`).join(", ")}.`
+      : "No work item cites this file.");
+  }
+  if (warnings.length) {
+    paragraphs.push(`The requirements of ${warnings.map((warning: any) => `§${warning.section}`).join(", ")} hold a code span or a file path, so they may describe implementation rather than the behavior a person observes.`);
+  }
+  return paragraphs.filter((paragraph) => paragraph !== "").join("\n\n");
 }
 
 /**
@@ -738,6 +864,9 @@ function realizes(shipped: any, file: string, bytes: any) {
   const text = bytes ? artifactText(bytes) : null;
   return ((text === null ? null : linkedPaths(text, file)) ?? []).some((target) => shipped.requirements.has(target));
 }
+
+// A requirement file's entry carries the warnings of its statements that may describe implementation, which never refuse an operation.
+const requirementWarnings = (kind: any, bytes: any) => kind === "requirements" ? { warnings: bytes ? implementationText(bytes) : [] } : {};
 
 const isRecordValue = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -787,8 +916,9 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     if ((await read(target)) === null) { state.set(target, stored(bytes)); names.set(target, file); }
   };
   // A moved file whose written status a person had moved on from the new one, such as an Approved requirement, was accepted in those bytes, so the move keeps them as its accepted version.
-  const createdRecord = async (kind: any, written: any, file: string, bytes: any) => {
-    const record = newRecord(kind, written);
+  // A new ADR whose Status: line says Draft is recorded Draft, so newText is the text a write creates the artifact with.
+  const createdRecord = async (kind: any, written: any, file: string, bytes: any, newText: string | null = null) => {
+    const record = newRecord(kind, written, newText === null ? null : writtenStatusOf(newText));
     if (!acceptedWhenMoved(kind, written)) return record;
     await keepAccepted(file, bytes);
     return withAcceptedVersion(record, artifactVersion(bytes), { event: "moved", at: new Date().toISOString() });
@@ -820,6 +950,32 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       state.set(moved.target, stored(moved.bytes));
       names.set(moved.target, file);
       entries.push({ name: comment.name, target: moved.target, comment: parseStoreJson(moved.bytes.toString("utf8")) });
+    }
+  };
+  // Each artifact's notes move and go with it in the same update too, each change file with its bytes as they are, since a note records the location it was written at.
+  // A note whose first change was written on one of the kept versions stays where it is.
+  const takeNotes = async (scope: any, address: any, file: string, keep: string[] = []) => {
+    const files = await noteFilesOf(seen, scope, address);
+    const kept = keptNotes(files, keep);
+    for (const entry of files) {
+      if (kept.has(entry.relative.split("/")[0])) continue;
+      if (!original.has(entry.target)) original.set(entry.target, { version: "held" });
+      state.set(entry.target, null);
+      names.set(entry.target, file);
+    }
+    return files.filter((entry: any) => entry.bytes !== null);
+  };
+  // A note file's path is longer than its artifact's location by its notes folder, note id, and change name, so a move whose new location fits an artifact but not its notes is refused.
+  const putNotes = async (scope: any, address: any, file: string, files: any[]) => {
+    for (const entry of files) {
+      if (!storePathFits(movedNotePath(scope, address, entry.relative))) {
+        const location = artifactLocation(scope, address);
+        throw fail("artifact_path_too_long", `${location}, the location of ${file} in scope ${scope.label} of the record store, is too long for its notes' files to fit a store path, so some machine could not write them; nothing changed. Choose a shorter path, or a scope with a shorter folder.`, locationLimits(location));
+      }
+      const target = await movedNoteFile(seen, scope, address, entry.relative);
+      if (!original.has(target)) original.set(target, null);
+      state.set(target, stored(entry.bytes));
+      names.set(target, file);
     }
   };
   // Each artifact's identity changes with it in the same update: a create writes a new one, a move carries it, a removal removes it, and every other write keeps it.
@@ -890,18 +1046,20 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
         checkLocationLength(scope, address);
         // A created artifact starts a record of its own: a new requirement is Draft and a new ADR Proposed, a moved one has its written status, and a record a removed file left behind goes.
         const status = await statusOf(scope, address);
-        if (hasStatus(address.kind)) setStatus(status.target, file, await createdRecord(address.kind, operation.writtenStatus ?? null, file, operation.bytes ?? Buffer.from(operation.content, "utf8")));
+        if (hasStatus(address.kind)) setStatus(status.target, file, await createdRecord(address.kind, operation.writtenStatus ?? null, file, operation.bytes ?? Buffer.from(operation.content, "utf8"), operation.bytes === undefined ? operation.content : null));
         else if (status.exists) setStatus(status.target, file, null);
         // A created artifact is a new one, whatever an earlier artifact at its location was, so a sync never merges a change made on that earlier one into it.
         await setIdentity(scope, address, file, newIdentity());
       }
       // A created artifact never shows a comment made on an earlier artifact at its path, such as one a sync brought after another machine removed that artifact.
       const removed = current === null ? await takeComments(scope, address, file) : [];
+      // A format migration's apply that creates its target keeps the notes people wrote on the proposed versions it names, and those alone.
+      if (current === null) await takeNotes(scope, address, file, operation.keepNotes ?? []);
       // A moved checkout file keeps its exact bytes, which need not be text.
       const next = operation.bytes ?? Buffer.from(operation.content, "utf8");
       state.set(target, stored(next));
       names.set(target, file);
-      artifacts.push(counted({ path: file, scope, version: artifactVersion(next) }, removed));
+      artifacts.push(counted({ path: file, scope, version: artifactVersion(next), ...requirementWarnings(address.kind, next) }, removed));
       if (hasStatus(address.kind)) mismatches.push({ entry: artifacts.at(-1), file, scope, address, text: operation.content });
       // A format migration run keeps a decided artifact decided: its migrated bytes become the accepted version, attributed to the run.
       if (operation.acceptedFrom && hasStatus(address.kind)) {
@@ -917,7 +1075,7 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     }
     // A ship names the scope of each ADR it accepts, which may be another repository's, so the ADR is found there alone.
     const source = operation.op === "move_scope" ? await moveSource(item, await holders(seen, address, scopesFor(seen, address.kind, null), read))
-      : operation.op === "accept_at_ship" || operation.op === "accept_moved" ? await one(item, [operation.atScope])
+      : ["accept_at_ship", "accept_moved", "retire", "unretire"].includes(operation.op) ? await one(item, [operation.atScope])
       : await one(item, scopesFor(seen, address.kind, given));
     if (!source) {
       await refuseOthers(item);
@@ -931,7 +1089,7 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       tooLarge(file, next.length);
       state.set(source.target, stored(next));
       names.set(source.target, file);
-      artifacts.push({ path: file, scope: source.scope, version: artifactVersion(next) });
+      artifacts.push({ path: file, scope: source.scope, version: artifactVersion(next), ...requirementWarnings(address.kind, next) });
       if (hasStatus(address.kind)) mismatches.push({ entry: artifacts.at(-1), file, scope: source.scope, address, text });
       noteFormatted(file, source.scope, address);
     } else if (operation.op === "remove") {
@@ -941,17 +1099,41 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       await setIdentity(source.scope, address, file, null);
       // A removed artifact has no page that could show its comments, so they go with it, and the result counts them for the agent.
       artifacts.push(counted({ path: file, scope: source.scope, removed: true }, await takeComments(source.scope, address, file)));
+      await takeNotes(source.scope, address, file);
     } else if (operation.op === "ask_approval") {
       const status = await statusOf(source.scope, address);
       if (item.shipped && !realizes(item.shipped, file, contentOf(file, source.record))) {
         throw fail("validation_failed", `${file} cites none of the requirement files of the shipped initiative ${item.shipped.initiative}, and no slice.md of its plan links it, so nothing shows that the initiative realized it; nothing changed.`);
       }
-      const asked = askApproval(address.kind, file, status.record, { status: operation.status, question: operation.question, context: operation.context, version: source.record.version, initiative: operation.initiative, slice: operation.slice, ...(item.shipped ? { shipped: item.shipped } : {}) });
+      const warned = requirementWarnings(address.kind, contentOf(file, source.record));
+      const context = approvalContext(operation.context, item.citing, warned.warnings ?? []);
+      const asked = askApproval(address.kind, file, status.record, { status: operation.status, question: operation.question, context, version: source.record.version, initiative: operation.initiative, slice: operation.slice, ...(item.shipped ? { shipped: item.shipped } : {}) });
       setStatus(status.target, file, asked.record);
-      artifacts.push({ path: file, scope: source.scope, version: source.record.version, gate: asked.gate.id });
+      artifacts.push({ path: file, scope: source.scope, version: source.record.version, gate: asked.gate.id, ...(item.citing !== undefined ? { citedBy: item.citing } : {}), ...warned });
+    } else if (operation.op === "decide") {
+      // Design decides a Draft ADR from its options: Prism writes the chosen option as the decision and keeps every other one as an alternative.
+      const status = await statusOf(source.scope, address);
+      if (status.record.status !== DRAFT_STATUS) throw fail("not_draft", `${file} is ${status.record.status}, not Draft, so it has no options to decide; nothing changed.`, { status: status.record.status });
+      const current = decode(contentOf(file, source.record), file);
+      const checked = inspectArtifact("adr", current, { context: { status: status.record.status } });
+      if (!checked.conforms) {
+        const artifacts = [{ path: file, scope: source.scope, type: "adr", findings: checked.findings }];
+        throw fail("artifact_nonconforming", `${file} in scope ${scopeText(source.scope)} breaks ${[...new Set(checked.findings.map((item: any) => item.rule))].join(", ")}: ${checked.findings.map((item: any) => item.message).join(" ")} Fix the Draft ADR before deciding it; nothing changed.`, { artifacts, findings: checked.findings });
+      }
+      const at = new Date().toISOString();
+      const next = Buffer.from(decideDraft(file, current, { option: operation.option, rationale: operation.rationale, consequences: operation.consequences, mechanism: operation.mechanism, date: at.slice(0, 10) }), "utf8");
+      tooLarge(file, next.length);
+      state.set(source.target, stored(next));
+      names.set(source.target, file);
+      setStatus(status.target, file, decidedRecord(status.record, { option: operation.option.trim(), at }));
+      artifacts.push({ path: file, scope: source.scope, version: artifactVersion(next), status: "Proposed" });
+      mismatches.push({ entry: artifacts.at(-1), file, scope: source.scope, address, text: next.toString("utf8") });
+      noteFormatted(file, source.scope, address);
     } else if (operation.op === "answer_approval") {
       const status = await statusOf(source.scope, address);
       const answered = answerApproval(address.kind, file, status.record, { ...operation.answer, version: source.record.version, text: decode(contentOf(file, source.record), file) });
+      // The version the person answered is kept by its hash, as an accepted version is, so the file's page compares a later version with it in a store without history.
+      await keepAccepted(file, contentOf(file, source.record));
       let record = answered.record;
       let version = source.record.version;
       if (answered.text !== null) {
@@ -983,6 +1165,25 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       setStatus(status.target, file, accepted.record);
       artifacts.push({ path: file, scope: source.scope, version: accepted.record.acceptedVersion });
       noteFormatted(file, source.scope, address);
+    } else if (operation.op === "retire") {
+      // A person's kill of a work item retires the artifact: its Status: line and its recorded status change together, and the entry keeps what it was so a failed kill can put it back.
+      const status = await statusOf(source.scope, address);
+      const before = contentOf(file, source.record);
+      const next = Buffer.from(rewriteStatusLines(decode(before, file), operation.status, operation.at.slice(0, 10)), "utf8");
+      tooLarge(file, next.length);
+      state.set(source.target, stored(next));
+      names.set(source.target, file);
+      setStatus(status.target, file, retiredRecord(status.record, { status: operation.status, item: operation.item, gate: operation.gate, at: operation.at }));
+      artifacts.push({ path: file, scope: source.scope, version: artifactVersion(next), status: operation.status, previous: { bytes: before, record: status.record, exists: status.exists } });
+    } else if (operation.op === "unretire") {
+      // A failed kill puts back an artifact it retired, while the artifact is still as the kill left it.
+      const status = await statusOf(source.scope, address);
+      if (source.record.version === operation.version) {
+        state.set(source.target, stored(operation.previous.bytes));
+        names.set(source.target, file);
+        setStatus(status.target, file, operation.previous.exists ? operation.previous.record : null);
+      }
+      artifacts.push({ path: file, scope: source.scope, version: state.get(source.target)?.version ?? source.record.version });
     } else if (operation.op === "accept_version") {
       const status = await statusOf(source.scope, address);
       if (status.record.acceptedVersion !== source.record.version) {
@@ -1018,6 +1219,8 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
         // The comments move with it too, each with its own file name and its location rewritten, and whatever the new location's folder held before goes, as a create removes it.
         removed = await takeComments(scope, address, file);
         await putComments(scope, address, file, await takeComments(source.scope, address, file));
+        await takeNotes(scope, address, file);
+        await putNotes(scope, address, file, await takeNotes(source.scope, address, file));
         // The identity moves with it and leaves nothing at the old location, so a sync places a change that another machine made there on the moved artifact.
         const id = await identityHeld(source.scope, address);
         await setIdentity(source.scope, address, file, null);
@@ -1268,12 +1471,15 @@ export async function readStoreArtifact(projectRoot: string, file: string) {
  * and comments one page of the artifact's comments, oldest first, from the 1-based commentOffset, with their total and the offset of the next page, as get_artifact returns them.
  * Two seen scopes that hold the path are refused with artifact_ambiguous, as a read without scope is.
  */
-export async function reviewStoreArtifact(projectRoot: string, file: string, { commentOffset = 1 } = {}) {
+export async function reviewStoreArtifact(projectRoot: string, file: string, { commentOffset = 1, noteOffset = 1 } = {}) {
   return refusing(async () => {
     const { file: normalized, address } = await ownArtifact(projectRoot, file);
     const seen = await seenScopes(projectRoot);
     const held = await holders(seen, address, scopesFor(seen, address.kind, null));
     if (held.length > 1) throw ambiguous(normalized, held);
+    // While a format migration run asks, the page of a file it writes shows the proposed file, also before the file exists.
+    const proposal = await proposedFile(projectRoot, normalized, held.length ? { scope: held[0].scope } : {});
+    if (proposal) return reviewedProposal(projectRoot, seen, address, normalized, held[0] ?? null, proposal, { commentOffset, noteOffset });
     if (!held.length) return null;
     const [{ scope, target, record }] = held;
     const modifiedAt = (await lstat(target).catch(() => null))?.mtimeMs ?? null;
@@ -1286,9 +1492,105 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       changed: acceptedVersion !== record.version,
       // The format migration run that recorded the accepted version, so the page says that Prism migrated the file.
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
-      ...(await listComments(seen, scope, address, commentOffset))
+      baseline: await changeBaseline(seen, scope, address, normalized, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
+      ...(await migrationLinks(projectRoot, seen, normalized, scope)),
+      ...(await listComments(seen, scope, address, commentOffset)),
+      ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
   });
+}
+
+/**
+ * What a store artifact's page shows of the format migrations that wrote it or moved its text out: sources, the files it was made from as migrationSources lists them,
+ * each with its location below artifacts/, or null for a checkout file, and sourceOf, the leftovers and removal question of a migration whose source it is, as sourceQuestions answers, or null.
+ */
+async function migrationLinks(projectRoot: string, seen: any, name: string, scope: any) {
+  const located = (entry: any) => {
+    const address = entry.scope ? artifactAddress(seen.kinds, entry.path) : null;
+    return { ...entry, location: address ? artifactLocation(entry.scope, address) : null };
+  };
+  const [sources, sourceOf] = await Promise.all([
+    migrationSources(projectRoot, name, { scope }).catch(() => []),
+    sourceQuestions(projectRoot, name, { scope }).catch(() => null)
+  ]);
+  return { sources: sources.map(located), sourceOf: sourceOf ? { ...sourceOf, targets: sourceOf.targets.map(located) } : null };
+}
+
+/**
+ * What the review browser shows of a file that an asking format migration run proposes, as reviewStoreArtifact answers for a stored one:
+ * the proposed text with its version, blocks, and notes in place of the stored ones, compared with the source as the migration read it,
+ * and proposed { run, migration, version, proposedAt, source, points, open }; the stored artifact, when the target holds one, keeps its acceptance and comments.
+ */
+async function reviewedProposal(projectRoot: string, seen: any, address: any, name: string, stored: any, proposal: any, { commentOffset, noteOffset }: { commentOffset: number; noteOffset: number }) {
+  const scope = stored?.scope ?? seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  const bytes = Buffer.from(proposal.content, "utf8");
+  const record = { version: proposal.version };
+  let acceptance: any = { accepted: null, changed: true, acceptedFrom: null };
+  let modifiedAt = null;
+  if (stored) {
+    modifiedAt = (await lstat(stored.target).catch(() => null))?.mtimeMs ?? null;
+    const status = await withMovedAcceptance(seen, scope, address, name, await statusRecordOf(seen, scope, address), contentOf(name, stored.record));
+    const { acceptedVersion } = status;
+    const acceptedText = acceptedVersion === null ? null : await acceptedBytes(seen, name, acceptedVersion).then((kept) => artifactText(kept), () => null);
+    acceptance = {
+      accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
+      changed: acceptedVersion !== proposal.version,
+      acceptedFrom: statusFields(address.kind, status, stored.record.version).acceptedFrom ?? null
+    };
+  }
+  // The proposed file compares with its source as the migration read it, which the run keeps; a run that kept no source text compares with nothing it can show.
+  const held = typeof proposal.sourceText === "string";
+  const baseline = { kind: "source", version: held ? proposal.sourceVersion : null, content: held ? proposal.sourceText : null, at: proposal.proposedAt, by: null, gate: null, held, source: proposal.source };
+  const { content: _content, sourceText: _sourceText, sourceVersion: _sourceVersion, target: _target, ...proposed } = proposal;
+  return {
+    path: name, scope, bytes, version: proposal.version, modifiedAt, ...acceptance, baseline, approvals: [], proposed,
+    ...(await migrationLinks(projectRoot, seen, name, scope)),
+    ...(stored ? await listComments(seen, scope, address, commentOffset) : { comments: [], totalComments: 0, nextCommentOffset: null }),
+    ...(await listNotes(seen, scope, address, { name, content: proposal.content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true }))
+  };
+}
+
+const NO_BASELINE = Object.freeze({ kind: "none", version: null, content: null, at: null, by: null, gate: null, held: false });
+
+/**
+ * The version a reader last decided on, which the review app compares an artifact with: { kind, version, content, at, by, gate, held }.
+ * kind is accepted while the artifact has an accepted version, otherwise answered while a person answered an approval gate or a question note's gate of it on some version,
+ * the one answered last by answer time, with its choice and note, otherwise none, whose other fields are null.
+ * content is the version's text, held whether the record store still holds it: the accepted or answered bytes kept by their hash, the store's history, or the current bytes when they are that version.
+ */
+async function changeBaseline(seen: any, scope: any, address: any, name: string, status: any, record: any, acceptedText: string | null) {
+  const current = Buffer.from(contentOf(name, record)).toString("utf8");
+  const textOf = async (version: string) => {
+    if (version === record.version) return current;
+    const kept = await acceptedBytes(seen, name, version).then((bytes) => artifactText(bytes), () => null);
+    return kept ?? await historyText(seen, scope, address, version).catch(() => null);
+  };
+  if (status.acceptedVersion !== null) {
+    const content = acceptedText ?? await textOf(status.acceptedVersion);
+    const { at, by } = acceptanceOf(status)!;
+    return { kind: "accepted", version: status.acceptedVersion, content, at, by, gate: null, held: content !== null };
+  }
+  const approval = lastAnsweredApproval(status);
+  const question = await lastAnsweredQuestion(seen, scope, address).catch(() => null);
+  const answered = approval && question ? (question.at > approval.at ? { ...question, choice: "answered" } : approval) : approval ?? (question ? { ...question, choice: "answered" } : null);
+  if (!answered) return { ...NO_BASELINE };
+  const content = await textOf(answered.version);
+  return { kind: "answered", version: answered.version, content, at: answered.at, by: answered.by, gate: answered.gate, held: content !== null, choice: answered.choice, note: answered.note };
+}
+
+/** The pending approval gates of an artifact as its page offers them: { id, status, question, context, askedAt, version, changed }, changed whether the artifact changed since the gate asked. */
+function pendingApprovals(status: any, record: any) {
+  return status.pending.map((gate: any) => ({ id: gate.id, status: gate.status, question: gate.question, context: gate.context ?? null, askedAt: gate.askedAt ?? null, version: gate.version, changed: gate.version !== record.version }));
+}
+
+/**
+ * The notes and blocks that the review app shows of the version it reads whole: a page of notes from noteOffset as get_artifact returns them, and every block of the version,
+ * each block and each note's written block with its text and shown whatever its size, so the page shows the text a changed or gone note was written on.
+ */
+async function reviewedNotes(seen: any, scope: any, address: any, name: string, record: any, noteOffset: number) {
+  const content = Buffer.from(contentOf(name, record)).toString("utf8");
+  return listNotes(seen, scope, address, { name, content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true });
 }
 
 // The scope that a scope label names among the scopes a checkout sees, or null.
@@ -1313,14 +1615,32 @@ export async function workspaceArtifacts(projectRoot: string) {
 
 // The artifact at a location below artifacts/ of a scope the store holds, as { scope, address, target, record }, or null when the location names no stored artifact.
 async function atLocation(seen: any, location: any) {
+  const placed = await placeAt(seen, location);
+  return placed?.record ? { ...placed, record: placed.record } : null;
+}
+
+// The scope, address, and file of a location below artifacts/ of a seen scope, with record null when the store holds no artifact there, or null for a malformed location or an unseen scope.
+async function placeAt(seen: any, location: any) {
   const found = typeof location === "string" ? locationArtifact(location) : null;
   if (!found || location.split("/").some((name: string) => !wellFormedName(name))) return null;
   const scope = seen.all.find((candidate: any) => candidate.label === found.scope.label);
   if (!scope) return null;
   const address = { kind: found.kind, rest: found.rest };
   const target = await resolveArtifactFile(seen, location);
-  const record = await readStored(target, seen.base);
-  return record === null ? null : { scope, address, target, record };
+  return { scope, address, target, record: await readStored(target, seen.base) };
+}
+
+/**
+ * The proposed file that the page of an artifact in a scope shows while a format migration run asks, as proposedFile answers, or null:
+ * a held artifact shows the proposal of a migration that writes it in its scope, and a file the store does not hold yet the one that reviewStoreArtifact places in that scope.
+ */
+async function proposalIn(projectRoot: string, seen: any, scope: any, address: any, held: boolean) {
+  const file = checkoutPath(seen.kinds, address);
+  if (file === null) return null;
+  const proposal = await proposedFile(projectRoot, file, held ? { scope } : {}).catch(() => null);
+  if (!proposal || held) return proposal;
+  const placed = seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  return placed?.label === scope.label ? proposal : null;
 }
 
 /**
@@ -1328,7 +1648,7 @@ async function atLocation(seen: any, location: any) {
  * { location, path, scope, kind, bytes, version, modifiedAt, accepted, changed, comments, totalComments, nextCommentOffset } as reviewStoreArtifact gives it,
  * with path the checkout's path of the artifact or null.
  */
-export async function reviewStoreArtifactAt(projectRoot: string, location: any, { commentOffset = 1 } = {}) {
+export async function reviewStoreArtifactAt(projectRoot: string, location: any, { commentOffset = 1, noteOffset = 1 } = {}) {
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     const held = await atLocation(seen, location);
@@ -1344,7 +1664,10 @@ export async function reviewStoreArtifactAt(projectRoot: string, location: any, 
       accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
       changed: acceptedVersion !== record.version,
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
-      ...(await listComments(seen, scope, address, commentOffset))
+      baseline: await changeBaseline(seen, scope, address, file ?? location, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
+      ...(await listComments(seen, scope, address, commentOffset)),
+      ...(await reviewedNotes(seen, scope, address, file ?? location, record, noteOffset))
     };
   });
 }
@@ -1376,9 +1699,13 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     if (typeof file === "string" && normalizeArtifactPath(file) === file) {
       const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
       const location = seen && belowScope(seen, label, file);
-      const held = location && await atLocation(seen, location);
+      const placed = location && await placeAt(seen, location);
       // The location names its own scope, so a target names it only under that scope's label, and an artifact has one comment target.
-      if (held && held.scope.label === label) return { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version };
+      // While a format migration run proposes the file, its version is the proposed one, which a note on its page is written on.
+      if (placed && placed.scope.label === label) {
+        const proposal = await proposalIn(projectRoot, seen, placed.scope, placed.address, placed.record !== null);
+        if (placed.record || proposal) return { path: checkoutPath(seen.kinds, placed.address), location, scope: placed.scope, kind: placed.address.kind, version: proposal?.version ?? placed.record!.version };
+      }
     }
     let checked;
     try { checked = await ownArtifact(projectRoot, file); }
@@ -1388,7 +1715,8 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     const scope = labeledScope(seen, label);
     if (!scope || !kindInScope(checked.address.kind, scope)) return null;
     const [held] = await holders(seen, checked.address, [scope]);
-    return held ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: held.record.version } : null;
+    const proposal = await proposalIn(projectRoot, seen, scope, checked.address, Boolean(held));
+    return held || proposal ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: proposal?.version ?? held.record.version } : null;
   });
 }
 
@@ -1419,6 +1747,248 @@ export async function commentOnArtifact(projectRoot: string, { path: file, locat
       if (held.record.version !== expected) throw fail("version_conflict", `${normalized} changed since the page read it.`, { version: held.record.version });
       return addComment(seen, scope, address, { version: expected, line, text, author, entry });
     });
+  });
+}
+
+/**
+ * The note that the review app's note target names, note:<scope label>:<location below the scope's folder>#<note id>, as { path, location, scope, kind, version, note, revision },
+ * with note as get_artifact returns it and revision the name of its newest change file; null when no scope with that label holds the artifact or the artifact holds no such note.
+ */
+export async function storeNoteTarget(projectRoot: string, label: string, below: string, id: string) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
+    const location = seen && belowScope(seen, label, below);
+    const held = location && await placeAt(seen, location);
+    if (!held || held.scope.label !== label) return null;
+    // While a format migration run proposes the file, its notes are read on the proposed version, as applyPersonNote changes them, also before the file exists.
+    const proposal = await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null);
+    if (!held.record && !proposal) return null;
+    const name = checkoutPath(seen.kinds, held.address) ?? location;
+    const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: Buffer.from(contentOf(name, held.record!)).toString("utf8"), version: held.record!.version };
+    const found = await noteOf(seen, held.scope, held.address, artifact, id);
+    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: artifact.version, ...found } : null;
+  });
+}
+
+/**
+ * Apply one person's note change from the review app to the artifact at a location below artifacts/ under the store's artifact lock, as update_notes applies an agent's, as author:
+ * a place operation against version, refused with version_conflict and data.version when the artifact is another version now,
+ * or a reply, edit, or set_state against revision, the newest change file of its note that the page read, refused with note_changed and data.revision when the note changed since.
+ * Returns { results, notes } as update_notes does.
+ */
+export async function applyPersonNote(projectRoot: string, { location, label, version = null, revision = null, operation, author, itemExists }: { location: string; label: string; version?: string | null; revision?: string | null; operation: any; author: any; itemExists: (id: string) => Promise<boolean> }) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot);
+    return withArtifactStoreLock(seen, async () => {
+      const held = await placeAt(seen, location);
+      // While a format migration run proposes the file, a note is written on the proposed text and its version, which the page shows, also before the file exists,
+      // so it is a note of the migrated artifact from the start and places by its block's text once the migration applies.
+      const proposal = held && held.scope.label === label ? await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null) : null;
+      if (!held || held.scope.label !== label || (!held.record && !proposal)) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
+      const name = checkoutPath(seen.kinds, held.address) ?? location;
+      const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: decode(contentOf(name, held.record!), name), version: held.record!.version };
+      if (version !== null && artifact.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: artifact.version });
+      if (operation.note !== undefined) {
+        const current = await noteOf(seen, held.scope, held.address, artifact, operation.note);
+        if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
+        if (current.revision !== revision) throw fail("note_changed", `The note ${operation.note} changed since the page read it.`, { revision: current.revision });
+      }
+      const { results, notes, changes, sent } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
+      const [change] = changes!;
+      const file = checkoutPath(seen.kinds, held.address);
+      // The sessions that the change was sent to, for the review app that applied it to continue.
+      return { results, notes, applied: noteChangeEntry({ note: change.note, name: change.name, change: change.value }, { path: file, scope: held.scope, location }), deliveries: { location, path: file, sent: sent ?? [] } };
+    });
+  });
+}
+
+const NOTE_CHANGE_ACTIONS: Record<string, (change: any) => string> = {
+  note: () => "note.write", reply: () => "note.reply", edit: () => "note.edit", state: (change) => change.state === "addressed" ? "note.address" : "note.reopen",
+  answer: (change) => change.withdrawn ? "gate.withdraw" : "gate.answer"
+};
+// What each change kind changed, as the review app's note action records it as after.
+const NOTE_CHANGE_AFTER: Record<string, (change: any) => any> = {
+  note: (change) => ({ version: change.version, block: change.block.index, words: change.words, text: change.text, mentions: change.mentions }),
+  reply: (change) => ({ text: change.text, mentions: change.mentions }),
+  edit: (change) => ({ reply: change.reply, text: change.text, mentions: change.mentions }),
+  state: (change) => ({ state: change.state }),
+  answer: (change) => change.withdrawn ? "withdrawn" : { choice: change.choice, note: change.note }
+};
+
+/**
+ * The review app's history entry of one person's change to a note, derived from the change's file alone, so the page that applied it, a reload, another checkout, and another machine after a store sync list the same entry:
+ * its id from the note and the file's name, its action from the change's kind, its target the artifact for a new note and the note for any other change, and by the person the file names, whose host stands where a checkout would.
+ * The artifact is { path, scope, location }, path being the checkout's path or null; the entry names it as { path, scope }.
+ */
+function noteChangeEntry({ note, name, change }: { note: string; name: string; change: any }, { path: file, scope, location }: { path: string | null; scope: any; location: string }) {
+  const folder = scopeFolder(scope);
+  const below = folder === "" ? location : location.slice(folder.length + 1);
+  const author = change.kind === "state" || change.kind === "answer" ? change.by : change.author;
+  return {
+    id: noteChangeId(note, name),
+    action: NOTE_CHANGE_ACTIONS[change.kind](change),
+    target: change.kind === "note" ? `artifact:${scope.label}:${file ?? below}` : change.kind === "answer" ? `note-gate:${scope.label}:${below}#${change.gate}` : `note:${scope.label}:${below}#${note}`,
+    before: null,
+    after: NOTE_CHANGE_AFTER[change.kind](change),
+    at: change.at,
+    by: { name: author.name, email: null, checkout: null, host: author.host },
+    via: "review-app",
+    initiative: null,
+    artifact: { path: file, scope }
+  };
+}
+
+/**
+ * Apply update_notes operations to the artifact a project-relative path names, under the store's artifact lock, as author: { results, notes }.
+ * itemExists tells whether the roadmap holds an entry that a mention names.
+ */
+export async function updateNotes(input: any, { author, itemExists }: { author: any; itemExists: (id: string) => Promise<boolean> }) {
+  return refusing(async () => {
+    assertInput(UPDATE_NOTES_CALL, input);
+    const { config, file, address } = await ownArtifact(input.projectRoot, input.path);
+    const given = scopeInput(config, input);
+    checkKindScope(address.kind, given);
+    const seen = await seenScopes(input.projectRoot);
+    return withArtifactStoreLock(seen, async () => {
+      const candidates = (given ? [scopeOf(seen, given)] : seen.all).filter((scope: any) => kindInScope(address.kind, scope));
+      const held = await holders(seen, address, candidates);
+      if (held.length > 1) throw ambiguous(file, held);
+      let scope, artifact;
+      if (held.length) {
+        const [{ scope: holder, record }] = held;
+        scope = holder;
+        artifact = { name: file, content: decode(contentOf(file, record), file), version: record.version };
+      } else {
+        // A file the store does not hold yet takes notes on its proposed version while a format migration run proposes it, as the review app writes them on its page.
+        const proposed = [];
+        for (const candidate of candidates) {
+          const proposal = await proposalIn(input.projectRoot, seen, candidate, address, false);
+          if (proposal) proposed.push({ scope: candidate, proposal });
+        }
+        if (proposed.length !== 1) throw notFound(file);
+        scope = proposed[0].scope;
+        artifact = { name: file, content: proposed[0].proposal.content, version: proposed[0].proposal.version };
+      }
+      const initiative = typeof input.initiative === "string" ? input.initiative : null;
+      const applied = await applyNoteOperations(seen, scope, address, artifact, input.operations, { author, itemExists, initiative });
+      // The session that wrote is recorded as the asker of its notes, so the review app that a person's reply to it reaches can tell how to continue it.
+      if (author?.type === "agent") {
+        const { recordNoteSession } = await import("./note-deliveries.mjs");
+        await recordNoteSession(input.projectRoot, author.session);
+      }
+      // Each question's gate records the calling session as its asker, as every gate does, under the note-gate target that its answer and continuations name.
+      const asked = applied.results.filter((result: any) => typeof result.gate === "string");
+      if (asked.length) {
+        const { recordGateAskers } = await import("./gate-askers.mjs");
+        const location = artifactLocation(scope, address);
+        await recordGateAskers(input.projectRoot, asked.map((result: any) => ({ gate: result.gate, named: initiative, target: noteGateTarget(scope, location, result.gate) })));
+      }
+      return applied;
+    });
+  });
+}
+
+/** The review app's target of a question gate: note-gate:<scope label>:<location below the scope's folder>#<gate id>. */
+export function noteGateTarget(scope: any, location: string, gate: string) {
+  const folder = scopeFolder(scope);
+  return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
+}
+
+// A question gate's block as a card shows it: the block's text a reader sees, or null for a block too large to return.
+const questionBlock = (block: any) => block ? { index: block.index, kind: block.kind, text: block.shown ?? null } : null;
+
+/**
+ * Every question gate on the store artifacts the checkout sees, as { ...gate, note, version, block, words, state, revision, target, artifact: { path, location, scope, kind, title } },
+ * with gate as a note read returns it, block { index, kind, text } the block it was asked at as a reader sees it, and target its note-gate target.
+ * pending lists the gates without an answer; answered lists those answered at most 7 days ago, newest answer first, for their continuations.
+ */
+export async function questionGates(projectRoot: string, { answered = false, now = Date.now() }: { answered?: boolean; now?: number } = {}) {
+  return refusing(async () => {
+    await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const gates = [];
+    for (const entry of await holdings(seen, "", null)) {
+      const address = artifactAddress(seen.kinds, entry.path);
+      if (!address) continue;
+      const found = await questionGatesOf(seen, entry.scope, address);
+      if (!found.length) continue;
+      const location = artifactLocation(entry.scope, address);
+      const stored = await readStored(entry.target).catch(() => null);
+      for (const item of found) {
+        const kept = answered
+          ? item.gate.status === "answered" && now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS
+          : item.gate.status === "pending";
+        if (!kept) continue;
+        gates.push({
+          ...item.gate, note: item.note, version: item.version, block: questionBlock(item.block), words: item.words, state: item.state, revision: item.revision,
+          target: noteGateTarget(entry.scope, location, item.gate.id),
+          artifact: { path: entry.path, location, scope: entry.scope, kind: entry.kind, title: documentTitle(stored) }
+        });
+      }
+    }
+    if (answered) gates.sort((left: any, right: any) => (Date.parse(right.answer.answeredAt) || 0) - (Date.parse(left.answer.answeredAt) || 0));
+    return gates;
+  });
+}
+
+/**
+ * The question gate that a note-gate target names, note-gate:<scope label>:<location below the scope's folder>#<gate id>, as
+ * { path, location, scope, kind, version, askedVersion, gate, note, block, words, state, revision }, with version the artifact's current version, askedVersion the one the question was asked on, gate as a note read returns it, and revision the name of its note's newest change file;
+ * null when no scope with that label holds the artifact or no question of it holds the gate.
+ */
+export async function storeQuestionTarget(projectRoot: string, label: string, below: string, id: string) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
+    const location = seen && belowScope(seen, label, below);
+    const held = location && await atLocation(seen, location);
+    if (!held || held.scope.label !== label) return null;
+    const found = (await questionGatesOf(seen, held.scope, held.address)).find((item: any) => item.gate.id === id);
+    if (!found) return null;
+    const { version: askedVersion, ...rest } = found;
+    return { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version, askedVersion, ...rest, block: questionBlock(found.block) };
+  });
+}
+
+/**
+ * Record a person's answer to the question gate that a note-gate target names, or its withdrawal, under the store's artifact lock, as answerQuestionGate records it, by { name, host }:
+ * the answer marks the question's note addressed by that person. revision is the newest change file of the question's note that the page read.
+ * Returns { note, gate, applied }, with applied the review app's history entry that the answer's file gives every reader.
+ */
+export async function answerStoreQuestion(projectRoot: string, { label, below, id, choice = null, note = null, withdrawn = false, by, revision = null }: { label: string; below: string; id: string; choice?: string | null; note?: string | null; withdrawn?: boolean; by: any; revision?: string | null }) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot);
+    return withArtifactStoreLock(seen, async () => {
+      const location = belowScope(seen, label, below);
+      const held = location && await atLocation(seen, location);
+      if (!held || held.scope.label !== label) throw fail("unknown_gate", `No scope of the record store holds the artifact at ${below}.`);
+      const answered = await answerQuestionGate(seen, held.scope, held.address, id, { choice, note, withdrawn, by, revision });
+      const [change] = answered.changes;
+      return { note: answered.note, gate: answered.gate, applied: noteChangeEntry({ note: change.note, name: change.name, change: change.value }, { path: checkoutPath(seen.kinds, held.address), scope: held.scope, location }) };
+    });
+  });
+}
+
+/**
+ * The question gates of the store artifact at a project-relative path as a gate wait reads them, each as { id, kind, question, options, status, answer?, withdrawn? }:
+ * pending ones without an answer, answered ones with it, and withdrawn ones with withdrawn { at, by }; [] when no seen scope holds the path or it is no artifact path.
+ */
+export async function artifactQuestionGates(projectRoot: string, file: string, scope: any, component: any) {
+  return refusing(async () => {
+    const { config, kinds } = await configuration(projectRoot);
+    const normalized = normalizeArtifactPath(file);
+    const address = normalized ? artifactAddress(kinds, normalized) : null;
+    if (!address || address.rest === "") return [];
+    const seen = await seenScopes(projectRoot);
+    const given = scopeInput(config, namedScope(seen, scope, component));
+    const held = await holders(seen, address, scopesFor(seen, address.kind, given));
+    const gates = [];
+    for (const entry of held) {
+      for (const { gate } of await questionGatesOf(seen, entry.scope, address)) {
+        const { answer, withdrawn, ...rest } = gate;
+        gates.push({ ...rest, ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}) });
+      }
+    }
+    return gates;
   });
 }
 
@@ -1786,7 +2356,7 @@ const appliedEntry = (item: any) => {
 
 /**
  * The review app's applied actions on the store artifacts the checkout sees: those that the status records of its requirements and ADRs keep, such as an approval's gate.answer,
- * and the comments, each read from its own file, each as its history entry with initiative null and artifact { path, scope }, since such an action belongs to no initiative;
+ * the comments, each read from its own file, and the people's note actions, each read from its note's change file, each as its history entry with initiative null and artifact { path, scope }, since such an action belongs to no initiative;
  * an entry is listed only in the form Prism writes and once its time is no more than a few minutes ahead of the clock, and an entry that two records keep is listed once.
  * latest, when given, reads of each artifact's comments only the newest that many by time and then entry id, which are all a list of the newest that many entries can show.
  * Every caller passes latest, since without it every comment of every artifact is read; one applied action is found with appliedArtifactAction instead.
@@ -1809,6 +2379,15 @@ export async function appliedArtifactActions(projectRoot: string, { latest = Inf
     // Only the comment folders of the artifacts that the checkout sees are read, so a folder at a location that holds no artifact costs nothing.
     const artifacts = (await holdings(seen, "", null)).map(({ path: file, scope }: { path: any; scope: any }) => ({ path: file, scope }));
     for (const comment of await appliedComments(seen, now, { latest, artifacts, resolve })) if (!listed.has(comment.id)) listed.set(comment.id, comment);
+    // A note action is read from the note's own change files, which hold who made it, when, and what.
+    const noted: { path: string | null; scope: any; address: any; location: string }[] = artifacts.flatMap((artifact: any) => {
+      const address = artifactAddress(seen.kinds, artifact.path);
+      return address === null ? [] : [{ ...artifact, address, location: artifactLocation(artifact.scope, address) }];
+    });
+    for (const found of await personNoteChanges(seen, noted, { latest, now })) {
+      const entry = noteChangeEntry(found, found.artifact);
+      if (!listed.has(entry.id)) listed.set(entry.id, entry);
+    }
     return [...listed.values()];
   });
 }
@@ -1889,6 +2468,72 @@ export async function storeArtifactStatuses(projectRoot: string, folder = "") {
     }
     return statuses;
   });
+}
+
+/**
+ * Every comment that people left on the store artifact at a project-relative path in the seen scope with a label, oldest first, as get_artifact pages them,
+ * or [] when no seen scope has the label or the path names no artifact.
+ */
+export async function storeArtifactComments(projectRoot: string, file: string, label: string) {
+  return refusing(async () => {
+    const { kinds } = await configuration(projectRoot);
+    const normalized = normalizeArtifactPath(file);
+    const address = normalized ? artifactAddress(kinds, normalized) : null;
+    if (!address || address.rest === "") return [];
+    const seen = await seenScopes(projectRoot);
+    const scope = labeledScope(seen, label);
+    if (!scope) return [];
+    const comments = [];
+    for (let offset: number | null = 1; offset !== null;) {
+      const read: any = await listComments(seen, scope, address, offset);
+      comments.push(...read.comments);
+      offset = read.nextCommentOffset;
+    }
+    return comments;
+  });
+}
+
+/**
+ * Every note and reply that people wrote on the store artifact at a project-relative path in the seen scope with a label after a time, or ever when since is null,
+ * as personNotesSince returns them on the artifact's current version, or [] when no seen scope has the label, the path names no artifact, or the artifact is no text Prism reads.
+ */
+export async function storeArtifactPersonNotes(projectRoot: string, file: string, label: string, since: string | null) {
+  return refusing(async () => {
+    const { kinds } = await configuration(projectRoot);
+    const normalized = normalizeArtifactPath(file);
+    const address = normalized ? artifactAddress(kinds, normalized) : null;
+    if (!address || address.rest === "") return [];
+    const seen = await seenScopes(projectRoot);
+    const scope = labeledScope(seen, label);
+    if (!scope) return [];
+    const artifact = await currentArtifact(seen, scope, address, normalized!);
+    return artifact ? personNotesSince(seen, scope, address, artifact, since) : [];
+  });
+}
+
+/**
+ * Every open note on a store artifact of the seen scopes whose mentions name a work item, as { artifact: { path, scope }, note } with the note as get_artifact returns it, oldest first.
+ */
+export async function storeNotesMentioning(projectRoot: string, item: string) {
+  return refusing(async () => {
+    await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const found = [];
+    for (const entry of await holdings(seen, "", null)) {
+      const address = artifactAddress(seen.kinds, entry.path);
+      const notes = await notesMentioning(seen, entry.scope, address, () => currentArtifact(seen, entry.scope, address, entry.path), item);
+      for (const note of notes) found.push({ artifact: { path: entry.path, scope: entry.scope }, note });
+    }
+    return found.sort((left, right) => left.note.at < right.note.at ? -1 : left.note.at > right.note.at ? 1 : left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0);
+  });
+}
+
+// The current version of a stored artifact as notes read it, or null when the scope holds no file there or one that a read refuses as too large or not text.
+async function currentArtifact(seen: any, scope: any, address: any, name: string) {
+  const { record } = await storedArtifactIn(seen, scope, address);
+  if (!record || record.bytes === null) return null;
+  try { return { name, content: decoder.decode(record.bytes), version: record.version }; }
+  catch { return null; }
 }
 
 /**
@@ -2061,6 +2706,56 @@ export async function unlinkedAdrs(projectRoot: string, plan: any, requirements:
       if (names.length) found.push({ path: entry.path, scope: entry.scope.label, requirements: names });
     }
     return found.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : left.scope < right.scope ? -1 : left.scope > right.scope ? 1 : 0);
+  });
+}
+
+/**
+ * Retire the requirement files and ADRs that a person's kill of a work item withdraws or declines, all or none under the store's artifact lock:
+ * each { path, scope, status }, with scope the scope object that holds it and status Withdrawn or Declined, has its Status: line and its recorded status set.
+ * Returns the retired entries { path, scope, version, status, previous }, which restoreRetiredArtifacts takes to put them back.
+ */
+export async function retireArtifacts(projectRoot: string, items: { path: string; scope: any; status: string }[], { item, gate, at }: { item: string; gate: string; at: string }) {
+  return refusing(async () => {
+    const { kinds } = await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    if (!items.length) return [];
+    return withArtifactStoreLock(seen, async () => {
+      const checked = items.map((entry) => ({ operation: { op: "retire", path: entry.path, atScope: entry.scope, status: entry.status, item, gate, at }, file: entry.path, address: artifactAddress(kinds, entry.path), given: null }));
+      return (await applyOperations(seen, checked)).artifacts;
+    });
+  });
+}
+
+/** Put back the artifacts that retireArtifacts retired, each one only while it still holds the version the retirement wrote. */
+export async function restoreRetiredArtifacts(projectRoot: string, retired: any[]) {
+  return refusing(async () => {
+    const { kinds } = await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    if (!retired.length) return [];
+    return withArtifactStoreLock(seen, async () => {
+      const checked = retired.map((entry) => ({ operation: { op: "unretire", path: entry.path, atScope: entry.scope, version: entry.version, previous: entry.previous }, file: entry.path, address: artifactAddress(kinds, entry.path), given: null }));
+      return (await applyOperations(seen, checked)).artifacts;
+    });
+  });
+}
+
+/**
+ * The requirement files, ADRs, and plan slice.md files that every seen scope holds, with the project-relative paths their Markdown links name, for the uses of an artifact:
+ * [{ path, scope, kind, links }], with kind requirements, adrs, or plans; a file Prism cannot read as text names nothing.
+ */
+export async function storeLinkingArtifacts(projectRoot: string) {
+  return refusing(async () => {
+    await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const found = [];
+    for (const entry of await holdings(seen, "", null)) {
+      if (!["requirements", "adrs", "plans"].includes(entry.kind) || (entry.kind === "plans" && path.posix.basename(entry.path) !== "slice.md")) continue;
+      const held = await readStored(entry.target, null, null, CONTENT_MAX).catch(() => null);
+      const text = held?.bytes ? artifactText(held.bytes) : null;
+      if (text === null) continue;
+      found.push({ path: entry.path, scope: entry.scope, kind: entry.kind, links: (linkedPaths(text, entry.path) ?? []) as string[] });
+    }
+    return found;
   });
 }
 
@@ -2246,15 +2941,31 @@ export async function applyStoreRun(projectRoot: any, { writes, removes = [], ap
     const { config, kinds } = await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
     const operations = [
-      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom })),
+      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom, ...(target.keepNotes?.length ? { keepNotes: target.keepNotes } : {}) })),
       ...removes.map((source: any) => ({ op: "remove", path: source.path, expectedVersion: source.expectedVersion, ...scopeFieldsOf(source.scope) }))
     ];
     const checked = operations.map((operation) => {
-      const { writtenStatus, acceptedFrom: from, ...plain } = operation;
+      const { writtenStatus, acceptedFrom: from, keepNotes, ...plain } = operation;
       return { ...checkOperation(config, kinds, plain), operation };
     });
     return withArtifactStoreLock(seen, () => applyOperations(seen, checked, { noteWrites: true, formatCheck: { unknownAside: false, appliedMigration } }));
   });
+}
+
+// The ids of the notes among a notes folder's files whose first change is a note written on one of the given versions.
+function keptNotes(files: any[], versions: string[]) {
+  const kept = new Set<string>();
+  if (!versions.length) return kept;
+  const first = new Map<string, any>();
+  for (const entry of files) {
+    const [note, name] = entry.relative.split("/");
+    if (!first.has(note) || name < first.get(note).name) first.set(note, { name, bytes: entry.bytes });
+  }
+  for (const [note, { name, bytes }] of first) {
+    const change = storedChange(name, bytes);
+    if (change?.kind === "note" && versions.includes(change.version)) kept.add(note);
+  }
+  return kept;
 }
 
 /** The store's base folder, where a sync of its records runs, and whether it syncs, in a project with a record store; null without one. */

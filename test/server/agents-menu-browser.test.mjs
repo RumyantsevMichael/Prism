@@ -14,7 +14,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-a
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 
 // A failed launch and a waiting one of Export reports, a running launch of Search, two live claims of other sessions, and an expired claim.
 async function busy(t) {
@@ -48,7 +47,7 @@ const menu = (page) => page.getByRole("dialog", { name: "Agents", exact: true })
 const shownRef = (page) => page.evaluate(() => new URL(location.href).searchParams.get("artifact"));
 const visibleText = (locator) => locator.evaluate((node) => node.innerText.replace(/\s+/g, " ").trim());
 
-test("§14 §18 the agents button counts working agents and marks failed and waiting sessions apart, and no Who's working is left", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§14 §18 the agents button counts working agents and marks failed and waiting sessions apart, and no Who's working is left", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   const button = agentsButton(page);
@@ -69,7 +68,7 @@ test("§14 §18 the agents button counts working agents and marks failed and wai
   assert.deepEqual(page.errors, []);
 });
 
-test("§14 with nothing to show the button says 0 working and carries no marks", { skip: skipHere, timeout: 60000 }, async (t) => {
+test("§14 with nothing to show the button says 0 working and carries no marks", { skip, timeout: 60000 }, async (t) => {
   const s = await agentsProject(t, {});
   const browser = await launchBrowser(t);
   const page = await openPage(browser, reviewUrl(s.base, "roadmap"), { viewport: { width: 1440, height: 900 } });
@@ -85,7 +84,7 @@ test("§14 with nothing to show the button says 0 working and carries no marks",
   assert.match(await visibleText(dialog), /Launched from Prism\s*0/);
 });
 
-test("§3 §15 on a phone the button shows its avatars and one count of what needs the person, and the workspace name stays whole", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§3 §15 on a phone the button shows its avatars and one count of what needs the person, and the workspace name stays whole", { skip, timeout: 120000 }, async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ model: "claude-opus-5-5", isError: true, hold: 50 }] } });
   fixture.useAsProcessEnv();
   const root = await demoProject(t);
@@ -116,7 +115,7 @@ test("§3 §15 on a phone the button shows its avatars and one count of what nee
   }
 });
 
-test("§16 §17 §19 the menu lists what needs the person as rows, counts the rest, and lists no claim", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§16 §17 §19 the menu lists what needs the person as rows, counts the rest, and lists no claim", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   await settled(() => agentsButton(page).getAttribute("aria-label").catch(() => null), (name) => name?.includes("1 waits"));
@@ -143,7 +142,7 @@ test("§16 §17 §19 the menu lists what needs the person as rows, counts the re
   assert.deepEqual(page.errors, []);
 });
 
-test("§17 each count opens its group on the Agents page, and Open Agents opens every group", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§17 each count opens its group on the Agents page, and Open Agents opens every group", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   for (const [name, ref] of [["Launched from Prism", "agents:this-computer"], ["Started outside Prism", "agents:other"], ["Expired claims", "agents:expired"]]) {
@@ -163,7 +162,7 @@ test("§17 each count opens its group on the Agents page, and Open Agents opens 
   assert.equal(await page.getByRole("heading", { name: "Agents", level: 1, exact: true }).count(), 1);
 });
 
-test("§18 Answer opens the waited question in Attention, and Open shows the failed session's details on the Agents page", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§18 Answer opens the waited question in Attention, and Open shows the failed session's details on the Agents page", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   await settled(() => agentsButton(page).getAttribute("aria-label").catch(() => null), (name) => name?.includes("1 waits"));
@@ -184,7 +183,7 @@ test("§18 Answer opens the waited question in Attention, and Open shows the fai
   assert.match(await visibleText(details), new RegExp(`claude --resume ${s.runs("claude")[0].argv[3]}`));
 });
 
-test("headless-run-questions §15 the button marks a session that ended without a result with an info badge between failed and waiting, and its menu Answer opens the no-result gate", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("headless-run-questions §15 the button marks a session that ended without a result with an info badge between failed and waiting, and its menu Answer opens the no-result gate", { skip, timeout: 120000 }, async (t) => {
   const { archiveProject, pageOpener } = await import("./fixtures/archived-launches.mjs");
   const s = await archiveProject(t);
   const waiting = await s.launch("waiting");

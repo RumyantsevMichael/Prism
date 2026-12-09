@@ -16,14 +16,14 @@ import { REPOSITORY_CONTEXT_INPUT_LIMITS } from "../../dist/server/repository-in
 import { createSessionTraceEvent } from "../../dist/server/session/session-trace.mjs";
 import { appendSessionTraceEvent } from "../../dist/server/session/session-trace-store.mjs";
 import { sessionHolder } from "../../dist/server/workflow/slice-claims.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../../dist/server/mcp.mjs", import.meta.url));
 const execFileAsync = promisify(execFile);
 
 async function projectFixture(context, name, artifact) {
   const root = await mkdtemp(path.join(os.tmpdir(), `${name}-`));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, "docs"), { recursive: true });
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await writeFile(path.join(root, "docs", artifact), `# ${name}\n`);
@@ -97,7 +97,7 @@ async function browserStub(context) {
   const marker = path.join(directory, "opened");
   const count = path.join(directory, "open-count");
   const url = path.join(directory, "opened-url");
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   const stub = "#!/bin/sh\nprintf '%s' \"$1\" > \"$PRISM_BROWSER_URL\"\nprintf opened > \"$PRISM_BROWSER_MARKER\"\nprintf x >> \"$PRISM_BROWSER_COUNT\"\n";
   for (const command of ["open", "xdg-open"]) {
     await writeFile(path.join(directory, command), stub);
@@ -119,7 +119,7 @@ async function browserStub(context) {
 async function codeNibStub(context, commit, projectRoot) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "prism-codenib-stub-"));
   const executable = path.join(directory, "codenib-stub");
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   const source = `#!/usr/bin/env node
 import readline from "node:readline";
 const input = readline.createInterface({ input: process.stdin });
@@ -349,7 +349,7 @@ test("declares the project root and read-only artifact tools", async (context) =
 test("records native null estimates and explicit provider failures after opt-in", async (context) => {
   const root = await projectFixture(context, "decision-mcp", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-decision-mcp-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const mcp = mcpProcess(context, root, root);
   await initialize(mcp);
   const enabled = await callTool(mcp, 2, "set_workflow_recording", { projectRoot: root, dataDirectory, enabled: true });
@@ -372,7 +372,7 @@ test("records native null estimates and explicit provider failures after opt-in"
 test("checkpoints a pause and records its recovery evidence through MCP", async (context) => {
   const root = await projectFixture(context, "pause-mcp", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-pause-mcp-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const mcp = mcpProcess(context, root, root);
   await initialize(mcp);
   const initiative = "example";
@@ -392,7 +392,7 @@ test("checkpoints a pause and records its recovery evidence through MCP", async 
 test("requires structured diagram and review checkpoints through MCP", async (context) => {
   const root = await projectFixture(context, "checkpoint-mcp", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-checkpoint-mcp-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const mcp = mcpProcess(context, root, root);
   await initialize(mcp);
   await callTool(mcp, 2, "set_workflow_recording", { projectRoot: root, dataDirectory, enabled: true });
@@ -568,7 +568,7 @@ test("resolves explicit session capacity without starting the review server", as
 test("evaluates repository fit from same-session host facts and rejects invalid raw active input", async (context) => {
   const root = await projectFixture(context, "active-repository-fit", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-active-facts-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const sessionId = "active-thread";
   const record = createHostSessionFactRecord({
     sessionId,
@@ -658,7 +658,7 @@ test("evaluates repository fit from same-session host facts and rejects invalid 
 test("fails closed when active session facts are absent", async (context) => {
   const root = await projectFixture(context, "missing-active-facts", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-missing-active-facts-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const mcp = mcpProcess(context, root, root);
 
   await initialize(mcp);
@@ -675,7 +675,7 @@ test("fails closed when active session facts are absent", async (context) => {
 test("rejects partial active capacity overrides before reading host facts", async (context) => {
   const root = await projectFixture(context, "partial-active-capacity", "artifact.md");
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-partial-active-capacity-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const mcp = mcpProcess(context, root, root, { PLUGIN_DATA: dataDirectory });
 
   await initialize(mcp);
@@ -697,7 +697,7 @@ test("summarizes consumption only for the same active session", async (context) 
   const root = await projectFixture(context, "session-consumption", "artifact.md");
   const canonicalRoot = await realpath(root);
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "prism-session-consumption-"));
-  defer(context, () => rm(dataDirectory, { recursive: true, force: true }));
+  removeLast(context, dataDirectory);
   const sessionId = "consumption-thread";
   const events = [
     createSessionTraceEvent({
@@ -799,7 +799,7 @@ test("uses the consumer root provided by Claude Code", async (context) => {
 test("serves a checkout below the folder where a Claude Code session started, and refuses one outside it", async (context) => {
   // A multi-repository session starts in a folder that holds several checkouts side by side, and an agent names the one it works in.
   const startFolder = await mkdtemp(path.join(os.tmpdir(), "start-folder-"));
-  defer(context, () => rm(startFolder, { recursive: true, force: true }));
+  removeLast(context, startFolder);
   const checkout = path.join(startFolder, "checkout");
   await mkdir(path.join(checkout, "docs"), { recursive: true });
   await mkdir(path.join(checkout, ".prism"), { recursive: true });
@@ -818,7 +818,7 @@ test("serves a checkout below the folder where a Claude Code session started, an
   // A folder whose name only begins with the start folder's name is outside it.
   const siblingFolder = `${startFolder}-sibling`;
   await mkdir(siblingFolder);
-  defer(context, () => rm(siblingFolder, { recursive: true, force: true }));
+  removeLast(context, siblingFolder);
   const sibling = await callTool(mcp, 4, "list_reviewable_artifacts", { projectRoot: siblingFolder });
   assert.match(sibling.error.message, /is not the folder where the session started, or a folder below it/);
 });
@@ -920,16 +920,33 @@ test("opens the system browser when it presents a review", async (context) => {
   if (process.platform !== "win32") assert.equal(await waitForMarker(browser.marker), "opened");
 });
 
+test("present_review tells the agent when no browser opener took the URL", { skip: process.platform === "win32" && "it fails the browser through open and xdg-open stubs on PATH, and Windows opens the browser through rundll32" }, async (context) => {
+  const root = await projectFixture(context, "present-without-browser", "artifact.md");
+  const browser = await browserStub(context);
+  // Both stubs fail as xdg-open does on a machine with no browser, after recording that they ran.
+  for (const command of ["open", "xdg-open"]) await writeFile(path.join(path.dirname(browser.marker), command), "#!/bin/sh\nprintf opened > \"$PRISM_BROWSER_MARKER\"\nexit 3\n");
+  const mcp = mcpProcess(context, root, undefined, browser.environment);
+
+  await initialize(mcp);
+  const review = await callTool(mcp, 2, "present_review", { projectRoot: root, artifact: "docs/artifact.md" });
+
+  assert.equal(await waitForMarker(browser.marker), "opened", "Prism tried the opener");
+  assert.equal(review.result.structuredContent.opened, false);
+  assert.equal(review.result.structuredContent.openFailed, true);
+  assert.match(review.result.content[0].text, /could not open the user's browser on this machine/);
+  assert.match(review.result.content[0].text, /can only read/);
+});
+
 test("present_review gathers the presented tabs into the tab group the agent names", async (context) => {
   const root = await projectFixture(context, "present-group", "artifact.md");
   const browser = await browserStub(context);
   const mcp = mcpProcess(context, root, undefined, browser.environment);
 
-  // The group records the agent that opened it with the harness its client names, and never the session that holds its claims.
+  // The group records the agent that opened it, and never the session that holds its claims; a client that only names itself names no harness.
   mcp.send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "some-harness", title: "Some Harness" } } });
   assert.equal((await mcp.next()).id, 1);
   const review = await callTool(mcp, 2, "present_review", { projectRoot: root, artifact: "docs/artifact.md", group: "Retry requests" });
-  assert.deepEqual(review.result.structuredContent.groups, [{ name: "Retry requests", tabs: ["docs/artifact.md"], collapsed: false, opener: { agent: true, host: "Some Harness" } }]);
+  assert.deepEqual(review.result.structuredContent.groups, [{ name: "Retry requests", tabs: ["docs/artifact.md"], collapsed: false, opener: { agent: true } }]);
   const refused = await callTool(mcp, 3, "present_review", { projectRoot: root, artifact: "docs/artifact.md", group: "x".repeat(61) });
   assert.match(JSON.stringify(refused), /tab group name/);
 });
@@ -1023,7 +1040,7 @@ test("native semantic MCP discovery is passive and search exposes bounded struct
 test("verify_slice reports a missing design and asks for command approval through a review-browser gate", async (context) => {
   const root = await realpath(await projectFixture(context, "verify-slice", "notes.md"));
   const data = await mkdtemp(path.join(os.tmpdir(), "verify-slice-data-"));
-  defer(context, () => rm(data, { recursive: true, force: true }));
+  removeLast(context, data);
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: npm test\n");
   await writeFile(path.join(root, "docs", "acceptance.test.mjs"), "// frozen\n");
   const mcp = mcpProcess(context, root, root, { PLUGIN_DATA: data });
@@ -1053,7 +1070,7 @@ test("verify_slice reports a missing design and asks for command approval throug
 test("a claim belongs to the session that a call's metadata names, as Codex names it", async (context) => {
   const root = await realpath(await projectFixture(context, "codex-claims", "notes.md"));
   const data = await mkdtemp(path.join(os.tmpdir(), "codex-claims-data-"));
-  defer(context, () => rm(data, { recursive: true, force: true }));
+  removeLast(context, data);
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans: docs/plans\n");
   const mcp = mcpProcess(context, root, root, { PLUGIN_DATA: data, CLAUDE_CODE_SESSION_ID: "" });
   await initialize(mcp);
@@ -1067,7 +1084,7 @@ test("a claim belongs to the session that a call's metadata names, as Codex name
 
 test("a read leaves legacy records in place, and the first write reports the files it moved", async (context) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "legacy-move-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await mkdir(path.join(root, "docs", "plans", "reports"), { recursive: true });
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans (scratch): docs/plans/\n");
@@ -1099,7 +1116,7 @@ test("a server that knows its project starts the native index in the background 
     bundles: { [platform]: { url: `https://127.0.0.1:${silent.address().port}/runtime.tar.gz`, bytes: 1024, sha256: "0".repeat(64) } } }));
   const mcp = mcpProcess(context, root, root, { PLUGIN_DATA: data, PRISM_NATIVE_ASSET_MANIFEST: manifest, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
   // After hooks run in order, so the data directory is removed only after the server has exited and stopped writing progress there.
-  defer(context, () => rm(data, { recursive: true, force: true, maxRetries: 3 }));
+  removeLast(context, data);
   const storage = path.join(data, "native-intelligence", "projects");
   const record = async () => {
     for (const project of await readdir(storage).catch(() => [])) {
@@ -1130,7 +1147,7 @@ test("a server that knows its project starts the native index in the background 
 
 test("the server exits soon after its input closes, even while its index assets download", async (context) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-mcp-close-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await execFileAsync("git", ["init", "-q"], { cwd: root });
   // A host that accepts connections and never answers keeps the runtime download pending.
   const sockets = new Set();

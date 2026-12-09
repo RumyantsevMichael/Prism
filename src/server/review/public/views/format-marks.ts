@@ -59,14 +59,13 @@ function dayText(value: any) {
 }
 
 /**
- * The note above the document of a store artifact whose accepted version a format migration run recorded: that Prism migrated it, when, and a link to the run's page,
- * or nothing for any other file. review is the read's artifact review, which names the run as acceptedFrom { migration, at }.
+ * The note above the document of a store artifact whose accepted version a format migration run recorded: that Prism migrated it and when,
+ * or nothing for any other file; the page head's Made from row names the files it was made from. review is the read's artifact review, which names the run as acceptedFrom { migration, at }.
  */
 export function migratedNote(review: any) {
   const from = review?.acceptedFrom;
   if (!from || typeof from.migration !== "string") return "";
-  const ref = `migration-run:${from.migration}`;
   const day = dayText(from.at);
   const kept = review.changed ? "The file changed since, so its accepted version is still the migrated file." : "Its accepted version is the migrated file, so its status stays as a person decided it.";
-  return `<div class="document-notice"><prism-banner tone="info" heading="Prism migrated this file into its format"><p>${day ? `On ${escapeHtml(day)}. ` : ""}${kept} <a href="./review?artifact=${encodeURIComponent(ref)}" data-doc-link="${escapeHtml(ref)}">See what changed and why</a></p></prism-banner></div>`;
+  return `<div class="document-notice"><prism-banner tone="info" heading="Prism migrated this file into its format"><p>${day ? `On ${escapeHtml(day)}. ` : ""}${kept}</p></prism-banner></div>`;
 }

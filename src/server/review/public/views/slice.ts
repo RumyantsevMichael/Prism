@@ -1,5 +1,5 @@
 import { chipState, currentIndexStatus } from "./indexing.js";
-import { artifactChip, badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, formatTime, keyValues, plural, requirementLinks } from "./util.js";
+import { artifactChip, badge, bindLinks, card, chip, documentTitle, emptyNote, emptyState, escapeHtml, formatTime, keyValues, plural, requirementLinks } from "./util.js";
 import { recordKind } from "./entities.js";
 import { statusBadge } from "./initiative.js";
 import { sliceRunTotalsHtml } from "./run-totals.js";
@@ -54,23 +54,19 @@ function inline(text: string) {
   return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>");
 }
 
+// The verified result is read file by file from the files its passing run recorded, so a planned file was changed as planned or left untouched.
 const READINGS: Record<string, any> = {
   "as-planned": ["as planned", "success"],
-  partly: ["partly as planned", "warning"],
   untouched: ["planned but untouched", "warning"],
   unplanned: ["unplanned", "info"]
 };
 
-const ACTIONS: Record<string, any> = { ADD: "added", MODIFY: "changed", DELETE: "removed" };
-const actualText = (item: any) => item.unit ? `${ACTIONS[item.action] ?? item.action} <code>${escapeHtml(item.unit)}</code>` : `${ACTIONS[item.action] ?? item.action} the file`;
+const ACTIONS: Record<string, any> = { MODIFY: "changed", DELETE: "removed" };
+const actualText = (item: any) => `${ACTIONS[item.action] ?? item.action} the file`;
 
 function readingText(row: any) {
   const [label, tone] = READINGS[row.reading];
-  const notes = [
-    row.missing?.length ? `${row.missing.map((unit: any) => `<code>${escapeHtml(unit)}</code>`).join(", ")} not touched` : "",
-    row.extra?.length ? `${plural(row.extra.length, "extra unit")}` : ""
-  ].filter(Boolean).join("; ");
-  return `${badge(label, tone)}${notes ? ` <span class="muted">${notes}</span>` : ""}`;
+  return badge(label, tone);
 }
 
 // Each Contract clause gets a badge for the tests cited for it, which opens their examples.
@@ -129,8 +125,8 @@ function changeCard(changes: any, view: any, ctx: any) {
       ${artifactChip(change.path, ctx)}${actionChip}
       <span class="change-where chip-row">${verified ? (rows[index] ? readingText(rows[index]) : "") : placeChips(change, ctx)}</span>
     </div>`).join("");
-  // After verification, what the result actually did follows the plan's reason, path by path.
-  const actual = rows.map((row: any, index: number) => row?.actual.length ? `<p class="change-actual"><span class="change-label">Actual</span>${changes.length > 1 ? `<code>${escapeHtml(changes[index].path)}</code>: ` : ""}${row.actual.slice(0, 6).map(actualText).join(", ")}${row.actual.length > 6 ? `, ${row.actual.length - 6} more` : ""}</p>` : "").join("");
+  // After verification, a planned file that the result removed says so after the plan's reason; a changed file is what its badge already says.
+  const actual = rows.map((row: any, index: number) => row?.actual.some((item: any) => item.action === "DELETE") ? `<p class="change-actual"><span class="change-label">Actual</span>${changes.length > 1 ? `<code>${escapeHtml(changes[index].path)}</code>: ` : ""}removed the file</p>` : "").join("");
   return `<article class="change-entry action-${escapeHtml(action)}${reading ? ` reading-${reading}` : ""}">
     <header class="change-paths">${paths}</header>
     ${changes[0].note ? `<p class="change-why">${inline(changes[0].note)}</p>` : ""}
@@ -193,39 +189,54 @@ function indexNotice(view: any, status: any) {
   return `<div class="notice index-notice" data-index-notice>${indexReason(status)}</div>`;
 }
 
-// A slice of a split scope has no Contract of its own, so the page lists the scope's clauses its Changes serve.
+// A slice of a split scope has no Contract of its own, so the page lists the scope's clauses its Changes serve: one row per clause,
+// marked tested or not where examples were written, and a button that shows the clause's test examples under it.
 function servedClauses(view: any, ctx: any, titles: any = {}) {
   if (!view?.contract || !view.clauses.length) return "";
-  return `<div class="served-clauses"><p class="change-label">Contract clauses this slice serves, from ${artifactChip(view.contract.path, ctx, `${titles[view.contract.slice] ?? "Scope"} · Design`)}</p><ol>${view.clauses.map((clause: any) => `<li value="${clause.number}" class="design-clause" data-clause-number="${clause.number}">${inline(clause.text)}${clauseBadge(clause, view, ctx)}</li>`).join("")}</ol></div>`;
+  const row = (clause: any) => {
+    const tested = view.examplesWritten ? clause.examples.length > 0 : null;
+    const icon = tested === null ? "document" : tested ? "flask" : "warning";
+    const tone = tested === null ? "neutral" : tested ? "success" : "warning";
+    const examples = tested ? `<span slot="detail" hidden data-clause-examples="${clause.number}"><ul class="clause-examples">${clause.examples.map((item: any) => `<li><span class="example-text">${inline(item.example)}</span> ${artifactChip(item.file, ctx, item.test)}</li>`).join("")}</ul></span>` : "";
+    const action = tested === null ? "" : tested
+      ? `<prism-button slot="action" variant="ghost" size="sm" icon="plus" aria-expanded="false" data-clause-toggle="${clause.number}" text="${plural(clause.examples.length, "test")}"></prism-button>`
+      : `<prism-badge slot="action" variant="status" tone="warning">No test</prism-badge>`;
+    return `<prism-row wrap stack icon="${icon}" tone="${tone}" class="design-clause" data-clause-number="${clause.number}"><span class="clause-number">§${clause.number}</span> ${inline(clause.text)}${examples}${action}</prism-row>`;
+  };
+  const source = artifactChip(view.contract.path, ctx, `${titles[view.contract.slice] ?? "Scope"} · Design`).replace("<prism-chip", '<prism-chip slot="tools"');
+  return `<prism-panel class="served-clauses" variant="card" level="3" heading="Contract clauses this slice serves" eyebrow="From the scope's design">${source}<div class="prism-rows" role="list">${view.clauses.map(row).join("")}</div></prism-panel>`;
 }
 
+// What to check before the design is built, as one panel with a row per check: a planned file that is missing or another problem with Changes,
+// test examples written for an earlier version, a clause without a test, or a design with no test examples at all; each row's first sentence is its title.
 function designNotices(view: any) {
   if (!view) return "";
-  const notes = [];
-  if (view.stale.length) notes.push(`<div class="notice"><p>The test examples describe an earlier version of this design: ${view.stale.map(escapeHtml).join(" ")}</p></div>`);
-  if (view.gaps.length) notes.push(`<p>${badge(view.gaps.length === 1 ? "1 clause without a test" : `${view.gaps.length} clauses without a test`, "warning")} ${view.gaps.map((number: any) => `<a href="#" class="clause-link" data-clause="${number}">§${number}</a>`).join(", ")}</p>`);
-  if (view.changeProblems.length) notes.push(`<ul class="plain-list error">${view.changeProblems.map((problem: any) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul>`);
-  if (!view.examplesWritten && view.clauses.length) notes.push('<p class="muted">No test examples were written for this design, so the tests behind each clause are not shown.</p>');
-  return notes.join("");
+  const split = (text: string) => {
+    const at = text.search(/\.\s+\S/);
+    return at < 0 ? [text.replace(/\.$/, ""), ""] : [text.slice(0, at), text.slice(at + 1).trim()];
+  };
+  const checks: any[] = [];
+  for (const problem of view.changeProblems) {
+    const [title, detail] = split(problem);
+    const missing = /does not exist$/.test(title);
+    checks.push({ icon: "warning", tone: "danger", title, detail: detail || (missing ? "Plan it as a new file, or correct the path." : ""), kind: missing ? "Missing file" : "Changes problem" });
+  }
+  for (const note of view.stale) {
+    const [title, detail] = split(note);
+    checks.push({ icon: "clock", tone: "warning", title, detail, kind: "Stale examples" });
+  }
+  for (const number of view.gaps) checks.push({ icon: "flask", tone: "info", title: `§${number} has no test`, detail: "No test example cites this clause.", kind: "No test", clause: number });
+  if (!view.examplesWritten && view.clauses.length) checks.push({ icon: "flask", tone: "neutral", title: "No test examples were written for this design", detail: "So the tests behind each clause are not shown.", kind: "No examples" });
+  if (!checks.length) return "";
+  const rows = checks.map((check) => `<prism-row wrap icon="${check.icon}" tone="${check.tone}"${check.clause ? ` data-clause="${check.clause}"` : ""}>${escapeHtml(check.title)}${check.detail ? `<span slot="description">${escapeHtml(check.detail)}</span>` : ""}${badge(check.kind, check.tone === "neutral" ? "neutral" : check.tone).replace("<prism-badge", '<prism-badge slot="kind"')}</prism-row>`).join("");
+  const heading = checks.length === 1 ? "1 thing to check before this design is built" : `${checks.length} things to check before this design is built`;
+  return `<prism-panel class="design-notices" variant="card" level="3" heading="${heading}" eyebrow="Design checks"><div class="prism-rows" role="list">${rows}</div></prism-panel>`;
 }
 
 function unplannedCard(view: any, ctx: any) {
   const rows = view?.comparison?.filter((row: any) => !row.planned) ?? [];
   if (!rows.length) return "";
-  return card("Changed without a plan", `<ul class="row-list" data-code-subject>${rows.map((row: any) => `<li>${artifactChip(row.path, ctx)} <span class="muted">${row.actual.slice(0, 6).map(actualText).join(", ")}${row.actual.length > 6 ? `, ${row.actual.length - 6} more` : ""}</span></li>`).join("")}</ul>`, { eyebrow: "The verified result changed these files, and Changes does not name them" });
-}
-
-function changeMapLine(path: any, state: any, ctx: any) {
-  if (state?.pending) return "<p>Building the change map from the verified result.</p>";
-  if (state?.failed) return `<p class="error">The change map could not be derived: ${escapeHtml(state.failed)}</p>`;
-  if (state?.empty) return "<p>The verified result changed no source compared with the design.</p>";
-  return path ? `<p>${artifactChip(path, ctx, "Open the change map")}</p>` : "";
-}
-
-// A slice designed before slice.md carried a contract may still have a hand-written change map.
-function legacyChangeMapCard(path: any, ctx: any) {
-  if (!path) return "";
-  return card("Change map", `<p>The planned changes and their readiness.</p><p>${artifactChip(path, ctx, "Open the change map")}</p>`);
+  return card("Changed without a plan", `<ul class="row-list" data-code-subject>${rows.map((row: any) => `<li>${artifactChip(row.path, ctx)} <span class="muted">${row.actual.map(actualText).join(", ")}</span></li>`).join("")}</ul>`, { eyebrow: "The verified result changed these files, and Changes does not name them" });
 }
 
 // A failing name that exactly one frozen test names opens that test at the line naming it; any other stays text.
@@ -249,7 +260,7 @@ export function codeLine(code: any) {
   return `<p class="muted">Last passing run ${parts.branch ? `on ${parts.branch} ` : ""}at ${parts.commit}${parts.remote ? ` · ${parts.remote}` : ""}${code.dirty === true ? " with uncommitted changes" : ""}</p>`;
 }
 
-// Verification shows the accepted design's frozen tests, the latest run of the project's test command, and the derived change map;
+// Verification shows the accepted design's frozen tests and the latest run of the project's test command;
 // a frozen test, a failing test, and the run's log open in the side panel.
 const CHOSEN_BY: Record<string, string> = { person: "confirmed by a person", autonomy: "decided under autonomy", configuration: "set in the project configuration" };
 
@@ -342,8 +353,44 @@ function fileLabel(file: string, folder: string) {
 }
 
 // The Views tab: each view of the slice folder as a card named by its question, and on a scope's page each planned slice's views under its title.
-function viewCount(views: any) {
+export function viewCount(views: any) {
   return (views?.own.length ?? 0) + (views?.slices ?? []).reduce((sum: any, group: any) => sum + group.views.length, 0);
+}
+
+// The clauses of the contract that the slice's own design holds, by number, which a view of that contract quotes in its clause chips' tips.
+function ownClauses(view: any) {
+  if (!view || view.contract || !Array.isArray(view.clauses)) return null;
+  return new Map<number, any>(view.clauses.map((clause: any) => [Number(clause.number), { text: clause.text, tests: view.examplesWritten ? clause.examples?.length ?? 0 : null }]));
+}
+
+// The Requirements tab: each requirements file the slice builds on as one panel, named by its title above its path, with a row per cited requirement
+// that shows its number, title, statement, and pattern, and opens it in the side panel.
+function requirementCount(files: any[]) {
+  return files.reduce((sum: number, file: any) => sum + file.requirements.length, 0);
+}
+
+function requirementsPanel(files: any[], ctx: any) {
+  if (!files.length) return emptyState("No requirements", "This slice cites no approved requirements.");
+  const count = requirementCount(files);
+  const lead = `<p class="slice-requirements-lead">This slice builds on ${count === 1 ? "1 requirement" : `${count} requirements`} from ${files.length === 1 ? "1 file" : `${files.length} files`}.</p>`;
+  const panel = (file: any) => {
+    const title = file.title ?? documentTitle(file.file, ctx);
+    const open = ctx.hasArtifact(file.file) ? `<prism-button slot="tools" variant="ghost" size="sm" shape="square" icon="tabs" label="${escapeHtml(`Open ${title}`)}" tip="Open as a tab" data-artifact="${escapeHtml(file.file)}"></prism-button>` : "";
+    const rows = file.requirements.map((entry: any) => {
+      const name = entry.title ?? (file.readable ? "Not in this file" : "Could not be read");
+      const action = ctx.hasArtifact(file.file) ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open requirement ${entry.number} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(file.file)}" data-side-anchor="${entry.number}"></prism-button>` : "";
+      const withdrawn = entry.disposition && entry.disposition !== "Active" ? `<span slot="detail">${escapeHtml(entry.disposition)}</span>` : "";
+      return `<prism-row wrap reveal icon="document" tone="${entry.text ? "accent" : "warning"}" data-requirement="${escapeHtml(`${file.file}#${entry.number}`)}"><span class="slice-requirement-number">${entry.number}</span> ${escapeHtml(name)}${entry.text ? `<span slot="description">${inline(entry.text)}</span>` : ""}${withdrawn}${entry.pattern ? `<span slot="kind">${escapeHtml(entry.pattern)}</span>` : ""}${action}</prism-row>`;
+    }).join("");
+    return `<prism-panel class="slice-requirements-file" variant="card" level="3" heading="${escapeHtml(title)}" eyebrow="${escapeHtml(file.file)}">${open}<div class="prism-rows" role="list">${rows}</div></prism-panel>`;
+  };
+  return `<section class="slice-requirements" aria-label="Requirements">${lead}${files.map(panel).join("")}</section>`;
+}
+
+// Beside two or more views, a contents rail lists them by their questions, and the one in view is marked as the page scrolls.
+function viewsContents(list: any[]) {
+  if (list.length < 2) return "";
+  return `<prism-contents heading="Views"><ol>${list.map((view: any) => `<li><a href="#" data-view-target="${escapeHtml(view.path)}">${escapeHtml(view.declared !== false ? view.question : view.title ?? view.file)}</a></li>`).join("")}</ol></prism-contents>`;
 }
 
 function viewsPanel(views: any, ctx: any) {
@@ -351,9 +398,11 @@ function viewsPanel(views: any, ctx: any) {
     const none = views?.without?.length ? `<p class="slice-views-none">${escapeHtml(views.without.map((entry: any) => entry.title).join(", "))} ${views.without.length === 1 ? "has" : "have"} no views or diagrams.</p>` : "";
     return emptyState("No views", "This design declares no views and its folder holds no diagrams. Its contract and Changes are on the Design tab.") + none;
   }
-  const group = (entry: any) => `<prism-panel class="slice-views-group" variant="plain" level="2" region heading="${escapeHtml(entry.title)}" eyebrow="Planned slice"><div slot="tools">${artifactChip(`slice:${ctx.sliceId}/${entry.slug}`, ctx, "Open slice")}</div>${entry.views.map((view: any) => viewCardHtml(view, 3)).join("")}</prism-panel>`;
+  const own = (view: any) => view.contract?.ref === ctx.sliceRef ? ctx.clauses : null;
+  const group = (entry: any) => `<prism-panel class="slice-views-group" variant="plain" level="2" region heading="${escapeHtml(entry.title)}" eyebrow="Planned slice"><div slot="tools">${artifactChip(`slice:${ctx.sliceId}/${entry.slug}`, ctx, "Open slice")}</div>${entry.views.map((view: any) => viewCardHtml(view, 3, own(view))).join("")}</prism-panel>`;
   const none = views.without.length ? `<p class="slice-views-none">${escapeHtml(views.without.map((entry: any) => entry.title).join(", "))} ${views.without.length === 1 ? "has" : "have"} no views or diagrams.</p>` : "";
-  return `<section class="slice-views" data-views aria-label="Views">${views.own.map((view: any) => viewCardHtml(view)).join("")}${views.slices.map(group).join("")}${none}</section>`;
+  const contents = viewsContents([...views.own, ...views.slices.flatMap((entry: any) => entry.views)]);
+  return `<section class="slice-views${contents ? " has-contents" : ""}" data-views aria-label="Views">${contents}${views.own.map((view: any) => viewCardHtml(view, 2, own(view))).join("")}${views.slices.map(group).join("")}${none}</section>`;
 }
 
 // The drawings are made when the tab first shows, one view at a time, as the PlantUML runtime draws them.
@@ -393,28 +442,40 @@ export function currentPhase(slice: any, { verification = null, review = null }:
   return 5;
 }
 
+// What each phase of a slice's lifecycle is, which its step's tooltip says with the step's state.
+const PHASE_TIPS: Record<string, string> = {
+  requirements: "The approved requirements the slice builds on",
+  design: "The slice's contract, acceptance tests, and plan, until the design gate accepts them",
+  frozen: "The accepted design, which stays as it is while the slice is built",
+  build: "An agent implements the slice and its tests pass",
+  review: "An independent review of the verified work, for a slice marked for review",
+  shipped: "The slice is done"
+};
+const STEP_STATES: Record<string, string> = { done: "done", current: "now", upcoming: "not yet" };
+
 function stepper(slice: string, data: any) {
   const current = currentPhase(slice, { verification: data.verification, review: data.artifacts?.review ?? null });
-  return `<prism-stepper class="slice-lifecycle" label="Lifecycle">${PHASES.map(([phase, label], index) => `<prism-step phase="${phase}" state="${index < current ? "done" : index === current ? "current" : "upcoming"}">${label}</prism-step>`).join("")}</prism-stepper>`;
+  return `<prism-stepper class="slice-lifecycle" label="Lifecycle">${PHASES.map(([phase, label], index) => {
+    const state = index < current ? "done" : index === current ? "current" : "upcoming";
+    return `<prism-step phase="${phase}" state="${state}" tip="${escapeHtml(`${label}, ${STEP_STATES[state]}: ${PHASE_TIPS[phase]}`)}">${label}</prism-step>`;
+  }).join("")}</prism-stepper>`;
 }
 
-const TABS = [["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"], ["change-map", "Change map", "grid"]];
-// The Files tab and the verified result replace the change map, so its tab is last and says it is deprecated.
-const DEPRECATED: Record<string, any> = { "change-map": "Replaced by the Files tab and the verified result; kept until existing slices no longer need it." };
+const TABS = [["requirements", "Requirements", "list"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"]];
 
 // The count a sub-tab carries: the views, the review ledger's open findings, and the slice folder's files.
-function tabCount(value: any, artifacts: any, views: any) {
+function tabCount(value: any, artifacts: any, views: any, requirements: any[] = []) {
   if (value === "views") return viewCount(views);
+  if (value === "requirements") return requirementCount(requirements);
   if (value === "review" && artifacts.review && !artifacts.review.invalid && artifacts.review.unresolved) return artifacts.review.unresolved;
   if (value === "files" && artifacts.files.length) return artifacts.files.length;
   return 0;
 }
 
-function tabHtml([value, label, icon]: any, selected: any, artifacts: any, views: any) {
-  const count = tabCount(value, artifacts, views);
-  const deprecated = DEPRECATED[value];
-  const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : deprecated ? ' <prism-badge slot="end" tone="neutral" variant="status">Deprecated</prism-badge>' : "";
-  return `<prism-tab value="${value}"${selected ? " selected" : ""}${deprecated ? ` tip="${escapeHtml(deprecated)}"` : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
+function tabHtml([value, label, icon]: any, selected: any, artifacts: any, views: any, requirements: any[] = []) {
+  const count = tabCount(value, artifacts, views, requirements);
+  const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : "";
+  return `<prism-tab value="${value}"${selected ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
 }
 
 const STATUS_WORDS: Record<string, any> = { "not-started": "not started", "in-progress": "in progress", blocked: "blocked", split: "split", done: "done" };
@@ -426,12 +487,6 @@ function phaseTag(slice: any, data: any) {
   const state = data.designReview === "waiting" ? "design gate open" : data.designReview === "answered" ? "design gate answered" : index >= PHASES.length ? null : STATUS_WORDS[slice.status] ?? slice.status;
   const words = index >= PHASES.length ? "Shipped" : [label, state].filter(Boolean).join(" · ");
   return `<prism-phase variant="tag" phase="${phase}">${escapeHtml(words)}</prism-phase>`;
-}
-
-function changeMapPanel(slice: any, artifacts: any, data: any, ctx: any) {
-  const line = slice.design ? changeMapLine(artifacts.changeMap, data.changeMap, ctx) : legacyChangeMapCard(artifacts.changeMap, ctx);
-  if (!line) return emptyState("No change map yet", slice.design ? "The change map is derived from the slice's first passing verification." : "The slice has no change map.");
-  return slice.design ? card("Change map", line, { eyebrow: "Derived from the verified result" }) : line;
 }
 
 // The Files tab shows the files the slice's latest passing run verified, read after the page renders, and then the slice folder.
@@ -485,7 +540,74 @@ function pageActions(diagrams: any, ctx: any, details: any) {
   ctx.setPageActions([copy, side, more]);
 }
 
-export async function render(container: any, entity: any, ctx: any) {
+// The design and views panes' own links and buttons, on a slice page or embedded in its initiative's page: a view's clause opens the Design pane at that
+// clause when the page lists it, and else the contract's page; a view's tools open or copy it; a served clause shows its examples; and a contents link scrolls to its view.
+function bindDesignPane(container: any, views: any, ctx: any, highlightClause: (number: any) => boolean) {
+  // A view's clause opens the Design tab at that clause when the page lists it, and else the contract's page; its contract chip opens the contract's page.
+  bindViewLinks(container, (ref: any, number: any) => {
+    if (number && highlightClause(number)) return;
+    requestClause(ref, number);
+    ctx.openArtifact(ref);
+  });
+  container.addEventListener("click", (event: any) => {
+    const action = event.target.closest("[data-action]");
+    const card = action?.closest(".view-region");
+    if (!card || !container.contains(card)) return;
+    if (action.dataset.action === "open") ctx.openArtifact(card.dataset.view);
+    else if (action.dataset.action === "copy-view") {
+      const view = [...views.own, ...views.slices.flatMap((group: any) => group.views)].find((item) => item.path === card.dataset.view);
+      navigator.clipboard.writeText(view?.source ?? "").then(() => ctx.showToast("API specification copied."), () => ctx.showToast("The browser could not copy the specification."));
+    }
+  });
+  // A served clause's button shows or hides its test examples under it.
+  container.addEventListener("click", (event: any) => {
+    const button = event.target.closest?.("[data-clause-toggle]");
+    if (!button || !container.contains(button)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const examples = container.querySelector(`[data-clause-examples="${CSS.escape(button.dataset.clauseToggle)}"]`);
+    if (!examples) return;
+    examples.hidden = !examples.hidden;
+    button.setAttribute("aria-expanded", String(!examples.hidden));
+    button.setAttribute("icon", examples.hidden ? "plus" : "minus");
+  });
+  // A Views contents link brings its view card to the top of the page.
+  container.addEventListener("click", (event: any) => {
+    const link = event.target.closest?.("a[data-view-target]");
+    if (!link || !container.contains(link)) return;
+    event.preventDefault();
+    container.querySelector(`[data-view="${CSS.escape(link.dataset.viewTarget)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  });
+  container.addEventListener("click", (event: any) => {
+    const link = event.target.closest("[data-clause]");
+    if (!link || !container.contains(link) || link.dataset.viewClause) return;
+    event.preventDefault();
+    highlightClause(link.dataset.clause);
+  });
+}
+
+// The design document under its notices and served clauses, read after the page draws.
+async function loadNarrative(container: any, artifacts: any, view: any, ctx: any) {
+  const narrativeTarget = container.querySelector("[data-narrative]");
+  if (narrativeTarget) {
+    try {
+      const narrative = await ctx.fetchArtifact(artifacts.narrative);
+      narrativeTarget.innerHTML = ctx.renderMarkdown(narrative.content, artifacts.narrative);
+      // The page's title already names the slice, so the design's own title does not repeat it.
+      const titles = narrativeTarget.querySelectorAll("h1");
+      if (titles.length === 1) titles[0].remove();
+      if (view) decorateDesign(narrativeTarget, view, ctx);
+    } catch (error) {
+      narrativeTarget.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+    }
+  }
+}
+
+/**
+ * Draws a slice page, or with `embed` set to "design" or "views" only that tab's pane, as the initiative page shows its root slice's design and views:
+ * an embedded pane has no head, tabs, details, or page actions, and leaves the host page's tab state alone.
+ */
+export async function render(container: any, entity: any, ctx: any, { embed = null }: { embed?: "design" | "views" | null } = {}) {
   const data = entity.data;
   const slice = data.slice;
   const view = data.designView;
@@ -495,25 +617,41 @@ export async function render(container: any, entity: any, ctx: any) {
   const held = slice.claim || slice.expiredClaim ? { claim: slice.claim ?? slice.expiredClaim, scope: null } : data.coveringClaim ? { claim: data.coveringClaim.claim, scope: { slug: data.coveringClaim.slug, title: data.coveringClaim.title } } : null;
   const views = data.views ?? { own: [], slices: [], without: [] };
   // A clause link from another page opens the Design tab at that clause; a page last left on the Diagram tab opens on Views.
-  const clause = takeClause(`slice:${data.id}/${data.slug}`);
+  const clause = embed ? null : takeClause(`slice:${data.id}/${data.slug}`);
   if (clause) ctx.state.tab = "design";
-  else if (ctx.state.tab === "diagram") ctx.state.tab = "views";
-  const tab = TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design";
+  else if (!embed && ctx.state.tab === "diagram") ctx.state.tab = "views";
+  const tab = embed ?? (TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design");
   const panels: Record<string, any> = {
+    requirements: requirementsPanel(data.requirements ?? [], ctx),
     design: artifacts.narrative
       ? `<section class="view-section design-document" aria-label="Design">${designNotices(view)}${servedClauses(view, ctx, data.titles)}<prism-doc class="document-content" data-narrative><prism-spinner label="Loading the design"></prism-spinner></prism-doc></section>${unplannedCard(view, ctx)}`
       : `${emptyState("No design yet", "The slice has no design document yet.")}${unplannedCard(view, ctx)}`,
-    views: viewsPanel(views, { ...ctx, sliceId: data.id }),
+    views: viewsPanel(views, { ...ctx, sliceId: data.id, sliceRef: `slice:${data.id}/${data.slug}`, clauses: ownClauses(view) }),
     verification: verificationCard(slice.design, data.verification, data.code) + sliceRunTotalsHtml(data.runTotals, data.children.length > 0) || emptyState("No verification yet", "The slice has no accepted design or verification run yet."),
     review: reviewPanel(artifacts.review, ctx),
-    "change-map": changeMapPanel(slice, artifacts, data, ctx),
     files: filesPanel(artifacts, ctx)
   };
+  if (embed) {
+    container.innerHTML = `<div class="slice-tab-pane" data-tab-panel="${embed}">${panels[embed]}</div>`;
+    bindLinks(container, ctx);
+    bindDesignPane(container, views, ctx, (number: any) => {
+      const target = container.querySelector(`.design-clause[data-clause-number="${CSS.escape(String(number))}"]`);
+      if (!target) return false;
+      target.scrollIntoView({ block: "center" });
+      target.classList.remove("is-target");
+      void target.offsetWidth;
+      target.classList.add("is-target");
+      return true;
+    });
+    if (embed === "design") await loadNarrative(container, artifacts, view, ctx);
+    else await mountViews(container, views, ctx);
+    return;
+  }
   const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer on the Attention page."}</p>` : "";
   container.innerHTML = `${shippedHistoryHtml(data.shippedHistory)}
-    <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${requirementLinks(slice.requirements, ctx, { icon: "list" })}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
+    <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
     ${stepper(slice, data)}
-    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views)).join("")}</prism-tabs>
+    <prism-tabs class="slice-tabs" label="Slice" data-slice-tabs sticky>${TABS.map((entry) => tabHtml((entry as any), entry[0] === tab, artifacts, views, data.requirements ?? [])).join("")}</prism-tabs>
     ${TABS.map(([value, label]) => `<div class="slice-tab-pane" role="tabpanel" aria-label="${label}" data-tab-panel="${value}"${value === tab ? "" : " hidden"}>${panels[value]}</div>`).join("")}
     <prism-dialog class="slice-details" heading="Details and settings" size="lg" data-slice-details>
       <section class="slice-details-facts" aria-label="Details">
@@ -566,22 +704,7 @@ export async function render(container: any, entity: any, ctx: any) {
     target.classList.add("is-target");
     return true;
   };
-  // A view's clause opens the Design tab at that clause when the page lists it, and else the contract's page; its contract chip opens the contract's page.
-  bindViewLinks(container, (ref: any, number: any) => {
-    if (number && highlightClause(number)) return;
-    requestClause(ref, number);
-    ctx.openArtifact(ref);
-  });
-  container.addEventListener("click", (event: any) => {
-    const action = event.target.closest("[data-action]");
-    const card = action?.closest(".view-region");
-    if (!card || !container.contains(card)) return;
-    if (action.dataset.action === "open") ctx.openArtifact(card.dataset.view);
-    else if (action.dataset.action === "copy-view") {
-      const view = [...views.own, ...views.slices.flatMap((group: any) => group.views)].find((item) => item.path === card.dataset.view);
-      navigator.clipboard.writeText(view?.source ?? "").then(() => ctx.showToast("API specification copied."), () => ctx.showToast("The browser could not copy the specification."));
-    }
-  });
+  bindDesignPane(container, views, ctx, highlightClause);
   // A frozen test, a failing test, and the run's log open in the side panel.
   container.addEventListener("click", (event: any) => {
     const test = event.target.closest("[data-frozen-test]");
@@ -591,25 +714,15 @@ export async function render(container: any, entity: any, ctx: any) {
     if (test) openFrozenTest(test.dataset.frozenTest, test.dataset.frozenLine ?? null, data, ctx);
     else void openLog(data.verification, data, ctx);
   });
+  // A requirement row's button opens its file in the side panel at that requirement.
   container.addEventListener("click", (event: any) => {
-    const link = event.target.closest("[data-clause]");
-    if (!link || !container.contains(link) || link.dataset.viewClause) return;
+    const button = event.target.closest?.("[data-side-artifact]");
+    if (!button || !container.contains(button) || !ctx.sidePanel) return;
     event.preventDefault();
-    highlightClause(link.dataset.clause);
+    event.stopPropagation();
+    void ctx.sidePanel.show(button.dataset.sideArtifact, button.dataset.sideAnchor ?? null);
   });
-  const narrativeTarget = container.querySelector("[data-narrative]");
-  if (narrativeTarget) {
-    try {
-      const narrative = await ctx.fetchArtifact(artifacts.narrative);
-      narrativeTarget.innerHTML = ctx.renderMarkdown(narrative.content, artifacts.narrative);
-      // The page's title already names the slice, so the design's own title does not repeat it.
-      const titles = narrativeTarget.querySelectorAll("h1");
-      if (titles.length === 1) titles[0].remove();
-      if (view) decorateDesign(narrativeTarget, view, ctx);
-    } catch (error) {
-      narrativeTarget.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
-    }
-  }
+  await loadNarrative(container, artifacts, view, ctx);
   if (artifacts.review && !artifacts.review.invalid) await mountReviewLedger(container, artifacts.review, ctx);
   if (tab === "views") await mountViews(container, views, ctx);
   // The page shows once drawn, so its settings card's first listing is drawn before it does.

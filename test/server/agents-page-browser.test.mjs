@@ -14,7 +14,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-a
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 const SUBTITLE = "Every agent working on this workspace, and every session launched on this computer.";
 
 async function busy(t) {
@@ -57,10 +56,11 @@ async function busy(t) {
 const text = (locator) => locator.evaluate((node) => node.innerText.replace(/\s+/g, " ").trim());
 const row = (page, id) => page.locator(`[data-agent="${id}"]`);
 const cells = (page, id) => row(page, id).locator(":scope > .prism-lib-cell, :scope > .prism-lib-title").evaluateAll((items) => items.map((item) => item.innerText.replace(/\s+/g, " ").trim()));
+const cellOf = (page, id, index) => row(page, id).locator(":scope > .prism-lib-cell, :scope > .prism-lib-title").nth(index);
 const groups = (page) => page.locator("prism-lib-table .prism-lib-group-name").evaluateAll((items) => items.filter((item) => item.getClientRects().length).map((item) => item.innerText.replace(/\s+/g, " ").trim()));
 const shownRef = (page) => page.evaluate(() => new URL(location.href).searchParams.get("artifact"));
 
-test("§20 the Agents page has its title and lead, the old Launched sessions address opens it, and the Jump palette lists it", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§20 the Agents page has its title and lead, the old Launched sessions address opens it, and the Jump palette lists it", { skip, timeout: 120000 }, async (t) => {
   const s = await agentsProject(t, {});
   const browser = await launchBrowser(t);
   for (const ref of ["agents", "launches"]) {
@@ -86,7 +86,7 @@ test("§20 the Agents page has its title and lead, the old Launched sessions add
   assert.equal(await palette.getByRole("option", { name: /^Launched sessions/ }).count(), 0, "the palette no longer lists Launched sessions");
 });
 
-test("§21 §22 the table groups the agents in order, and Show narrows it to one group, also from its address", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§21 §22 the table groups the agents in order, and Show narrows it to one group, also from its address", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   const show = page.getByRole("radiogroup", { name: "Show", exact: true });
@@ -112,40 +112,43 @@ test("§21 §22 the table groups the agents in order, and Show narrows it to one
   assert.deepEqual(page.errors, []);
 });
 
-test("§23 each row shows the agent, its harness and model, what it works on, its state, its time, and its one action", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§23 each row shows the agent, its harness and model, what it works on, its state, its time, and its one action", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   await row(page, `claim:${INITIATIVE}/naming`).waitFor();
   const waiting = await cells(page, `launch:${s.waiting}`);
-  assert.match(waiting[0], /^Export reports/);
-  assert.deepEqual(waiting.slice(1, 4), ["Claude Code · claude-sonnet-5-5", "design · Retention policy", "Waiting for you"]);
+  assert.match(waiting[0], /^Prism Test on vm Started /, "a launch whose claim's client gave no name of its own names the claim's label");
+  assert.deepEqual(waiting.slice(1, 4), ["Claude Code · claude-sonnet-5-5", "Export reports design · Retention policy", "Waiting for you"]);
   assert.deepEqual(await row(page, `launch:${s.waiting}`).getByRole("button").allInnerTexts(), ["Answer"]);
-  assert.equal(await row(page, `launch:${s.waiting}`).getByRole("link", { name: "Export reports", exact: true }).getAttribute("data-artifact"), `initiative:${INITIATIVE}`);
+  assert.equal(await cellOf(page, `launch:${s.waiting}`, 2).getByRole("link", { name: "Export reports", exact: true }).getAttribute("data-artifact"), `initiative:${INITIATIVE}`, "Working on links the work item");
   const failed = await cells(page, `launch:${s.failed}`);
   assert.equal(failed[1], "Claude Code · claude-opus-5-5");
-  assert.match(failed[2], /^Ended .*ago: Claude Code reported an error/);
+  assert.match(failed[0], /^Launched session Started /);
+  assert.match(failed[2], /^Export reports Ended .*ago: Claude Code reported an error/);
   assert.equal(failed[3], "Failed");
   assert.deepEqual(await row(page, `launch:${s.failed}`).getByRole("button").allInnerTexts(), ["Open", "Archive"]);
   const running = await cells(page, `launch:${s.running}`);
-  assert.match(running[0], /^Search/);
+  assert.match(running[0], /^Launched session Started /);
+  assert.match(running[2], /^Search/);
   assert.deepEqual([running[1], running[3]], ["Codex · gpt-5.5-codex", "Running"]);
   assert.match(running[4], /^\d+s$|^\d+m \d\ds$/, "a launch's time is how long it has run");
   assert.deepEqual(await row(page, `launch:${s.running}`).getByRole("button").allInnerTexts(), ["Stop"]);
   const dana = await cells(page, `claim:${INITIATIVE}/download`);
-  assert.deepEqual(dana.slice(0, 4), ["Dana on studio-mac", "Codex · gpt-5.5", "design · Signed download link", "Working"]);
+  assert.deepEqual(dana.slice(0, 4), ["Dana on studio-mac", "Codex · gpt-5.5", "Export reports design · Signed download link", "Working"]);
   assert.match(dana[4], /^\d+ min left$/);
   assert.equal(await row(page, `claim:${INITIATIVE}/download`).getByRole("button").count(), 0, "a claim offers no action");
-  assert.equal(await row(page, `claim:${INITIATIVE}/download`).getByRole("link", { name: "Dana on studio-mac", exact: true }).getAttribute("data-artifact"), `slice:${INITIATIVE}/download`);
+  assert.equal(await cellOf(page, `claim:${INITIATIVE}/download`, 0).locator("a").count(), 0, "the Agent column holds no link");
+  assert.equal(await cellOf(page, `claim:${INITIATIVE}/download`, 2).getByRole("link", { name: "Signed download link", exact: true }).getAttribute("data-artifact"), `slice:${INITIATIVE}/download`);
   const bare = await cells(page, `claim:${INITIATIVE}/audit`);
   assert.equal(bare[1], "Agent", "a claim that records no harness or model says Agent and nothing more");
   const expired = await cells(page, `claim:${INITIATIVE}/naming`);
-  assert.deepEqual(expired.slice(1, 4), ["Claude Code · Opus 5", "design · Export file naming", "Expired"]);
+  assert.deepEqual(expired.slice(1, 4), ["Claude Code · Opus 5", "Export reports design · Export file naming", "Expired"]);
   assert.match(expired[4], /^expired .+ ago$/);
   assert.equal(await row(page, `claim:${INITIATIVE}/retention`).count(), 0, "the launch's own claim has no row of its own");
   assert.deepEqual(page.errors, []);
 });
 
-test("§24 §25 a launched session keeps its start, running time, exit status, terminal command, and actions in its row", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§24 §25 a launched session keeps its start, running time, exit status, terminal command, and actions in its row", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open("agents", { write: true });
   const failedRow = row(page, `launch:${s.failed}`);
@@ -180,7 +183,7 @@ test("§24 §25 a launched session keeps its start, running time, exit status, t
   assert.deepEqual(page.errors, []);
 });
 
-test("§26 §20 a tab that can only read says so, offers no stop, still opens the waited question, and the initiative page leads to Agents", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§26 §20 a tab that can only read says so, offers no stop, still opens the waited question, and the initiative page leads to Agents", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open("agents");
   await row(page, `launch:${s.running}`).waitFor();

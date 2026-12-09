@@ -19,6 +19,8 @@ export interface FileLockOptions {
   closeHandle?: boolean;
   heartbeatMs?: number;
   onRenew?: (held: boolean) => void;
+  // A caller that yields gives up at once to a live holder that wrote its token and keeps the lock fresh, instead of waiting until the timeout for it to let go.
+  yieldToHolder?: boolean;
 }
 
 function defaultError(code: string, message: string) {
@@ -97,6 +99,7 @@ async function acquireFileLock(artifactPath: string, makeError: MakeError, optio
             continue;
           }
         }
+        if (options.yieldToHolder && typeof owner.token === "string" && live && !old) break;
       } catch (lockError) {
         if (lockError.code !== "ENOENT") {
           throw lockError;
@@ -147,12 +150,16 @@ export async function withArtifactLock<T>(artifactPath: string, action: () => T 
 
 // Windows refuses to rename a file or folder while another process holds it, as another reader, Git that has just exited, or a virus scanner reading new files does,
 // so there a rename is retried for a few seconds while the refusal says the path is in use.
-export async function renameWhenFree(from: string, to: string): Promise<void> {
+// A caller whose rename must not replace a file that appears meanwhile passes stopRetry, which is asked after each wait and ends the retries with the refusal when it answers true.
+export interface RenameWhenFreeOptions { renameFile?: (from: string, to: string) => Promise<void>; stopRetry?: () => Promise<boolean> }
+
+export async function renameWhenFree(from: string, to: string, { renameFile = rename, stopRetry }: RenameWhenFreeOptions = {}): Promise<void> {
   for (let delay = 10; ; delay *= 2) {
-    try { return await rename(from, to); }
+    try { return await renameFile(from, to); }
     catch (error) {
       if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code) || delay > 2560) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
+      if (await stopRetry?.()) throw error;
     }
   }
 }

@@ -7,15 +7,14 @@ sdm: "0.3"
 
 # Design a contract
 
-Design does the quality work of the [workflow](../workflow/SKILL.md).
-It designs one contract scope: the root slice of an initiative, or a part that an earlier design split off.
+Design does the quality work of the [workflow](../workflow/SKILL.md) for one contract scope: the root slice of an initiative, or a part that an earlier design split off.
 Implementers later work from its output in fresh sessions, and they are judged on correct behavior, not on passing its tests, so a contract or suite that is easy to pass but misses required behavior is a design defect.
 Every slug, folder, test, probe, and view that design creates has a [portable name](../workflow/SKILL.md#common-terms), and in a project with a store, design reads requirements, ADRs, and `slice.md` files through `get_artifact` and writes each `slice.md` and each view in a plan folder through `update_artifact`, as [store artifacts](../workflow/SKILL.md#common-terms), while its tests stay in the checkout.
 
 ## 1. Prepare
 
-1. Read `.prism/workflow.md`, the project instructions, and the glossary.
-2. Read the scope's title, outcome, and requirement assignment, and for a done scope its reported defects, through `get_initiative`.
+1. Read the project's settings with `get_project_settings`, the project instructions, and the glossary.
+2. Read the scope's title, outcome, and requirement assignment, and for a done scope its reported defects, through `get_initiative`, and the initiative's work item, with its shaping record and cited ADRs, through `get_work_item`.
 3. Read the assigned Approved requirements, relevant ADRs, and the parent's `slice.md` when the scope has a parent, and cite a shipped initiative's contracts, slice documents, frozen tests, and reviews only as history, because current intent lives only in Approved requirements, Accepted ADRs, the glossary, and feature files.
 4. Explore the code where the required behavior enters the system and every part it must change, until a fit decision is supported.
 5. When existing concepts overlap the required behavior, use `refactor` in analysis mode before deciding to add a new one.
@@ -34,7 +33,7 @@ Every slug, folder, test, probe, and view that design creates has a [portable na
 4. For each assumption, do one of the following and record which:
    - Probe it with a small experiment against the real system and record the command and what you observed.
    - When it cannot be probed, write the contract so that an uncovered case produces a clear error or a documented observable fallback, never a silent wrong result.
-5. Plan the slices that implement the contract, each small enough for one fresh implementation session and inside one [component](../workflow/SKILL.md#common-terms), in dependency order, and when the repository declares no components but `get_roadmap` returns a [component proposal](../workflow/SKILL.md#common-terms) in `components.proposal`, plan them in the root component and report its block as an open question, never adding it to `.prism/workflow.md` yourself.
+5. Plan the slices that implement the contract, each small enough for one fresh implementation session and inside one [component](../workflow/SKILL.md#common-terms), in dependency order, and when the repository declares no components but `get_roadmap` returns a [component proposal](../workflow/SKILL.md#common-terms) in `components.proposal`, plan them in the root component and report it as an open question, never adding it to the project's settings yourself.
 6. Write acceptance tests in the project's test location, black-box through the starting surface, with one test per contract clause, covering error, edge, and interaction cases as well as the main path.
    Give each slice its own new test files, so that each file belongs to exactly one slice and lies inside its component or under a shared path; Prism keeps a slice's test files out of the work tree until the slice starts.
 7. Run the tests and confirm they build and fail because the behavior is absent, not because of setup defects; when the component has no test runner yet, put the runner in the first slice's **Changes** and run the tests with it.
@@ -46,7 +45,7 @@ Every slug, folder, test, probe, and view that design creates has a [portable na
 11. Recommend review `required` for a slice when an independent implementation review pays off, such as for authentication, authorization, secrets, untrusted input, or data loss risk, and `none` otherwise.
 12. When the project keeps Gherkin feature files, use `write-feature` for the scenarios and list them as frozen tests.
 13. When production code, generated code, or verification consumes a changed boundary, use `write-contracts` after reusing governing types or schemas.
-14. Use `write-adr` for each settled architectural decision that outlives the initiative, and link each ADR that the contract relies on from the scope's `slice.md`, because with a store a ship accepts only the Proposed ADRs that the initiative's `slice.md` files link.
+14. Use `write-adr` for each settled architectural decision that outlives the initiative, and to decide through `decide` each Draft ADR that the work item cites before you propose, since Prism refuses a design that links a Draft ADR, and link each ADR that the contract relies on from the scope's `slice.md`, because with a store a ship accepts only the Proposed ADRs that the initiative's `slice.md` files link.
 15. Commit the design when commits are on.
 
 - Don't
@@ -118,14 +117,14 @@ A done scope, which holds reported defects, is designed as one fix slice whose o
    - `FIT`: a `split` of the scope into its planned slices, their `set_dependencies` operations, and an `accept_design` operation per slice with its frozen tests, review recommendation, and `component`, which a repository without declared components leaves out; for a one-slice plan, only `accept_design` on the scope.
    - `SPLIT`: a `split` into the parts with the evidence, and their `set_dependencies` operations.
    - A done scope: one `add_fix` naming the scope with the defect ids it fixes and the fix slice's slug, title, outcome, and requirements, the fix slug's `set_dependencies` and `update_slice` when needed, and one `accept_design` of the fix slug.
-3. When Prism refuses the proposal, fix the design and propose again; on `revision_conflict`, read the revision again, and on a refusal of the components declaration, such as `component_invalid`, return `BLOCKED` with its message.
+3. When Prism refuses the proposal, fix the design and propose again; on `revision_conflict`, read the revision again, and on a refusal of the components declaration, such as `component_invalid`, or on `roadmap_requirements`, return `BLOCKED` with its message.
 4. Read `testCommands` in the proposal's result, and when it lists a slice whose state is `needs-missing`, return `BLOCKED` naming each need in its `missing`; otherwise return `PROPOSED` with the scope's `slice.md` path, the failing test result from step 7 of section 3, and open questions, or `BLOCKED`, each question written as a [blocker](../workflow/SKILL.md#common-terms).
 
 ## 7. Revise a design
 
 - When orchestration returns a design question, a failed design gate, an implementer's contract defect, or changed dependencies:
   1. Read the feedback, the current contract, and the frozen tests that orchestration put back in the work tree.
-  2. Repeat the affected parts of sections 3 and 4 for the slices that have not finished, keeping the planned slices and their slugs, and when the revision needs other slices, return `BLOCKED` with the slices it needs.
+  2. Repeat the affected parts of sections 3 and 4 for the slices that have not finished, keeping the planned slices and their slugs; for newly approved requirements, add `set_requirements` on the scope and each not-started slice whose assignment changes, a `split` adding a part for requirements no unstarted slice takes, and `accept_design` again for each designed slice whose requirements change, and when the revision needs slices outside the scope, return `BLOCKED` with the slices it needs.
   3. Propose the result through section 6 with every unfinished slice of the scope.
 
 A frozen test changes only through a revised design that orchestration accepts again, or through a fix slice whose **Changes** names it.

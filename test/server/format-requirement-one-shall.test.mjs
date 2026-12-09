@@ -11,7 +11,6 @@ import { readRun, runCheckout, runFor } from "./fixtures/format-migration-runs.m
 // into the section and new numbered sections at the end instead of merging them.
 // Every host here is a stub on a PATH that holds no real Claude Code or Codex.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const skill = (name) => readFile(path.join(ROOT, "skills", name, "SKILL.md"), "utf8");
 const body = (text) => text.replace(/^---\n[\s\S]*?\n---\n/, "");
@@ -24,7 +23,7 @@ test("clause 1: the requirement format is version 2 and lists requirements.shall
   assert.match(source, /^Format version: 2$/m);
   assert.ok(listedRules(source).includes("requirements.shall"), "the reference lists the rule");
   assert.match(source, /^- `requirements\.shall`: .*\bRequirement:.*\bshall\b/m);
-  for (const type of ["adr", "glossary", "feature"]) assert.match(await reference(type), /^Format version: 1$/m, type);
+  for (const type of ["glossary", "feature"]) assert.match(await reference(type), /^Format version: 1$/m, type);
 });
 
 test("clause 2: a Requirement line with two sentences that say shall is a requirements.shall finding at its line, and one sentence with shall twice is none", async (context) => {
@@ -43,7 +42,7 @@ test("clause 2: a Requirement line with two sentences that say shall is a requir
   assert.deepEqual(rulesOf(entryOf(value, "docs/requirements/plain.md")), [], "a sentence without shall states no requirement");
 });
 
-test("clause 3: a file that conforms to version 1 and breaks only requirements.shall reports version 1 as its earlier format, and its run records version 2 and the cause format-update", { skip: posixOnly }, async (context) => {
+test("clause 3: a file that conforms to version 1 and breaks only requirements.shall reports version 1 as its earlier format, and its run records version 2 and the cause format-update", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [PATHS.requirements]: withRequirement(TWO_SHALLS) });
   const entry = entryOf(await checked(call, [PATHS.requirements]), PATHS.requirements);
   assert.deepEqual(entry.earlierFormat, { version: 1 });
@@ -125,7 +124,7 @@ Related: [bounds.md§1](#1), [bounds.md§2](#2)
 const SPLIT = header + first([START]) + second + added(3, "Bound each request", "Ubiquitous", CAP) + added(4, "Bound each request", "Unwanted behavior", STOP);
 const proposal = (run, content) => ({ run, type: "requirements", source: BOUNDS, target: BOUNDS, content, summary: "Splits the first section's three requirements into the section and two new numbered sections at the end.", leftovers: [] });
 
-test("clauses 4, 5: a split that keeps the section's first requirement and appends each other one as a numbered section with the section's title, its own pattern, and the section's rationale passes propose_migration", { skip: posixOnly }, async (context) => {
+test("clauses 4, 5: a split that keeps the section's first requirement and appends each other one as a numbered section with the section's title, its own pattern, and the section's rationale passes propose_migration", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [BOUNDS]: SOURCE });
   const run = await runFor(call, BOUNDS);
   const proposed = await call("propose_migration", proposal(run, SPLIT));
@@ -133,7 +132,7 @@ test("clauses 4, 5: a split that keeps the section's first requirement and appen
   assert.equal(proposed.value.migration.status, "proposed");
 });
 
-test("clause 5: a merge of the section's requirements into one Requirement line is refused as nonconforming with requirements.shall", { skip: posixOnly }, async (context) => {
+test("clause 5: a merge of the section's requirements into one Requirement line is refused as nonconforming with requirements.shall", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [BOUNDS]: SOURCE });
   const run = await runFor(call, BOUNDS);
   const merged = header + first([`${START} ${CAP} ${STOP}`]) + second;
@@ -142,7 +141,7 @@ test("clause 5: a merge of the section's requirements into one Requirement line 
   assert.match(refused.text, /requirements\.shall/);
 });
 
-test("clause 5: a requirement moved into a new section under another section's title is still misplaced", { skip: posixOnly }, async (context) => {
+test("clause 5: a requirement moved into a new section under another section's title is still misplaced", async (context) => {
   const { call } = await runCheckout(context, { ...CONFORMING, [BOUNDS]: SOURCE });
   const run = await runFor(call, BOUNDS);
   const retitled = header + first([START]) + second + added(3, "Report a timeout", "Ubiquitous", CAP) + added(4, "Bound each request", "Unwanted behavior", STOP);

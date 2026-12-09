@@ -6,14 +6,13 @@ import { settled } from "./fixtures/wait.mjs";
 // A run options read keeps a bounded amount of what a host reports: each name and description that reaches the answer is cut,
 // a model keeps a bounded number of effort levels, and a host that sends too much or lists too many models answers failed.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const read = (s, query) => runOptions(s.base, query, s.headers);
 const NAME_MAX = 100;
 const DESCRIPTION_MAX = 300;
 const MAX_MODEL_LEVELS = 16;
 const longText = (length) => "x".repeat(length);
 
-test("names and descriptions that reach the answer are cut, and a model keeps a bounded number of effort levels", { skip: posixOnly }, async (t) => {
+test("names and descriptions that reach the answer are cut, and a model keeps a bounded number of effort levels", async (t) => {
   const levels = ["low", "medium", "high", ...Array.from({ length: 200 }, (_, index) => `level-${index}`)];
   const claude = { models: [
     { value: "default", displayName: "Default", description: longText(50000), supportsEffort: true, supportedEffortLevels: levels.slice(50) },
@@ -46,7 +45,7 @@ test("names and descriptions that reach the answer are cut, and a model keeps a 
   assert.equal(optionOf(codexReport, "effort").values.length, MAX_MODEL_LEVELS + 1);
 });
 
-test("a host that lists more than 1000 models answers failed with the reason", { skip: posixOnly }, async (t) => {
+test("a host that lists more than 1000 models answers failed with the reason", async (t) => {
   const models = Array.from({ length: 1001 }, (_, index) => ({ value: `model-${index}`, displayName: `Model ${index}`, description: "", supportsEffort: false }));
   const s = await runOptionsReview(t, { catalog: { claude: { ...CLAUDE_CATALOG, models }, codex: CODEX_CATALOG } });
   const report = (await read(s, { host: "claude-code", for: "coordinator" })).json;
@@ -54,7 +53,7 @@ test("a host that lists more than 1000 models answers failed with the reason", {
   assert.deepEqual(optionOf(report, "model").values.map((entry) => entry.value), [null]);
 });
 
-test("a host that sends more than 4 MiB answers failed at once and is ended, in one line or over model/list pages", { skip: posixOnly }, async (t) => {
+test("a host that sends more than 4 MiB answers failed at once and is ended, in one line or over model/list pages", async (t) => {
   const claude = { models: [{ value: "opus", displayName: "Opus", description: longText(6 * 1024 * 1024) }], account: null };
   const pageModel = (index) => ({ id: `m-${index}`, model: `m-${index}`, displayName: `M ${index}`, description: longText(64 * 1024), hidden: false, isDefault: index === 0, supportedReasoningEfforts: [] });
   const codex = { ...CODEX_CATALOG, models: { openai: Array.from({ length: 90 }, (_, index) => pageModel(index)) } };

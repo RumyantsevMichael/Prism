@@ -6,9 +6,10 @@ import test from "node:test";
 import { escapes, launch, openPage, reviewUrl, serveProject, settle, skip, useAppDirectory } from "./fixtures/kit-browser.mjs";
 
 // Settings keeps one size whichever section it shows, groups its sections by whose settings they are, and on a phone shows the list of sections or one section.
+// A workspace's own settings open from its gear in the context selector, and the record store's details from the status bar's store button, so Settings holds neither.
 
-const SECTIONS = ["Appearance", "Layout", "Personal", "Record store", "Prism's own runs", "Coding agents", "About Prism"];
-const GROUPS = ["You", "This workspace", "This computer", "Prism"];
+const SECTIONS = ["Appearance", "Layout", "Personal", "Prism's own runs", "Coding agents", "Harnesses", "About Prism"];
+const GROUPS = ["You", "This computer", "Prism"];
 
 async function settings(context, width) {
   await useAppDirectory(context);

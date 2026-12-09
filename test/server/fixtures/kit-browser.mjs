@@ -1,14 +1,15 @@
 // Browser helpers for the review app UI kit's acceptance tests.
 // Playwright is not a dependency of this repository, so the browser tests use an installed copy, local or global, and skip with a message that says how to install it.
 import "./no-host-path.mjs";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cp, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHROMIUM_OPTIONS } from "../../../scripts/review-demo/layout-audit.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { repainted, WAIT_MS } from "./wait.mjs";
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -37,7 +38,7 @@ export const skip = playwright ? false : "Playwright is not installed; run npm i
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   // A Git command that the review server started for a page may still be ending in the folder, which Windows reports as busy for a moment.
-  defer(context, () => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  removeLast(context, directory);
   return directory;
 }
 
@@ -60,18 +61,55 @@ async function reviewServer() {
   return import("../../../dist/server/review/review-server.mjs");
 }
 
+// Seeding a demo project runs Prism's tools end to end, which takes seconds on Linux and can take most of a test's time on a busy Windows runner.
+// A test process seeds each demo once into a template, with its own review app folder, and each test gets a copy of the template.
+// The seed records some absolute paths, so the copy names its own folders wherever the template's appear.
+const templates = new Map();
+
+function seedTemplate(seed) {
+  if (!templates.has(seed)) {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "prism-kit-template-"));
+    process.once("exit", () => rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    const template = realpathSync(parent);
+    mkdirSync(path.join(template, "app"));
+    const env = { ...process.env, PLUGIN_DATA: path.join(template, "data"), PRISM_REVIEW_APP_DIR: path.join(template, "app") };
+    templates.set(seed, new Promise((resolve, reject) => {
+      execFile(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), path.join(template, "project")], { env }, (error) => error ? reject(error) : resolve(template));
+    }));
+  }
+  return templates.get(seed);
+}
+
+// Copies a folder of the template and rewrites the template's paths in its text files, in plain and in JSON-escaped spelling.
+async function copyNamed(from, to, names) {
+  await cp(from, to, { recursive: true });
+  const files = (await readdir(to, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && !entry.parentPath.split(path.sep).includes(".git"));
+  for (const entry of files) {
+    const file = path.join(entry.parentPath, entry.name);
+    const text = await readFile(file, "utf8");
+    let changed = text;
+    for (const [before, after] of names) changed = changed.split(before).join(after).split(JSON.stringify(before).slice(1, -1)).join(JSON.stringify(after).slice(1, -1));
+    if (changed !== text) await writeFile(file, changed);
+  }
+}
+
 /** A demo project built by the review demo seed, with initiatives, slices, documents, records, and gates. */
 export async function demoProject(context, seed = "seed.mjs") {
+  const template = await seedTemplate(seed);
   const parent = await temporary(context, "prism-kit-demo-");
-  const root = path.join(parent, "project");
-  execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), root], { stdio: "ignore", env: { ...process.env, PLUGIN_DATA: path.join(parent, "data") } });
-  return root;
+  const app = process.env.PRISM_REVIEW_APP_DIR;
+  const names = [[template, parent], ...(app ? [[path.join(template, "app"), app]] : [])].sort((left, right) => right[0].length - left[0].length);
+  for (const folder of ["project", "project-data", "data"]) {
+    if (existsSync(path.join(template, folder))) await copyNamed(path.join(template, folder), path.join(parent, folder), names);
+  }
+  if (app) await copyNamed(path.join(template, "app"), app, names);
+  return path.join(parent, "project");
 }
 
 /** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
-export async function serveProject(context, projectRoot) {
+export async function serveProject(context, projectRoot, { openBrowser = async () => false } = {}) {
   const { startReviewServer } = await reviewServer();
-  const review = await startReviewServer({ projectRoot, openBrowser: async () => false });
+  const review = await startReviewServer({ projectRoot, openBrowser });
   let closed = false;
   const close = async () => {
     if (!closed) {
@@ -162,15 +200,17 @@ export function reviewUrl(base, ref) {
   return `${base}/review?artifact=${encodeURIComponent(ref)}`;
 }
 
+const HARNESSES = { "Claude Code": "claude-code", Codex: "codex" };
 /**
  * Writes a claim record for a slice of a project, as a Prism server writes one: live for `minutesLeft`, or lapsed `minutesLeft` minutes ago when it is negative.
+ * A host of Claude Code or Codex is written as the harness identifier this release records, and any other host as the host an earlier release wrote from its client's name.
  * Write it before the project's review server starts, since the server caches what it read.
  */
 export async function writeClaim(projectRoot, initiative, slug, { label = "Claude on build-2", host = null, model = null, session = null, holder = null, activity = "implementation", minutesLeft = 41, minutesClaimed = 20 } = {}) {
   const { mkdir, writeFile } = await import("node:fs/promises");
   const now = Date.now();
   const at = (minutes) => new Date(now + minutes * 60000).toISOString();
-  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? { host } : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
+  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? (Object.hasOwn(HARNESSES, host) ? { harness: HARNESSES[host] } : { host }) : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
   const folder = path.join(projectRoot, ".prism", "initiatives", initiative, "claims");
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, `${slug}.json`), `${JSON.stringify(claim, null, 2)}\n`);

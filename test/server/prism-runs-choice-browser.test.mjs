@@ -15,7 +15,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-r
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 
 /** The review page in a tab that Prism opened, which holds the write grant, with the app's Settings at Prism's own runs. */
 async function section(t, { hosts, viewport } = {}) {
@@ -39,11 +38,11 @@ async function section(t, { hosts, viewport } = {}) {
 const picker = (scope) => scope.locator('prism-picker[label="Model"]');
 const ready = (scope) => settled(() => picker(scope).evaluate((element) => !element.hasAttribute("busy")), true, { timeout: 15000 });
 
-test("clause 8: Settings has a section for Prism's own runs after the record store, with the host select and the model picker", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: Settings has a section for Prism's own runs after the record store, with the host select and the model picker", { skip, timeout: 90000 }, async (t) => {
   const s = await section(t, { hosts: ["claude"] });
   const sections = (await s.settings.getByRole("treeitem").allInnerTexts()).map((name) => name.trim());
   // Other sections may join the list; Prism's own runs follows the record store and comes before About Prism.
-  assert.deepEqual(sections.filter((name) => ["Appearance", "Layout", "Record store", "Prism's own runs", "About Prism"].includes(name)), ["Appearance", "Layout", "Record store", "Prism's own runs", "About Prism"]);
+  assert.deepEqual(sections.filter((name) => ["Appearance", "Layout", "Prism's own runs", "About Prism"].includes(name)), ["Appearance", "Layout", "Prism's own runs", "About Prism"]);
   assert.match(await s.region.innerText(), /Prism's own runs on this computer, such as moving records to a new format, start with this host and model; a run already started keeps its own\./);
   const host = s.region.getByRole("combobox", { name: "Host" });
   const options = await host.locator("option").evaluateAll((items) => items.map((item) => [item.value, item.textContent.trim(), item.disabled]));
@@ -54,7 +53,7 @@ test("clause 8: Settings has a section for Prism's own runs after the record sto
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 8: choosing a host and a model from its report and applying them stores the choice on this computer", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: choosing a host and a model from its report and applying them stores the choice on this computer", { skip, timeout: 90000 }, async (t) => {
   const s = await section(t);
   await s.region.getByRole("combobox", { name: "Host" }).selectOption("claude-code");
   await ready(s.region);
@@ -80,7 +79,7 @@ test("clause 8: choosing a host and a model from its report and applying them st
   assert.deepEqual(s.page.errors, []);
 });
 
-test("clause 8: on a phone-wide window the section stays inside the window", { skip: skipHere, timeout: 90000 }, async (t) => {
+test("clause 8: on a phone-wide window the section stays inside the window", { skip, timeout: 90000 }, async (t) => {
   const s = await section(t, { viewport: { width: 390, height: 844 } });
   await s.region.getByRole("combobox", { name: "Host" }).selectOption("codex");
   await ready(s.region);

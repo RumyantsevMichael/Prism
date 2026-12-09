@@ -8,14 +8,13 @@ import { AUDIT, AUDIT_SOURCE, LOG_ADR, LOG_ADR_SOURCE, auditProposal, entryFor, 
 import { actionOf, apply, authorOf, get, listing, pageSession, startActionReview } from "./fixtures/review-actions.mjs";
 
 // Attention holds each format migration run that waits for the person, failed, or waits for a host,
-// and the person answers a run's asked points once, which continues it, or runs a failed run again.
+// and the person answers a run's asked points, each on its own, which continues each file once its last point is answered, or runs a failed run again.
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-actions-data-")));
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const codeOf = (response) => response.json?.code ?? response.json?.error?.code ?? null;
@@ -64,7 +63,7 @@ const answer = async (base, run, input, headers) => {
 };
 const unknownAnswers = (points) => Object.fromEntries(points.map((point) => [point.id, "unknown"]));
 
-test("clauses 1, 3: an asking run is a question on Attention with its asked points, and the format entry gives each artifact its migration state", { skip: posixOnly }, async (context) => {
+test("clauses 1, 3: an asking run is a question on Attention with its asked points, and the format entry gives each artifact its migration state", async (context) => {
   const { call, attention, kindPage } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE });
   const { run, points } = await asking(call);
   const item = (await attention()).find((entry) => entry.type === "migration-question");
@@ -76,7 +75,7 @@ test("clauses 1, 3: an asking run is a question on Attention with its asked poin
   assert.deepEqual(artifact?.migration, { run, status: "asking", reason: null });
 });
 
-test("clause 2: a failed run is an item of the failed kind with its reason, and a run that waits for a host one of the problems kind", { skip: posixOnly }, async (context) => {
+test("clause 2: a failed run is an item of the failed kind with its reason, and a run that waits for a host one of the problems kind", async (context) => {
   const failing = await served(context, { ...CONFORMING, [PATHS.requirements]: UNANCHORED });
   const run = await runFor(failing.call, PATHS.requirements);
   assert.equal((await failing.call("fail_migration_run", { run, reason: "The section numbers are ambiguous." })).refused, false);
@@ -84,7 +83,7 @@ test("clause 2: a failed run is an item of the failed kind with its reason, and 
   assert.deepEqual([failed?.run, failed?.artifactType, failed?.scope, failed?.reason], [run, "requirements", null, "The section numbers are ambiguous."]);
 });
 
-test("clause 2: a run with no host available is a problem with the waiting reason", { skip: posixOnly }, async (context) => {
+test("clause 2: a run with no host available is a problem with the waiting reason", async (context) => {
   const { call, kindPage } = await served(context, { ...CONFORMING, [PATHS.requirements]: UNANCHORED }, { hosts: [] });
   const run = await runFor(call, PATHS.requirements);
   const item = await waitFor(async () => (await kindPage("problems")).find((entry) => entry.type === "migration-waiting") ?? null, { what: "the waiting run on Attention" });
@@ -92,7 +91,7 @@ test("clause 2: a run with no host available is a problem with the waiting reaso
   assert.match(item.reason, /^No host is available on this machine: /);
 });
 
-test("clauses 11, 12: answering records each point's value with its author and continues the run", { skip: posixOnly }, async (context) => {
+test("clauses 11, 12: answering records each point's value with its author and continues the run", async (context) => {
   const { root, call, hosts, base, headers } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 5000 }, { hold: "forever" }] } });
   const { run, points } = await asking(call);
   const { action } = await answerAction(base, run, headers);
@@ -117,7 +116,7 @@ test("clauses 11, 12: answering records each point's value with its author and c
   await waitFor(() => hosts.runs("claude").length >= 2 || null, { what: "the run's session to continue" });
 });
 
-test("clause 13: answering refuses an answered run, a run that is not asking, an invalid value, and a field for no asked point", { skip: posixOnly }, async (context) => {
+test("clause 13: answering refuses a point whose file continues, a run that is not asking, an invalid value, an empty answer, and a field for no asked point", async (context) => {
   // The ADR is a set of its own type, so its run is a second run that does not ask.
   const { call, base, headers } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE, [LOG_ADR]: LOG_ADR_SOURCE });
   const { run, points } = await asking(call);
@@ -126,19 +125,19 @@ test("clause 13: answering refuses an answered run, a run that is not asking, an
   assert.match(lined.text, new RegExp(points[0].id));
   const stray = await answer(base, run, { ...unknownAnswers(points), p999: "unknown" }, headers);
   assert.equal(codeOf(stray), "invalid_input", stray.text);
-  const missing = await answer(base, run, unknownAnswers(points.slice(1)), headers);
-  assert.equal(codeOf(missing), "invalid_input", missing.text);
+  const empty = await answer(base, run, {}, headers);
+  assert.equal(codeOf(empty), "invalid_input", empty.text);
   assert.equal((await readRun(call, run)).answers, null, "a refused answer records nothing");
   assert.equal((await answer(base, run, unknownAnswers(points), headers)).status, 200);
   const again = await apply(base, { action: "migration-run.answer", target: `migration-run:${run}`, input: unknownAnswers(points), revision: "x", confirmed: true }, headers);
-  assert.equal(codeOf(again), "already_answered", again.text);
+  assert.equal(codeOf(again), "answer_closed", again.text);
   const running = (await entryFor(call, LOG_ADR)).migration.run;
   assert.notEqual(running, run, "the ADR has a run of its own");
   const notAsking = await apply(base, { action: "migration-run.answer", target: `migration-run:${running}`, input: { p1: "unknown" }, revision: "x", confirmed: true }, headers);
   assert.equal(codeOf(notAsking), "run_not_asking", notAsking.text);
 });
 
-test("clause 11: an unknown value is refused as an answer for an Accepted ADR", { skip: posixOnly }, async (context) => {
+test("clause 11: an unknown value is refused as an answer for an Accepted ADR", async (context) => {
   const { call, base, headers } = await served(context, { ...CONFORMING, [LOG_ADR]: LOG_ADR_SOURCE });
   const proposal = (run, extra = {}) => ({ run, type: "adr", source: LOG_ADR, target: LOG_ADR, content: logAdrContent(), summary: "Adds the format's sections around the decision.", leftovers: [], ...extra });
   const { run, points } = await asking(call, LOG_ADR, proposal);
@@ -148,7 +147,7 @@ test("clause 11: an unknown value is refused as an answer for an Accepted ADR", 
   assert.equal((await answer(base, run, values, headers)).status, 200);
 });
 
-test("clause 11: a conflict point's field starts as the option its recommendation names first, and as target when it names none", { skip: posixOnly }, async (context) => {
+test("clause 11: a conflict point's field starts as the option its recommendation names first, and as target when it names none", { timeout: 300000 }, async (context) => {
   const terms = "docs/requirements/terms.md";
   const glossary = CONFORMING[PATHS.glossary];
   const source = "# Payment terms\n\nTerms used by the payments team.\n\n| Term | Definition |\n| --- | --- |\n| Backoff | The wait between two attempts. |\n| Retry deadline | The longest a request may wait. |\n";
@@ -157,7 +156,8 @@ test("clause 11: a conflict point's field starts as the option its recommendatio
   const leftover = { statement: "Terms used by the payments team.", home: "Dropped: the glossary keeps its own purpose." };
   const proposal = (run, extra = {}) => ({ run, type: "glossary", source: terms, target: PATHS.glossary, content: `${glossary}\n${entry("backoff", "Backoff", "The wait between two attempts.")}`, summary: "Moves the payments team's terms into the glossary and asks which definition of the retry deadline stays.", leftovers: [leftover], conflicts, settled: [{ point: { kind: "leftover", statement: leftover.statement }, reason: "The glossary already states its purpose." }], ...extra });
   const cases = [["Take the source's definition, which the team wrote later than the target's.", "source"], ["Keep the glossary's definition.", "target"]];
-  for (const [recommendation, expected] of cases) {
+  // Each case is a subtest of its own, so one case's servers, stubs, and folders end before the next case starts them again.
+  for (const [recommendation, expected] of cases) await context.test(expected, async (context) => {
     const { call, base, headers } = await served(context, { ...CONFORMING, [terms]: source });
     const run = await runFor(call, terms);
     const bare = await call("propose_migration", proposal(run));
@@ -170,10 +170,10 @@ test("clause 11: a conflict point's field starts as the option its recommendatio
     assert.ok(conflict, JSON.stringify(proposed.value.migration.points));
     const { action } = await answerAction(base, run, headers);
     assert.equal(action.value[conflict.id], expected, recommendation);
-  }
+  });
 });
 
-test("clause 18: a separate source's removal takes no field, and the answer records its removal", { skip: posixOnly }, async (context) => {
+test("clause 18: a separate source's removal is a field of its own that takes only remove, and the answer records its removal", async (context) => {
   const terms = "docs/requirements/terms.md";
   const glossary = CONFORMING[PATHS.glossary];
   const { call, base, headers } = await served(context, { ...CONFORMING, [terms]: "# Payment terms\n\nTerms used by the payments team.\n\n| Term | Definition |\n| --- | --- |\n| Backoff | The wait between two attempts. |\n" });
@@ -183,7 +183,7 @@ test("clause 18: a separate source's removal takes no field, and the answer reco
   const removal = points.find((point) => point.kind === "remove-source");
   assert.ok(removal, JSON.stringify(points));
   const { action } = await answerAction(base, run, headers);
-  assert.ok(!action.fields.some((field) => field.name === removal.id), "the removal offers no choice");
+  assert.deepEqual(action.fields.find((field) => field.name === removal.id)?.options.map((option) => option.value), ["remove"], "the removal offers remove alone");
   const settledPoint = points.find((point) => point.asked === null);
   assert.ok(settledPoint, "the leftover that Prism settled is a point of the migration");
   assert.ok(!action.fields.some((field) => field.name === settledPoint.id), "a settled point offers no field");
@@ -192,11 +192,11 @@ test("clause 18: a separate source's removal takes no field, and the answer reco
   assert.equal(codeOf(kept), "invalid_input", kept.text);
   const settled = await answer(base, run, { ...others, [settledPoint.id]: RECOMMENDATION }, headers);
   assert.equal(codeOf(settled), "invalid_input", "a field for a settled point names no asked point");
-  assert.equal((await answer(base, run, others, headers)).status, 200);
+  assert.equal((await answer(base, run, { ...others, [removal.id]: "remove" }, headers)).status, 200);
   assert.equal((await readRun(call, run)).answers[removal.id].choice, "remove");
 });
 
-test("clause 14: rerunning a failed run starts a new run of its set, and a run that is not failed or already rerun is refused", { skip: posixOnly }, async (context) => {
+test("clause 14: rerunning a failed run starts a new run of its set, and a run that is not failed or already rerun is refused", async (context) => {
   // The ADR is a set of its own type, so its run fails apart from the audit file's asking run.
   const { call, base, headers, kindPage } = await served(context, { ...CONFORMING, [LOG_ADR]: LOG_ADR_SOURCE, [AUDIT]: AUDIT_SOURCE });
   const { run: asked } = await asking(call);
@@ -220,7 +220,7 @@ test("clause 14: rerunning a failed run starts a new run of its set, and a run t
   }
 });
 
-test("clause 15: the answer takes only the run's id and the point fields, and no answer text reaches the host's command line", { skip: posixOnly }, async (context) => {
+test("clause 15: the answer takes only the run's id and the point fields, and no answer text reaches the host's command line", async (context) => {
   const { root, call, hosts, base, headers } = await served(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 5000 }, { hold: "forever" }] } });
   const { run, points } = await asking(call);
   const { listLaunches } = await import("../../dist/server/session/launched-sessions.mjs");

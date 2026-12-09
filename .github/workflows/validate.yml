@@ -9,6 +9,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A pull request leaves out tests that main and this nightly run still cover (scripts/test-selection.mjs), so every test runs on main at least once a day.
+  schedule:
+    - cron: '23 3 * * *'
 
 # A newer commit on a pull request makes its older run moot, so that run stops and frees its runners; every other run is its own group.
 concurrency:
@@ -16,11 +19,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines.
-  # Testing the server on the newest Node 24 catches such changes before users meet them.
-  server-latest-node:
+  # The shards balance their files by durations: the committed tables, with each duration that main's latest Validate run recorded in its place,
+  # so a new or slower test file stops landing on one shard by chance. Every shard of a run reads the one table this job collects, so they all compute the same split.
+  # Without a recorded run, or when its files cannot be read, the shards balance by the committed tables alone.
+  shard-durations:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,22 +35,82 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-          check-latest: true
+          node-version: '22'
 
-      - name: Test the server on the newest Node 24
+      - name: Collect the file durations of main's latest Validate run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node --version
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
-          npm test
+          mkdir -p shard-durations "$RUNNER_TEMP/recorded"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs?branch=main&event=push&status=completed&per_page=5" --jq '.workflow_runs[].id' || true)
+          for run in $runs; do
+            if gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'test-durations-*' --dir "$RUNNER_TEMP/recorded" 2>/dev/null; then
+              echo "Balancing by the durations that run $run recorded."
+              node scripts/test-shard.mjs --collect "$RUNNER_TEMP/recorded" shard-durations || rm -rf shard-durations/*
+              break
+            fi
+          done
+          ls shard-durations
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: shard-durations
+          path: shard-durations
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # A pull request leaves out the test files it cannot affect or that main catches soon enough: browser files on Windows,
+  # and on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
+  # A test file that the pull request adds or edits runs on both systems whatever is left out, so a new browser file meets Windows before it merges.
+  # A push to main, the nightly run, and a release run (with source_ref) leave out nothing.
+  test-selection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.choose.outputs.linux }}
+      windows: ${{ steps.choose.outputs.windows }}
+      keep: ${{ steps.choose.outputs.keep }}
+    steps:
+      # A pull request's run checks out the merge of the pull request into its base, whose first parent is the base, so the two commits differ by exactly the pull request's changes.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Without the list of changed files the Linux shards run every file.
+      - name: Choose the test files this run leaves out
+        id: choose
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' && !inputs.source_ref && 'yes' || '' }}
+        run: |
+          flags=()
+          if [ -n "$PULL_REQUEST" ]; then
+            flags+=(--pull-request)
+            if git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"; then flags+=(--changed "$RUNNER_TEMP/changed"); else echo "Could not list the changed files, so the Linux shards run every file."; fi
+          fi
+          linux=$(node scripts/test-selection.mjs --os linux "${flags[@]}")
+          windows=$(node scripts/test-selection.mjs --os windows "${flags[@]}")
+          keep=$(node scripts/test-selection.mjs --kept "${flags[@]}")
+          echo "Linux leaves out: ${linux:-nothing}; Windows leaves out: ${windows:-nothing}; both still run: ${keep:-nothing more}"
+          echo "linux=$linux" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "keep=$keep" >> "$GITHUB_OUTPUT"
 
   # The server tests, browser tests included, run in four shards on Linux and eight on Windows, since one runner takes about half an hour for them on Linux and about two hours on Windows.
+  # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines,
+  # so the Linux shards run on the newest Node 24 and the Windows shards on Node 22, the oldest the plugin supports.
   # A Windows shard runs two test files at a time instead of three, because three browser files at once on one runner fail with net::ERR_NO_BUFFER_SPACE.
   # Windows users install the same plugin, and its hooks, MCP server, and Git calls behave differently there.
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
+  # The collected durations only balance the shards, so the shards run without them when that job fails or is cancelled; they balance by the committed tables then.
   server-tests:
+    needs: [shard-durations, test-selection]
+    if: ${{ !cancelled() && needs.test-selection.result == 'success' }}
     name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
@@ -67,7 +134,14 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.os == 'ubuntu-latest' && '24' || '22' }}
+          check-latest: ${{ matrix.os == 'ubuntu-latest' }}
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: shard-durations
+          path: shard-durations
 
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
@@ -82,14 +156,72 @@ jobs:
         run: npx playwright install chromium
 
       # A test or test file that hangs fails after twenty minutes instead of holding the runner; the bound covers a whole file, whose tests run one after another.
+      # The shard also records each file's duration, which the next runs balance by.
       - name: Test the server
+        env:
+          PRISM_REQUIRE_BROWSER: "1"
+          PRISM_TEST_DURATIONS_DIR: shard-durations
+          PRISM_TEST_DURATIONS_OUT: ${{ runner.temp }}/test-durations/durations-${{ runner.os == 'Windows' && 'win32' || 'linux' }}-${{ matrix.shard }}.jsonl
+        run: |
+          node --version
+          mkdir -p "$RUNNER_TEMP/test-durations"
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+          node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: test-durations-${{ runner.os == 'Windows' && 'win32' || 'linux' }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-durations
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The tests that time the app against a wall-clock bound, such as a file opening within 500 milliseconds on the person's machine, run in no shard:
+  # here they run one file at a time with no other test beside them, so the runner's other work does not count toward the bound.
+  # scripts/test-shard.mjs names these files in TIMING_FILES.
+  timing-tests:
+    needs: test-selection
+    name: timing tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright for the browser tests
+        run: npm install -g playwright@1.63.0
+
+      - name: Install Chromium with its system dependencies
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Chromium
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
+
+      - name: Test the wall-clock bounds alone
         env:
           PRISM_REQUIRE_BROWSER: "1"
         run: |
           npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
-          node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
+          node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
   checks:
     runs-on: ubuntu-latest
@@ -165,18 +297,6 @@ jobs:
       - name: Smoke-test Prism tools in real Claude Code and Codex
         run: node scripts/host-smoke.mjs claude codex
 
-      # The oldest supported Codex installs the plugin above; the model turn runs on the latest Codex, so a Codex release
-      # that changes hook inputs, tool names, or transcripts fails here before users meet it.
-      - name: Install the latest Codex for the model-turn smoke test
-        run: |
-          npm install --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest
-          "$RUNNER_TEMP/codex-current/node_modules/.bin/codex" --version
-
-      - name: Smoke-test a Codex model turn with Prism hooks
-        env:
-          CODEX_BIN: ${{ runner.temp }}/codex-current/node_modules/.bin/codex
-        run: node scripts/host-smoke.mjs codex-turn
-
   # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Windows.
   windows-smoke:
     runs-on: windows-2025
@@ -210,8 +330,43 @@ jobs:
           export CODEX_BIN="$root/@openai/codex/bin/codex.js"
           node scripts/host-smoke.mjs claude codex
 
-      # As on Linux, the oldest supported Codex installs the plugin above and the model turn runs on the latest Codex.
-      - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex on Windows
+  # A model turn on the latest Codex, against a scripted local Responses API, so a Codex release that changes hook inputs, tool names, or transcripts fails before users meet it.
+  # A failure here is about a Codex release rather than a pull request's change, so it runs each night and in each release run, not on pull requests or pushes;
+  # it stays out of the validate and windows checks, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
+  latest-codex-smoke:
+    if: ${{ github.event_name == 'schedule' || inputs.source_ref }}
+    name: latest Codex smoke test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build the runtime
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+
+      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
+      # the model turn itself runs on the latest Codex through CODEX_BIN.
+      - name: Install the oldest supported Codex
+        run: npm install -g @openai/codex@0.147.0
+
+      # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
+      - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex
         run: |
           npm install --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest
           export CODEX_BIN="$RUNNER_TEMP/codex-current/node_modules/@openai/codex/bin/codex.js"
@@ -220,11 +375,11 @@ jobs:
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
   validate:
-    needs: [checks, server-tests, server-latest-node, windows-smoke]
+    needs: [checks, test-selection, server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require every check, test shard, and smoke test
+      - name: Require every check, test shard, timing test, and smoke test
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
@@ -232,11 +387,11 @@ jobs:
           for result in $RESULTS; do [ "$result" = success ] || exit 1; done
 
   windows:
-    needs: [server-tests, windows-smoke]
+    needs: [test-selection, server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require the test shards and the Windows smoke tests
+      - name: Require the test shards, the timing tests, and the Windows smoke tests
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

@@ -7,9 +7,8 @@ import { AUDIT, AUDIT_SOURCE, auditProposal, listedTools, readRun, runCheckout, 
 import { pause } from "./fixtures/wait.mjs";
 
 // Prism launches each format migration run on this machine at once, on the first available host with a small model when no host and model are chosen,
-// with the migrate-artifact prompt alone, and fails a run whose session ends before it finishes.
+// with the migrate-artifact prompt alone, and fails a run whose session ends before it proposed a migration of every artifact.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const BROKEN = { ...CONFORMING, [PATHS.requirements]: UNANCHORED };
 const claudePrompt = (run) => ({ type: "user", message: { role: "user", content: `/prism:migrate-artifact ${run}` } });
@@ -28,7 +27,7 @@ const launches = async (hosts, root) => {
   return (await listLaunches({ projectRoot: root, env: { ...process.env, ...hosts.env, PRISM_REVIEW_APP_DIR: hosts.app } })).launches ?? [];
 };
 
-test("clauses 1, 2, 3, 4, 16: a new run launches Claude Code at once in an empty folder of its own outside the checkout, with the migrate-artifact prompt alone, the haiku model, and no read of the checkout, and records its launch", { skip: posixOnly }, async (context) => {
+test("clauses 1, 2, 3, 4, 16: a new run launches Claude Code at once in an empty folder of its own outside the checkout, with the migrate-artifact prompt alone, the haiku model, and no read of the checkout, and records its launch", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude", "codex"] });
   const run = await runFor(call, PATHS.requirements);
   const record = await statusOf(call, run, ["running"]);
@@ -55,7 +54,7 @@ test("clauses 1, 2, 3, 4, 16: a new run launches Claude Code at once in an empty
   assert.equal(hosts.runs("claude").length, 1, "no second session starts while the run runs");
 });
 
-test("clauses 2, 3, 16: with only Codex available the run starts a Codex turn outside the checkout whose input is the migrate-artifact prompt, with Codex's default model when it lists no small one, and whose permission profile reads nothing of the checkout", { skip: posixOnly }, async (context) => {
+test("clauses 2, 3, 16: with only Codex available the run starts a Codex turn outside the checkout whose input is the migrate-artifact prompt, with Codex's default model when it lists no small one, and whose permission profile reads nothing of the checkout", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN, { hosts: ["codex"] });
   const run = await runFor(call, PATHS.requirements);
   const record = await statusOf(call, run, ["running"]);
@@ -74,7 +73,7 @@ test("clauses 2, 3, 16: with only Codex available the run starts a Codex turn ou
   assert.equal("effort" in turn.params, false);
 });
 
-test("clause 5: with no host available the run waits for one, and a check on the machine once a host is there launches it", { skip: posixOnly }, async (context) => {
+test("clause 5: with no host available the run waits for one, and a check on the machine once a host is there launches it", async (context) => {
   const { root, call } = await runCheckout(context, BROKEN, { hosts: [] });
   const run = await runFor(call, PATHS.requirements);
   const waiting = await statusOf(call, run, ["waiting-for-host"]);
@@ -89,7 +88,7 @@ test("clause 5: with no host available the run waits for one, and a check on the
   assert.equal((await statusOf(later, run, ["running"])).launch.host, "claude-code");
 });
 
-test("clause 6: a session that ends while the run is still running fails the run and applies nothing", { skip: posixOnly }, async (context) => {
+test("clause 6: a session that ends while the run is still running fails the run and applies nothing", async (context) => {
   const { call } = await runCheckout(context, BROKEN, { plans: { claude: [{ hold: 200 }] } });
   const run = await runFor(call, PATHS.requirements);
   const failed = await statusOf(call, run, ["failed"]);
@@ -97,7 +96,7 @@ test("clause 6: a session that ends while the run is still running fails the run
   assert.equal(failed.result, null);
 });
 
-test("clause 6: a session that ends after the run asked its question leaves the run asking", { skip: posixOnly }, async (context) => {
+test("clause 6: a session that ends after the run asked its question leaves the run asking", async (context) => {
   const { call, hosts } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 6000 }] } });
   const run = await runFor(call, AUDIT);
   const bare = await call("propose_migration", auditProposal(run));
@@ -110,7 +109,32 @@ test("clause 6: a session that ends after the run asked its question leaves the 
   assert.equal((await readRun(call, run)).status, "asking", "the person's answer is still awaited");
 });
 
-test("clauses 7, 9: continueMigrationRun resumes the run's session with the same prompt, and no agent tool continues or launches a run", { skip: posixOnly }, async (context) => {
+test("a session that ends with a proposal for every artifact but never finished the run has Prism finish it, so the run asks its question", async (context) => {
+  const { call } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 6000 }] } });
+  const run = await runFor(call, AUDIT);
+  const bare = await call("propose_migration", auditProposal(run));
+  const asked = bare.value.points.map((point) => ({ point, recommendation: "Leave it unknown until the team decides." }));
+  assert.equal((await call("propose_migration", auditProposal(run, { asked }))).refused, false);
+  // The stub's turn ends six seconds after it started without calling finish_migration_run, which ends the session.
+  const ended = await statusOf(call, run, ["asking", "failed"]);
+  assert.equal(ended.status, "asking", ended.failure?.reason);
+  assert.equal(ended.question.points.length, asked.length, "it asks every point the proposal asked");
+  assert.equal(ended.result, null, "nothing is applied before the person answers");
+});
+
+test("a session that ends without a proposal for every artifact after Prism refused one fails the run with that refusal", async (context) => {
+  const { call } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 6000 }] } });
+  const run = await runFor(call, AUDIT);
+  // A proposal that settles none of its points is refused, and the stub's turn then ends without another call.
+  const refused = await call("propose_migration", auditProposal(run));
+  assert.equal(refused.value.code, "migration_unsettled");
+  const ended = await statusOf(call, run, ["asking", "failed"]);
+  assert.equal(ended.status, "failed");
+  assert.ok(ended.failure.reason.startsWith(`Prism refused the session's last proposal: ${refused.value.message.slice(0, 40)}`), ended.failure.reason);
+  assert.match(ended.failure.reason, /The run's session ended before the run finished: /, "the session's own end still follows");
+});
+
+test("clauses 7, 9: continueMigrationRun resumes the run's session with the same prompt, and no agent tool continues or launches a run", async (context) => {
   const { root, call, hosts } = await runCheckout(context, { ...CONFORMING, [AUDIT]: AUDIT_SOURCE }, { plans: { claude: [{ hold: 4000 }, { hold: "forever" }] } });
   const run = await runFor(call, AUDIT);
   const bare = await call("propose_migration", auditProposal(run));
@@ -138,7 +162,7 @@ test("clauses 7, 9: continueMigrationRun resumes the run's session with the same
   assert.deepEqual(tools.filter((name) => /launch|continue|rerun|resume/i.test(name)), [], "no agent tool starts, continues, or reruns a session");
 });
 
-test("clause 8: rerunMigration records a new run of the failed set's still nonconforming artifacts with the cause rerun, and launches it", { skip: posixOnly }, async (context) => {
+test("clause 8: rerunMigration records a new run of the failed set's still nonconforming artifacts with the cause rerun, and launches it", async (context) => {
   const { root, call, hosts } = await runCheckout(context, BROKEN);
   const run = await runFor(call, PATHS.requirements);
   assert.equal((await call("fail_migration_run", { run, reason: "The section numbers are ambiguous." })).refused, false);

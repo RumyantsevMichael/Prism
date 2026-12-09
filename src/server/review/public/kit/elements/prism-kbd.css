@@ -1,4 +1,4 @@
-/* prism-kbd: a keycap in the code font, its lower edge drawn heavier. */
+/* prism-kbd: a flat keycap in the code font, one even stroke on every side, its caption centered. */
 
 :host {
   display: inline-flex;
@@ -15,15 +15,20 @@ kbd {
   padding: 0 var(--prism-space-3);
   overflow: hidden;
   border: var(--prism-stroke) solid var(--prism-color-line-strong);
-  border-bottom-width: var(--prism-stroke-strong);
   border-radius: var(--prism-radius-xs);
   background: var(--prism-color-sunken);
   color: var(--prism-color-ink-muted);
   font-family: var(--prism-font-code);
   font-size: var(--prism-font-size-2xs);
   font-weight: var(--prism-font-weight-regular);
-  line-height: calc(var(--prism-control-height-sm) - var(--prism-stroke) - var(--prism-stroke-strong));
+  line-height: calc(var(--prism-control-height-sm) - 2 * var(--prism-stroke));
   letter-spacing: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+kbd::after {
+  content: "";
+  display: block;
 }

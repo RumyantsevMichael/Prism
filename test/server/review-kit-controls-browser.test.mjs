@@ -374,6 +374,88 @@ test("clauses 35, 36: a menu opens from its button, moves with arrow keys, choos
   assert.equal(await page.getByRole("menu").count(), 0, "a click outside closes the menu");
 });
 
+test("a focused menu item that turns disabled keeps focus, and the arrow keys move from it to its enabled neighbours", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="neighbours-trigger">Goes to</prism-button>
+    <prism-menu id="neighbours" for="neighbours-trigger">
+      <prism-menu-item type="radio" value="a">Alpha</prism-menu-item>
+      <prism-menu-item type="radio" value="b">Bravo</prism-menu-item>
+      <prism-menu-item type="radio" value="c">Charlie</prism-menu-item>
+      <prism-menu-item type="radio" value="d">Delta</prism-menu-item>
+    </prism-menu>`);
+  const disable = (value, on = true) => page.evaluate(([value, on]) => document.querySelector(`#neighbours prism-menu-item[value="${value}"]`).toggleAttribute("disabled", on), [value, on]);
+  await page.locator("#neighbours-trigger").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).value, "b");
+  // Bravo goes offline while it holds focus, between two enabled items.
+  await disable("b");
+  assert.equal((await focused(page)).value, "b", "the item that turned disabled keeps focus");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).value, "c", "ArrowDown reaches the next enabled item");
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).value, "a", "ArrowUp then skips the disabled item");
+  await page.evaluate(() => document.querySelector('#neighbours prism-menu-item[value="b"]').focus());
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).value, "a", "ArrowUp reaches the previous enabled item");
+  // At the ends the arrows wrap past disabled items too.
+  await disable("a");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).value, "c", "ArrowDown from the first item, now disabled, reaches the next enabled one");
+  await page.evaluate(() => document.querySelector('#neighbours prism-menu-item[value="a"]').focus());
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).value, "d", "ArrowUp from the first item, now disabled, wraps to the last enabled one");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#neighbours[open]").count(), 0, "Enter chooses an enabled item and closes the menu");
+  await disable("a", false);
+  await disable("b", false);
+  // A refresh that draws the items anew in another order keeps focus on the same item, disabled or not, and takes the first enabled item only when its value left.
+  await page.locator("#neighbours-trigger").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).value, "c");
+  const redraw = (markup, value) => page.evaluate(([markup, value]) => {
+    const menu = document.querySelector("#neighbours");
+    for (const item of menu.querySelectorAll("prism-menu-item")) item.remove();
+    menu.insertAdjacentHTML("beforeend", markup);
+    menu.focusValue(value);
+  }, [markup, value]);
+  await redraw(`<prism-menu-item type="radio" value="d">Delta</prism-menu-item><prism-menu-item type="radio" value="a">Alpha</prism-menu-item><prism-menu-item type="radio" value="c" disabled>Charlie</prism-menu-item><prism-menu-item type="radio" value="b">Bravo</prism-menu-item>`, "c");
+  assert.equal((await focused(page)).value, "c", "the redrawn item keeps focus though it is disabled");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await focused(page)).value, "b", "ArrowDown reaches its next enabled item in the new order");
+  await page.evaluate(() => document.querySelector('#neighbours prism-menu-item[value="c"]').focus());
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await focused(page)).value, "a", "ArrowUp reaches its previous enabled item in the new order");
+  await redraw(`<prism-menu-item type="radio" value="d" disabled>Delta</prism-menu-item><prism-menu-item type="radio" value="b">Bravo</prism-menu-item>`, "a");
+  assert.equal((await focused(page)).value, "b", "an item whose value left gives focus to the first enabled item");
+  await page.keyboard.press("Escape");
+});
+
+test("a focused tile that turns disabled keeps focus, and the side arrows move from it to its enabled neighbours", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="tiles-trigger">Theme</prism-button>
+    <prism-menu id="tiles" for="tiles-trigger" size="wide">
+      <prism-menu-group label="Theme" layout="tiles">
+        <prism-menu-item type="radio" variant="tile" preview="system" value="system">System</prism-menu-item>
+        <prism-menu-item type="radio" variant="tile" preview="light" value="light">Light</prism-menu-item>
+        <prism-menu-item type="radio" variant="tile" preview="dark" value="dark">Dark</prism-menu-item>
+      </prism-menu-group>
+    </prism-menu>`);
+  await page.locator("#tiles-trigger").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowRight");
+  assert.equal((await focused(page)).value, "light");
+  await page.evaluate(() => document.querySelector('#tiles prism-menu-item[value="light"]').toggleAttribute("disabled", true));
+  await page.keyboard.press("ArrowRight");
+  assert.equal((await focused(page)).value, "dark", "ArrowRight reaches the next enabled tile");
+  await page.evaluate(() => document.querySelector('#tiles prism-menu-item[value="light"]').focus());
+  await page.keyboard.press("ArrowLeft");
+  assert.equal((await focused(page)).value, "system", "ArrowLeft reaches the previous enabled tile");
+  await page.keyboard.press("Escape");
+});
+
 test("clause 36: a menu near the bottom of the window opens above its button and stays inside the window", { skip }, async (context) => {
   const { page } = await catalog(context, "", { viewport: { width: 800, height: 600 } });
   await page.evaluate(() => {
@@ -438,6 +520,51 @@ test("clauses 37, 38: shortened text shows its full text in a tooltip on hover a
   await page.keyboard.press("Tab");
   assert.equal((await focused(page)).id, "tipped", "a chip that fits stays out of the Tab order");
   assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap", "a tip shows on focus");
+});
+
+test("an icon-only square button fits its icon, so no browser draws an ellipsis after it", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="small" size="sm" variant="ghost" shape="square" icon="panel" label="Open in the side panel"></prism-button>
+    <prism-button id="regular" shape="square" icon="settings" label="Settings"></prism-button>`);
+  await repainted(page);
+  for (const id of ["small", "regular"]) {
+    const content = await page.evaluate((id) => {
+      const words = document.getElementById(id).shadowRoot.querySelector(".content");
+      return { overflow: words.scrollWidth - words.clientWidth, shortened: document.getElementById(id).hasAttribute("shortened") };
+    }, id);
+    assert.deepEqual(content, { overflow: 0, shortened: false }, `${id}: the icon fits the button's content box`);
+  }
+});
+
+test("a shown tooltip is warm: the next element under the pointer shows its tooltip at once, until the grace after hiding ends", { skip }, async (context) => {
+  const { page } = await catalog(context);
+  await mount(page, `<prism-button id="first" tip="Opens the roadmap">Roadmap</prism-button>
+    <prism-button id="second" tip="Opens the library">Library</prism-button>
+    <prism-button id="third" tip="Opens the settings">Settings</prism-button>`);
+  await repainted(page);
+  await page.locator("#first").hover();
+  assert.equal(await shownTooltip(page), null, "a cold tooltip waits for the hover delay");
+  assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap");
+  // The kit shows a warm tooltip in the pointer's own event, so it reads as shown as soon as the hover lands, with no wait.
+  await page.locator("#second").hover();
+  assert.equal(await shownTooltip(page), "Opens the library", "moving to another element while a tooltip shows shows its tooltip at once");
+  // The grace is a design value read when the tooltip hides, so a long grace keeps a slow runner's next hover within it,
+  // and a short one lets the test wait it out.
+  const grace = (value) => page.evaluate((value) => document.documentElement.style.setProperty("--prism-tooltip-grace", value), value);
+  await grace("10s");
+  await page.mouse.move(700, 700);
+  assert.equal(await shownTooltip(page), null, "leaving hides the tooltip");
+  await page.locator("#third").hover();
+  assert.equal(await shownTooltip(page), "Opens the settings", "an element hovered within the grace shows its tooltip at once");
+  await grace("200ms");
+  await page.mouse.move(700, 700);
+  await pause(900, "the grace after hiding is a span of time with no event, so the test waits it out");
+  await page.locator("#first").hover();
+  assert.equal(await shownTooltip(page), null, "after the grace the tooltip waits for the hover delay again");
+  assert.equal(await settled(() => shownTooltip(page), "Opens the roadmap"), "Opens the roadmap");
+  await page.keyboard.press("Escape");
+  await page.locator("#second").hover();
+  assert.equal(await shownTooltip(page), null, "Escape cools the tooltip, so the next one waits for the delay");
 });
 
 test("clause 39: a field creates a labelled native control whose value and events reach the page", { skip }, async (context) => {

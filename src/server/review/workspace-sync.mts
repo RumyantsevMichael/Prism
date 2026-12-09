@@ -10,7 +10,7 @@ export const WORKSPACE_FETCH_MAX_MS = 15 * 60 * 1000;
 
 // The sync outcomes after which the store's upstream was fetched, whatever the merge or the push did next; a failed fetch or Git command is a failed attempt.
 const FAILED = new Set(["fetch_failed", "git_failed", "not_a_repository"]);
-const FETCHED = new Set(["ok", "conflicts", "push_rejected", "merge_failed"]);
+const FETCHED = new Set(["ok", "conflicts", "push_rejected", "merge_failed", "format_newer"]);
 
 /** Git's reason, from its last line that says something, without credentials and without Git's own fatal: or error: prefix. */
 export function gitReason(message: any) {
@@ -22,11 +22,11 @@ export function gitReason(message: any) {
 const iso = (time: any) => time === null ? null : new Date(time).toISOString();
 
 /**
- * The fetch timer of one workspace: { viewers(count), state(), stop() }.
+ * The fetch timer of one workspace: { viewers(count), state(), stop() }, where stop() answers once a fetch under way has ended.
  * base() answers the folder of the store's managed clone, or null while the workspace has no clone to sync, and label() names the store without credentials in messages.
  * viewers(count) passes the number of the workspace's connected pages; state() answers { state, lastSyncedAt, lastAttemptAt, nextFetchAt, message }, with state syncing only while a fetch runs before any fetch succeeded.
  * sync(base) runs one record store sync, which commits the app's own record writes, fetches and merges the upstream, and pushes.
- * fetchCode() fetches the code clones of the workspace's repositories whose code content is on, after the store's sync and whatever its outcome, and never changes the store's sync state.
+ * fetchCode() fetches the code clones of the workspace's repositories, after the store's sync and whatever its outcome, and never changes the store's sync state.
  */
 export function watchWorkspace({ base, label, intervalMs = WORKSPACE_FETCH_MS, maxMs = WORKSPACE_FETCH_MAX_MS, sync = syncRecordStore, fetchCode = async () => {}, now = Date.now }: any = {}) {
   let connected = 0;
@@ -120,10 +120,12 @@ export function watchWorkspace({ base, label, intervalMs = WORKSPACE_FETCH_MS, m
         message: failure
       };
     },
+    /** Stop the timer, answering once the fetch under way, if any, has ended, so no Git process of it still works in a folder that the caller removes next. */
     stop() {
       stopped = true;
       clearTimeout(timer);
       timer = null;
+      return Promise.resolve(running).then(() => {}, () => {});
     }
   };
 }

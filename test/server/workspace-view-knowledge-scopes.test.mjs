@@ -105,6 +105,27 @@ test("the scope chips narrow the library, its count, and the sidebar, and Show a
   assert.deepEqual(errors, []);
 });
 
+test("a row's scope chip ends its title's first line and says what the scope is", { skip, timeout: 120000 }, async (context) => {
+  const { prism, id } = await scoped(context);
+  const browser = await launch(context);
+  const page = await (await browser.newContext()).newPage();
+  await page.goto(`${prism.viewer}/w/${id}/review?artifact=requirements&place=knowledge`);
+  await settle(page);
+  await table(page).waitFor({ timeout: 10000 });
+  await page.locator("#artifact").getByRole("radiogroup", { name: "Group by" }).getByRole("radio", { name: "Status" }).click();
+  const chips = table(page).locator("[data-scope-label]");
+  await chips.first().waitFor({ timeout: 10000 });
+  const placed = await table(page).locator("[data-library-row]").evaluateAll((rows) => rows.map((row) => {
+    const chip = row.querySelector("[data-scope-label]");
+    const line = chip.closest(".prism-lib-title-line");
+    const link = line.querySelector("a").getBoundingClientRect();
+    const box = chip.getBoundingClientRect();
+    return { label: chip.textContent.trim(), tip: chip.getAttribute("tip"), atEnd: Math.abs(box.right - line.getBoundingClientRect().right) < 1, firstLine: box.top < link.top + link.height / 2 };
+  }));
+  assert.deepEqual(placed.map((row) => [row.label, row.tip]).sort(), [["api", "Repository api"], ["web", "Repository web"], ["workspace", "Workspace: every repository"]]);
+  assert.ok(placed.every((row) => row.atEnd && row.firstLine), "each chip sits at the end of its title's first line");
+});
+
 test("the glossary lists each scope's terms in one table and marks a term another scope also defines", { skip, timeout: 120000 }, async (context) => {
   const { prism, id } = await scoped(context);
   const browser = await launch(context);
@@ -126,8 +147,11 @@ test("the glossary shows a banner with the findings of each scope's glossary tha
   await page.goto(`${prism.viewer}/w/${id}/review?artifact=glossary`);
   await settle(page);
   await table(page).waitFor({ timeout: 10000 });
+  // The broken glossary reached the store from another machine, so the app's clone holds it only once the open page's first store sync
+  // merged it, and the banner shows after the page reads the rebuilt index. On a loaded runner that sync and rebuild alone take most of
+  // ten seconds (about 9 s on Linux with the CPU oversubscribed, more on Windows), so the wait allows for them.
   const banners = page.locator("#artifact prism-banner[data-format-mark]");
-  await banners.first().waitFor({ timeout: 10000 });
+  await banners.first().waitFor({ timeout: 30000 });
   assert.equal(await banners.count(), 1, "only the workspace's glossary breaks its format");
   assert.equal(await banners.first().getAttribute("heading"), "The glossary of workspace breaks its format");
   assert.ok(await banners.first().locator(".format-finding").count() >= 1, "the banner lists what breaks");

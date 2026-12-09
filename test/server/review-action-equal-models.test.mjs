@@ -4,9 +4,8 @@ import { INITIATIVE } from "./fixtures/review-actions.mjs";
 import { runOptionsFixture } from "./fixtures/run-options-hosts.mjs";
 
 const indexer = { status: async () => ({ state: "ready" }), rebuild: async () => {} };
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("applying the stored models assignment records nothing whatever key order the state holds it in", { skip: posixOnly }, async (t) => {
+test("applying the stored models assignment records nothing whatever key order the state holds it in", async (t) => {
   const { root, env } = await runOptionsFixture(t);
   const { updateCoordinationState, readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
   const { listActions, applyAction } = await import("../../dist/server/workflow/actions.mjs");

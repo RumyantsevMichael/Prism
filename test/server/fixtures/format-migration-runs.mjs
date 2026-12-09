@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 import { CONFORMING, formatProject } from "./artifact-formats.mjs";
 import { COMPONENTS, STORE_PATHS } from "./artifact-formats-store.mjs";
 import { isolatedEnv } from "./isolated-env.mjs";
-import { controlledPath, processesNaming, stubBin, waitFor } from "./launched-sessions.mjs";
+import { controlledPath, launchSupervisors, processesNaming, recordedSupervisors, settledEnd, stubBin, waitFor } from "./launched-sessions.mjs";
 import { prismServer } from "./repository-checkouts.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { checkout, isolateGit, workspace } from "./workspace-artifacts.mjs";
 
 // Projects for the format migration run tests: a checkout or a store workspace whose Prism server sees only stub hosts,
@@ -113,7 +113,10 @@ export async function stubHosts(context, { hosts = ["claude"], plans = { claude:
   let ending = null;
   context.after(() => ending?.());
   const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-run-hosts-")));
-  defer(context, () => rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // A later stubHosts of the same test registers its after hook behind the teardown of the folders, so its stubs also end as a teardown step,
+  // after the servers started since and before any folder is removed.
+  defer(context, () => ending?.());
+  removeLast(context, scratch);
   const app = path.join(scratch, "app");
   await mkdir(app, { recursive: true });
   const bin = hosts.length ? await stubBin(context, hosts) : path.join(scratch, "empty-bin");
@@ -127,9 +130,11 @@ export async function stubHosts(context, { hosts = ["claude"], plans = { claude:
   const runs = (host = null) => entries().filter((entry) => entry.kind === "run" && (!host || entry.host === host));
   const inputs = (pid) => entries().filter((entry) => entry.kind === "input" && entry.pid === pid).map((entry) => entry.message);
   ending = () => {
-    const ended = process.platform === "win32" ? [] : [...processesNaming(app), ...processesNaming(bin)];
+    const ended = process.platform === "win32" ? recordedSupervisors(app) : [...launchSupervisors(app), ...processesNaming(app), ...processesNaming(bin)];
     for (const run of runs()) ended.push(run.pid, ...(run.children ?? []).map((child) => child.pid));
     for (const pid of ended) if (pid !== process.pid) try { process.kill(pid, "SIGKILL"); } catch {}
+    // Windows removes no folder that a process still holds, and a killed process lets go of it only once it has ended.
+    if (process.platform === "win32") return settledEnd(ended.filter((pid) => pid !== process.pid));
   };
   return { app, bin, env, runs, inputs };
 }

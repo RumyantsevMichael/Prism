@@ -23,6 +23,7 @@ export class PrismContents extends Base {
       { name: "children", values: ["HTML"], default: "", description: "An <ol> of <li> links, each <li> with depth-1 or depth-2 for a nested section; children with slot=\"tools\" go to the header." },
       { name: "pinned", values: ["boolean"], default: "false", description: "Above the document, the contents header also stays at the top while the document scrolls, as in a maximized view." },
       { name: "--prism-contents-inset", values: ["length"], default: "0", description: "Set on the box that holds the contents: its padding, so the contents rule reaches the box's top and bottom edges." },
+      { name: "--prism-contents-reach", values: ["length"], default: "0", description: "How much further up the contents rule reaches, such as across the gap to a tab bar's bottom line, while its list stays in place." },
       { name: "--prism-contents-top", values: ["length"], default: "0", description: "Where the contents stick, from the scrolling element's content edge; a box that scrolls itself sets it to minus its padding." },
       { name: "markCurrent(link)", values: ["method"], default: "", description: "Marks one link as the current section and scrolls only the list so it is in view." },
       { name: "fit(scroller)", values: ["method"], default: "", description: "Fits the contents into the part of the scrolling element that shows them; call it when that element scrolls or resizes." }

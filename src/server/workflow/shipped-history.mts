@@ -4,7 +4,7 @@ import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
+import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, storeWritesRefused, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
 import { isLive, parseClaim } from "./slice-claims.mjs";
 import { readCoordinationState } from "./state.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
@@ -49,16 +49,29 @@ export const entryShippedDecision = (entry: any) => entry?.decision?.kind === "s
  * or { problem, error } with why a record that exists cannot be read or parsed.
  */
 export async function roadmapEntry(projectRoot: string, initiative: string) {
-  let record;
+  let entries;
   try {
     const { bytes } = await readRecord(projectRoot, { kind: "roadmap" });
     if (!bytes) return { entry: undefined };
-    record = parseStoreJson(bytes.toString("utf8"));
+    entries = roadmapEntries(bytes.toString("utf8"));
   } catch (error) {
     return { problem: error instanceof SyntaxError ? "it is not valid JSON" : error.message, error };
   }
-  const entries = Array.isArray(record?.initiatives) ? record.initiatives : [];
-  return { entry: entries.find((entry: any) => entry?.id === initiative) };
+  const entry = entries.get(initiative);
+  return { entry: entry === undefined ? undefined : structuredClone(entry) };
+}
+
+// A page reads the roadmap entry of each initiative it shows, so the roadmap text parsed last is kept with its entries by id, and a read of the same text parses nothing.
+let parsedRoadmap: { text: string; entries: Map<string, any> } | null = null;
+function roadmapEntries(text: string) {
+  if (parsedRoadmap?.text === text) return parsedRoadmap.entries;
+  const record = parseStoreJson(text);
+  const entries = new Map<string, any>();
+  for (const entry of Array.isArray(record?.initiatives) ? record.initiatives : []) {
+    if (typeof entry?.id === "string" && !entries.has(entry.id)) entries.set(entry.id, entry);
+  }
+  parsedRoadmap = { text, entries };
+  return entries;
 }
 
 /**
@@ -281,6 +294,8 @@ async function readRoadmapBytes(projectRoot: string) {
  */
 export async function recordShipDocuments(projectRoot: string, initiative: string) {
   try {
+    // A store whose format this process does not understand records and marks nothing; a read after an update records them.
+    if (await storeWritesRefused(projectRoot)) return null;
     const before = await readRoadmapBytes(projectRoot);
     if (!before) return null;
     const revision = sha256(before);

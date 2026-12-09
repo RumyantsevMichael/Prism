@@ -82,11 +82,13 @@ samp {
 
 ::selection {
   background: var(--prism-color-selected);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
+/* A link reads by its color and carries no underline at rest; a document's prose keeps one, since its links sit inside running text. */
 a {
   color: var(--prism-color-accent-text);
+  text-decoration: none;
   text-decoration-color: color-mix(in srgb, var(--prism-color-accent) 35%, transparent);
   text-underline-offset: 0.2em;
 }
@@ -186,6 +188,14 @@ prism-tabs {
   scrollbar-width: thin;
 }
 
+/* sticky: the tabs stay at the top of the scrolling page while the content of the selected tab scrolls under them. */
+prism-tabs[sticky] {
+  position: sticky;
+  top: 0;
+  z-index: var(--prism-layer-sticky);
+  background: var(--prism-color-surface);
+}
+
 /* ---------- prism-doc-tabs: the strip of open documents, sunken under the page, scrolling inside itself ----------
    The bottom line is an inset shadow, so the selected tab's surface paints over it and the tab joins the page below. */
 
@@ -217,6 +227,26 @@ prism-doc-tabs[dragging] {
   cursor: grabbing;
 }
 
+/* While the tabs do not fit, the arrows stand at the strip's end on the strip's own ground, and the tabs scroll under them. */
+.prism-doc-tabs-arrows {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: var(--prism-layer-raised);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-1);
+  margin-inline-start: auto;
+  padding: 0 var(--prism-space-2);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+  box-shadow: inset 0 calc(-1 * var(--prism-stroke)) 0 var(--prism-color-line);
+}
+
+.prism-doc-tabs-arrows[hidden] {
+  display: none;
+}
+
 prism-doc-tabs[fade-start] {
   mask-image: linear-gradient(to right, transparent, var(--prism-color-ink) var(--prism-space-7));
 }
@@ -243,7 +273,7 @@ prism-toast[shown] {
   background: var(--prism-color-glass);
   backdrop-filter: blur(var(--prism-blur-glass)) saturate(var(--prism-saturate-glass));
   box-shadow: var(--prism-shadow-glass);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 prism-menu {
@@ -305,6 +335,12 @@ prism-menu-item + prism-menu-group {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-menu-group-label::after {
+  content: "";
+  display: block;
+}
+
 /* A wide menu, such as Appearance, takes the menu width; its title row names it and shows its shortcut. */
 prism-menu[size="wide"] {
   width: min(var(--prism-menu-width), calc(100vw - 2 * var(--prism-space-3)));
@@ -334,6 +370,12 @@ prism-menu[size="wide"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-menu-title > span::after {
+  content: "";
+  display: block;
 }
 
 .prism-menu-group-items {
@@ -429,14 +471,20 @@ prism-segmented[wrap] > .prism-segment {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-segment-text::after {
+  content: "";
+  display: block;
+}
+
 .prism-segment:hover:not(:disabled) {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-segment[aria-checked="true"] {
   border-color: var(--prism-color-line-control);
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   box-shadow: var(--prism-shadow-lift);
 }
 
@@ -532,6 +580,12 @@ prism-field {
   text-overflow: ellipsis;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-field-control::after {
+  content: "";
+  display: block;
+}
+
 /* A text area grows with its text from three lines up to a limit, then scrolls; a browser without field-sizing gets the same from the element's script. */
 textarea.prism-field-control {
   min-height: calc(3 * var(--prism-control-height));
@@ -552,8 +606,16 @@ select.prism-field-control {
   opacity: 1;
 }
 
-.prism-field-control[aria-invalid="true"] {
+/* A number outside its field's range is invalid as the native control checks it, and shows so as a field marked invalid does. */
+.prism-field-control:is([aria-invalid="true"], [type="number"]:invalid) {
   border-color: var(--prism-color-danger);
+}
+
+/* A number field holds a few digits, so it is as wide as they need and no wider. */
+input.prism-field-control[type="number"] {
+  width: calc(8 * var(--prism-control-height) / 3);
+  padding-inline-end: var(--prism-space-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .prism-field-control:disabled {
@@ -572,6 +634,99 @@ select.prism-field-control {
 }
 
 .prism-field-error {
+  color: var(--prism-color-danger);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+/* ---------- prism-chip-list: a list of values edited in place, framed as one field ---------- */
+
+prism-chip-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+.prism-chip-list-label {
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+/* The values and the field that adds the next one wrap inside one box drawn as a field's control. */
+.prism-chip-list-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  min-height: var(--prism-control-height);
+  padding: var(--prism-space-1) var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line-control);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  cursor: text;
+}
+
+.prism-chip-list-box:focus-within {
+  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
+  outline-offset: var(--prism-stroke);
+}
+
+prism-chip-list[invalid] > .prism-chip-list-box {
+  border-color: var(--prism-color-danger);
+}
+
+prism-chip-list[disabled] > .prism-chip-list-box {
+  border-color: var(--prism-color-line-strong);
+  background: var(--prism-color-sunken);
+  cursor: default;
+}
+
+.prism-chip-list-chip {
+  cursor: default;
+}
+
+.prism-chip-list-field {
+  flex: 1 1 calc(var(--prism-control-height) * 3);
+  min-width: calc(var(--prism-control-height) * 2);
+  min-height: var(--prism-control-height-sm);
+  margin: 0;
+  padding: 0 var(--prism-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--prism-color-ink);
+  font: inherit;
+  font-size: var(--prism-font-size-md);
+  letter-spacing: inherit;
+}
+
+.prism-chip-list-field:focus,
+.prism-chip-list-field:focus-visible {
+  outline: none;
+}
+
+.prism-chip-list-field::placeholder {
+  color: var(--prism-color-ink-muted);
+  opacity: 1;
+}
+
+.prism-chip-list-field:disabled {
+  color: var(--prism-color-ink-muted);
+}
+
+.prism-chip-list-hint,
+.prism-chip-list-error {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.prism-chip-list-error {
   color: var(--prism-color-danger);
   font-weight: var(--prism-font-weight-medium);
 }
@@ -923,6 +1078,9 @@ prism-tree-item {
   gap: var(--prism-space-3);
   min-width: 0;
   height: var(--prism-row-height);
+  /* A row out of view skips layout, so a long tree, such as a sidebar of hundreds of branches, stays quick while its width changes. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--prism-row-height);
   /* Each level steps in by the twisty and its gap, so a child's glyph sits exactly under its parent's glyph. */
   padding: 0 var(--prism-space-3) 0 calc(var(--prism-space-3) + var(--prism-tree-level, 0) * (var(--prism-icon-size-xs) + var(--prism-space-3)));
   border-radius: var(--prism-radius-sm);
@@ -935,19 +1093,39 @@ prism-tree-item {
 
 .prism-tree-row:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 prism-tree-item[aria-expanded] > .prism-tree-row {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
+}
+
+/* sticky: each open item's row stays at the top of the scrolling tree, one row below its parent's, while its children scroll under it,
+   until its last child leaves; a page whose scroller has padding gives the offset as --prism-tree-sticky-top. */
+/* A stuck row always renders: Safari skips a content-visibility: auto row whose place in the flow has scrolled away, so a stuck row would vanish or leave a stale copy behind. */
+prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row {
+  position: sticky;
+  content-visibility: visible;
+  top: calc(var(--prism-tree-sticky-top, 0px) + var(--prism-tree-level, 0) * var(--prism-row-height));
+  z-index: var(--prism-layer-sticky);
+  background: var(--prism-tree-sticky-background, var(--prism-color-surface));
+}
+
+prism-tree[sticky] prism-tree-item[aria-expanded="true"] > .prism-tree-row:hover {
+  background: var(--prism-color-chrome-hover);
 }
 
 prism-tree-item[selected] > .prism-tree-row {
   background: var(--prism-color-surface);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
   box-shadow: var(--prism-shadow-lift);
+}
+
+/* An item's focus ring is drawn inside its own box, so a tree in a scrolling column, such as the Settings section list, never cuts it at the sides or at its first and last item. */
+prism-tree-item:focus-visible {
+  outline-offset: calc(-1 * var(--prism-stroke-strong));
 }
 
 /* An expanded item holds its children, so its focus ring goes around its row alone. */
@@ -957,7 +1135,7 @@ prism-tree-item[aria-expanded="true"]:focus-visible {
 
 prism-tree-item[aria-expanded="true"]:focus-visible > .prism-tree-row {
   outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
-  outline-offset: var(--prism-stroke);
+  outline-offset: calc(-1 * var(--prism-stroke-strong));
 }
 
 .prism-tree-twisty {
@@ -989,7 +1167,7 @@ prism-tree-item[aria-expanded="true"]:focus-visible > .prism-tree-row {
 
 prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
 .prism-tree-row:hover > .prism-tree-start {
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-tree-label {
@@ -998,6 +1176,12 @@ prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-tree-label::after {
+  content: "";
+  display: block;
 }
 
 .prism-tree-end {
@@ -1012,6 +1196,19 @@ prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
   font-size: var(--prism-font-size-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* The meta text closes the row after its end content, such as a count of changed files, in the end content's quiet tone. */
+.prism-tree-meta {
+  flex: none;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+prism-tree[rail] .prism-tree-meta {
+  display: none;
 }
 
 /* A word that flags a row, such as `Blocked`, in the danger tone at the end of the row. */
@@ -1035,6 +1232,14 @@ prism-tree-item[selected] > .prism-tree-row > .prism-tree-start,
 }
 
 /* ---------- Kit classes around a tree: a group heading with its count, and a closing note ---------- */
+
+/* A column of group headings and their trees keeps one distance between a heading and its rows wherever it stands, such as a place's sidebar or the Settings section list. */
+.prism-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
 
 /* A group's heading is a level 3 heading that reads as a quiet caption above its rows, in the tree's own size and weight, with its count at the end.
    Its letters are drawn as capitals by small caps rather than by a text transform, so the heading's text stays as written for every reader and copy;
@@ -1070,6 +1275,12 @@ prism-field + .prism-group-heading {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-group-heading > span::after {
+  content: "";
+  display: block;
 }
 
 .prism-group-heading > .prism-group-count {
@@ -1225,7 +1436,7 @@ prism-rail-item {
 
 .prism-rail-button:hover {
   background: var(--prism-color-chrome-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-rail-button:focus-visible {
@@ -1342,6 +1553,12 @@ prism-place-head {
   font-weight: var(--prism-font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-place-head-title::after {
+  content: "";
+  display: block;
 }
 
 .prism-place-head-end {
@@ -1465,6 +1682,12 @@ prism-list-item[active] {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-list-label::after {
+  content: "";
+  display: block;
+}
+
 .prism-list-meta {
   flex: 0 1 auto;
   min-width: 0;
@@ -1475,6 +1698,12 @@ prism-list-item[active] {
   font-weight: var(--prism-font-weight-regular);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-list-meta::after {
+  content: "";
+  display: block;
 }
 
 .prism-list-icon {
@@ -1546,6 +1775,12 @@ prism-list-item[two-line] > .prism-list-detail {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+prism-list-item[two-line] > .prism-list-detail::after {
+  content: "";
+  display: block;
 }
 
 /* A match inside an option's text. */
@@ -1711,6 +1946,24 @@ prism-list-item mark {
   letter-spacing: var(--prism-tracking-heading);
   line-height: var(--prism-line-height-tight);
   overflow-wrap: anywhere;
+}
+
+/* A subheading follows the heading in a quieter tone, such as the name of what the dialog configures, and takes the room before the Close button. */
+.prism-dialog-subheading {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-md);
+  overflow-wrap: anywhere;
+}
+
+.prism-dialog-subheading[hidden] {
+  display: none;
+}
+
+/* The dialog marks its header while a subheading shows, since a :has() rule on it makes every attribute change in the page restyle it, which slows a page full of elements. */
+.prism-dialog-head[data-subheading] > .prism-dialog-heading {
+  flex: 0 1 auto;
 }
 
 /* A long heading wraps rather than squeezing the Close button below its own size. */
@@ -1958,13 +2211,61 @@ prism-popover:focus-visible {
   margin-bottom: 0;
 }
 
+.prism-popover-close {
+  display: none;
+}
+
+.prism-popover-foot {
+  min-width: 0;
+  margin-top: var(--prism-space-4);
+}
+
+/* Anchored beside words: the heading and the Close button stay, the body scrolls, and the foot, such as a reply box, stays pinned under it. */
+prism-popover[anchored]:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+prism-popover[anchored] > .prism-popover-heading {
+  flex: none;
+  min-height: var(--prism-control-height-sm);
+  padding-inline-end: calc(var(--prism-control-height-sm) + var(--prism-space-3));
+  font-size: var(--prism-font-size-sm);
+  color: var(--prism-color-ink-muted);
+}
+
+prism-popover[anchored] > .prism-popover-close {
+  position: absolute;
+  top: var(--prism-space-4);
+  inset-inline-end: var(--prism-space-4);
+  display: inline-flex;
+}
+
+prism-popover[anchored] > .prism-popover-close::part(control) {
+  border-radius: calc(var(--prism-radius-overlay) - var(--prism-space-4) - var(--prism-stroke));
+}
+
+prism-popover[anchored] > .prism-popover-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+prism-popover[anchored] > .prism-popover-foot {
+  flex: none;
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
 /* ---------- prism-hover-card: glass beside a link, whose head stays while its body scrolls ---------- */
 
 prism-hover-card {
   position: fixed;
   z-index: var(--prism-layer-popup);
   display: flex;
-  flex-direction: column;
+  align-items: stretch;
   width: max-content;
   max-width: min(var(--prism-hover-card-width), calc(100vw - 2 * var(--prism-space-3)));
   max-height: var(--prism-hover-card-height);
@@ -1983,18 +2284,21 @@ prism-hover-card:not(:defined) {
   display: none;
 }
 
+/* The actions sit in the card's top end corner beside the content, level with its first line, and stay there while the body scrolls. */
 .prism-hover-card-head {
   display: flex;
   flex: none;
-  justify-content: flex-end;
-  gap: var(--prism-space-2);
-  padding: var(--prism-space-3) var(--prism-space-5) 0;
+  align-self: flex-start;
+  order: 1;
+  gap: var(--prism-space-1);
+  padding: var(--prism-space-3) var(--prism-space-3) 0 0;
 }
 
 .prism-hover-card-body {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   padding: var(--prism-space-4) var(--prism-space-5);
   overflow-wrap: anywhere;
@@ -2005,7 +2309,35 @@ prism-hover-card:not(:defined) {
 }
 
 .prism-hover-card-head:not([hidden]) + .prism-hover-card-body {
-  padding-top: var(--prism-space-2);
+  padding-inline-end: var(--prism-space-2);
+}
+
+/* A filled card's body holds one block marked data-fill, such as a source file, that takes the rest of its height and scrolls by itself in both directions. */
+prism-hover-card[fill] .prism-hover-card-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > [data-fill] {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > :not([data-fill]) {
+  flex: none;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > prism-code[data-fill] {
+  display: block;
+}
+
+prism-hover-card[fill] .prism-hover-card-body > prism-code[data-fill] > pre {
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
 }
 
 .prism-hover-card-body > :first-child {
@@ -2032,6 +2364,12 @@ prism-hover-card:not(:defined) {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-hover-card-body .eyebrow::after {
+  content: "";
+  display: block;
 }
 
 /* ---------- prism-picker: a label, one field-like button with the value and its detail, a hint or error, and a popover to choose in ---------- */
@@ -2088,6 +2426,12 @@ prism-picker [hidden] {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-picker-button > .prism-picker-text::after {
+  content: "";
+  display: block;
+}
+
 .prism-picker-button > :is(prism-spinner, prism-icon) {
   flex: none;
 }
@@ -2120,6 +2464,26 @@ prism-picker [hidden] {
 }
 
 /* The popover: the filter, the options in a list that scrolls on its own, then the empty text or the extra controls. */
+/* The filter takes the row, and tools such as a Group by choice keep their width beside it. */
+.prism-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.prism-picker-bar > .prism-picker-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prism-picker-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
 .prism-picker-popover .prism-popover-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2146,6 +2510,55 @@ prism-picker [hidden] {
   display: grid;
   gap: var(--prism-space-2);
   color: var(--prism-color-ink);
+}
+
+/* ---------- prism-menu-picker: a label beside one quiet button with an icon, the chosen display, and a chevron, which opens a menu of radio items ---------- */
+
+prism-menu-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-3) var(--prism-space-5);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Until the element is defined its items wait unseen, so the page never shows them as text. */
+prism-menu-picker:not(:defined) > * {
+  display: none;
+}
+
+.prism-menu-picker-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.prism-menu-picker-label[hidden],
+.prism-menu-picker-icon[hidden] {
+  display: none;
+}
+
+.prism-menu-picker-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.prism-menu-picker-icon {
+  display: flex;
+  align-items: center;
+}
+
+.prism-menu-picker-display {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.prism-menu-picker-chevron {
+  color: var(--prism-color-ink-muted);
 }
 
 /* ---------- Run choices: one prism-picker per run choice, a choice of its own purpose across the width and the agents two to a row ---------- */
@@ -2249,7 +2662,7 @@ prism-disclosure {
 
 .prism-disclosure-toggle:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 .prism-disclosure-summary {
@@ -2257,9 +2670,10 @@ prism-disclosure {
   overflow-wrap: anywhere;
 }
 
+/* The content starts at the element's own edge, as the rest of the page does, rather than under the toggle's text. */
 .prism-disclosure-body {
   min-width: 0;
-  padding: var(--prism-space-3) 0 0 calc(var(--prism-space-3) * 2 + var(--prism-icon-size-xs));
+  padding: var(--prism-space-3) 0 0;
 }
 
 .prism-disclosure-body > :first-child {
@@ -2336,6 +2750,7 @@ prism-banner[tone="success"] { --prism-banner-tone: var(--prism-color-success); 
 
 .prism-banner-text {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-1);
   min-width: 0;
 }
@@ -2355,6 +2770,36 @@ prism-banner[tone="success"] { --prism-banner-tone: var(--prism-color-success); 
 
 .prism-banner-body > p {
   margin: 0;
+}
+
+.prism-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--prism-space-2);
+  margin-top: var(--prism-space-2);
+}
+
+.prism-banner-actions:empty {
+  display: none;
+}
+
+/* An action keeps to the banner's width, so on a narrow screen a long label shortens with an ellipsis instead of widening the banner. */
+.prism-banner-actions > * {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* ---------- prism-advised: the marker of a suggested change at the end of a tree or menu item ---------- */
+
+/* A round accent dot; its author gives it role="img", an aria-label, and a tip, which the kit tooltip shows. */
+.prism-advised {
+  display: inline-block;
+  flex: none;
+  width: var(--prism-dot-size);
+  height: var(--prism-dot-size);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-accent);
+  vertical-align: middle;
 }
 
 /* ---------- prism-toast: glass at the bottom of the window ---------- */
@@ -2399,6 +2844,29 @@ prism-toast[popover]:not(:popover-open) {
   display: none;
 }
 
+/* A toast with an action holds its one button under the message, at the icon's edge, so it is as wide as its message and takes the pointer. */
+prism-toast[actionable],
+prism-toast[popover][actionable] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  width: max-content;
+  pointer-events: auto;
+}
+
+prism-toast[actionable] .prism-toast-message {
+  min-width: 0;
+}
+
+prism-toast[actionable] .prism-toast-message:first-child {
+  grid-column: 1 / -1;
+}
+
+prism-toast .prism-toast-action {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 prism-toast[tone="info"] .prism-toast-icon { color: var(--prism-color-info); }
 prism-toast[tone="success"] .prism-toast-icon { color: var(--prism-color-success); }
 prism-toast[tone="warning"] .prism-toast-icon { color: var(--prism-color-warning); }
@@ -2413,6 +2881,73 @@ prism-toast[tone="danger"] .prism-toast-icon { color: var(--prism-color-danger);
 prism-time {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* ---------- prism-line-delta: the added and removed line counts of a version ---------- */
+
+prism-line-delta {
+  display: inline;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.prism-line-delta-added { color: var(--prism-color-diff-added); }
+.prism-line-delta-removed { color: var(--prism-color-diff-removed); }
+
+.prism-line-delta-added[hidden],
+.prism-line-delta-removed[hidden] {
+  display: none;
+}
+
+/* ---------- prism-inline-note: a note in a tone with a glyph before its text, that wraps within its container ---------- */
+
+prism-inline-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  color: var(--prism-color-info);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-inline-note[tone="warning"] { color: var(--prism-color-warning); }
+
+prism-inline-note > [slot="start"] {
+  flex: none;
+  order: -1;
+  align-self: center;
+}
+
+/* ---------- prism-facts: each term beside its value in two columns, a long value wrapping inside the list ---------- */
+
+prism-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--prism-space-2) var(--prism-space-5);
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+prism-facts > dt {
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+}
+
+prism-facts > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
 }
 
 /* ---------- prism-claim: an agent avatar, the holder, the activity with its phase facet, and the time left ---------- */
@@ -2434,6 +2969,12 @@ prism-claim {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-claim-text::after {
+  content: "";
+  display: block;
 }
 
 .prism-claim-session {
@@ -2638,6 +3179,12 @@ prism-step[state="current"] > .prism-step-bar {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-step-name::after {
+  content: "";
+  display: block;
+}
+
 prism-step[state="done"] .prism-step-name {
   color: var(--prism-color-ink);
 }
@@ -2662,7 +3209,7 @@ prism-stepper[orientation="vertical"] prism-step {
 }
 
 prism-stepper[orientation="vertical"] prism-step:not([phase])[state="done"] { --prism-step-fill: var(--prism-color-success); }
-prism-stepper[orientation="vertical"] prism-step:not([phase])[state="current"] { --prism-step-fill: var(--prism-color-accent); --prism-step-ink: var(--prism-color-ink); }
+prism-stepper[orientation="vertical"] prism-step:not([phase])[state="current"] { --prism-step-fill: var(--prism-color-accent); --prism-step-ink: var(--prism-color-ink-strong); }
 
 prism-stepper[orientation="vertical"] prism-step:not(:last-child)::after {
   content: "";
@@ -2867,9 +3414,15 @@ prism-breadcrumbs {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-breadcrumbs-link::after {
+  content: "";
+  display: block;
+}
+
 .prism-breadcrumbs-item:last-child > .prism-breadcrumbs-link {
   min-width: 0;
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
   font-weight: var(--prism-font-weight-medium);
 }
 
@@ -3000,26 +3553,36 @@ prism-doc img {
   border-radius: var(--prism-radius-md);
 }
 
-/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside. */
-prism-doc > [data-diff] {
+/* A block marked by data-diff shows a change against an earlier version: added in the added color, removed in the removed color with its text struck, and changed in the warning color with the words it gained and lost marked inside.
+   An item of a top-level list is a block of its own, so an added or removed bullet takes the same marks inside its list. */
+prism-doc > [data-diff],
+prism-doc > :is(ul, ol) > li[data-diff] {
   padding-inline-start: var(--prism-space-4);
   border-inline-start: var(--prism-stroke-strong) solid var(--diff-edge);
   border-radius: 0 var(--prism-radius-xs) var(--prism-radius-xs) 0;
   background: var(--diff-fill);
 }
 
-prism-doc > [data-diff="added"] {
+prism-doc > :is(ul, ol) > li[data-diff] {
+  padding-inline-start: var(--prism-space-2);
+}
+
+prism-doc [data-diff="added"] {
   --diff-edge: var(--prism-color-diff-added);
   --diff-fill: var(--prism-color-diff-added-soft);
 }
 
-prism-doc > [data-diff="removed"] {
+prism-doc [data-diff="removed"] {
   --diff-edge: var(--prism-color-diff-removed);
   --diff-fill: var(--prism-color-diff-removed-soft);
+}
+
+prism-doc > [data-diff="removed"],
+prism-doc > :is(ul, ol) > li[data-diff="removed"] {
   text-decoration: line-through;
 }
 
-prism-doc > [data-diff="changed"] {
+prism-doc [data-diff="changed"] {
   --diff-edge: var(--prism-color-warning);
   --diff-fill: transparent;
 }
@@ -3039,6 +3602,493 @@ prism-doc del.prism-doc-del {
   background: var(--prism-color-diff-removed-soft);
   color: var(--prism-color-diff-removed);
   text-decoration: line-through;
+}
+
+/* The notes mode: the gutter a fold toggle takes stays, also without one, so a block's note button has its place; highlights fill words or a whole block and are never underlined,
+   and a marker counts a block's notes past the end of the text column, so notes never move the text. */
+prism-doc[notes] {
+  padding-inline-start: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+}
+
+prism-doc[notes] [data-block] {
+  position: relative;
+}
+
+prism-doc[notes] mark[data-notes] {
+  border-radius: var(--prism-radius-xs);
+  background: var(--prism-color-note);
+  color: inherit;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  cursor: pointer;
+}
+
+prism-doc[notes] mark[data-notes] mark[data-notes] {
+  background: var(--prism-color-note-shared);
+}
+
+prism-doc[notes] [data-block][data-notes] {
+  --note-fill: var(--prism-color-note);
+  border-radius: var(--prism-radius-sm);
+  background: var(--note-fill);
+  box-shadow: 0 0 0 var(--prism-space-1) var(--note-fill);
+  text-decoration: none;
+}
+
+prism-doc[notes] [data-block][data-notes][data-current] {
+  --note-fill: var(--prism-color-note-current);
+}
+
+prism-doc[notes] mark[data-notes][data-current],
+prism-doc[notes] mark[data-notes] mark[data-notes][data-current] {
+  background: var(--prism-color-note-current);
+}
+
+prism-doc[notes] [data-block][data-notes][data-tone="changed"] {
+  --note-fill: var(--prism-color-note-changed);
+}
+
+prism-doc[notes] mark[data-notes][data-tone="changed"] {
+  background: var(--prism-color-note-changed);
+}
+
+prism-doc[notes] mark[data-notes]:focus-visible {
+  outline: var(--prism-stroke-strong) solid var(--prism-color-focus);
+}
+
+prism-doc[notes] [data-block] > prism-note-marker {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(100% + var(--prism-space-4));
+}
+
+/* A block's note button, class md-note, takes the gutter slot of a fold toggle and shows while the block is hovered, holds focus, or was tapped;
+   a heading keeps its fold toggle there and shows the button right after its text, and a list item reaches back past its list's indent. */
+prism-doc[notes] [data-block] > .md-note {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  visibility: hidden;
+}
+
+prism-doc[notes] li[data-block] > .md-note {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+}
+
+prism-doc[notes] :is(h1, h2, h3, h4, h5, h6)[data-block] > .md-note {
+  position: static;
+  margin-inline-start: var(--prism-space-2);
+  vertical-align: middle;
+}
+
+prism-doc[notes] [data-block]:is(:hover, :focus-within, [data-noting]) > .md-note {
+  visibility: visible;
+}
+
+/* The gutter from a block to its note button counts as the block, so the pointer that leaves the text for the button keeps the button shown on the way. */
+prism-doc[notes] [data-block]:not(h1, h2, h3, h4, h5, h6)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1));
+}
+
+prism-doc[notes] li[data-block]::before {
+  inset-inline-start: calc(var(--prism-control-height-sm) * -1 - var(--prism-space-1) - var(--prism-space-7));
+  inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
+}
+
+/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+prism-doc[notes] prism-note:not([collapsed]),
+prism-doc[notes] .note-inline {
+  margin-block: 0 var(--prism-space-4);
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  box-shadow: var(--prism-shadow-lift);
+}
+
+prism-doc[notes] prism-note[collapsed] {
+  margin-block: 0 var(--prism-space-4);
+}
+
+prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
+  border-inline-start-color: var(--prism-color-success);
+}
+
+prism-doc[notes] prism-note:is([changed], [gone]) {
+  border-inline-start-color: var(--prism-color-warning);
+}
+
+prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {
+  list-style: none;
+}
+
+/* ---------- prism-note-nav: the open-note count with previous and next ---------- */
+
+prism-note-nav {
+  --note-nav-inset: var(--prism-space-2);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--note-nav-inset);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-lg);
+  background: var(--prism-color-surface);
+}
+
+prism-note-nav > .prism-note-nav-step::part(control) {
+  border-radius: calc(var(--prism-radius-lg) - var(--note-nav-inset) - var(--prism-stroke));
+}
+
+.prism-note-nav-count {
+  min-width: 0;
+  padding-inline: var(--prism-space-3);
+  overflow: hidden;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-regular);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--prism-control-height-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- prism-note: a note with its author, the words it is on, its thread, its composer, and its actions ---------- */
+
+prism-note {
+  --note-indent: calc(var(--prism-avatar-size) + var(--prism-space-2));
+  display: grid;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-note [hidden] {
+  display: none !important;
+}
+
+.prism-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+/* One line: the avatar, the name, an agent's work item, which shortens first, and the time. */
+.prism-note-author,
+.prism-note-author > * {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.prism-note-author > * > * {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  text-overflow: ellipsis;
+}
+
+.prism-note-author > * > :is(prism-avatar, prism-time, time) {
+  flex: none;
+}
+
+.prism-note-author > * > :is(strong, b, a) {
+  flex: 0 1 auto;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.prism-note-labels {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--prism-space-2);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+  white-space: nowrap;
+}
+
+prism-note[type="question"] .prism-note-kind {
+  color: var(--prism-color-accent-text);
+}
+
+/* The note's content lines up with the author's name, past the avatar. */
+prism-note > :not(.prism-note-head) {
+  min-width: 0;
+  margin-inline-start: var(--note-indent);
+}
+
+.prism-note-text > :first-child,
+.prism-note-on > :first-child,
+.prism-note-earlier > :first-child {
+  margin-top: 0;
+}
+
+.prism-note-text > :last-child,
+.prism-note-on > :last-child,
+.prism-note-earlier > :last-child {
+  margin-bottom: 0;
+}
+
+.prism-note-on {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+.prism-note-changed {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-xs);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.prism-note-changed > prism-icon {
+  color: var(--prism-color-warning);
+}
+
+.prism-note-earlier {
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+  color: var(--prism-color-ink-muted);
+}
+
+.prism-note-earlier blockquote {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.prism-note-thread > :is(ol, ul) {
+  display: grid;
+  gap: var(--prism-space-3);
+  margin: 0;
+  padding: 0 0 0 var(--prism-space-3);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  list-style: none;
+}
+
+.prism-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2);
+}
+
+.prism-note-actions > * {
+  display: contents;
+}
+
+.prism-note-composer {
+  display: grid;
+  gap: var(--prism-space-2);
+}
+
+/* Collapsed: one line of its author, its text cut to that line, its state, and the button that opens the whole thread. */
+prism-note[collapsed] {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  padding: var(--prism-space-1) var(--prism-space-2) var(--prism-space-1) var(--prism-space-1);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-sunken);
+}
+
+prism-note[collapsed] > .prism-note-head {
+  display: contents;
+}
+
+prism-note[collapsed] > :is(.prism-note-on, .prism-note-changed, .prism-note-earlier, .prism-note-thread, .prism-note-actions, .prism-note-composer) {
+  display: none;
+}
+
+prism-note[collapsed] .prism-note-author {
+  flex: 0 1 auto;
+  max-width: 40%;
+}
+
+prism-note[collapsed] .prism-note-author > * > :not(prism-avatar, strong, b) {
+  display: none;
+}
+
+prism-note[collapsed] > .prism-note-text {
+  flex: 1 1 0;
+  order: 1;
+  margin: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The text's own paragraphs keep to the cut line too, whatever white space a note's text asks for when open. */
+prism-note[collapsed] > .prism-note-text * {
+  display: inline;
+  white-space: inherit;
+}
+
+prism-note[collapsed] .prism-note-labels {
+  order: 2;
+  font-weight: var(--prism-font-weight-regular);
+}
+
+prism-note[collapsed] .prism-note-expand {
+  order: 3;
+}
+
+/* ---------- prism-mention: a mention chip with the kind's glyph, its name, and its delivery ---------- */
+
+prism-mention {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--prism-space-1);
+  max-width: 100%;
+  padding: 0 var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-sm);
+  background: var(--prism-color-surface);
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-xs);
+  line-height: var(--prism-line-height-tight);
+  vertical-align: baseline;
+}
+
+prism-mention[kind="item"] {
+  color: var(--prism-color-accent-text);
+}
+
+.prism-mention-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-state {
+  flex: none;
+  color: var(--prism-color-ink-muted);
+}
+
+prism-mention:is([state="delivered"], [state="reached"]) .prism-mention-state {
+  color: var(--prism-color-success);
+}
+
+prism-mention[state="not-reached"] {
+  border-color: var(--prism-color-warning);
+  background: var(--prism-color-warning-soft);
+}
+
+prism-mention[state="not-reached"] .prism-mention-state {
+  color: var(--prism-color-warning);
+}
+
+.prism-mention-reason {
+  flex-basis: 100%;
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+prism-mention [hidden] {
+  display: none !important;
+}
+
+/* ---------- prism-mention-picker: the kinds, then the names, inside the composer under its text box ---------- */
+
+prism-mention-picker {
+  position: static;
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+  padding: var(--prism-space-2);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-surface);
+  font-size: var(--prism-font-size-sm);
+}
+
+prism-mention-picker:not([open]),
+prism-mention-picker [hidden] {
+  display: none !important;
+}
+
+prism-mention-kind {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+.prism-mention-kind-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--prism-space-4);
+  padding: var(--prism-space-2) var(--prism-space-4);
+  border-radius: var(--prism-radius-sm);
+  color: var(--prism-color-ink);
+  cursor: pointer;
+}
+
+.prism-mention-kind-head:hover {
+  background: var(--prism-color-hover);
+}
+
+.prism-mention-kind-head[aria-selected="true"] {
+  background: var(--prism-color-selected);
+  box-shadow: inset 0 0 0 var(--prism-stroke) var(--prism-color-focus);
+}
+
+.prism-mention-kind-label {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--prism-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-mention-kind-count {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-mention-kind-hint {
+  grid-column: 1 / -1;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-kind-title {
+  margin: 0;
+  padding: var(--prism-space-1) var(--prism-space-4);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.prism-mention-picker-empty {
+  margin: 0;
+  padding: var(--prism-space-2) var(--prism-space-4);
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
 }
 
 /* ---------- prism-maximize: the icon button that maximizes a region and restores it ---------- */
@@ -3077,7 +4127,8 @@ prism-contents {
   grid-row: 1 / span 40;
   align-self: stretch;
   min-width: 0;
-  margin-block: calc(var(--prism-contents-inset, 0px) * -1);
+  /* --prism-contents-reach lets the rule reach further up, to a line above the content such as a tab bar's, with the list kept where it was. */
+  margin-block: calc((var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) * -1) calc(var(--prism-contents-inset, 0px) * -1);
   border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
   font-size: var(--prism-font-size-sm);
 }
@@ -3090,7 +4141,7 @@ prism-contents {
   flex-direction: column;
   box-sizing: border-box;
   max-height: var(--prism-contents-fit, 100vh);
-  padding: var(--prism-contents-inset, 0px) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
+  padding: calc(var(--prism-contents-inset, 0px) + var(--prism-contents-reach, 0px)) 0 var(--prism-contents-inset, 0px) var(--prism-space-5);
 }
 
 .prism-contents-head {
@@ -3154,7 +4205,7 @@ prism-contents {
 
 .prism-contents-list a:hover {
   background: var(--prism-color-hover);
-  color: var(--prism-color-ink);
+  color: var(--prism-color-ink-strong);
 }
 
 /* The list clips its overflow, so the focus ring is drawn inside the link. */
@@ -3257,6 +4308,114 @@ prism-code > pre > code {
   user-select: none;
 }
 
+/* Rows mode: one row per line, its numbers, mark, and text side by side on one line height, so a number never drifts from its line and a file and its difference share one layout.
+   Every row is one line tall, so a block of rows out of view skips style and layout with its rows' height; the rows are as wide as the longest text that prism-code measured, and scroll sideways together. */
+prism-code[rows] {
+  display: block;
+  overflow-x: auto;
+  padding-block: var(--prism-space-3);
+}
+
+/* A block is as wide as its widest row once drawn, and as wide as the measured text while it skips layout. */
+prism-code[rows] > .prism-code-block {
+  width: max-content;
+  min-width: max(100%, calc((var(--prism-code-columns, 0) + 2 * var(--prism-code-digits, 1) + 1) * 1ch + 2 * var(--prism-space-5) + 4 * var(--prism-space-3) + var(--prism-space-4) + var(--prism-space-6) + 2 * var(--prism-stroke)));
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--prism-code-block-rows, 1) * var(--prism-line-height-code) * 1em);
+}
+
+prism-code[rows] .prism-code-row {
+  display: flex;
+  box-sizing: border-box;
+  height: calc(var(--prism-line-height-code) * 1em);
+  white-space: pre;
+}
+
+.prism-code-number {
+  flex: none;
+  box-sizing: content-box;
+  width: calc(var(--prism-code-digits, 1) * 1ch);
+  padding-inline: var(--prism-space-5) var(--prism-space-3);
+  color: var(--prism-color-ink-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  user-select: none;
+}
+
+.prism-code-mark {
+  flex: none;
+  box-sizing: content-box;
+  width: 1ch;
+  padding-inline: var(--prism-space-3);
+  color: var(--prism-color-ink-muted);
+  text-align: center;
+  user-select: none;
+}
+
+.prism-code-text {
+  flex: 1 0 auto;
+  padding-inline: var(--prism-space-4) var(--prism-space-6);
+}
+
+/* The rule between a line's numbers and its mark or text. */
+.prism-code-number + :is(.prism-code-mark, .prism-code-text) {
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+/* A line's numbers and mark stay at the start while its text scrolls sideways, on the block's own color so the text passes under them. */
+prism-code[rows] {
+  --prism-code-number-box: calc(var(--prism-code-digits, 1) * 1ch + var(--prism-space-5) + var(--prism-space-3));
+}
+
+prism-code[rows] .prism-code-row > :is(.prism-code-number, .prism-code-mark) {
+  position: sticky;
+  left: 0;
+  z-index: var(--prism-layer-raised);
+  background-color: var(--prism-color-sunken);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-number {
+  left: var(--prism-code-number-box);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-mark {
+  left: var(--prism-code-number-box);
+}
+
+prism-code[rows] .prism-code-number + .prism-code-number + .prism-code-mark {
+  left: calc(2 * var(--prism-code-number-box));
+}
+
+.prism-code-row[data-op="add"] > * {
+  background-color: var(--prism-color-diff-added-soft);
+}
+
+.prism-code-row[data-op="del"] > * {
+  background-color: var(--prism-color-diff-removed-soft);
+}
+
+/* A sticky number or mark of a changed line keeps the change's opaque tint, so text passing beneath it never shows through. */
+prism-code[rows] .prism-code-row[data-op="add"] > :is(.prism-code-number, .prism-code-mark) {
+  background-color: var(--prism-color-diff-added-soft);
+}
+
+prism-code[rows] .prism-code-row[data-op="del"] > :is(.prism-code-number, .prism-code-mark) {
+  background-color: var(--prism-color-diff-removed-soft);
+}
+
+.prism-code-row[data-op="add"] > .prism-code-mark {
+  color: var(--prism-color-diff-added);
+}
+
+.prism-code-row[data-op="del"] > .prism-code-mark {
+  color: var(--prism-color-diff-removed);
+}
+
+/* A line in conflict with another version's lines carries a warning bar at its mark. */
+.prism-code-row[data-conflict] > .prism-code-mark {
+  box-shadow: inset var(--prism-stroke-strong) 0 0 var(--prism-color-warning);
+}
+
 /* Syntax colors: a tok-<name> span takes --prism-color-syntax-<name>, and the ink color for a name the theme does not define. */
 :is(prism-code, prism-doc) [class*="tok-"] { color: var(--prism-color-ink); }
 :is(prism-code, prism-doc) .tok-comment { color: var(--prism-color-syntax-comment); font-style: italic; }
@@ -3266,6 +4425,63 @@ prism-code > pre > code {
 :is(prism-code, prism-doc) .tok-type { color: var(--prism-color-syntax-type); }
 :is(prism-code, prism-doc) .tok-function { color: var(--prism-color-syntax-function); }
 :is(prism-code, prism-doc) .tok-attr { color: var(--prism-color-syntax-attr); }
+
+/* ---------- prism-scroll-map: a strip beside a scroller's scrollbar with marks of where its changed rows are ---------- */
+
+/* The strip stays in view beside its rows while they scroll, below what stays stuck at the scroller's top, which the page gives as --prism-scroll-map-top;
+   the strip sets its own height to reach the scroller's bottom edge. */
+prism-scroll-map {
+  position: sticky;
+  top: var(--prism-scroll-map-top, 0);
+  align-self: start;
+  display: block;
+  box-sizing: border-box;
+  width: var(--prism-scroll-map-width);
+  border-inline-start: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-surface);
+}
+
+prism-scroll-map > [data-kind] {
+  position: absolute;
+  z-index: var(--prism-scroll-map-order, auto);
+  inset-inline: var(--prism-stroke) 0;
+  cursor: pointer;
+}
+
+prism-scroll-map > [data-kind="add"] {
+  background: var(--prism-color-diff-added);
+}
+
+prism-scroll-map > [data-kind="del"] {
+  background: var(--prism-color-diff-removed);
+}
+
+prism-scroll-map > [data-kind="conflict"] {
+  background: var(--prism-color-warning);
+}
+
+/* The part in view: a see-through thumb over the strip, drawn as the theme's scrollbars are; dragging it scrolls, as a native thumb does. */
+prism-scroll-map > [data-kind="view"] {
+  inset-inline: var(--prism-stroke);
+  border-radius: var(--prism-radius-round);
+  background: var(--prism-color-scroll-thumb);
+  cursor: default;
+  touch-action: none;
+}
+
+prism-scroll-map > [data-kind="view"]:hover,
+prism-scroll-map[dragging] > [data-kind="view"] {
+  background: var(--prism-color-scroll-thumb-hover);
+}
+
+/* The scroller a scroll map stands for shows no scrollbar of its own, so the map is its one scrollbar. */
+[data-prism-scroll-map] {
+  scrollbar-width: none;
+}
+
+[data-prism-scroll-map]::-webkit-scrollbar {
+  display: none;
+}
 
 /* ---------- prism-lib-table: one bordered list of records with a head row, group heads, and rows ---------- */
 
@@ -3279,10 +4495,11 @@ prism-lib-table {
   overflow: hidden;
 }
 
+/* The cells of a row line up at its top, so a tall row, such as one with a wrapped title or several links, still reads across from its first line. */
 .prism-lib-row {
   display: grid;
   grid-template-columns: var(--prism-lib-columns, minmax(0, 1fr));
-  align-items: center;
+  align-items: start;
   gap: var(--prism-space-5);
   min-width: 0;
   min-height: calc(var(--prism-row-height) + var(--prism-space-5));
@@ -3315,7 +4532,7 @@ prism-lib-table {
 /* A record's title follows its kind's glyph; a long title wraps rather than ending in an ellipsis, since a plain link has no tooltip to show the rest. */
 .prism-lib-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--prism-space-3);
   min-width: 0;
 }
@@ -3327,8 +4544,10 @@ prism-lib-table {
   overflow-wrap: anywhere;
 }
 
+/* The kind's glyph stands beside the title's first line. */
 .prism-lib-kind {
   flex: none;
+  margin-block-start: var(--prism-glyph-line-offset-sm);
   color: var(--prism-color-ink-muted);
 }
 
@@ -3352,8 +4571,35 @@ prism-lib-table {
   overflow-wrap: anywhere;
 }
 
+/* A title line holds the link and, at the cell's end, an item that keeps its width beside the title's first line, such as the record's scope. */
+.prism-lib-title-text > .prism-lib-title-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--prism-space-3);
+  align-self: stretch;
+  min-width: 0;
+}
+
+.prism-lib-title-line > a {
+  min-width: 0;
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.prism-lib-title-line > :not(a) {
+  flex: none;
+}
+
 .prism-lib-title-text > .prism-lib-cell {
   max-width: 100%;
+}
+
+/* A title that opens nothing, such as an agent's own name, keeps the weight a linked title has, as text in the ink color. */
+.prism-lib-title-text > .prism-lib-name {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
+  overflow-wrap: anywhere;
 }
 
 .prism-lib-cell {
@@ -3365,6 +4611,18 @@ prism-lib-table {
 
 .prism-lib-cell.is-detail {
   font-size: var(--prism-font-size-xs);
+}
+
+/* A cell of lines: its first line, such as a link to what a record works on, and a .prism-lib-cell is-detail line under it. */
+.prism-lib-cell.is-lines {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--prism-space-1);
+}
+
+.prism-lib-cell.is-lines > .prism-lib-cell {
+  max-width: 100%;
 }
 
 /* A group head names the group with its count, and where the group comes from at its end. */
@@ -3394,14 +4652,20 @@ prism-lib-table {
   flex: none;
 }
 
+/* Where the group comes from follows its name and count, so it reads as part of the group head rather than at the far end of the row. */
 .prism-lib-group-source {
   min-width: 0;
-  margin-left: auto;
   overflow: hidden;
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-lib-group-source::after {
+  content: "";
+  display: block;
 }
 
 /* A row's details, which the row unfolds under its cells, such as a launched session's terminal command and actions; they span every column. */
@@ -3565,6 +4829,12 @@ prism-row[wrap] > .prism-row-tile {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-title::after {
+  content: "";
+  display: block;
+}
+
 /* A title that links to where the row is handled reads as the title and ends with an ellipsis of its own, so the link is never cut off;
    its focus ring stays inside the title's box. */
 .prism-row-title > a {
@@ -3572,6 +4842,12 @@ prism-row[wrap] > .prism-row-tile {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-title > a::after {
+  content: "";
+  display: block;
 }
 
 prism-row[wrap] .prism-row-title > a {
@@ -3603,6 +4879,12 @@ prism-row[wrap] .prism-row-title > a {
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-description::after {
+  content: "";
+  display: block;
 }
 
 /* A wrapping row shows its title, its description, and its detail in full. */
@@ -3678,6 +4960,12 @@ prism-row[stack] > .prism-row-action {
   font-size: var(--prism-font-size-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-row-time::after {
+  content: "";
+  display: block;
 }
 
 /* In a phone-width window a row keeps its tile, its text, and its action. */
@@ -3761,6 +5049,12 @@ prism-count-link {
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-count-link-label::after {
+  content: "";
+  display: block;
+}
+
 .prism-count-link-count {
   flex: none;
 }
@@ -3800,12 +5094,31 @@ prism-inbox-item {
 
 prism-inbox-item:hover {
   background: var(--prism-color-hover);
+  color: var(--prism-color-ink-strong);
+}
+
+/* An unread item still needs the person, so its text keeps the strongest ink. */
+prism-inbox-item[unread] {
+  color: var(--prism-color-ink-strong);
 }
 
 prism-inbox-item[selected] {
   border-color: var(--prism-color-line);
+  color: var(--prism-color-ink-strong);
   background: var(--prism-color-surface);
   box-shadow: var(--prism-shadow-lift);
+}
+
+/* A fresh item has just changed state, such as a question the person answered a moment ago: it glows in the success tone and settles back. */
+prism-inbox-item[fresh] {
+  animation: prism-inbox-fresh var(--prism-duration-pulse) var(--prism-easing-exit) both;
+}
+
+@keyframes prism-inbox-fresh {
+  from {
+    border-color: var(--prism-color-success);
+    background: var(--prism-color-success-soft);
+  }
 }
 
 /* The list takes focus as a whole, so the keyboard ring sits on the picked item. */
@@ -3859,6 +5172,12 @@ prism-inbox:focus-visible:not(:has(prism-inbox-item[selected])) prism-inbox-item
   white-space: nowrap;
 }
 
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-inbox-title::after {
+  content: "";
+  display: block;
+}
+
 .prism-inbox-description {
   min-width: 0;
   overflow: hidden;
@@ -3866,6 +5185,12 @@ prism-inbox:focus-visible:not(:has(prism-inbox-item[selected])) prism-inbox-item
   font-size: var(--prism-font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.prism-inbox-description::after {
+  content: "";
+  display: block;
 }
 
 .prism-inbox-end {

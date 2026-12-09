@@ -1,5 +1,210 @@
 # Changelog
 
+## [0.43.0](https://github.com/RumyantsevMichael/Prism/compare/v0.42.1...v0.43.0) (2026-12-08)
+
+
+### Added
+
+* **review:** show document changes and pending questions on the document page ([#658](https://github.com/RumyantsevMichael/Prism/issues/658)) ([2908455](https://github.com/RumyantsevMichael/Prism/commit/2908455e58fc7df732e0826afd642967b702304f))
+* **server:** name Prism's processes in process lists ([#654](https://github.com/RumyantsevMichael/Prism/issues/654)) ([0ed1528](https://github.com/RumyantsevMichael/Prism/commit/0ed15285579abf1968d8108066092e22582ffd0b))
+
+
+### Fixed
+
+* **hooks:** run each event's hooks in one process ([#648](https://github.com/RumyantsevMichael/Prism/issues/648)) ([1e394fc](https://github.com/RumyantsevMichael/Prism/commit/1e394fca25848b9cc6367cb90715efc2e55860c7)), closes [#647](https://github.com/RumyantsevMichael/Prism/issues/647)
+* **review:** add the browser test for Folder missing workspaces ([#659](https://github.com/RumyantsevMichael/Prism/issues/659)) ([08fb9a7](https://github.com/RumyantsevMichael/Prism/commit/08fb9a770e6276b0920deb203b02e5351a11a947)), closes [#620](https://github.com/RumyantsevMichael/Prism/issues/620)
+* **review:** keep cached views when a computer renews its record ([#625](https://github.com/RumyantsevMichael/Prism/issues/625)) ([69f06e3](https://github.com/RumyantsevMichael/Prism/commit/69f06e3b1041db8c23225be9a6b0dce18ddfdfe2))
+* **review:** keep the note button reachable and collapsed notes on one line ([#653](https://github.com/RumyantsevMichael/Prism/issues/653)) ([8e5ad0a](https://github.com/RumyantsevMichael/Prism/commit/8e5ad0a0733cf769f352c8d5a214fa96305e4d1f)), closes [#652](https://github.com/RumyantsevMichael/Prism/issues/652)
+* **review:** read an initiative page's work item without its notes ([#656](https://github.com/RumyantsevMichael/Prism/issues/656)) ([4547d73](https://github.com/RumyantsevMichael/Prism/commit/4547d73ccf5953217aacf4f551e8ad60f09a1a22)), closes [#418](https://github.com/RumyantsevMichael/Prism/issues/418)
+* **review:** round the slice bar's segments and give it one tooltip ([#651](https://github.com/RumyantsevMichael/Prism/issues/651)) ([8fb03f1](https://github.com/RumyantsevMichael/Prism/commit/8fb03f1d58e01dc2107e2b060c9489dd85209628)), closes [#650](https://github.com/RumyantsevMichael/Prism/issues/650)
+* **review:** show a project whose folder is gone as Folder missing, with Remove ([#657](https://github.com/RumyantsevMichael/Prism/issues/657)) ([55f9e13](https://github.com/RumyantsevMichael/Prism/commit/55f9e1304d6c4c01a2fcbd13e71c1192d45db2b3)), closes [#620](https://github.com/RumyantsevMichael/Prism/issues/620)
+* **review:** show a renamed workspace's name on the selector without a reload ([#655](https://github.com/RumyantsevMichael/Prism/issues/655)) ([76f4165](https://github.com/RumyantsevMichael/Prism/commit/76f4165830d66f78c379bf1dd113f3bc5835b2f3)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+
+## [0.42.1](https://github.com/RumyantsevMichael/Prism/compare/v0.42.0...v0.42.1) (2026-12-07)
+
+
+### Fixed
+
+* **review:** keep a listing read during a send from showing the change early ([#636](https://github.com/RumyantsevMichael/Prism/issues/636)) ([d38998c](https://github.com/RumyantsevMichael/Prism/commit/d38998cf04d51343f1e31e9c66b3e5835e5e64a5)), closes [#580](https://github.com/RumyantsevMichael/Prism/issues/580)
+* **review:** show the asking session and wake older cloud questions ([#634](https://github.com/RumyantsevMichael/Prism/issues/634)) ([c5699f8](https://github.com/RumyantsevMichael/Prism/commit/c5699f83dec710d60e8ee51f3122137b5e9a6e64))
+* **server:** move the personal server when a hook finds a newer release ([#641](https://github.com/RumyantsevMichael/Prism/issues/641)) ([9178392](https://github.com/RumyantsevMichael/Prism/commit/9178392b615fc66f71de7423be913f646398568c)), closes [#621](https://github.com/RumyantsevMichael/Prism/issues/621)
+* **server:** run a verification's tests with the session's environment ([#638](https://github.com/RumyantsevMichael/Prism/issues/638)) ([339e98f](https://github.com/RumyantsevMichael/Prism/commit/339e98fb4420fae8e7424ea7004cbed3d3bffd71)), closes [#637](https://github.com/RumyantsevMichael/Prism/issues/637)
+* **server:** wait for the Windows starter to write a server's exit code ([#630](https://github.com/RumyantsevMichael/Prism/issues/630)) ([f74068c](https://github.com/RumyantsevMichael/Prism/commit/f74068c2fa84c8d5da172fcbd821c918f1018b02)), closes [#580](https://github.com/RumyantsevMichael/Prism/issues/580)
+
+## [0.42.0](https://github.com/RumyantsevMichael/Prism/compare/v0.41.1...v0.42.0) (2026-12-06)
+
+
+### Added
+
+* **review:** comment on documents inline with notes ([#599](https://github.com/RumyantsevMichael/Prism/issues/599)) ([99c16a2](https://github.com/RumyantsevMichael/Prism/commit/99c16a23cb52df966e055717055ecca06fe5f9e7))
+* **review:** manage a workspace and its repositories in a settings window ([#606](https://github.com/RumyantsevMichael/Prism/issues/606)) ([02f8c84](https://github.com/RumyantsevMichael/Prism/commit/02f8c848f8a75be2946f3c8aefc4ceef0b805743)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+
+
+### Fixed
+
+* **review:** accept '=' in the password of an https code remote ([#618](https://github.com/RumyantsevMichael/Prism/issues/618)) ([44009f7](https://github.com/RumyantsevMichael/Prism/commit/44009f742cadd77bf571b85fe112cea5f6b4cecc)), closes [#534](https://github.com/RumyantsevMichael/Prism/issues/534)
+* **review:** finish the remaining app UI items ([#624](https://github.com/RumyantsevMichael/Prism/issues/624)) ([2d5427c](https://github.com/RumyantsevMichael/Prism/commit/2d5427cab747f5547f2d2fc73923e859866207a0))
+* **server:** list only the prism marketplace when reading Codex's plugin ([#623](https://github.com/RumyantsevMichael/Prism/issues/623)) ([2be955d](https://github.com/RumyantsevMichael/Prism/commit/2be955da6f244b7ce82b0a4f0e2b1ef5b75321eb)), closes [#619](https://github.com/RumyantsevMichael/Prism/issues/619)
+* **server:** read the registrations again for one a store sync just wrote ([#628](https://github.com/RumyantsevMichael/Prism/issues/628)) ([005a670](https://github.com/RumyantsevMichael/Prism/commit/005a670ca550caf7a1379e8d36b57e68cbbfe16a)), closes [#583](https://github.com/RumyantsevMichael/Prism/issues/583)
+* **store:** take the branch's records at a release's first sync of a clone ([#632](https://github.com/RumyantsevMichael/Prism/issues/632)) ([7ef0373](https://github.com/RumyantsevMichael/Prism/commit/7ef03736d7cc27ba445f99514e9278ff61a31be2)), closes [#631](https://github.com/RumyantsevMichael/Prism/issues/631)
+
+## [0.41.1](https://github.com/RumyantsevMichael/Prism/compare/v0.41.0...v0.41.1) (2026-12-05)
+
+
+### Fixed
+
+* **review:** give ssh remotes of different users separate code clones ([#615](https://github.com/RumyantsevMichael/Prism/issues/615)) ([821fd39](https://github.com/RumyantsevMichael/Prism/commit/821fd397115f1543bc6bf9edbe5cf1391759b34b)), closes [#535](https://github.com/RumyantsevMichael/Prism/issues/535)
+* run Prism's commands by path instead of from bin/ ([#612](https://github.com/RumyantsevMichael/Prism/issues/612)) ([cf66cd7](https://github.com/RumyantsevMichael/Prism/commit/cf66cd721526910ddd2142a3418c26e80498706e)), closes [#601](https://github.com/RumyantsevMichael/Prism/issues/601)
+* **server:** answer Git object reads from one process for each repository ([#614](https://github.com/RumyantsevMichael/Prism/issues/614)) ([38b3942](https://github.com/RumyantsevMichael/Prism/commit/38b3942b918b9f1f5202ebf6682ac3f3e8747101))
+
+## [0.41.0](https://github.com/RumyantsevMichael/Prism/compare/v0.40.0...v0.41.0) (2026-12-04)
+
+
+### Added
+
+* **migration:** answer format migration questions one by one ([#564](https://github.com/RumyantsevMichael/Prism/issues/564)) ([8f214c2](https://github.com/RumyantsevMichael/Prism/commit/8f214c2a69f6e90a2919e55acddff4f141120af7)), closes [#563](https://github.com/RumyantsevMichael/Prism/issues/563)
+
+
+### Fixed
+
+* **agents:** read Codex turn metadata the same way in every reader ([#609](https://github.com/RumyantsevMichael/Prism/issues/609)) ([55c38f5](https://github.com/RumyantsevMichael/Prism/commit/55c38f5ffc9e1a9ac9168048a48b093a857cc55b)), closes [#524](https://github.com/RumyantsevMichael/Prism/issues/524)
+* **review:** keep menu arrow keys right when a focused item turns off ([#610](https://github.com/RumyantsevMichael/Prism/issues/610)) ([30bd6bb](https://github.com/RumyantsevMichael/Prism/commit/30bd6bb535d358342807991b5860e131e1ce565c)), closes [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+* **server:** check a call's repository before its tool runs ([#608](https://github.com/RumyantsevMichael/Prism/issues/608)) ([d3d41ca](https://github.com/RumyantsevMichael/Prism/commit/d3d41caca709c8c59ff2ec29839f9b6b6e2bb353)), closes [#543](https://github.com/RumyantsevMichael/Prism/issues/543)
+* wait for a personal server start that is under way before running apart ([#600](https://github.com/RumyantsevMichael/Prism/issues/600)) ([f2609ff](https://github.com/RumyantsevMichael/Prism/commit/f2609ff9ba6b6dc4c83bc7dad4b4eae6dad81185)), closes [#579](https://github.com/RumyantsevMichael/Prism/issues/579) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
+## [0.40.0](https://github.com/RumyantsevMichael/Prism/compare/v0.39.0...v0.40.0) (2026-12-04)
+
+
+### Added
+
+* **review:** continue a question's work with the press that answers it ([#597](https://github.com/RumyantsevMichael/Prism/issues/597)) ([22488c7](https://github.com/RumyantsevMichael/Prism/commit/22488c79eb241ebc5f1f87a3a46f75b4602a359c)), closes [#572](https://github.com/RumyantsevMichael/Prism/issues/572) [#587](https://github.com/RumyantsevMichael/Prism/issues/587)
+
+
+### Fixed
+
+* **initiative:** name the requirements a coverage refusal is about ([#570](https://github.com/RumyantsevMichael/Prism/issues/570)) ([314638d](https://github.com/RumyantsevMichael/Prism/commit/314638d2f0b4bff22567811943cb520b6a3ebd07)), closes [#569](https://github.com/RumyantsevMichael/Prism/issues/569)
+* **server:** start the Windows server from folders named with %NAME% ([#596](https://github.com/RumyantsevMichael/Prism/issues/596)) ([23a4d85](https://github.com/RumyantsevMichael/Prism/commit/23a4d855c5a3e048f712607af0ec33d22c064b35)), closes [#541](https://github.com/RumyantsevMichael/Prism/issues/541)
+* **store:** keep a marker another release writes during a busy rename ([#595](https://github.com/RumyantsevMichael/Prism/issues/595)) ([ac2807e](https://github.com/RumyantsevMichael/Prism/commit/ac2807e935f791bfc42dc12ff611020571efebb8))
+
+## [0.39.0](https://github.com/RumyantsevMichael/Prism/compare/v0.38.0...v0.39.0) (2026-12-04)
+
+
+### Added
+
+* remove change maps ([#549](https://github.com/RumyantsevMichael/Prism/issues/549)) ([60343fa](https://github.com/RumyantsevMichael/Prism/commit/60343fa12ddfa6ad7308b450d306687f464bff03))
+* **review:** build the approved layout changes from the UI review ([#555](https://github.com/RumyantsevMichael/Prism/issues/555)) ([1bb7819](https://github.com/RumyantsevMichael/Prism/commit/1bb781998ca13eca72374b6ecf48828860926f4e))
+* **review:** fix UI issues in attention, roadmap, code and slice pages ([#548](https://github.com/RumyantsevMichael/Prism/issues/548)) ([ab20aef](https://github.com/RumyantsevMichael/Prism/commit/ab20aef90432ac3a3e09ee636516b7469c0e8ddd))
+* **server:** run every session through one personal server ([#536](https://github.com/RumyantsevMichael/Prism/issues/536)) ([fbd340a](https://github.com/RumyantsevMichael/Prism/commit/fbd340a9fd6d3e234aa4bcd8f7370f6ea528a4c5))
+
+
+### Fixed
+
+* **release:** load the host smoke test's modules from the installed package ([#592](https://github.com/RumyantsevMichael/Prism/issues/592)) ([f6ec12d](https://github.com/RumyantsevMichael/Prism/commit/f6ec12d9cd528a12c9c82f04c921747eb545e3ff)), closes [#591](https://github.com/RumyantsevMichael/Prism/issues/591)
+* **review:** keep Code place pushes and reads moving under load ([#571](https://github.com/RumyantsevMichael/Prism/issues/571)) ([2f38455](https://github.com/RumyantsevMichael/Prism/commit/2f38455a8b89836bedf8f5507111a2b95e799c27))
+* **review:** keep warning while a saved store conflict copy waits ([#568](https://github.com/RumyantsevMichael/Prism/issues/568)) ([f9a8822](https://github.com/RumyantsevMichael/Prism/commit/f9a882289d87a4d774acba1403806a44afd9fb73)), closes [#531](https://github.com/RumyantsevMichael/Prism/issues/531)
+* **review:** read a launch's result marks again after its record is re-read ([#552](https://github.com/RumyantsevMichael/Prism/issues/552)) ([c961cfc](https://github.com/RumyantsevMichael/Prism/commit/c961cfc766f5a3046fa4e9e13e3586910a900f65))
+* **review:** round the first tab with the panel's corner ([#547](https://github.com/RumyantsevMichael/Prism/issues/547)) ([3f7267d](https://github.com/RumyantsevMichael/Prism/commit/3f7267d7cf6b912d7990e8d55edd9e972be00644))
+* settle three personal server test races and the sidebar reset race ([#578](https://github.com/RumyantsevMichael/Prism/issues/578)) ([7923b97](https://github.com/RumyantsevMichael/Prism/commit/7923b973f41853764b22217e3a316965ffb74868))
+* **store:** never push removals of records another Prism version left unwritten ([#553](https://github.com/RumyantsevMichael/Prism/issues/553)) ([7dbfece](https://github.com/RumyantsevMichael/Prism/commit/7dbfece12e94b50f7922d3f88926eb3b3563a818)), closes [#530](https://github.com/RumyantsevMichael/Prism/issues/530)
+* **store:** refuse unknown Git transports for store remotes ([#550](https://github.com/RumyantsevMichael/Prism/issues/550)) ([4dc9776](https://github.com/RumyantsevMichael/Prism/commit/4dc9776ee4147dd391b5d4d3b6fcd6fc40b24f4f))
+
+## [0.38.0](https://github.com/RumyantsevMichael/Prism/compare/v0.37.0...v0.38.0) (2026-12-01)
+
+
+### Added
+
+* **agents:** record only checked agent facts and show own names ([#525](https://github.com/RumyantsevMichael/Prism/issues/525)) ([e09c87b](https://github.com/RumyantsevMichael/Prism/commit/e09c87b95d9afeee4519430d633f0e30393992a2))
+* **review:** fast, consistent Code file view with sticky head and change marks ([#538](https://github.com/RumyantsevMichael/Prism/issues/538)) ([41b7a67](https://github.com/RumyantsevMichael/Prism/commit/41b7a678f9fe6495f0bac3d9413c00d522807cd7))
+* **review:** mark gate kinds, confirm answers, fix chrome details ([#521](https://github.com/RumyantsevMichael/Prism/issues/521)) ([47a5ba2](https://github.com/RumyantsevMichael/Prism/commit/47a5ba287d36c8deba7f1f9e980528d56e3ee4da))
+* **review:** soften dark theme body text, keep attention text bright ([#533](https://github.com/RumyantsevMichael/Prism/issues/533)) ([fcd794a](https://github.com/RumyantsevMichael/Prism/commit/fcd794afe475e3a2a83e6c3559539d0927da84ea)), closes [#532](https://github.com/RumyantsevMichael/Prism/issues/532)
+
+
+### Fixed
+
+* **review:** give remotes that differ by port separate code clones ([#516](https://github.com/RumyantsevMichael/Prism/issues/516)) ([fcfd227](https://github.com/RumyantsevMichael/Prism/commit/fcfd22799ef0c7edf2da9d8d8c910b1ba74cc7f8)), closes [#515](https://github.com/RumyantsevMichael/Prism/issues/515)
+* **review:** keep Code place refreshes and other requests responsive ([#519](https://github.com/RumyantsevMichael/Prism/issues/519)) ([21d664a](https://github.com/RumyantsevMichael/Prism/commit/21d664a1d63f5900e9352fdac2e4eee257c9b306)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **review:** let a read-only tab open a tab that can make changes ([#529](https://github.com/RumyantsevMichael/Prism/issues/529)) ([6ea31dd](https://github.com/RumyantsevMichael/Prism/commit/6ea31dd8456ee189033f7a354efefc30396d6875))
+* **review:** read many branches with a few Git commands, not four each ([#528](https://github.com/RumyantsevMichael/Prism/issues/528)) ([57329af](https://github.com/RumyantsevMichael/Prism/commit/57329afb54927da66f8916655aa4f11d8120b4c1)), closes [#274](https://github.com/RumyantsevMichael/Prism/issues/274) [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+
+## [0.37.0](https://github.com/RumyantsevMichael/Prism/compare/v0.36.2...v0.37.0) (2026-11-29)
+
+
+### Added
+
+* **migrations:** apply format migration runs file by file ([#513](https://github.com/RumyantsevMichael/Prism/issues/513)) ([c64acec](https://github.com/RumyantsevMichael/Prism/commit/c64aceca6492a8385a6cb1cd835966f1e31b4d0b)), closes [#512](https://github.com/RumyantsevMichael/Prism/issues/512)
+
+
+### Fixed
+
+* **review:** resolve store links across scopes for the app and agents ([#511](https://github.com/RumyantsevMichael/Prism/issues/511)) ([d027389](https://github.com/RumyantsevMichael/Prism/commit/d027389da48a63ca68479fcc53bf5cd05828f611)), closes [#398](https://github.com/RumyantsevMichael/Prism/issues/398)
+
+## [0.36.2](https://github.com/RumyantsevMichael/Prism/compare/v0.36.1...v0.36.2) (2026-11-29)
+
+
+### Fixed
+
+* **initiative:** let approved requirements join planned work ([#504](https://github.com/RumyantsevMichael/Prism/issues/504)) ([0c4f054](https://github.com/RumyantsevMichael/Prism/commit/0c4f054c1d4816943dd68eb60670682d82651782)), closes [#503](https://github.com/RumyantsevMichael/Prism/issues/503)
+* **launch:** stop reading ended runs as lost, and name the open newer-format run ([#509](https://github.com/RumyantsevMichael/Prism/issues/509)) ([4d69c9d](https://github.com/RumyantsevMichael/Prism/commit/4d69c9dd37d79cda56a0a4cd69982c00009e725d)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **migrations:** end older-format runs and name refusals on failure ([#500](https://github.com/RumyantsevMichael/Prism/issues/500)) ([768263a](https://github.com/RumyantsevMichael/Prism/commit/768263a6a2028ee714363b243b10f9524b36930b)), closes [#59](https://github.com/RumyantsevMichael/Prism/issues/59)
+* **review:** show why a tab is read-only in a banner at the top ([#505](https://github.com/RumyantsevMichael/Prism/issues/505)) ([7a91366](https://github.com/RumyantsevMichael/Prism/commit/7a91366987d0efc2926fbee3b8fc720c60aa6d02))
+
+## [0.36.1](https://github.com/RumyantsevMichael/Prism/compare/v0.36.0...v0.36.1) (2026-11-28)
+
+
+### Fixed
+
+* measure and move the answer note the page shows when the form redraws ([#497](https://github.com/RumyantsevMichael/Prism/issues/497)) ([696c412](https://github.com/RumyantsevMichael/Prism/commit/696c412a7b450bef3288c9bc0aa5ac8babf3f0b0)), closes [#494](https://github.com/RumyantsevMichael/Prism/issues/494) [#480](https://github.com/RumyantsevMichael/Prism/issues/480)
+
+## [0.36.0](https://github.com/RumyantsevMichael/Prism/compare/v0.35.0...v0.36.0) (2026-11-27)
+
+
+### Added
+
+* shape emerging work items through question rounds and Draft ADRs ([#490](https://github.com/RumyantsevMichael/Prism/issues/490)) ([1d271d5](https://github.com/RumyantsevMichael/Prism/commit/1d271d5a12d8aaef8d0dc881ae4e1ad62919e4b7))
+
+
+### Fixed
+
+* **review:** keep a Code tree click made while the view is rebuilt ([#491](https://github.com/RumyantsevMichael/Prism/issues/491)) ([2eb21ab](https://github.com/RumyantsevMichael/Prism/commit/2eb21ababf24916a3ab0c56e7a60757924756bba)), closes [#489](https://github.com/RumyantsevMichael/Prism/issues/489)
+* **review:** keep the cursor a person moves while a page is redrawn ([#492](https://github.com/RumyantsevMichael/Prism/issues/492)) ([be426c1](https://github.com/RumyantsevMichael/Prism/commit/be426c1149ec20dd1289e02874b809351c833081)), closes [#480](https://github.com/RumyantsevMichael/Prism/issues/480)
+
+## [0.35.0](https://github.com/RumyantsevMichael/Prism/compare/v0.34.0...v0.35.0) (2026-11-26)
+
+
+### Added
+
+* **review:** add the Code place with work items, one files tree, and file versions ([#485](https://github.com/RumyantsevMichael/Prism/issues/485)) ([3c97fdb](https://github.com/RumyantsevMichael/Prism/commit/3c97fdb5f0df2c71a3969afce75b684b7a925b77)), closes [#484](https://github.com/RumyantsevMichael/Prism/issues/484)
+
+
+### Fixed
+
+* give a tool call's session facts hook room for its settings read ([#478](https://github.com/RumyantsevMichael/Prism/issues/478)) ([febd108](https://github.com/RumyantsevMichael/Prism/commit/febd108d15253a990abde757ba99e17c0311cae3)), closes [#462](https://github.com/RumyantsevMichael/Prism/issues/462)
+* **launch:** let Codex migration runs finish, and finish runs left unfinished ([#481](https://github.com/RumyantsevMichael/Prism/issues/481)) ([4e415e3](https://github.com/RumyantsevMichael/Prism/commit/4e415e392b9615023d6f84f08325ef0170d550c6)), closes [#59](https://github.com/RumyantsevMichael/Prism/issues/59)
+* let the test's other machine push again after a failed ref lock ([#479](https://github.com/RumyantsevMichael/Prism/issues/479)) ([8652f1b](https://github.com/RumyantsevMichael/Prism/commit/8652f1b4a1395368953756e06fcdc61233a224dc)), closes [#475](https://github.com/RumyantsevMichael/Prism/issues/475)
+* retry removing an artifact format test's project folder ([#477](https://github.com/RumyantsevMichael/Prism/issues/477)) ([7017488](https://github.com/RumyantsevMichael/Prism/commit/7017488c756ca44a3d0ced6c11087ed9f7bddb4b)), closes [#461](https://github.com/RumyantsevMichael/Prism/issues/461)
+* return a verify_slice run that settled after its caller returned ([#482](https://github.com/RumyantsevMichael/Prism/issues/482)) ([4e58024](https://github.com/RumyantsevMichael/Prism/commit/4e580248f3b40dce70432fb298ecf049c006ca88)), closes [#471](https://github.com/RumyantsevMichael/Prism/issues/471)
+* **review:** keep a click on the Code tree through a redraw ([#487](https://github.com/RumyantsevMichael/Prism/issues/487)) ([e1de091](https://github.com/RumyantsevMichael/Prism/commit/e1de091cb7c02bce4cf263521668409979a3a52b)), closes [#486](https://github.com/RumyantsevMichael/Prism/issues/486)
+* **review:** keep migration runs reachable from Attention and resumable ([#483](https://github.com/RumyantsevMichael/Prism/issues/483)) ([400bcf7](https://github.com/RumyantsevMichael/Prism/commit/400bcf7ba0a45d16c506cc9ae9cf8407bdcc5bbd)), closes [#59](https://github.com/RumyantsevMichael/Prism/issues/59)
+* **review:** wait for the review app's Git work before it closes ([#488](https://github.com/RumyantsevMichael/Prism/issues/488)) ([61a737b](https://github.com/RumyantsevMichael/Prism/commit/61a737be08b8c3ca45ed6e6591d5c21ebef9e494)), closes [#486](https://github.com/RumyantsevMichael/Prism/issues/486)
+* wait for the run dialog's hosts before reading its host message ([#465](https://github.com/RumyantsevMichael/Prism/issues/465)) ([173e2fa](https://github.com/RumyantsevMichael/Prism/commit/173e2face49e705af713a242ea319e0b737c662d)), closes [#460](https://github.com/RumyantsevMichael/Prism/issues/460)
+
+## [0.34.0](https://github.com/RumyantsevMichael/Prism/compare/v0.33.0...v0.34.0) (2026-11-25)
+
+
+### Added
+
+* **review:** name a gate's work as a row under its question ([#470](https://github.com/RumyantsevMichael/Prism/issues/470)) ([176a818](https://github.com/RumyantsevMichael/Prism/commit/176a818b5e90c85859ce4ff1dfce8fc3283897a7)), closes [#454](https://github.com/RumyantsevMichael/Prism/issues/454)
+
+
+### Fixed
+
+* judge an accepted design's test examples against its frozen tests ([#473](https://github.com/RumyantsevMichael/Prism/issues/473)) ([4639841](https://github.com/RumyantsevMichael/Prism/commit/463984157476375794b5c9b58866184b2e197d67)), closes [#472](https://github.com/RumyantsevMichael/Prism/issues/472)
+* **launch:** let Codex migration runs start on macOS installs ([#457](https://github.com/RumyantsevMichael/Prism/issues/457)) ([20ce2d7](https://github.com/RumyantsevMichael/Prism/commit/20ce2d7afebfdac4471d93be3ecc96c4767bf2fb)), closes [#59](https://github.com/RumyantsevMichael/Prism/issues/59)
+* load a browser test page again when a network change broke it ([#463](https://github.com/RumyantsevMichael/Prism/issues/463)) ([a524408](https://github.com/RumyantsevMichael/Prism/commit/a524408543283eb9ce533294c79d1551f70e246e)), closes [#262](https://github.com/RumyantsevMichael/Prism/issues/262)
+* **review:** report a browser that never opened and say why a tab is read-only ([#469](https://github.com/RumyantsevMichael/Prism/issues/469)) ([713aa90](https://github.com/RumyantsevMichael/Prism/commit/713aa906cdc035259965dbdd3f2f9dfca909e2f8))
+* stop the review app's idle rebuild loop and repeated reads ([#464](https://github.com/RumyantsevMichael/Prism/issues/464)) ([29db9d7](https://github.com/RumyantsevMichael/Prism/commit/29db9d75cfcfe6abca39620f3ea721264cb328f0)), closes [#418](https://github.com/RumyantsevMichael/Prism/issues/418)
+* wait for the Codex deferred hold's renewal instead of a fixed sleep ([#459](https://github.com/RumyantsevMichael/Prism/issues/459)) ([8493de6](https://github.com/RumyantsevMichael/Prism/commit/8493de6bd46d54250fb9630d6999fbfa06608c95)), closes [#458](https://github.com/RumyantsevMichael/Prism/issues/458)
+
 ## [0.33.0](https://github.com/RumyantsevMichael/Prism/compare/v0.32.0...v0.33.0) (2026-11-24)
 
 

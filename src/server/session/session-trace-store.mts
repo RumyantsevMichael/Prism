@@ -11,7 +11,7 @@ import { LOCK_STALE_MS, createPrivateSessionStore, defaultIsProcessAlive } from 
 import { attributeRunCost, splitRuns, summarizeRunMeasures, totalRunSegments } from "./run-measures.mjs";
 import { recordFinishedRuns } from "./run-records.mjs";
 import { readSessionRunTotals } from "./run-totals.mjs";
-import { readWorkflowConfig, runStatisticsCollection } from "../workflow/workflow-config.mjs";
+import { runStatisticsCollection } from "../workflow/workflow-config.mjs";
 
 const TRACE_DIRECTORY = "session-traces";
 const MAX_TRACE_BYTES = 4 * 1024 * 1024;
@@ -1049,7 +1049,9 @@ async function summarizeRunStatistics(options: any) {
   let collection = "unknown";
   try {
     if (typeof options.projectRoot === "string" && path.isAbsolute(options.projectRoot)) {
-      collection = runStatisticsCollection(await readWorkflowConfig(options.projectRoot));
+      // A YAML configuration with a record store keeps the switch in the store's project-wide record, which only a summary loads the record store to read.
+      const { readEffectiveWorkflowConfig } = await import("../workflow/project-settings-store.mjs");
+      collection = runStatisticsCollection(await readEffectiveWorkflowConfig(options.projectRoot));
     }
   } catch {
     collection = "unknown";

@@ -1,4 +1,4 @@
-import { defer } from "./fixtures/teardown.mjs";
+import { removeLast } from "./fixtures/teardown.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -40,7 +40,7 @@ async function initiativeUpdate(root, operations) {
 // A project whose download slice requires review, has passed verification, and whose first review wave raised the given findings.
 async function reviewed(context, findings) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-deferred-")));
-  defer(context, () => rm(root, { recursive: true, force: true }));
+  removeLast(context, root);
   await mkdir(path.join(root, ".prism"), { recursive: true });
   await mkdir(path.join(root, "test"), { recursive: true });
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${process.execPath} check.mjs\n`);

@@ -9,6 +9,7 @@ import { acpConversation } from "./host-adapters/acp.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { lastMessageOf } from "./run-result.mjs";
 import { shownForm, type PermissionAsk, type PermissionDecision } from "./permission-requests.mjs";
+import { GIT_SETTING, STORE_GIT_VARIABLE } from "../machine-environment.mjs";
 
 // The hosts that a launched session runs, the commands Prism runs for them, and the readers of their output streams.
 // Nothing here takes a value from the review page except the initiative identifier or the format migration run's id, checked by the caller, the host, and the
@@ -337,15 +338,22 @@ const answeredSuffix = (answeredGate: string | null) => (answeredGate === null ?
 /**
  * The asker that a launch resumes after the person answered its gate: the gate, and the initiative it names or, for an approval
  * gate that names none, the artifact path; null for a launch that is no resumed asker or a record whose fields do not keep their rules.
+ * A session resumed for a note that the person sent it, a reply to its own note or a mention, names the note and its artifact path in place of a gate.
  */
-export interface AskerResume { gate: string; initiative: string | null; artifact: string | null }
+export interface AskerResume { gate: string | null; note?: string | null; initiative: string | null; artifact: string | null }
 const ASKED_GATE = /^(gate|approval)-[0-9a-f]{8,32}$/;
+const SENT_NOTE = /^(?:n-[0-9a-f]{16}|c-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8})$/;
 // An artifact path reaches the resumed session's message and the dialog, so only plain path characters pass.
 const ARTIFACT_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 export function askerResumeOf(value: any): AskerResume | null {
-  if (!value || typeof value !== "object" || typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
-  const initiative = value.initiative ?? null;
+  if (!value || typeof value !== "object") return null;
   const artifact = value.artifact ?? null;
+  if ((value.gate ?? null) === null && typeof value.note === "string" && SENT_NOTE.test(value.note)) {
+    if ((value.initiative ?? null) !== null || typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact)) return null;
+    return { gate: null, note: value.note, initiative: null, artifact };
+  }
+  if (typeof value.gate !== "string" || !ASKED_GATE.test(value.gate)) return null;
+  const initiative = value.initiative ?? null;
   if (initiative !== null && (typeof initiative !== "string" || !SLUG_PATTERN.test(initiative))) return null;
   if (initiative === null && (typeof artifact !== "string" || artifact.length > 512 || !ARTIFACT_PATH.test(artifact))) return null;
   return { gate: value.gate, initiative, artifact: initiative === null ? artifact : null };
@@ -354,8 +362,9 @@ export function askerResumeOf(value: any): AskerResume | null {
 /** What the resumed asker's question belongs to: the initiative, or the artifact of an approval gate that names none. */
 export const askerSubject = (resume: AskerResume) => (resume.initiative !== null ? `the initiative ${resume.initiative}` : resume.artifact!);
 
-/** The message that a resumed asker gets: the person answered its gate, whose answer it reads from Prism's records. */
+/** The message that a resumed asker gets: the person answered its gate, whose answer it reads from Prism's records, or wrote to it in a note. */
 export function askerResumeText(resume: AskerResume) {
+  if (resume.gate === null) return `Prism: the person wrote to you in note ${resume.note} on ${resume.artifact} in the review app. Read the note with get_artifact and continue.`;
   return `Prism: the person answered your question ${resume.gate} of ${askerSubject(resume)} in the review app. Read the answer from Prism's records and continue.`;
 }
 
@@ -392,9 +401,12 @@ export function codexThreadRequest({ checkout, hostSessionId, resume, coordinato
   // A read-only thread's configuration names Prism's scoped server as its only MCP server, in place of those of the person's own configuration,
   // and defines the permission profile that the thread selects, on a launch and on each resume alike.
   // A migration run asks the person through its own tools, so its thread gets no start note, which names the gate tools that it cannot call.
+  // Under the approval policy never, Codex refuses a call to an MCP tool that it would ask about, such as one marked destructive, so the scoped server,
+  // which lists only the run's own tools, approves each of its tools.
   const readOnlyPolicy = () => {
     const { profile, ...selected } = codexReadOnly(checkout, rootsOf(readRoots));
-    return { ...selected, config: { mcp_servers: { [MIGRATION_SERVER]: requiredServer(migrationServer) }, permissions: { [CODEX_READ_ONLY_PROFILE]: profile } } };
+    const server = { ...(requiredServer(migrationServer) as object), default_tools_approval_mode: "approve" };
+    return { ...selected, config: { mcp_servers: { [MIGRATION_SERVER]: server }, permissions: { [CODEX_READ_ONLY_PROFILE]: profile } } };
   };
   const policy = readOnly(access) ? readOnlyPolicy() : { ...CODEX_POLICY, developerInstructions: LAUNCH_NOTE };
   if (!resume) return { method: "thread/start", params: { cwd: checkout, ...policy, ...chosen } };
@@ -487,19 +499,25 @@ export function codexInterruptRequest({ threadId, turnId }: { threadId: string |
 /**
  * The command that continues a host session in a terminal, or null for an id that breaks HOST_SESSION_ID_PATTERN; an ACP agent's is
  * its declared resumeCommand with {session} replaced, and null without one or once the agent is no longer offered.
+ * Codex's names the sandbox mode of the launch's access, since Codex can refuse to resume without one a thread that ran under a permission profile
+ * of the thread's own configuration, and so a read-only run stays read-only in the person's terminal.
  */
-export function resumeCommandOf(host: string, hostSessionId: unknown, env: NodeJS.ProcessEnv = process.env) {
+export function resumeCommandOf(host: string, hostSessionId: unknown, env: NodeJS.ProcessEnv = process.env, { access = "full" }: { access?: string } = {}) {
   if (!validHostSessionId(hostSessionId)) return null;
   if (host === "claude-code") return `claude --resume ${hostSessionId}`;
-  if (host === "codex") return `codex resume ${hostSessionId}`;
+  if (host === "codex") return `codex resume --sandbox ${readOnly(access) ? "read-only" : CODEX_POLICY.sandbox} ${hostSessionId}`;
   const template = isAcpHost(host) ? acpHostDefinition(host, env)?.acp.resumeCommand : null;
   return template ? template.replaceAll("{session}", hostSessionId) : null;
 }
 
-/** The starter's environment without the host session variables, as a launched run and a read of run options see it. */
+/**
+ * The starter's environment without the host session variables, as a launched run and a read of run options see it, and without Git's
+ * settings given in the environment, which can carry a credential or an SSH key and which only the review app's own store syncs use.
+ */
 export function strippedEnvironment(env: NodeJS.ProcessEnv) {
   const result: NodeJS.ProcessEnv = { ...env };
   for (const name of [...STRIPPED_VARIABLES, MIGRATION_SCOPE_VARIABLE, MIGRATION_PROJECT_VARIABLE]) delete result[name];
+  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === STORE_GIT_VARIABLE) delete result[name];
   return result;
 }
 

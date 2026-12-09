@@ -1,9 +1,8 @@
-import { activeDetails } from "./coordination-state.js";
 import { applyWidths } from "./entities.js";
-import { stateBadge } from "./roadmap.js";
+import { stateBadge, unmetText } from "./roadmap.js";
 import { enablePanZoom, graphCard, renderGraph } from "./graph.js";
-import { artifactChip, badge, bindLinks, card, emptyNote, escapeHtml, keyValues, pageSub, plural, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
-import { runTotalsHtml, runTotalsSummary, runTotalsTableHtml } from "./run-totals.js";
+import { artifactChip, badge, bindLinks, card, chip, emptyNote, emptyState, escapeHtml, hasPageHead, keyValues, pageSub, plural, recordChip, requirementGroups, setPageHead, setPageSub, shortDate, status } from "./util.js";
+import { runTotalsHtml, runTotalsCardHtml, runTotalsSummary } from "./run-totals.js";
 import { codeChip } from "./code-location.js";
 import { claimChip, claimOf } from "./claims.js";
 import { componentChip } from "./components.js";
@@ -11,15 +10,45 @@ import { createActionList } from "./actions.js";
 import { REFRESH_MS, stateOf } from "./agents.js";
 import { shippedHistoryHtml } from "./shipped-history.js";
 import { preference, setPreference } from "../kit/preferences.js";
+import { render as renderSlice, viewCount } from "./slice.js";
+
+
+// One active entry's activity, workers, review lanes, and workspace; the initiative board shows it on the slice's card.
+function activeDetails(entry: any, ctx: any) {
+  return `<div class="active-details activity-${escapeHtml(String(entry.activity ?? "").toLowerCase())}">
+    <p class="active-head">${chip(escapeHtml(entry.activity), { tone: "accent" })}${entry.label ? ` <span class="slice-label">${escapeHtml(entry.label)}</span>` : ""}</p>
+    ${keyValues([
+      ["Workers", entry.workers?.length ? `<span class="chip-row">${entry.workers.map((worker: any) => chip(escapeHtml(worker))).join("")}</span>` : null],
+      ["Review lanes", entry.reviewLanes?.length ? `<span class="chip-row">${entry.reviewLanes.map((lane: any) => chip(`${escapeHtml(lane.id)} · ${escapeHtml(lane.reviewer)}`)).join("")}</span>` : null],
+      ["Review", entry.reviewPath ? recordChip(entry.reviewPath, ctx) : null],
+      ["Findings", entry.findingsPath ? recordChip(entry.findingsPath, ctx) : null],
+      ["Workspace", entry.workspace ? chip(escapeHtml(entry.workspace.split("/").filter(Boolean).pop() ?? entry.workspace), { tip: entry.workspace, attributes: " data-code-subject" }) : null]
+    ])}
+  </div>`;
+}
 
 const MODES = [["board", "Board"], ["list", "List"], ["graph", "Graph"]];
+// The initiative page's tabs: its slices, the root slice's design and views, which are the initiative's own when it is split, and its runs.
+const TABS = [["slices", "Slices", "grid"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["runs", "Runs", "clock"]];
 // These columns always show; another status, such as deferred, gets a column only while a slice has it.
 const STATUS_COLUMNS = [["not-started", "Not started"], ["design-review", "Design review"], ["in-progress", "In progress"], ["blocked", "Blocked"], ["deferred", "Deferred"], ["done", "Done"]];
 const FIXED_COLUMNS = new Set(["not-started", "in-progress", "blocked", "done"]);
 
-/** A slice's status as a kit prism-status. */
+// What each status of a slice means, which its badge's tooltip says.
+const STATUS_TIPS: Record<string, string> = {
+  "not-started": "Not started: no one is designing or building this slice yet",
+  "design-review": "Design review: the slice's design waits at its gate for an answer",
+  "in-progress": "In progress: an agent is designing or building this slice",
+  blocked: "Blocked: the slice waits on something it cannot do itself",
+  deferred: "Deferred: the slice is set aside for later",
+  split: "Split: the slice was divided into smaller slices",
+  done: "Done: the slice is built, verified, and reviewed where it needs a review"
+};
+
+/** A slice's status as a kit prism-status, whose tooltip says what the status means. */
 export function statusBadge(value: any) {
-  return status(value);
+  const tip = STATUS_TIPS[value];
+  return status(value, { attributes: tip ? ` tip="${escapeHtml(tip)}"` : "" });
 }
 
 // A slice's title is a link to its page.
@@ -36,7 +65,6 @@ function statusOf(data: any, slug: string) {
 
 function sliceSignals(artifacts: any) {
   const parts = [];
-  if (artifacts?.changeMap) parts.push(badge("change map"));
   if (artifacts?.review && !artifacts.review.invalid) {
     const review = artifacts.review;
     parts.push(review.blocking ? badge(`${review.blocking} blocking`, "danger") : review.unresolved ? badge(`${review.unresolved} open`, "warning") : badge("review clean", "success"));
@@ -123,11 +151,105 @@ function supersededLines(data: any) {
   return `${line}${decision.reason ? pageSub(escapeHtml(decision.reason), { detail: true }) : ""}`;
 }
 
-// The page's lines under its title: the initiative's state with its intent, and for a superseded initiative what superseded it.
-function headLines(data: any) {
+// Below the title, a killed item's page says when it was killed and the person's reason, and a merged or split item's page names, linked,
+// the item it merged into or the items it split into.
+function closedLines(data: any) {
+  const decision = data.roadmapItem?.decision;
+  if (!["killed", "merged", "split"].includes(decision?.kind)) return "";
+  const date = shortDate(decision.at, { year: true });
+  const links = (data.closedInto ?? []).map((other: any) => itemLink(other.id, other.title)).join(", ");
+  const words = { killed: "Killed", merged: "Merged", split: "Split" }[decision.kind as "killed" | "merged" | "split"];
+  const line = pageSub(`${words}${date ? ` ${escapeHtml(date)}` : ""}${links ? ` into ${links}` : ""}`, { glyph: status(decision.kind, { glyphOnly: true }) });
+  return `${line}${decision.kind === "killed" && decision.reason ? pageSub(escapeHtml(decision.reason), { detail: true }) : ""}`;
+}
+
+function itemLink(id: string, title: string) {
+  const ref = `initiative:${id}`;
+  return `<a href="./review?artifact=${encodeURIComponent(ref)}" data-artifact="${escapeHtml(ref)}">${escapeHtml(title)}</a>`;
+}
+
+// The page's lines under its title: the initiative's intent, led by its state when the eyebrow cannot hold it, and for a superseded, killed, merged, or split one what became of it.
+function headLines(data: any, withState: boolean) {
   const item = data.roadmapItem;
   const intent = item ? escapeHtml(item.intent) : data.exists ? "This initiative has a record but no roadmap entry." : "";
-  return `<div class="prism-page-subs">${pageSub(`${stateBadge(item?.state ?? "unlisted")}${intent ? ` <span>${intent}</span>` : ""}`)}${supersededLines(data)}</div>`;
+  const state = withState ? stateBadge(item?.state ?? "unlisted") : "";
+  const first = state || intent ? pageSub(`${state}${state && intent ? " " : ""}${intent ? `<span>${intent}</span>` : ""}`) : "";
+  return `<div class="prism-page-subs">${first}${supersededLines(data)}${closedLines(data)}</div>`;
+}
+
+// A link an input or a finding names: a web address opens in a new tab, a project path opens its page when the review app has it,
+// and any other address, such as notion://, stays text.
+function sourceLink(link: string, ctx: any) {
+  if (/^https?:\/\//i.test(link)) return `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link)}</a>`;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(link) && ctx.hasArtifact?.(link)) return `<a href="./review?artifact=${encodeURIComponent(link)}" data-artifact="${escapeHtml(link)}" data-code-subject>${escapeHtml(link)}</a>`;
+  return `<span data-code-subject>${escapeHtml(link)}</span>`;
+}
+
+const rows = (label: string, html: string) => html ? `<div class="prism-rows" role="list" aria-label="${escapeHtml(label)}">${html}</div>` : "";
+
+// Whether an item is ready for design: each unmet readiness condition, or, once none is left, whether a person confirmed it ready.
+function readinessCard(item: any, stage: string) {
+  const unmet = item.unmet ?? [];
+  const ready = item.record?.ready;
+  const body = unmet.length
+    ? rows("Unmet readiness conditions", unmet.map((condition: any) => `<prism-row wrap icon="warning" tone="warning">${escapeHtml(unmetText(condition))}</prism-row>`).join(""))
+    : ready
+      ? `<p>A person confirmed it ready${ready.at ? ` on ${escapeHtml(shortDate(ready.at, { year: true }))}` : ""}.</p>`
+      : stage === "emerging"
+        ? `<p>Every readiness condition is met; it becomes ready once a person confirms it.</p>`
+        : `<p>Every readiness condition is met.</p>`;
+  return card("Readiness", body, { eyebrow: unmet.length ? `${plural(unmet.length, "condition")} unmet` : stage === "emerging" ? "Emerging" : "Ready", className: "work-item-readiness" });
+}
+
+// The requirement files and ADRs an item cites, each with its status and the other items that cite it; a phone-width window keeps the status under the text.
+function citedCard(data: any, item: any, ctx: any) {
+  const titles = item.titles ?? {};
+  const html = (item.cited ?? []).map((entry: any) => {
+    const also = entry.citedBy?.length ? `Also cited by ${entry.citedBy.map((id: string) => escapeHtml(titles[id] ?? id)).join(", ")}` : "";
+    const scope = entry.scope?.label ? ` · ${escapeHtml(entry.scope.label)}` : "";
+    const name = ctx.hasArtifact?.(entry.path) ? `<a href="./review?artifact=${encodeURIComponent(entry.path)}" data-artifact="${escapeHtml(entry.path)}" data-code-subject>${escapeHtml(entry.path)}</a>` : `<span data-code-subject>${escapeHtml(entry.path)}</span>`;
+    const kind = entry.status ? status(entry.status, { attributes: ' slot="kind"' }) : `<span slot="kind" class="muted">Missing</span>`;
+    return `<prism-row wrap stack icon="${entry.kind === "adrs" ? "scale" : "document"}" tone="accent">${name}<span slot="description">${entry.kind === "adrs" ? "Decision" : "Requirements"}${scope}</span>${also ? `<span slot="detail">${also}</span>` : ""}${kind}</prism-row>`;
+  }).join("");
+  return card("Cited requirements and decisions", html ? rows("Cited requirements and decisions", html) : emptyNote("It cites no requirement file or ADR yet."), { eyebrow: plural(item.cited?.length ?? 0, "artifact"), className: "work-item-cited" });
+}
+
+// An item's question rounds, oldest first, each question with whether it blocks readiness and the person's answer.
+function questionsCard(record: any) {
+  const questions = record.questions ?? [];
+  if (!questions.length) return "";
+  const html = questions.map((asked: any) => {
+    const mark = asked.answer ? badge("Answered", "success") : asked.withdrawn ? badge("Withdrawn") : badge("Unanswered", "warning");
+    const detail = asked.answer ? `<span slot="detail">${escapeHtml(asked.answer.text ?? "")}</span>` : "";
+    return `<prism-row wrap stack icon="question" tone="${asked.answer ? "success" : asked.withdrawn ? "neutral" : "warning"}">${escapeHtml(asked.question)}<span slot="description">Round ${escapeHtml(asked.round)} · ${asked.blocking ? "Needed for readiness" : "Not needed for readiness"}</span>${detail}${mark.replace("<prism-badge", '<prism-badge slot="kind"')}</prism-row>`;
+  }).join("");
+  const rounds = Math.max(...questions.map((asked: any) => Number(asked.round) || 0));
+  return card("Questions", rows("Questions", html), { eyebrow: plural(rounds, "round"), className: "work-item-questions" });
+}
+
+// What the item was shaped from: its inputs as links with their notes, its findings with their sources, and the research that could not be done.
+function sourcesCards(record: any, ctx: any) {
+  const inputs = (record.inputs ?? []).map((input: any) => `<prism-row wrap icon="link" tone="accent">${escapeHtml(input.note)}<span slot="description">${sourceLink(input.link, ctx)}</span></prism-row>`).join("");
+  const findings = (record.findings ?? []).map((finding: any) => `<prism-row wrap icon="search" tone="info">${escapeHtml(finding.text)}<span slot="description">${sourceLink(finding.source, ctx)}</span></prism-row>`).join("");
+  const gaps = (record.gaps ?? []).map((gap: any) => `<prism-row wrap icon="info" tone="neutral">${escapeHtml(gap.note)}</prism-row>`).join("");
+  return [
+    inputs ? card("Inputs", rows("Inputs", inputs), { eyebrow: plural(record.inputs.length, "input"), className: "work-item-inputs" }) : "",
+    findings ? card("Findings", rows("Findings", findings), { eyebrow: plural(record.findings.length, "finding"), className: "work-item-findings" }) : "",
+    gaps ? card("Research gaps", rows("Research gaps", gaps), { eyebrow: plural(record.gaps.length, "gap"), className: "work-item-gaps" }) : ""
+  ].join("");
+}
+
+// An item's shaping, as its page shows it while it is emerging or has a shaping record: its readiness, its cited artifacts, its questions,
+// and what it was shaped from; a decided item keeps its record as history, without a readiness card.
+function workItemSection(data: any, ctx: any) {
+  const item = data.workItem;
+  if (!item) return "";
+  if (item.problem) return card("Unreadable shaping record", `<p class="error">${escapeHtml(item.problem.message)}</p>`, { eyebrow: "Shaping" });
+  const stage = item.stage;
+  if (stage !== "emerging" && !item.record) return "";
+  const decided = !["emerging", "ready"].includes(stage);
+  const record = item.record ?? {};
+  return `<div class="work-item">${decided ? "" : readinessCard(item, stage)}${citedCard(data, item, ctx)}${questionsCard(record)}${sourcesCards(record, ctx)}${item.record ? "" : emptyNote("Nobody has started shaping it yet.")}</div>`;
 }
 
 // One segment per leaf slice in its status's color, labeled with the done count and the other statuses that hold slices.
@@ -155,11 +277,10 @@ function facts(data: any, ctx: any) {
     ["Rationale", item?.rationale ? escapeHtml(item.rationale) : null],
     ["Needs", item?.requires.length ? `<span class="chip-row">${relatedChips(item.requires, data, ctx, "needs")}</span>` : null],
     ["Unblocks", item?.requiredBy.length ? `<span class="chip-row">${relatedChips(item.requiredBy, data, ctx, "unblocks")}</span>` : null],
-    ["Requirements", item?.requirements.length ? `<span class="chip-row">${requirementGroups(item.requirements, ctx)}</span>` : null],
-    ["Records", `<span class="chip-row">${[artifactChip(data.recordPath, ctx, "Initiative record"), ctx.hasArtifact(data.statePath) ? artifactChip(data.statePath, ctx, "Coordination state") : ""].join("")}</span>`]
+    ["Requirements", item?.requirements.length ? `<span class="chip-row">${requirementGroups(item.requirements, ctx)}</span>` : null]
   ]);
   const open = ctx.state.factsOpen ?? true;
-  return `<prism-disclosure class="initiative-facts" summary="Rationale, dependencies, requirements, and records"${open ? " open" : ""}>${rows}</prism-disclosure>`;
+  return `<prism-disclosure class="initiative-facts" summary="Rationale, dependencies, and requirements"${open ? " open" : ""}>${rows}</prism-disclosure>`;
 }
 
 // The unstarted leaves that can be designed next, as one line beside the view switch.
@@ -181,24 +302,68 @@ function frontier(data: any, ctx: any) {
 
 let headSequence = 0;
 
+const shipped = (data: any) => data.roadmapItem?.state === "shipped";
+
+function tabsHtml(tab: string, slices: number) {
+  return `<prism-tabs class="initiative-tabs" label="Initiative" data-initiative-tabs>${TABS.map(([value, label, icon]) => {
+    const count = value === "slices" && slices ? `<prism-badge slot="end" variant="count">${slices}</prism-badge>` : value === "views" ? '<prism-badge slot="end" variant="count" data-initiative-views-count hidden></prism-badge>' : "";
+    return `<prism-tab value="${value}"${value === tab ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${count}</prism-tab>`;
+  }).join("")}</prism-tabs>`;
+}
+
+// The Runs tab: the initiative's run totals, and where its sessions are.
+function runsPane(data: any) {
+  const totals = data.runTotals?.initiative ?? null;
+  return `${totals ? runTotalsCardHtml(totals, "initiative") : emptyState("No runs yet", "No agent has run a slice of this initiative.")}<p class="muted initiative-runs-agents">Each run's sessions and their state are on the Agents page. ${AGENTS_LINK}</p>`;
+}
+
+// The Design and Views tabs draw the root slice's page panes; the root slice is read once per draw, and its views count fills the tab's badge.
+function mountRootPanes(container: any, data: any, ctx: any) {
+  const ref = `slice:${data.id}/${data.derived.root}`;
+  let reading: any = null;
+  const read = () => reading ??= (typeof ctx.fetchJson === "function" ? ctx.fetchJson(`./api/entity?ref=${encodeURIComponent(ref)}`) : Promise.reject(new Error("The root slice cannot be read here.")));
+  const drawn = new Set<string>();
+  const draw = async (value: string) => {
+    if ((value !== "design" && value !== "views") || drawn.has(value)) return;
+    drawn.add(value);
+    const pane = container.querySelector(`[data-initiative-pane="${value}"]`);
+    try {
+      await renderSlice(pane, await read(), ctx, { embed: value });
+    } catch (error: any) {
+      drawn.delete(value);
+      pane.innerHTML = `<p class="error">${escapeHtml(error?.message ?? String(error))}</p>`;
+    }
+  };
+  read().then((entity: any) => {
+    const count = viewCount(entity?.data?.views);
+    const badge = container.querySelector("[data-initiative-views-count]");
+    if (!badge || !count) return;
+    badge.textContent = String(count);
+    badge.hidden = false;
+  }, () => {});
+  return draw;
+}
+
 // The page head's controls: the run totals that open their table, Launch, which opens the run configuration, and the initiative's settings.
 function headControls(data: any, ctx: any, ids: any) {
   const summary = runTotalsSummary(data.runTotals?.initiative ?? null);
   const totals = summary ? `<prism-button id="${ids.totals}" size="sm" variant="ghost" class="initiative-totals" tip="Run totals of this initiative"><prism-icon name="clock" size="xs"></prism-icon><span>${summary}</span><prism-icon name="chevron-down" size="xs"></prism-icon></prism-button>` : "";
   const lastRun = '<span class="initiative-last-run-slot" data-last-run-slot></span>';
   if (!ctx.actionApi) return `${lastRun}${totals}`;
-  return `${lastRun}${totals}<prism-button id="${ids.launch}" size="sm" class="initiative-launch" data-launch-open data-focus-key="initiative-launch"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span></prism-button><prism-button size="sm" class="initiative-settings" data-initiative-settings-open data-focus-key="initiative-settings"><prism-icon name="settings" size="xs"></prism-icon><span>Settings</span></prism-button>`;
+  // A shipped initiative has nothing left to run, so it offers no Launch; its settings still open, to read.
+  const launch = shipped(data) ? "" : `<prism-button id="${ids.launch}" size="sm" class="initiative-launch" data-launch-open data-focus-key="initiative-launch"><prism-icon name="play" size="xs"></prism-icon><span>Launch</span></prism-button>`;
+  return `${lastRun}${totals}${launch}<prism-button size="sm" class="initiative-settings" data-initiative-settings-open data-focus-key="initiative-settings"><prism-icon name="settings" size="xs"></prism-icon><span>Settings</span></prism-button>`;
 }
 
 // The overlays the head's controls open: the run totals, the run configuration, which saves its choices as the initiative's settings and
 // then launches the initiative's host, and the settings dialog, which applies its changes together.
 // Without a head the page shows its run totals in place and keeps only the settings dialog, which the jump palette opens.
 function overlays(data: any, ctx: any, ids: any, head: any) {
-  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsTableHtml([{ totals: data.runTotals.initiative, scope: "initiative" }])}</prism-popover>` : "";
+  const totals = head && data.runTotals?.initiative ? `<prism-popover class="initiative-totals-popover" for="${ids.totals}" heading="Run totals">${runTotalsCardHtml(data.runTotals.initiative, "initiative")}</prism-popover>` : "";
   if (!ctx.actionApi) return totals;
   const title = data.roadmapItem?.title ?? data.id;
   return `${totals}
-    ${head ? `<prism-dialog class="initiative-launch-dialog" heading="Launch ${escapeHtml(title)}" size="lg" data-launch-dialog>
+    ${head && !shipped(data) ? `<prism-dialog class="initiative-launch-dialog" heading="Launch ${escapeHtml(title)}" size="lg" data-launch-dialog>
       <div class="initiative-latest-run" data-launch-latest hidden></div>
       <p class="initiative-settings-lead">These are this initiative's settings; change any of them before the run starts.</p>
       <prism-banner class="initiative-launch-note" tone="warning" data-launch-hold hidden><div data-launch-lines></div></prism-banner>
@@ -209,10 +374,10 @@ function overlays(data: any, ctx: any, ids: any, head: any) {
       <prism-button slot="footer" variant="primary" data-launch-confirm disabled><prism-icon name="play" size="xs"></prism-icon><span data-launch-label>Launch</span></prism-button>
     </prism-dialog>` : ""}
     <prism-dialog class="initiative-settings-dialog" heading="Settings of ${escapeHtml(title)}" size="lg" data-initiative-settings-dialog>
-      <p class="initiative-settings-lead">How agents run this initiative's slices. Changes apply when you press Apply.</p>
+      <p class="initiative-settings-lead">${shipped(data) ? "How agents ran this initiative's slices. The initiative has shipped, so its settings can no longer change." : "How agents run this initiative's slices. Changes apply when you press Apply."}</p>
       <div data-initiative-settings></div>
-      <prism-button slot="footer" data-settings-cancel>Cancel</prism-button>
-      <prism-button slot="footer" variant="primary" data-settings-apply disabled>Apply</prism-button>
+      <prism-button slot="footer" data-settings-cancel>${shipped(data) ? "Close" : "Cancel"}</prism-button>
+      ${shipped(data) ? "" : '<prism-button slot="footer" variant="primary" data-settings-apply disabled>Apply</prism-button>'}
     </prism-dialog>`;
 }
 
@@ -403,15 +568,16 @@ function mountOverlays(container: any, data: any, ctx: any, endRoot: any) {
   const drafts = (ctx.state.actionDrafts ??= {});
   const dialog = container.querySelector("[data-initiative-settings-dialog]");
   const apply = dialog?.querySelector("[data-settings-apply]");
-  if (!dialog || !apply) return;
+  const readOnly = shipped(data);
+  if (!dialog || (!apply && !readOnly)) return;
   let list: any = null;
   const showCount = () => {
-    if (!list) return;
+    if (!list || !apply) return;
     const changes = list.changes();
     apply.textContent = changes ? `Apply ${plural(changes, "change")}` : "Apply";
     apply.toggleAttribute("disabled", !changes);
   };
-  list = createActionList({ root: dialog.querySelector("[data-initiative-settings]"), targets: [target], api: ctx.actionApi, drafts, groups: ["Initiative settings"], renderMarkdown: ctx.renderMarkdown ?? null, palette: true, batch: true, emptyText: "This initiative has no settings to change.", onRender: () => showCount() });
+  list = createActionList({ root: dialog.querySelector("[data-initiative-settings]"), targets: [target], api: ctx.actionApi, drafts, groups: ["Initiative settings"], renderMarkdown: ctx.renderMarkdown ?? null, palette: true, batch: true, readOnly, notice: !readOnly, emptyText: "This initiative has no settings to change.", onRender: () => showCount() });
   showCount();
   // A setting chosen from the jump palette opens the dialog at that setting.
   const focusAction = list.focusAction.bind(list);
@@ -428,7 +594,7 @@ function mountOverlays(container: any, data: any, ctx: any, endRoot: any) {
     list.discard();
     showCount();
   });
-  apply.addEventListener("click", async () => {
+  apply?.addEventListener("click", async () => {
     apply.toggleAttribute("disabled", true);
     if (await list.applyAll()) dialog.close?.();
     showCount();
@@ -446,11 +612,12 @@ export async function render(container: any, entity: any, ctx: any) {
   const mode = preference("initiative.view");
   const ids = { totals: `initiative-totals-${++headSequence}`, launch: `initiative-launch-${headSequence}` };
   const eyebrow = ["Initiative", item?.band ?? null, data.bandRank ? `#${data.bandRank}` : null].filter(Boolean).join(" · ");
-  const endRoot = setPageHead(container, { eyebrow, end: headControls(data, ctx, ids) }, ctx);
-  // The state, the intent, and the superseded note stand in the page head below the title, or at the top of the page when the page has no head.
-  const lines = headLines(data);
+  // The state stands in the eyebrow's row, and the intent and the superseded note below the title; without a page head all of them lead the page.
+  const head = hasPageHead(container);
+  const endRoot = setPageHead(container, { eyebrow, status: head ? stateBadge(item?.state ?? "unlisted") : "", end: headControls(data, ctx, ids) }, ctx);
+  const lines = headLines(data, !head);
   const lead = setPageSub(container, lines, ctx) ? "" : lines;
-  // Without a page head the run totals show in the page itself.
+  // Without a page head the run totals show in the page itself; a readable initiative shows them on its Runs tab instead.
   const totalsInPage = !endRoot && data.runTotals ? runTotalsHtml(data.runTotals.initiative, "initiative") : "";
   const top = `${lead}${shippedHistoryHtml(data.shippedHistory)}${item?.readyToShip && item.state !== "shipped" ? `<p class="chip-row">${badge("ready to ship", "success")}</p>` : ""}`;
   const finish = () => {
@@ -461,21 +628,41 @@ export async function render(container: any, entity: any, ctx: any) {
     applyWidths(container);
     bindLinks(container, ctx);
   };
+  const shaping = workItemSection(data, ctx);
   if (!data.exists) {
-    container.innerHTML = `${top}${facts(data, ctx)}${totalsInPage}${card("No slices yet", `<p>No initiative record exists yet.</p><p class="muted">Orchestration creates it when the initiative starts.</p>`, { eyebrow: "Envisioned" })}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+    const state = item?.state ?? "envisioned";
+    const noSlices = ["killed", "merged", "split"].includes(state) ? "" : card("No slices yet", state === "emerging"
+      ? `<p>No initiative record exists yet.</p><p class="muted">Design starts once a person confirms that it is ready.</p>`
+      : `<p>No initiative record exists yet.</p><p class="muted">Orchestration creates it when the initiative starts.</p>`, { eyebrow: state === "emerging" ? "Emerging" : "Envisioned" });
+    container.innerHTML = `${top}${shaping}${facts(data, ctx)}${totalsInPage}${noSlices}${overlays(data, ctx, ids, Boolean(endRoot))}`;
     finish();
     return;
   }
   if (!data.valid) {
     // An unreadable record that the roadmap does not list is no action target, so its page has no settings to show.
-    container.innerHTML = `${top}${facts(data, ctx)}${totalsInPage}${card("Invalid initiative record", `<ul class="diagnostic-list">${data.errors.map((error: any) => `<li class="is-blocking">${escapeHtml(error)}</li>`).join("")}</ul>`, { eyebrow: "Initiative record" })}${item ? overlays(data, ctx, ids, Boolean(endRoot)) : ""}`;
+    container.innerHTML = `${top}${shaping}${facts(data, ctx)}${totalsInPage}${card("Invalid initiative record", `<ul class="diagnostic-list">${data.errors.map((error: any) => `<li class="is-blocking">${escapeHtml(error)}</li>`).join("")}</ul>`, { eyebrow: "Initiative record" })}${item ? overlays(data, ctx, ids, Boolean(endRoot)) : ""}`;
     finish();
     return;
   }
   const counts = data.derived.counts;
   const summary = `${plural(data.derived.leaves.length, "leaf slice")} · ${counts.done} done · ${counts["in-progress"]} in progress · ${counts.blocked} blocked`;
   const toolbar = `<div class="initiative-toolbar"><prism-segmented label="View" value="${escapeHtml(mode)}" data-initiative-mode>${MODES.map(([value, label]) => `<span value="${value}">${label}</span>`).join("")}</prism-segmented>${frontier(data, ctx)}</div>`;
-  container.innerHTML = `${top}${sliceProgress(data)}${facts(data, ctx)}${totalsInPage}${toolbar}<div data-initiative-body></div>${overlays(data, ctx, ids, Boolean(endRoot))}`;
+  const tab = TABS.some(([value]) => value === ctx.state.initiativeTab) ? ctx.state.initiativeTab : "slices";
+  const panes: Record<string, string> = {
+    slices: `${toolbar}<div data-initiative-body></div>`,
+    design: '<prism-spinner label="Loading the design"></prism-spinner>',
+    views: '<prism-spinner label="Loading the views"></prism-spinner>',
+    runs: runsPane(data)
+  };
+  container.innerHTML = `${top}${shaping}${sliceProgress(data)}${facts(data, ctx)}${tabsHtml(tab, data.derived.leaves.length)}${TABS.map(([value, label]) => `<div class="initiative-tab-pane" role="tabpanel" aria-label="${label}" data-initiative-pane="${value}"${value === tab ? "" : " hidden"}>${panes[value]}</div>`).join("")}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+  const drawRoot = mountRootPanes(container, data, ctx);
+  container.querySelector("[data-initiative-tabs]")?.addEventListener("prism-select", (event: any) => {
+    const value = event.detail?.value;
+    if (event.target !== event.currentTarget || !TABS.some(([known]) => known === value)) return;
+    ctx.state.initiativeTab = value;
+    for (const pane of container.querySelectorAll("[data-initiative-pane]")) pane.hidden = pane.dataset.initiativePane !== value;
+    void drawRoot(value);
+  });
   const body = container.querySelector("[data-initiative-body]");
   if (mode === "graph") await graph(body, data, ctx);
   else if (mode === "list") body.innerHTML = card("Slice tree", `<ul class="slice-outline root">${tree(data, data.derived.root, 0, ctx)}</ul>`, { eyebrow: summary });
@@ -486,4 +673,5 @@ export async function render(container: any, entity: any, ctx: any) {
     ctx.rerender();
   });
   finish();
+  await drawRoot(tab);
 }

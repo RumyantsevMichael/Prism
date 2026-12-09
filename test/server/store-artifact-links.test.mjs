@@ -7,7 +7,7 @@ import { artifactKinds, parseWorkflowConfig } from "../../dist/server/workflow/w
 import { git, isolateGit, networkStore, place, requirementFile, server, startApp, storeCheckout, workspaceId, writeArtifact } from "./fixtures/workspace-view.mjs";
 import { launch, settle, skip } from "./fixtures/kit-browser.mjs";
 
-// A workspace page's store artifacts: one comment target per artifact, the server's links agreeing with the page's renderer, and a palette that lists each store artifact once by scope.
+// A workspace page's store artifacts: one note target per artifact, the server's links agreeing with the page's renderer, and a palette that lists each store artifact once by scope.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -38,14 +38,14 @@ test("an artifact target names a store artifact only under the label of the scop
     const listed = await actions(alias);
     assert.equal(listed.status, 404, `${alias}: ${listed.body}`);
     assert.equal(listed.json.code, "unknown_target", alias);
-    const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "artifact.comment", target: alias, input: { line: "1", text: "Under another label" }, revision: "0" });
-    assert.notEqual(applied.status, 200, `${alias} takes no comment: ${applied.body}`);
+    const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "note.write", target: alias, input: { block: "0", text: "Under another label", mentions: "[]" }, revision: "0" });
+    assert.notEqual(applied.status, 200, `${alias} takes no note: ${applied.body}`);
   }
   const target = "artifact:api:requirements/billing.md";
   const listed = await actions(target);
   assert.equal(listed.status, 200, listed.body);
-  const action = listed.json.actions.find((item) => item.id === "artifact.comment");
-  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "artifact.comment", target, input: { line: "1", text: "Looks right" }, revision: action.revision });
+  const action = listed.json.actions.find((item) => item.id === "note.write");
+  const applied = await prism.post(`/w/${id}/api/actions/apply`, { action: "note.write", target, input: { block: "0", text: "Looks right", mentions: "[]" }, revision: action.revision });
   assert.equal(applied.status, 200, applied.body);
   const component = await actions("artifact:api/billing:requirements/totals.md");
   assert.equal(component.status, 200, component.body);
@@ -110,4 +110,26 @@ test("the palette lists each store artifact once, follows the scope filter, and 
   };
   assert.deepEqual(await rows(null), ["api", "web"], "each scope's shared.md is one row that names its scope");
   assert.deepEqual(await rows("web"), ["web"], "the scope filter narrows every palette entry");
+});
+
+test("a link of a workspace artifact names the artifact that one repository scope holds, a component's link finds its repository's artifact, and several holders render as ambiguous", () => {
+  const kinds = artifactKinds(parseWorkflowConfig(""));
+  const held = new Set(["repositories/api/adrs/billing.md", "repositories/api/requirements/shared.md", "repositories/web/requirements/shared.md", "repositories/api/requirements/billing.md"]);
+  const has = (location) => held.has(location);
+  const scopes = [{ kind: "workspace", label: "workspace" }, { kind: "repository", repository: "api", label: "api" }, { kind: "repository", repository: "web", label: "web" }];
+  const plan = "[decision](../../ADRs/billing.md) and [shared](../../requirements/shared.md#2) and [gone](../../requirements/gone.md)\n";
+  const links = resolveLinks({ content: plan, location: "plans/billing/slice.md", kinds, has, scopes });
+  assert.deepEqual(links.map((link) => [link.target, link.resolved, link.reason ?? null]), [
+    ["store:repositories/api/adrs/billing.md", true, null],
+    [null, false, "ambiguous"],
+    [null, false, null]
+  ]);
+  assert.deepEqual(links[1].candidates, ["repositories/api/requirements/shared.md", "repositories/web/requirements/shared.md"]);
+  assert.equal(resolveLinks({ content: plan, location: "plans/billing/slice.md", kinds, has })[0].resolved, false, "without the store's scopes a workspace link looks only in the workspace scope");
+  const component = resolveLinks({ content: "[billing](billing.md)\n", location: "repositories/api/components/pay/requirements/totals.md", kinds, has, scopes });
+  assert.equal(component[0].target, "store:repositories/api/requirements/billing.md", "a component's link finds its repository's artifact before any other scope");
+  const html = renderText("store:plans/billing/slice.md", plan, { links: linkTargets(links), isKnown: () => false });
+  assert.equal((html.match(/data-link="ambiguous"/g) ?? []).length, 1);
+  assert.match(html, /names an artifact that several scopes hold: repositories\/api\/requirements\/shared\.md, repositories\/web\/requirements\/shared\.md/);
+  assert.equal((html.match(/data-link="unresolved"/g) ?? []).length, 1);
 });

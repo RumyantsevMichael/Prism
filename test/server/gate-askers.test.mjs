@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { mkdtemp, realpath } from "node:fs/promises";
 import os from "node:os";
-import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, filesBelow, get, result } from "./fixtures/gate-askers.mjs";
+import { CLAUDE_CLIENT, CLAUDE_SESSION, CLOUD_ACCOUNT, CLOUD_ASKER_ENV, CLOUD_SESSION, CODEX_CLIENT, CODEX_SESSION, INITIATIVE, MACHINE, askGate, askerFixture, askerServer, answer, card, filesBelow, get, result } from "./fixtures/gate-askers.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §1, §2, §3, §4, §5, §6, §9.
@@ -11,7 +11,6 @@ import { settled } from "./fixtures/wait.mjs";
 // Prism records with each gate the session that asked it, keeps that session's id on its machine only, and shows on the gate's
 // card who asked and whether that session waits, is open, is not running, or is in a state Prism cannot tell.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const CHECKOUT = (root) => `${path.basename(root)}/main`;
 const OLD_GATE_KEYS = new Set(["id", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "askedAt", "standing", "answer"]);
 const askerOf = (review, id, accept = (asker) => asker !== undefined) => settled(async () => (await card(review, id))?.asker, accept);
@@ -23,19 +22,22 @@ async function claudeAsked(t, options = {}) {
   return { s, server, id, review: await s.page() };
 }
 
-test("clauses 1, 2, 6: a gate that a Claude Code session asks names its harness, machine, and checkout on its card", { skip: posixOnly }, async (t) => {
+test("clauses 1, 2, 6: a gate that a Claude Code session asks names its harness, machine, and checkout on its card", async (t) => {
   const { s, server, id, review } = await claudeAsked(t);
   const asker = await askerOf(review, id);
+  const record = filesBelow(s.root).find((entry) => entry.file.endsWith(path.join("askers", `${id}.json`)));
+  const { askedAt } = JSON.parse(record.text);
+  assert.ok(!Number.isNaN(Date.parse(askedAt)), "the shared asker record names when it asked");
   assert.deepEqual({ ...asker, state: undefined, reason: undefined, reach: undefined, wake: undefined }, {
     known: true, harness: "Claude Code", machine: MACHINE, checkout: CHECKOUT(s.root), cloud: false, launched: false, thisMachine: true,
-    state: undefined, reason: undefined, reach: undefined, wake: undefined
+    state: undefined, reason: undefined, reach: undefined, wake: undefined, askedAt, session: null, accountKnown: null
   });
   const state = result(await server.call("get_coordination_state", { initiative: INITIATIVE }));
   const gate = state.state.pending.find((item) => item.id === id);
   assert.deepEqual(Object.keys(gate).filter((key) => !OLD_GATE_KEYS.has(key)), [], "the gate record keeps only the fields that earlier releases know");
 });
 
-test("clause 2: a gate that a Codex session asks names Codex, and one asked by another harness names that harness", { skip: posixOnly }, async (t) => {
+test("clause 2: a gate that a Codex session asks names Codex, and one asked by another harness names that harness", async (t) => {
   const s = await askerFixture(t);
   const codex = await askerServer(t, s, { client: CODEX_CLIENT, meta: { sessionId: CODEX_SESSION } });
   const other = await askerServer(t, s, { client: { name: "gemini-cli", title: "Gemini CLI", version: "1.0.0" } });
@@ -47,15 +49,19 @@ test("clause 2: a gate that a Codex session asks names Codex, and one asked by a
   assert.deepEqual([asker.harness, asker.state, asker.reason], ["Gemini CLI", "unknown", "Prism cannot tell whether a Gemini CLI session is open."]);
 });
 
-test("clauses 2, 7: a gate that a cloud session asks is marked as a cloud session whose state Prism cannot tell", { skip: posixOnly }, async (t) => {
+test("clauses 2, 7: a gate that a cloud session asks is marked as a cloud session whose state Prism cannot tell", async (t) => {
   const s = await askerFixture(t);
-  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: CLOUD_SESSION } });
+  const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: CLOUD_ASKER_ENV });
   const id = await askGate(server);
   const asker = await askerOf(await s.page(), id);
   assert.deepEqual([asker.cloud, asker.state, asker.reason], [true, "unknown", "Prism cannot tell whether a cloud session is open."]);
+  // The shared record names the Claude account that started the cloud session, which only a wake reads, and the card names none.
+  const record = filesBelow(s.root).find((entry) => entry.file.endsWith(path.join("askers", `${id}.json`)));
+  assert.deepEqual(JSON.parse(record.text).cloud, { kind: "claude-code-web", id: CLOUD_SESSION, account: CLOUD_ACCOUNT });
+  assert.ok(!JSON.stringify(await card(await s.page(), id)).includes(CLOUD_ACCOUNT), "the Attention item names no account");
 });
 
-test("clause 3: the session id stays in this machine's review app folder and out of every shared record and tool result", { skip: posixOnly }, async (t) => {
+test("clause 3: the session id stays in this machine's review app folder and out of every shared record and tool result", async (t) => {
   const { s, server, id, review } = await claudeAsked(t);
   await askerOf(review, id);
   const codex = await askerServer(t, s, { client: CODEX_CLIENT, meta: { sessionId: CODEX_SESSION } });
@@ -70,15 +76,15 @@ test("clause 3: the session id stays in this machine's review app folder and out
   assert.ok(!attention.includes(CLAUDE_SESSION), "the Attention item names no session id");
 });
 
-test("clauses 4, 6, 7: a gate with no recorded asker shows an unknown asker", { skip: posixOnly }, async (t) => {
+test("clauses 4, 6, 7: a gate with no recorded asker shows an unknown asker", async (t) => {
   const s = await askerFixture(t);
   const { updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
   const created = await updateCoordinationState({ projectRoot: s.root, initiative: INITIATIVE, expectedRevision: null, changes: { gateOperations: [{ op: "ask", kind: "assistance", question: "Install the signing key.", context: "Signing needs a key that only you can add.", artifacts: [] }] } });
   const asker = await askerOf(await s.page(), created.openedGates[0].id);
-  assert.deepEqual(asker, { known: false, harness: null, machine: null, checkout: null, cloud: false, launched: false, thisMachine: false, state: "unknown", reason: "Prism has no record of the session that asked this question.", reach: null, wake: null });
+  assert.deepEqual(asker, { known: false, harness: null, machine: null, checkout: null, cloud: false, launched: false, thisMachine: false, state: "unknown", reason: "Prism has no record of the session that asked this question.", reach: null, wake: null, askedAt: null, session: null, accountKnown: null });
 });
 
-test("clauses 6, 7: a gate asked on another machine shows that Prism can tell its state only there", { skip: posixOnly }, async (t) => {
+test("clauses 6, 7: a gate asked on another machine shows that Prism can tell its state only there", async (t) => {
   const s = await askerFixture(t);
   const elsewhere = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-other-machine-")));
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION }, app: elsewhere });
@@ -87,7 +93,7 @@ test("clauses 6, 7: a gate asked on another machine shows that Prism can tell it
   assert.deepEqual([asker.thisMachine, asker.state, asker.reason], [false, "unknown", `It ran on ${MACHINE}; Prism can tell whether it is open only there.`]);
 });
 
-test("clause 7: a Claude Code asker is open while claude agents --json lists its id, and not running otherwise", { skip: posixOnly }, async (t) => {
+test("clause 7: a Claude Code asker is open while claude agents --json lists its id, and not running otherwise", async (t) => {
   const { s, id, review } = await claudeAsked(t);
   await s.setAgentsOpen([CLAUDE_SESSION]);
   let asker = await askerOf(review, id, (value) => value?.state === "open");
@@ -98,7 +104,7 @@ test("clause 7: a Claude Code asker is open while claude agents --json lists its
   assert.deepEqual([asker.state, asker.reason, asker.reach], ["not-running", null, null]);
 });
 
-test("clause 7: a failing or missing claude leaves the state unknown with the reason", { skip: posixOnly }, async (t) => {
+test("clause 7: a failing or missing claude leaves the state unknown with the reason", async (t) => {
   const { s, id, review } = await claudeAsked(t);
   await s.setAgents({ code: 3, stderr: "agents: not signed in" });
   const asker = await askerOf(review, id, (value) => value?.state === "unknown");
@@ -110,7 +116,7 @@ test("clause 7: a failing or missing claude leaves the state unknown with the re
   assert.deepEqual([shown.state, shown.reason], ["unknown", "Claude Code was not found: no claude executable on PATH."]);
 });
 
-test("clause 7: a Codex asker is open while its thread writer lock exists", { skip: posixOnly }, async (t) => {
+test("clause 7: a Codex asker is open while its thread writer lock exists", async (t) => {
   const s = await askerFixture(t);
   const server = await askerServer(t, s, { client: CODEX_CLIENT, meta: { sessionId: CODEX_SESSION } });
   const id = await askGate(server);
@@ -121,7 +127,7 @@ test("clause 7: a Codex asker is open while its thread writer lock exists", { sk
   assert.equal((await askerOf(review, id, (value) => value?.state === "not-running")).state, "not-running");
 });
 
-test("clauses 5, 7: a gate reads waiting while a wait holds it, and the hold ends with the wait", { skip: posixOnly }, async (t) => {
+test("clauses 5, 7: a gate reads waiting while a wait holds it, and the hold ends with the wait", async (t) => {
   const { s, server, id, review } = await claudeAsked(t);
   await s.setAgentsOpen([CLAUDE_SESSION]);
   const wait = server.start("wait_for_user_gate", { initiative: INITIATIVE, gateId: id, maxWaitMinutes: 5 });
@@ -131,7 +137,7 @@ test("clauses 5, 7: a gate reads waiting while a wait holds it, and the hold end
   assert.equal((await askerOf(review, id, (value) => value?.state === "open")).state, "open", "the session is open but no longer waits");
 });
 
-test("clauses 5, 7: a hold whose wait stopped renewing lapses after its lease", { skip: posixOnly }, async (t) => {
+test("clauses 5, 7: a hold whose wait stopped renewing lapses after its lease", async (t) => {
   const s = await askerFixture(t);
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, PRISM_GATE_HOLD_MS: "3000" } });
   const id = await askGate(server);
@@ -144,14 +150,14 @@ test("clauses 5, 7: a hold whose wait stopped renewing lapses after its lease", 
   assert.equal(lapsed.state, "not-running");
 });
 
-test("clause 8: an open asker that no wait holds tells the person how to reach it", { skip: posixOnly }, async (t) => {
+test("clause 8: an open asker that no wait holds tells the person how to reach it", async (t) => {
   const { s, id, review } = await claudeAsked(t);
   await s.setAgentsOpen([CLAUDE_SESSION]);
   const asker = await askerOf(review, id, (value) => value?.state === "open");
   assert.equal(asker.reach, "Prism cannot reach this session, because no wait holds the question. Send any message in that Claude Code session, and it reads the answer.");
 });
 
-test("clause 6: an answered gate keeps its asker on its card in Answered", { skip: posixOnly }, async (t) => {
+test("clause 6: an answered gate keeps its asker on its card in Answered", async (t) => {
   const { id, review } = await claudeAsked(t);
   const answered = await answer(review, id);
   assert.equal(answered.status, 200, answered.text);

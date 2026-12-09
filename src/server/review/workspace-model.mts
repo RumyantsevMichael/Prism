@@ -7,25 +7,24 @@ import { pendingRequests } from "../session/permission-requests.mjs";
 import { listLaunches } from "../session/launched-sessions.mjs";
 import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
-import { isLive, parseClaim } from "../workflow/slice-claims.mjs";
+import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { DISPLAY_BANDS, readRoadmap } from "../workflow/roadmap.mjs";
+import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
+import { getWorkItemFacts } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
 import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
-import { lastChangeMapDerivation, startChangeMapDerivation } from "../conservation/derived-change-map.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
-import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
+import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, questionGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
-import { ARTIFACT_FORMATS } from "../workflow/artifact-formats.mjs";
-import { entriesFor, recommendedChoice, statementMap } from "../workflow/format-migrations.mjs";
-import { RUN_ID, allRuns, followedRun, followingRun, readRun, shownRun } from "../workflow/migration-runs.mjs";
+import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
+import { allRuns, followedRun, groupStates, questionPoints, takesAnswers } from "../workflow/migration-runs.mjs";
 import { recordChanges } from "./record-changes.mjs";
 import { relativeLinkTargets } from "./artifact-links.mjs";
 import { shippedActionReason, shippedDecision, shippedHistory, shippedHistoryLabel } from "../workflow/shipped-history.mjs";
@@ -310,7 +309,7 @@ function reviewSummary(review: any) {
 
 const COORDINATION_FILES = new Set(["initiative.md"]);
 
-// A slice's human documents sit in its plans folder; its review and change map are records under .prism.
+// A slice's human documents sit in its plans folder; its review is a record under .prism.
 async function sliceArtifacts(root: string, directory: string, slices: any, slug: string, id: string) {
   const folder = sliceFolder(directory, slices, slug);
   const files: any[] = [];
@@ -327,12 +326,10 @@ async function sliceArtifacts(root: string, directory: string, slices: any, slug
       review = { path: reviewPath, invalid: true };
     }
   }
-  const changeMap = await recordFile(root, { kind: "change-map", initiative: id, slice: slug });
   return {
     folder,
     files,
     narrative: files.includes(`${folder}/slice.md`) ? `${folder}/slice.md` : null,
-    changeMap: (await isFile(root, changeMap)) ? changeMap : null,
     review
   };
 }
@@ -377,10 +374,12 @@ async function computeRoadmapView(projectRoot: string) {
   } catch (error) {
     return { config: { paths: config.paths, diagnostics: config.diagnostics }, error: error.message, bands: DISPLAY_BANDS, items: [], unlisted: await initiativeFolders(projectRoot) };
   }
-  const { resolved, loaded, derived } = roadmap;
+  const { resolved, loaded } = roadmap;
   const record = loaded.record;
   const items = [];
   if (loaded.valid && record) {
+    // Each entry is a work item: its stage and unmet readiness conditions come as get_roadmap derives them, with an emerging entry's state emerging.
+    const derived = await withWorkItems(resolved.root, resolved.config, record.initiatives, roadmap.derived);
     for (const [index, item] of record.initiatives.entries()) {
       const facts = derived[index];
       items.push({
@@ -400,6 +399,7 @@ async function computeRoadmapView(projectRoot: string) {
         requiredBy: record.initiatives.filter((other: any) => other.requires.includes(item.id)).map((other: any) => other.id),
         rationale: item.rationale ?? null,
         decision: item.decision,
+        workItem: facts.workItem ?? null,
         findings: await initiativeFindings(projectRoot, config, item.id),
         ...sliceFacts(await claimedSlices(projectRoot, item.id))
       });
@@ -459,7 +459,7 @@ async function withExpiredClaims(projectRoot: string, id: string, read: any) {
     const { claim }: any = parseClaim(slice, bytes);
     if (!claim || isLive(claim as any, now) || !Object.hasOwn(slices, slice) || slices[slice].claim) continue;
     copy ??= { ...slices };
-    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...(claim.host ? { host: claim.host } : {}), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
+    copy[slice] = { ...slices[slice], expiredClaim: { holder: claim.holder, label: claim.label, ...shownClaimFacts(claim), ...(claim.model ? { model: claim.model } : {}), ...sessionFields(claim), activity: claim.activity, claimedAt: claim.claimedAt, expiresAt: claim.expiresAt } };
   }
   return copy ? { ...read, loaded: { ...read.loaded, record: { ...read.loaded.record, slices: copy } } } : read;
 }
@@ -470,7 +470,7 @@ function sliceClaims(slices: any, { holders = false }: any = {}) {
   for (const [slug, slice] of Object.entries<any>(slices ?? {})) {
     const claim = slice?.claim ?? slice?.expiredClaim;
     if (!claim || typeof claim.label !== "string") continue;
-    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
+    claims.push({ slug, sliceTitle: slice.title ?? slug, ...(holders ? { holder: typeof claim.holder === "string" ? claim.holder : null } : {}), label: claim.label, host: typeof claim.host === "string" ? claim.host : null, client: typeof claim.client === "string" ? claim.client : null, model: typeof claim.model === "string" ? claim.model : null, ...keptSession(claim), activity: claim.activity === "design" ? "design" : "implementation", claimedAt: claim.claimedAt ?? null, renewedAt: claim.renewedAt ?? null, expiresAt: claim.expiresAt ?? null, expired: !slice.claim });
   }
   return claims;
 }
@@ -484,7 +484,7 @@ function slicePhase(slice: any): any {
 function sliceFacts(slices: any) {
   const entries = Object.entries<any>(slices ?? {});
   const parents = new Set(entries.map(([, slice]) => slice?.parent).filter((parent) => typeof parent === "string"));
-  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, ...slicePhase(slice) })) };
+  return { claims: sliceClaims(slices), slices: entries.filter(([slug]) => !parents.has(slug)).map(([slug, slice]) => ({ slug, title: typeof slice?.title === "string" && slice.title ? slice.title : slug, ...slicePhase(slice) })) };
 }
 
 // The slices of an initiative with their live and lapsed claims, or null when the record cannot be read.
@@ -539,6 +539,9 @@ async function computeInitiativeView(projectRoot: string, id: string) {
     relatedTitles: relatedTitles(roadmap, id),
     // A superseded initiative's page names the initiative that superseded it by its title.
     supersededBy: supersedingItem(roadmap, id),
+    workItem: await initiativeWorkItem(projectRoot, roadmap, id),
+    // A merged or split item's page names the items it went into by their titles.
+    closedInto: closedInto(roadmap, id),
     exists: loaded.exists,
     valid: loaded.valid,
     errors: loaded.errors,
@@ -552,6 +555,28 @@ async function computeInitiativeView(projectRoot: string, id: string) {
   };
 }
 
+// The roadmap entry's work item as get_work_item reads it, without the comments and notes the page does not show, for the page's shaping record, cited artifacts, and unmet readiness conditions,
+// or null when the initiative has no roadmap entry; an unreadable record is reported on the page with its problem.
+async function initiativeWorkItem(projectRoot: string, roadmap: any, id: string) {
+  if (!roadmap.items.some((item: any) => item.id === id)) return null;
+  try {
+    const { stage, unmet, revision, record, requirements, cited, proposal } = await getWorkItemFacts(projectRoot, id);
+    // The titles of the other items that cite its artifacts, so the page names them rather than their ids.
+    const citing = new Set(cited.flatMap((entry: any) => entry.citedBy));
+    const titles = Object.fromEntries(roadmap.items.filter((other: any) => citing.has(other.id)).map((other: any) => [other.id, other.title]));
+    return { stage, unmet, revision, record, requirements, cited, proposal, titles };
+  } catch (error) {
+    return { stage: null, unmet: [], revision: null, record: null, requirements: [], cited: [], proposal: null, titles: {}, problem: { code: error?.code ?? "work_item_unreadable", message: error?.message ?? String(error) } };
+  }
+}
+
+function closedInto(roadmap: any, id: string) {
+  const decision = roadmap.items.find((item: any) => item.id === id)?.decision;
+  if (decision?.kind !== "merged" && decision?.kind !== "split") return [];
+  const ids = decision.kind === "merged" ? [decision.into] : Array.isArray(decision.into) ? decision.into : [];
+  return ids.filter((other: any) => typeof other === "string").map((other: string) => ({ id: other, title: roadmap.items.find((item: any) => item.id === other)?.title ?? other }));
+}
+
 function supersedingItem(roadmap: any, id: string) {
   const decision = roadmap.items.find((item: any) => item.id === id)?.decision;
   if (decision?.kind !== "superseded" || !decision.by) return null;
@@ -559,21 +584,10 @@ function supersedingItem(roadmap: any, id: string) {
   return { id: decision.by, title: by?.title ?? decision.by };
 }
 
-// A designed slice's change map is derived from its verified result; opening the slice starts a derivation the server has not finished yet.
-async function derivedChangeMapState(projectRoot: string, id: string, slug: string, design: any, verification: any) {
-  if (!design?.baselineId || !verification?.passed || !verification.snapshotId || verification.designAcceptedAt !== design.acceptedAt) return null;
-  const source = await readText(projectRoot, await recordFile(projectRoot, { kind: "change-map", initiative: id, slice: slug }));
-  let document = null;
-  try { document = source === null ? null : parseStoreJson(source); }
-  catch { return { derived: false }; }
-  if (document && !document.derived) return { derived: false };
-  if (document?.derived?.runId === verification.id) return { derived: true, runId: verification.id, document };
-  const key = { projectRoot, initiative: id, slice: slug };
-  const last = lastChangeMapDerivation(key);
-  if (last?.runId === verification.id && last.status === "empty") return { derived: true, empty: true, runId: verification.id };
-  if (last && ["failed", "unavailable"].includes(last.status)) return { derived: true, failed: last.reason ?? last.status };
-  startChangeMapDerivation(key);
-  return { derived: true, pending: true, runId: verification.id };
+// The files a passing run of the slice's accepted design recorded against the slice's start content, which the design's planned changes are read against, or null.
+function verifiedFiles(design: any, verification: any) {
+  if (!design?.acceptedAt || !verification?.passed || verification.designAcceptedAt !== design.acceptedAt || verification.filesFrom !== "start-content" || verification.filesTruncated || !Array.isArray(verification.files)) return null;
+  return { files: verification.files, frozen: (design.frozenTests ?? []).map((test: any) => test.path) };
 }
 
 // A design claim on a scope covers every slice below it, while only the scope carries the claim.
@@ -678,7 +692,6 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
   const latest = await latestVerification(projectRoot, id, slug).catch(() => null);
   // A failing name links to the frozen test that names it, where exactly one does.
   const verification = latest?.failing?.length ? { ...latest, failingLinks: await failingTestLinks(projectRoot, id, slug, latest.failing).catch(() => []) } : latest;
-  const { document: changeMapDocument, ...changeMap } = await derivedChangeMapState(projectRoot, id, slug, slice.design, verification) ?? {};
   const totals = await loadInitiativeRunTotals(projectRoot, initiative);
   // A failed read has no slice entries, and its initiative total is every measure unavailable.
   const runTotals = totals === null ? null
@@ -698,12 +711,39 @@ export async function loadSliceView(projectRoot: string, id: string, slug: strin
     artifacts: initiative.slices[slug],
     verification,
     code: await verifiedCode(projectRoot, id, slug).catch(() => null),
-    changeMap: Object.keys(changeMap).length ? changeMap : null,
-    designView: await loadDesignView(projectRoot, id, slug, { changeMap: changeMapDocument ?? null, units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
+    designView: await loadDesignView(projectRoot, id, slug, { verified: verifiedFiles(slice.design, verification), units: await readPublishedUnits(projectRoot, ...(intelligenceDirectories ? [intelligenceDirectories] : [])).catch(() => null) }).catch(() => null),
     titles: Object.fromEntries(Object.entries<any>(initiative.record.slices).map(([key, value]) => [key, value.title])),
     views: await loadSliceViews(projectRoot, initiative, slug).catch(() => ({ own: [], slices: [], without: [] })),
+    requirements: await sliceRequirements(projectRoot, slice.requirements ?? []).catch((): any[] => []),
     runTotals
   };
+}
+
+// The requirements a slice builds, one entry per requirements file in the order the slice cites them: the file's title and each cited section's
+// number, title, pattern, and statement; a reference without an anchor cites every numbered section, and a file that cannot be read keeps its numbers alone.
+async function sliceRequirements(projectRoot: string, references: string[]) {
+  const files = new Map<string, Set<number> | null>();
+  for (const reference of references ?? []) {
+    const [file, anchor] = String(reference).split("#");
+    if (!files.has(file)) files.set(file, new Set());
+    if (!anchor || !/^\d+$/.test(anchor)) files.set(file, null);
+    else files.get(file)?.add(Number(anchor));
+  }
+  return Promise.all([...files].map(async ([file, numbers]) => {
+    const text = await readArtifactText(projectRoot, file).catch((): null => null);
+    const outline = text === null ? null : requirementOutline(text);
+    const sections = outline?.sections ?? [];
+    const cited = numbers === null ? sections.map((section: any) => section.number) : [...numbers];
+    return {
+      file,
+      title: outline?.title ?? null,
+      readable: outline !== null,
+      requirements: cited.map((number) => {
+        const section: any = sections.find((entry: any) => entry.number === number);
+        return section ? { number, title: section.title, pattern: section.pattern, text: section.requirement, disposition: section.disposition } : { number, title: null, pattern: null, text: null, disposition: null };
+      })
+    };
+  }));
 }
 
 // A slice's presence line, such as "in progress in feature-x on vm, not pushed", which names where work is without showing any of it.
@@ -973,8 +1013,57 @@ export async function loadAttention(projectRoot: string) {
   // A run's question waits on the person as a gate does, so it counts among the questions that the rail and a background tab's notification count.
   const questions = runs.needsYou.filter((item: any) => item.type === "migration-question").length;
   // Who asked each gate, and in what state that session is, is read again at each request, since a hold lapses and a session opens or ends at any time.
-  const [launched, answered] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((listed) => withAskers(projectRoot, listed)), withAskers(projectRoot, attention.answered)]);
-  return { ...attention, needsYou: [...runs.needsYou, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + questions + permissions.length };
+  const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
+  // The answers that this computer's target names and one of the person's computers sent are continued here, apart from the listing.
+  continueTargetedInBackground(projectRoot, listed);
+  // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions,
+  // as does a teammate's answer to the person's own gate that waits with no target, which starts nothing until the person continues it;
+  // a teammate's answer to a teammate's gate stays answered.
+  const failed = listed.filter((item: any) => item?.type === "gate" && needsPerson(item));
+  const answered = listed.filter((item: any) => !failed.includes(item));
+  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+}
+
+// Whether an answered gate waits on the person: its continuation failed, or a teammate answered the person's own gate and the answer waits with no target.
+function needsPerson(item: any) {
+  const continuation = item.continuation;
+  if (!continuation) return false;
+  if (continuation.teammate && item.deliver?.own === false) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
+
+// Continues, apart from the request that listed them, each answered gate whose continuation waits for this computer; each gate runs
+// at most once at a time, and a failure leaves its record for the next look.
+const targetedRuns = new Map<string, Promise<unknown>>();
+function continueTargetedInBackground(projectRoot: string, items: any[]) {
+  for (const item of items) {
+    if (item?.type !== "gate" || item.continuation?.state !== "pending" || !item.continuation.target?.thisMachine) continue;
+    const reference = typeof item.target === "string" && item.target.startsWith("note-gate:") ? item.target : item.kind === "approval" ? `approval:${item.id}` : typeof item.initiative?.id === "string" ? `gate:${item.initiative.id}/${item.id}` : null;
+    if (!reference) continue;
+    const key = `${projectRoot}\n${reference}`;
+    if (targetedRuns.has(key)) continue;
+    const run = import("../workflow/actions.mjs").then(({ continueTargeted }) => continueTargeted({ projectRoot, reference })).catch(() => {}).finally(() => targetedRuns.delete(key));
+    targetedRuns.set(key, run);
+  }
+}
+
+// After a sync of a project's record store that reached its remote, Attention is listed again apart from any page, so the answers the
+// sync brought for this computer continue; a sync that did not reach the remote brought nothing, and a look after it would claim and
+// put back the same answer after every sync that its own writes schedule, so the next look waits for a sync that reaches the remote or a listing.
+const syncScans = new Set<string>();
+const REACHED_REMOTE = new Set(["ok", "conflicts"]);
+export function continueAfterSync(projectRoot: string, base: string, status: { state?: string } | null) {
+  if (!REACHED_REMOTE.has(status?.state ?? "") || syncScans.has(projectRoot)) return;
+  syncScans.add(projectRoot);
+  import("../workflow/store-artifacts.mjs")
+    .then(({ storeSyncBase }) => storeSyncBase(projectRoot))
+    .then(async (store: any) => {
+      if (!store || path.resolve(store.base) !== path.resolve(base)) return;
+      await loadAttention(projectRoot);
+    })
+    .catch(() => {})
+    .finally(() => syncScans.delete(projectRoot));
 }
 
 /**
@@ -999,145 +1088,126 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
 }
 
 /**
- * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake },
- * read from the gate's shared asker record and, for a session of this machine, from its kept session; no field names a session id.
+ * Each gate item with its asker: { known, harness, machine, checkout, cloud, launched, thisMachine, state, reason, reach, wake, askedAt, session, accountKnown },
+ * read from the gate's shared asker record and, for a session of this machine, from its kept session; only session, the link that opens a cloud asker, carries
+ * that cloud session's id in its url, and no other field names a session id;
+ * and its continuation: { kind, state, reason, at, machine, thisMachine, target, teammate, by } from its shared continuation record, where
+ * target is { kind, machine, thisMachine } or null, teammate whether the answer is not this computer's, and by the answer's author, or null without one,
+ * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
+ * is only recorded for the person whose session asked, and { own: true, note: null } for every other gate.
  */
 async function withAskers(projectRoot: string, items: any[]) {
   if (!items.some((item) => item?.type === "gate")) return items;
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
+  const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
+  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
+  const { sessionLinkView } = await import("../session/session-links.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
+  const machine = await thisMachine().then((own) => own.id, () => null);
+  const account = await thisClaudeAccount().catch(() => null);
   // The latest wake that this machine sent for each gate, which only this machine's review app folder holds.
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
     if (item?.type !== "gate") return item;
-    const key = item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return item;
-    const target = key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
+    // A question at a block keeps its asker and continuation as an approval gate does, under its own note-gate target.
+    const question = typeof item.target === "string" && item.target.startsWith("note-gate:");
+    const key = question ? { gate: item.id, target: item.target } : item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
+    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
+    const target = question ? item.target : key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
     const thisMachine = read.known && own !== null;
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null };
-    return { ...item, asker };
+    // When it asked, the link that opens its cloud session, and whether its record names the Claude account that started that session.
+    const details = { askedAt: read.askedAt, session: sessionLinkView(read.cloudLink), accountKnown: read.cloud ? read.cloudAccount !== null : null };
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
+    const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
+    // The answer's author is named by its history entry, which the answer on the gate repeats.
+    const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
+    // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
+    const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null } };
   }));
 }
 
 /**
- * The format migration runs that Attention lists, read at each request since a run moves on its own: each run that asks its question and each failed run
- * that no later run follows need the person, and each run that waits for a host is a problem to watch. A project whose runs cannot be read lists none.
+ * The format migration runs that Attention lists, read at each request since a run moves on its own: one item for each group of linked migrations
+ * of a run that asks or continues and that holds an open point, counting only its open points; one for each group of a failed or partly applied run
+ * that no later run follows whose migrations did not apply, with the run's files that no migration names as one more such group; and each run that waits
+ * for a host is a problem to watch. Each group names every file it reads or writes, so its item opens those files' pages and never a page of the run.
+ * A project whose runs cannot be read lists none.
  */
 async function runItems(projectRoot: string) {
   const runs = await allRuns(projectRoot).catch((): any[] => []);
   const needsYou: any[] = [];
   const watch: any[] = [];
   for (const run of [...runs].reverse()) {
-    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null, files: run.set.artifacts.length };
-    if (run.status === "asking") {
-      const points = (run.question?.points ?? []).filter((point: any) => isRecord(point));
-      const byFile = new Map();
-      for (const point of points) {
-        const key = JSON.stringify([point.artifact?.path, point.artifact?.scope?.label ?? null]);
-        const entry = byFile.get(key) ?? { path: point.artifact?.path ?? null, scope: point.artifact?.scope ?? null, points: 0, kinds: [] };
-        entry.points += 1;
-        if (!entry.kinds.includes(point.kind)) entry.kinds.push(point.kind);
-        byFile.set(key, entry);
+    const base = { run: run.id, artifactType: run.set.type, label: FORMAT_LABELS[run.set.type] ?? run.set.type, scope: run.set.scope ?? null };
+    const groups = groupStates(run);
+    if (takesAnswers(run)) {
+      const open = openPoints(run);
+      for (const group of groups) {
+        const ids = new Set(group.migrations.map((migration: any) => migration.id));
+        const points = open.filter((point: any) => ids.has(point.migration));
+        if (!points.length) continue;
+        needsYou.push({ type: "migration-question", ...base, group: group.id, points: points.length, files: groupFiles(group.migrations, points), askedAt: run.question?.askedAt ?? null });
       }
-      needsYou.push({ type: "migration-question", ...base, points: points.length, asking: [...byFile.values()], askedAt: run.question?.askedAt ?? null });
-    } else if (run.status === "failed" && !followedRun(runs, run)) {
-      needsYou.push({ type: "migration-failed", ...base, reason: run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, artifacts: run.set.artifacts.map(({ path: file, scope }: any) => ({ path: file, scope: scope ?? null })) });
+    } else if ((run.status === "failed" || run.status === "partly-applied") && !followedRun(runs, run)) {
+      const applied = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status === "applied").length;
+      const failed = groups.filter((group: any) => group.outcome !== "applied");
+      const named = new Set(groups.flatMap((group: any) => group.migrations.flatMap((migration: any) => [migration.source, migration.target].map(fileKey))));
+      // A file of the run's set that no migration names, such as one of a run that failed before its session proposed it, fails as a group of its own files.
+      const unnamed = run.set.artifacts.filter((artifact: any) => artifact.outcome?.status !== "applied" && !named.has(fileKey(artifact)));
+      const item = (group: string | null, files: any[], reason: any) => ({ type: "migration-failed", ...base, group, applied, total: run.set.artifacts.length, reason: reason ?? run.failure?.reason ?? null, at: run.failure?.at ?? run.endedAt ?? null, files });
+      for (const group of failed) needsYou.push(item(group.id, groupFiles(group.migrations, []), group.migrations.find((migration: any) => migration.outcome?.reason)?.outcome.reason));
+      if (unnamed.length) needsYou.push(item(null, unnamed.map((artifact: any) => ({ path: artifact.path, scope: artifact.scope ?? null, source: true, target: false, into: [], points: 0, kinds: [] })), unnamed.find((artifact: any) => artifact.outcome?.reason)?.outcome.reason));
     } else if (run.status === "waiting-for-host") {
-      watch.push({ type: "migration-waiting", ...base, reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
+      watch.push({ type: "migration-waiting", ...base, files: run.set.artifacts.map((artifact: any) => ({ path: artifact.path, scope: artifact.scope ?? null })), reason: typeof run.reason === "string" ? run.reason : null, at: run.startedAt ?? null });
     }
   }
   return { needsYou, watch };
 }
 
-// The format labels as Attention names each format.
-const FORMAT_LABELS: Readonly<Record<string, string>> = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
-const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
-
-// ---- Format migration runs ----
-
-// The Attention page that lists a run in its state, which the run's trail passes through.
-const RUN_ATTENTION_PAGES: Readonly<Record<string, string>> = Object.freeze({ asking: "questions", failed: "failed", "waiting-for-host": "problems" });
-
-/** A run's name as its page, its tab, its Attention item, and its launched session read it: Format migration with the type's label. */
-export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
-
-async function migrationRunContext(projectRoot: string, ref: string, id: string) {
-  const record = await readRun(projectRoot, id).catch(() => null);
-  const page = record ? RUN_ATTENTION_PAGES[record.status] : null;
-  const trail = [placeCrumb("attention", "attention"), ...(page ? [{ ref: `attention:${page}`, label: PLACE_PAGE_LABELS.attention[page] }] : []), { ref, label: record ? migrationRunTitle(record) : "Format migration" }];
-  return { trail, scope: { kind: "global" }, place: "attention" };
-}
-
-// A point as the run's page shows it: its kind and detail, its place in the question counted across the run, Prism's recommendation, the option it recommends, and how it was settled or answered.
-function runPoint(point: any, { number, answers, conflicts, sourceEntries, contentEntries, sourceLines }: any) {
-  const { id, kind, settled, asked, ...detail } = point;
-  const recommendation = asked?.recommendation ?? null;
-  const extra: any = {};
-  if (kind === "leftover") extra.sourceLine = sourceLines?.get(id) ?? null;
-  if (kind === "entry") {
-    extra.sourceText = sourceEntries.find((entry: any) => entry.id === point.entry)?.text ?? null;
-    extra.targetText = contentEntries.find((entry: any) => entry.id === point.entry)?.text ?? null;
-  }
-  if (kind === "conflict") {
-    const conflict = conflicts.find((entry: any) => entry.entry === point.entry);
-    extra.sourceText = conflict?.source ?? null;
-    extra.targetText = conflict?.target ?? null;
-  }
-  return {
-    id, kind, ...detail, ...extra, number: number ?? null,
-    settled: settled ? { reason: settled.reason } : null,
-    asked: asked ? { recommendation, recommended: recommendedChoice(kind, recommendation) } : null,
-    answer: answers?.[id] ?? null
-  };
-}
+const fileKey = (artifact: any) => JSON.stringify([artifact?.scope?.label ?? null, artifact?.path ?? null]);
 
 /**
- * A format migration run as its page shows it: its status, cause, and times, each artifact of its set with its current findings, and for each migration
- * its source and target, its summary, its statement map, and its points numbered across the run, with each answer and whether a later run follows a failed one.
- * An id that names no run is refused as a missing item.
+ * The files of a group of linked migrations, in the order its migrations were proposed, each target before its source:
+ * [{ path, scope, source, target, into, points, kinds }], where source and target say how the group uses the file, into lists the other files
+ * that its text moves into, and points and kinds count the given open points at the file and name their kinds.
  */
-async function loadMigrationRunView(projectRoot: string, id: string) {
-  const record = await readRun(projectRoot, id);
-  if (!record) throw Object.assign(new Error("The format migration run no longer exists in this project."), { code: "ENOENT" });
-  const shown = await shownRun(projectRoot, record);
-  const answers = record.answers ?? null;
-  const asked = record.migrations.flatMap((migration: any) => (migration.points ?? []).filter((point: any) => point.asked));
-  const numbers = new Map(asked.map((point: any, index: number) => [point.id, index + 1]));
-  const migrations = record.migrations.map((migration: any) => {
-    const sourceEntries = typeof migration.sourceText === "string" ? entriesFor(migration.type, migration.sourceText) : [];
-    const contentEntries = typeof migration.content === "string" ? entriesFor(migration.type, migration.content) : [];
-    const map = statementMap(migration, { answers: answers ?? {} });
-    // A leftover point names its statement only, so its source line comes from the same split of the source that the statement map shows.
-    // A leftover that spans several of the map's statements shows the line of its first one, where it starts, as the map does.
-    const sourceLines = new Map();
-    for (const statement of map?.statements ?? []) if (statement.landed?.kind === "leftover" && statement.landed.point && !sourceLines.has(statement.landed.point)) sourceLines.set(statement.landed.point, statement.line);
-    return {
-      id: migration.id, type: migration.type, source: migration.source, target: migration.target, separateSource: migration.separateSource, summary: migration.summary,
-      status: headerStatus(migration.content), proposedAt: migration.proposedAt ?? null,
-      map,
-      points: (migration.points ?? []).map((point: any) => runPoint(point, { number: numbers.get(point.id), answers, conflicts: migration.conflicts ?? [], sourceEntries, contentEntries, sourceLines }))
-    };
-  });
-  const runs = record.status === "failed" ? await allRuns(projectRoot).catch((): any[] => []) : [];
-  const answered = answers ? Object.values<any>(answers).find((answer) => answer?.by) ?? null : null;
-  return {
-    id: record.id, title: migrationRunTitle(record), type: record.set.type, typeLabel: FORMAT_LABELS[record.set.type] ?? record.set.type, scope: record.set.scope ?? null, formatVersion: record.set.formatVersion ?? null,
-    cause: record.cause, status: record.status, startedAt: record.startedAt ?? null, endedAt: record.endedAt ?? null, reason: typeof record.reason === "string" ? record.reason : null,
-    failure: record.failure ?? null, launch: record.launch ?? null, rerunOf: record.rerunOf ?? null, by: record.by ?? null,
-    followedBy: record.status === "failed" ? followingRun(runs, record)?.id ?? null : null,
-    artifacts: shown.set.artifacts.map(({ path: file, scope, version, findings }: any) => ({ path: file, scope: scope ?? null, version, findings })),
-    askedAt: record.question?.askedAt ?? null, points: asked.length, answeredBy: answered ? { ...answered.by, at: answered.at ?? null } : null,
-    migrations
+function groupFiles(migrations: any[], points: any[]) {
+  const files = new Map<string, any>();
+  const entry = (artifact: any) => {
+    const key = fileKey(artifact);
+    if (!files.has(key)) files.set(key, { path: artifact.path, scope: artifact.scope ?? null, source: false, target: false, into: [], points: 0, kinds: [] });
+    return files.get(key);
   };
+  for (const migration of migrations) {
+    entry(migration.target).target = true;
+    const source = entry(migration.source);
+    source.source = true;
+    if (fileKey(migration.source) !== fileKey(migration.target) && !source.into.includes(migration.target.path)) source.into.push(migration.target.path);
+  }
+  for (const point of points) {
+    const file = point.artifact ? files.get(fileKey(point.artifact)) : null;
+    const at = file ?? entry(migrations.find((migration: any) => migration.id === point.migration)?.target ?? point.artifact);
+    at.points += 1;
+    if (!at.kinds.includes(point.kind)) at.kinds.push(point.kind);
+  }
+  return [...files.values()];
 }
 
-// The Status: line of a migrated file, or null.
-const headerStatus = (text: any) => typeof text === "string" ? /^Status:\s*(\S.*?)\s*$/m.exec(text.split(/\n## /)[0] ?? "")?.[1] ?? null : null;
+// The points of a run's question that still wait for an answer, in the order it asked them.
+const openPoints = (run: any) => questionPoints(run).filter((entry: any) => entry.open).map((entry: any) => entry.point);
+
+// The format labels as Attention names each format.
+const FORMAT_LABELS: Readonly<Record<string, string>> = Object.freeze({ requirements: "Requirements", adr: "Decisions", glossary: "Glossary", feature: "Feature files" });
+
+/** A run's name as its launched session reads it: Format migration with the type's label. */
+export const migrationRunTitle = (record: any) => `Format migration · ${FORMAT_LABELS[record.set.type] ?? record.set.type}`;
 
 /**
  * Attention's format entries, one per format: every artifact that breaks it, and how many of them conform to an earlier format;
@@ -1272,8 +1342,8 @@ async function computeAttention(projectRoot: string) {
     const item: any = items.get(id);
     if (item?.readyToShip && item.state !== "shipped") watch.push({ type: "ready-to-ship", initiative });
   }
-  needsYou.push(...await approvalGates(projectRoot));
-  answered.push(...await answeredApprovals(projectRoot));
+  needsYou.push(...await approvalGates(projectRoot), ...await questionGateItems(projectRoot));
+  answered.push(...await answeredApprovals(projectRoot), ...await questionGateItems(projectRoot, { answered: true }));
   needsYou.sort((left, right) => (left.type === "gate") === (right.type === "gate") ? gateOrder(left, right) : left.type === "gate" ? -1 : 1);
   if (roadmap.error) needsYou.push({ type: "roadmap-problem", path: config.paths.roadmap, message: roadmap.error });
   else if (!roadmap.exists && config.paths.roadmap) needsYou.push({ type: "roadmap-missing", path: roadmap.recordPath });
@@ -1317,7 +1387,7 @@ async function approvalGates(projectRoot: string) {
 }
 
 /**
- * The answered approval gates whose asker Prism recorded, as Attention items of kind approval with their answer { choice, note, answeredAt },
+ * The answered approval gates whose asker Prism recorded or whose answer Prism continued, as Attention items of kind approval with their answer { choice, note, answeredAt },
  * kept until a newer approval of the same artifact is asked or 7 days after the answer, so the person can continue the work from the card.
  */
 async function answeredApprovals(projectRoot: string) {
@@ -1326,13 +1396,49 @@ async function answeredApprovals(projectRoot: string) {
   const gates = await answeredApprovalGates(projectRoot).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
   const workItem = servedWorkItems(projectRoot);
   const items = await Promise.all(gates.map(async (gate: any) => {
-    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known) return null;
+    if (!(await readGateAsker(projectRoot, { gate: gate.id })).known && (await readContinuation(projectRoot, { gate: gate.id })) === null) return null;
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
-      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
+      askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
       workItem: await workItem(servedWorkItem(gate))
+    };
+  }));
+  return items.filter(Boolean);
+}
+
+// The ways a question at a block offers to continue once answered: a new orchestration session only when it names an initiative, and the asker's resume and wake always.
+const QUESTION_CONTINUATIONS = [
+  { value: "new-session", label: "New orchestration session" },
+  { value: "resume", label: "Resume the session that asked" },
+  { value: "wake", label: "Wake the cloud session that asked" }
+];
+
+/**
+ * The question gates that agents asked at blocks of the store artifacts the checkout sees, as Attention items of kind decision with their artifact, target, and block,
+ * the text a reader sees of the block the question is about, and continuations, the ways the card offers to continue once it is answered:
+ * pending ones, or with answered those answered in the last 7 days whose asker Prism recorded or whose answer Prism continued; none when the project names no store or the store cannot be read.
+ */
+async function questionGateItems(projectRoot: string, { answered = false }: { answered?: boolean } = {}) {
+  const config = await readWorkflowConfig(projectRoot);
+  if ((config.workspace?.store ?? null) === null) return [];
+  const gates = await questionGates(projectRoot, { answered }).catch(() => []);
+  if (!gates.length) return [];
+  const { readGateAsker } = await import("../workflow/gate-askers.mjs");
+  const { readContinuation } = await import("../workflow/gate-continuations.mjs");
+  const workItem = servedWorkItems(projectRoot);
+  const items = await Promise.all(gates.map(async (gate: any) => {
+    const key = { gate: gate.id, target: gate.target };
+    if (answered && !(await readGateAsker(projectRoot, key)).known && (await readContinuation(projectRoot, key)) === null) return null;
+    return {
+      type: "gate", id: gate.id, kind: "decision", question: gate.question, context: gate.context ?? null, options: gate.options ?? null, recommended: gate.recommended ?? null,
+      askedAt: gate.askedAt, answer: gate.answer ? { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null } : null,
+      initiative: null, slice: null, artifacts: [], target: gate.target, note: gate.note, block: gate.block, words: gate.words?.text ?? null,
+      artifact: { path: gate.artifact.path, location: gate.artifact.location, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
+      continuations: QUESTION_CONTINUATIONS.filter((item) => item.value !== "new-session" || typeof gate.initiative === "string"),
+      workItem: await workItem(typeof gate.initiative === "string" ? { initiative: gate.initiative, slice: null } : null)
     };
   }));
   return items.filter(Boolean);
@@ -1443,10 +1549,6 @@ async function describeRecord(projectRoot: string, config: any, artifactPath: st
     try { return parseStoreJson(await readText(projectRoot, artifactPath) ?? "null"); }
     catch { return null; }
   };
-  if (key?.kind === "change-map") {
-    const document = await json();
-    return { kind: "change-map", plannedChanges: Array.isArray(document?.concepts) ? document.concepts.length : 0 };
-  }
   if (key?.kind === "review") return { kind: "review-ledger", openFindings: reviewSummary(await json()).unresolved };
   if (key?.kind) return { kind: key.kind };
   const slices = snapshot.record.record?.slices ?? {};
@@ -1732,10 +1834,7 @@ async function computeNavigation(projectRoot: string) {
   const roadmap = await loadRoadmapView(projectRoot);
   const glossary = await loadGlossary(projectRoot);
   const attention = await loadAttention(projectRoot);
-  const placed = await Promise.all([
-    ...roadmap.items.map((item: any) => ({ id: item.id, title: item.title, band: item.band, state: item.state })),
-    ...roadmap.unlisted.map((id: string) => ({ id, title: id, band: null, state: "unlisted" }))
-  ].map(async (item) => ({ ...item, place: await initiativePlace(projectRoot, item.id) })));
+  const placed = await placedInitiatives(projectRoot, roadmap);
   const listedInitiatives = await Promise.all(placed.map(withSliceTree(projectRoot)));
   // The libraries and diagrams are read once for their counts, the search index, and Changed this week; a library that cannot be read still fails the search index.
   const settled = (promise: any) => promise.then((value: any) => ({ value }), (error: any) => ({ error }));
@@ -1767,9 +1866,13 @@ async function computeNavigation(projectRoot: string) {
   };
 }
 
-// History's entries: every initiative with a shipped or superseded decision, newest decision first, with what superseded it when the decision names it.
+// The decisions that settle a roadmap entry, which History lists: shipped and superseded initiatives, and killed, merged, and split work items.
+const SETTLED_DECISIONS = new Set(["shipped", "superseded", "killed", "merged", "split"]);
+
+// History's entries: every entry with a settled decision, newest decision first, with what superseded it or what it merged into as by,
+// a killed item's reason, and a split item's parts as into.
 function historyEntries(roadmap: any) {
-  const settled = (roadmap.items ?? []).filter((item: any) => item.decision?.kind === "shipped" || item.decision?.kind === "superseded");
+  const settled = (roadmap.items ?? []).filter((item: any) => SETTLED_DECISIONS.has(item.decision?.kind));
   const time = (item: any) => {
     const value = Date.parse(item.decision.at ?? "");
     return Number.isFinite(value) ? value : -Infinity;
@@ -1777,7 +1880,15 @@ function historyEntries(roadmap: any) {
   return settled
     .map((item: any, order: any) => ({ item, order }))
     .sort((left: any, right: any) => time(right.item) - time(left.item) || left.order - right.order)
-    .map(({ item }: { item: any }) => ({ id: item.id, title: item.title, decision: item.decision.kind, at: item.decision.at ?? null, by: item.decision.kind === "superseded" ? item.decision.by ?? null : null }));
+    .map(({ item }: { item: any }) => {
+      const { kind } = item.decision;
+      const by = kind === "superseded" ? item.decision.by ?? null : kind === "merged" ? item.decision.into ?? null : null;
+      return {
+        id: item.id, title: item.title, decision: kind, at: item.decision.at ?? null, by,
+        ...(kind === "killed" ? { reason: item.decision.reason ?? null } : {}),
+        ...(kind === "split" ? { into: Array.isArray(item.decision.into) ? [...item.decision.into] : [] } : {})
+      };
+    });
 }
 
 // Work's groups in their order, each initiative once and an empty group left out: work not on the roadmap, then blocked work that nobody is
@@ -1790,7 +1901,17 @@ const WORK_GROUPS = Object.freeze([
   { key: "unlisted", label: "Not on the roadmap" }
 ]);
 
-async function workGroups(projectRoot: string, initiatives: any) {
+/** Every initiative of the roadmap and every initiative record it does not list, as { id, title, band, state, place }, with the place its pages belong to. */
+export async function placedInitiatives(projectRoot: string, roadmap: any = null) {
+  const read = roadmap ?? await loadRoadmapView(projectRoot);
+  return Promise.all([
+    ...read.items.map((item: any) => ({ id: item.id, title: item.title, band: item.band, state: item.state })),
+    ...read.unlisted.map((id: string) => ({ id, title: id, band: null, state: "unlisted" }))
+  ].map(async (item) => ({ ...item, place: await initiativePlace(projectRoot, item.id) })));
+}
+
+/** Work's groups of the initiatives that placedInitiatives lists: { groups: [{ key, label, initiatives: [{ id, title }] }] } in Work's order. */
+export async function workGroups(projectRoot: string, initiatives: any) {
   const live = new Set((await loadClaims(projectRoot).catch(() => ({ claims: [] }))).claims.filter((claim: any) => !claim.expired).map((claim: any) => claim.ref));
   const members = new Map<any, any[]>(WORK_GROUPS.map((group) => [group.key, []]));
   for (const item of initiatives) {
@@ -1812,7 +1933,7 @@ async function initiativePlace(projectRoot: string, id: string) {
   const view = await loadInitiativeView(projectRoot, id).catch(() => null);
   const roadmap = view ? null : await loadRoadmapView(projectRoot);
   const decision = (view?.roadmapItem ?? roadmap?.items.find((item: any) => item.id === id))?.decision?.kind;
-  if (decision === "shipped" || decision === "superseded") return "history";
+  if (SETTLED_DECISIONS.has(decision)) return "history";
   return view?.exists ? "work" : "roadmap";
 }
 
@@ -1836,11 +1957,14 @@ async function initiativeTree(projectRoot: string, id: string) {
   const title = view.roadmapItem?.title ?? view.record?.slices?.[view.derived?.root]?.title ?? id;
   const scope = { kind: "initiative", id, title, state: view.roadmapItem?.state ?? (view.exists ? "unlisted" : "envisioned"), valid: view.valid, tree: [] as any[] };
   if (!view.derived) return { scope, view };
+  // A slice waits on the person while a user gate of its own is asked and nobody answered it, which the Code place's sidebar flags.
+  const pending = await readCoordinationState({ projectRoot, initiative: id }).then((read: any) => read?.state?.pending ?? []).catch((): any[] => []);
+  const waiting = new Set(pending.filter((gate: any) => gate && typeof gate === "object" && typeof gate.slice === "string" && !gate.answer).map((gate: any) => gate.slice));
   const visit = (slug: string, depth: number) => {
     const slice = view.record.slices[slug];
     const children = view.derived.children[slug] ?? [];
     const review = view.slices[slug]?.review;
-    scope.tree.push({ slug, title: slice.title, status: slice.status, depth, parent: slice.parent, hasChildren: children.length > 0, complete: Boolean(view.derived.complete[slug]), blocking: review && !review.invalid ? review.blocking : 0, ...slicePhase(slice) });
+    scope.tree.push({ slug, title: slice.title, status: slice.status, depth, parent: slice.parent, hasChildren: children.length > 0, complete: Boolean(view.derived.complete[slug]), blocking: review && !review.invalid ? review.blocking : 0, ...(waiting.has(slug) ? { waits: true } : {}), ...slicePhase(slice) });
     for (const child of children) visit(child, depth + 1);
   };
   visit(view.derived.root, 0);
@@ -1860,7 +1984,7 @@ async function libraryScope(projectRoot: string, section: string) {
   return { kind: "library", section, entries: library.entries.map((entry: any) => ({ path: entry.path, title: entry.title, status: entry.status, topic: entry.topic, ...(entry.scope ? { scope: entry.scope } : {}) })) };
 }
 
-const PLACE_LABELS: Readonly<Record<string, any>> = Object.freeze({ attention: "Attention", work: "Work", roadmap: "Roadmap", knowledge: "Knowledge", history: "History" });
+const PLACE_LABELS: Readonly<Record<string, any>> = Object.freeze({ attention: "Attention", work: "Work", roadmap: "Roadmap", knowledge: "Knowledge", code: "Code", history: "History" });
 // The pages of Attention's and Knowledge's own addresses, by the part after their place's prefix.
 const PLACE_PAGE_LABELS: Readonly<Record<string, any>> = Object.freeze({
   attention: { questions: "Questions", findings: "Review findings", failed: "Failed verifications", blocked: "Blocked work", ready: "Ready to ship", problems: "Problems", formats: "Format findings", answered: "Answered in the last 7 days", "roadmap-questions": "Roadmap questions" },
@@ -1914,12 +2038,13 @@ export async function entityContext(projectRoot: string, ref: any) {
   if (ref === "attention" || ref === "roadmap") return { trail: [placeCrumb(ref, ref)], scope: { kind: "global" }, place: ref };
   if (parsed?.kind === "requirements" || parsed?.kind === "decisions") return { trail: [placeCrumb("knowledge"), { ref, label: SECTION_LABELS[parsed.kind] }], scope: await libraryScope(projectRoot, parsed.kind), place: "knowledge" };
   if (parsed?.kind === "glossary") return { trail: [placeCrumb("knowledge"), { ref, label: "Glossary" }], scope: { kind: "global" }, place: "knowledge" };
-  // A workspace's code content belongs with its records in Knowledge.
-  if (parsed?.kind === "code") return { trail: [placeCrumb("knowledge"), { ref, label: "Code" }], scope: { kind: "global" }, place: "knowledge" };
+  // Every Code address belongs to the Code place, whose crumb leads its trail: All work and branches, a narrowing to a work item, slice, or line of work, and a code file.
+  if (parsed?.kind === "code") return { trail: [placeCrumb("code", "code"), ...(ref === "code" ? [] : [{ ref, label: await codeNarrowingLabel(projectRoot, parsed) }])], scope: { kind: "global" }, place: "code" };
+  // A code file's crumb names it by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+  if (typeof ref === "string" && CODE_FILE_REF.test(ref)) return { trail: [placeCrumb("code", "code"), { ref, label: codeFileLabel(ref) }], scope: { kind: "global" }, place: "code" };
   // The Agents page belongs to no place of the rail, so its trail is its own name, whichever group its address shows.
   if (parsed?.kind === "agents") return { trail: [{ ref, label: SECTION_LABELS.agents }], scope: { kind: "global" }, place: null };
   if (parsed?.kind === "initiative" || parsed?.kind === "slice") return initiativeContext(projectRoot, parsed.id, { slug: parsed.kind === "slice" ? parsed.slug : null });
-  if (parsed?.kind === "migration-run") return migrationRunContext(projectRoot, ref, parsed.id);
   if (typeof ref !== "string" || !ref) throw new Error("A tab reference is required.");
   const prefixed = /^(attention|knowledge):(.+)$/.exec(ref);
   if (prefixed) {
@@ -1971,14 +2096,36 @@ function relatedTitles(roadmap: any, id: string) {
 
 function bandRank(roadmap: any, id: string) {
   const item = roadmap.items.find((entry: any) => entry.id === id);
-  if (!item || item.state === "shipped" || item.state === "superseded") return null;
-  const rank = roadmap.items.filter((entry: any) => entry.band === item.band && entry.state !== "shipped" && entry.state !== "superseded").findIndex((entry: any) => entry.id === id);
+  if (!item || SETTLED_DECISIONS.has(item.state)) return null;
+  const rank = roadmap.items.filter((entry: any) => entry.band === item.band && !SETTLED_DECISIONS.has(entry.state)).findIndex((entry: any) => entry.id === id);
   return rank < 0 ? null : rank + 1;
+}
+
+// A code file of a workspace's repository, code:<repository>:<path>, which the Code place's file view shows.
+const CODE_FILE_REF = /^code:[^:/]+:./;
+
+/** The label of a code file's address, code:<repository>:<path>: its repository, folders, and name joined by ` › `. */
+function codeFileLabel(ref: string) {
+  const at = ref.indexOf(":", "code:".length);
+  return [ref.slice("code:".length, at), ...ref.slice(at + 1).split("/").filter(Boolean)].join(" › ");
+}
+
+// The name of what a Code address narrows to: the work item's or slice's title, or `<repository> · <branch>`.
+async function codeNarrowingLabel(projectRoot: string, parsed: any) {
+  if (parsed.branch) return `${parsed.branch.repository} · ${parsed.branch.branch}`;
+  const { scope } = await initiativeTree(projectRoot, parsed.work.initiative).catch(() => ({ scope: null as any }));
+  if (!parsed.work.slice) return scope?.title ?? parsed.work.initiative;
+  return scope?.tree?.find((node: any) => node.slug === parsed.work.slice)?.title ?? parsed.work.slice;
 }
 
 // Entity tabs name Prism concepts rather than files, so they never collide with artifact paths, which always carry an extension.
 export function parseEntityRef(ref: any): any {
   if (SECTION_REFS.includes(ref)) return { kind: ref };
+  // The Code place's narrowing addresses: a work item, a slice, or a line of work, whose branch may hold `/`; a code file, code:<repository>:<path>, is no entity.
+  let code = /^code:work\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?$/.exec(ref ?? "");
+  if (code) return { kind: "code", work: { initiative: code[1], slice: code[2] ?? null } };
+  code = /^code:branch\/([^/:\s]+)\/(\S+)$/.exec(ref ?? "");
+  if (code) return { kind: "code", branch: { repository: code[1], branch: code[2] } };
   // The Launched sessions address, as a restored tab or an old link, opens the Agents page that replaced it.
   if (ref === "launches") return { kind: "agents" };
   // The Agents page with one Show choice made.
@@ -1994,9 +2141,6 @@ export function parseEntityRef(ref: any): any {
   if (match) return { kind: "initiative", id: match[1] };
   match = /^slice:([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "slice", id: match[1], slug: match[2] };
-  // A format migration run's page, which Attention, the Agents page, and a migrated document's note open.
-  match = /^migration-run:(.+)$/.exec(ref ?? "");
-  if (match && RUN_ID.test(match[1])) return { kind: "migration-run", id: match[1] };
   return null;
 }
 
@@ -2004,7 +2148,6 @@ export async function entityExists(projectRoot: string, ref: any) {
   const parsed = parseEntityRef(ref);
   if (!parsed) return false;
   if (SECTION_REFS.includes(parsed.kind) || parsed.kind === "knowledge") return true;
-  if (parsed.kind === "migration-run") return (await readRun(projectRoot, parsed.id).catch(() => null)) !== null;
   if (parsed.kind === "initiative") {
     const roadmap = await loadRoadmapView(projectRoot);
     if (roadmap.items.some((item: any) => item.id === parsed.id) || roadmap.unlisted.includes(parsed.id)) return true;
@@ -2027,12 +2170,11 @@ async function initiativeCode(projectRoot: string, view: any) {
 export async function loadEntity(projectRoot: string, ref: any, options: any = {}) {
   const parsed = parseEntityRef(ref);
   if (!parsed) throw new Error(`Unknown entity reference: ${ref}`);
-  if (parsed.kind === "migration-run") return { ref, kind: "migration-run", data: await loadMigrationRunView(projectRoot, parsed.id) };
   if (parsed.kind === "attention") return { ref, kind: "attention", data: parsed.page ? await attentionPage(projectRoot, parsed.page) : await loadAttentionView(projectRoot) };
   if (parsed.kind === "roadmap") return { ref, kind: "roadmap", data: await loadRoadmapView(projectRoot) };
   if (parsed.kind === "requirements" || parsed.kind === "decisions") return { ref, kind: parsed.kind, data: await loadLibrary(projectRoot, parsed.kind) };
   if (parsed.kind === "glossary") return { ref, kind: "glossary", data: await loadGlossary(projectRoot) };
-  // A workspace's page lists its code repositories itself; a checkout's own page has none.
+  // A workspace's page lists its code repositories itself, each with its code state, preparing, on, or unreachable, as its index's repositories[].code gives it; a checkout's own page has none.
   if (parsed.kind === "code") return { ref, kind: "code", data: { repositories: [] } };
   // The page reads its agents from api/agents itself and carries only the group its address shows, so a running time never redraws it.
   if (parsed.kind === "agents") return { ref, kind: "agents", data: { show: parsed.page ?? "all" } };

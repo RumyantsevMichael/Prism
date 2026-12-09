@@ -91,7 +91,8 @@ function wideCommit(a, count) {
   return git(a, ["commit-tree", root, "-p", "HEAD", "-m", "wide"]);
 }
 
-test(`a store's tree takes at most ${STORE_TREE_FILES_MAX} files: an upstream of exactly that many syncs, and one of one more is refused with the count and the bound`, { timeout: 240000 }, async (context) => {
+// Its first sync checks out the whole bound of files, which took 100 to 225 s on a Windows runner (31 to 44 s on Linux), so it has more time than the others.
+test(`a store's tree takes at most ${STORE_TREE_FILES_MAX} files: an upstream of exactly that many syncs, and one of one more is refused with the count and the bound`, { timeout: 600000 }, async (context) => {
   assert.equal(STORE_TREE_FILES_MAX, 250000);
   const { a, b } = await stores(context);
   const at = wideCommit(a, STORE_TREE_FILES_MAX - 2);

@@ -9,6 +9,8 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -197,31 +199,55 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   const gates = own.filter(({ gate }) => gate.answer);
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
-  if (!gates.length && !approved.length) {
+  let text = "";
+  if (gates.length || approved.length) {
+    const answers = bounded("The user answered these Prism user gates in the review browser.", [
+      userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, (gateAnswer as any)),
+      approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
+    ]);
+    await approvals.receive(approved.filter((item: any) => shown(answers, item)));
+    text = answers.text;
+  } else {
     await approvals.receive([]);
-    return null;
   }
-  const { text, shown } = bounded("The user answered these Prism user gates in the review browser.", [
-    userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, (gateAnswer as any)),
-    approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
-  ]);
-  await approvals.receive(approved.filter((item: any) => shown.includes(item)));
-  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } };
+  // Notes that people's replies and mentions sent to this session reach it with the prompt too, as many as the context's bound leaves room for; the rest wait for its next Prism result.
+  const notes = await takeDeliveries({ projectRoot, session, how: HOW.hook, directory: deliveryDirectory(environment), select: (list) => fitting(list, MAX_CONTEXT_CHARACTERS - (text ? text.length + 1 : 0)) }).catch(() => []);
+  if (notes.length) text = [text, deliveredText(notes)].filter(Boolean).join("\n");
+  return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
 }
 
-async function main() {
+const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
+
+// The delivered notes whose text, as deliveredText renders it, fits the room left; a note that does not fit is not taken, so it waits for the session's next Prism result or wait.
+function fitting(list: any[], room: number) {
+  const picked: any[] = [];
+  for (const item of list) {
+    if (deliveredText([...picked, item]).length <= room) picked.push(item);
+  }
+  return picked;
+}
+
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   // A hook must answer within its host's time limit, so its record reads never start a store pull; the session's server keeps the store current.
   configureRecordSync({ pullOnRead: false });
   try {
-    const output = await deliverGateAnswers();
+    const output = await deliverGateAnswers({ input });
     if (output) {
-      process.stdout.write(`${JSON.stringify(output)}\n`);
+      written.push(`${JSON.stringify(output)}\n`);
     }
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("deliver-gate-answers", main);
 }

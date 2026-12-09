@@ -12,8 +12,8 @@ Ask the agent to open the viewer at any time during an active session.
 Start a review from a Prism checkout when no agent session is active:
 
 ```bash
-./bin/prism review
-./bin/prism review docs/requirements/reports.md
+node dist/server/cli.mjs review
+node dist/server/cli.mjs review docs/requirements/reports.md
 ```
 
 The browser opens on Attention, or on the artifact you name, and later visits restore the tabs you left open.
@@ -39,32 +39,43 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This workspace** (Record store), **This computer** (Prism's own runs, Coding agents), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+A workspace's own settings open from its gear in the workspace switcher, as [Workspace settings](#workspace-settings) describes, and the record store's details open from the store button in the status bar.
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
+When a section suggests a change, the Settings button shows it after the gear in the accent color, such as **Update Prism plugins**, or a shorter form such as **Update plugins** in a window 720 pixels wide or narrower, and its tooltip lists what the suggestion is about.
+With two or more suggestions it reads **2 suggested changes**, or **2 suggestions** in a narrow window, shows the count on the gear, and its tooltip lists each suggestion in the order of the sections.
+The button, and Ctrl+, too, then opens Settings at the first section with a suggestion, also on a phone, where each such section ends its menu item with a dot and shows the suggestion at its top with **Not now**, which hides it.
 On a phone Settings fills the window and opens on its list of sections; choosing one shows that section, and **All settings** returns to the list.
 **Appearance** offers the themes System, Light, and Dark and the densities Compact and Comfortable.
 A choice applies at once, and System follows the operating system again.
+In a workspace whose store registers a repository, **Appearance** also offers **Quiet branches after**, a whole number of days from 1 to 365, 30 by default, after which the [Code place](#the-code-place) hides a branch with no newer commit; Enter or leaving the field saves it among your preferences, and a number outside that range is marked and not saved.
 **Layout** shows or hides the sidebar on windows wider than 1100 pixels and returns the sidebar to its default width.
 **Personal** shows your [personal settings](workflow.md#personal-settings), which stay on this machine and apply to every project and every host you run Prism in: **Questions** (Question tool or Numbered options), **Review browser** (Auto, Internal, or External), **Open at session start** (On or Off), and **Offer Prism** (Ask or Off).
 Each row shows the value Prism uses and where it comes from: **Your choice**, **Adopted from a repository's configuration**, **From this repository's configuration**, or **Default**.
 A choice saves at once on this machine, reaches no one else, and the row then says **Your choice**; agents see it the next time they read your settings.
 Settings reads your settings again each time it opens, so it shows a change an agent made meanwhile.
-Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled under the read-only notice.
+Changing a personal setting needs a tab that [can make changes](#which-tabs-can-make-changes): a tab that can only read shows each value with its choices disabled, under the read-only banner at the top of the page.
 When Prism cannot read `personal-settings.json` in its application folder, the section warns that it uses the repository's values and its defaults, and it refuses every change until you fix or remove the file, so nothing in it is overwritten.
-**Record store** says where the project's records live and opens the store's details.
 **Prism's own runs** chooses, once for this computer, the host and model of the runs that Prism starts on its own, such as a run that moves records to a new format.
 Its **Host** select offers **Any available host** and every host Prism supports, a host this computer lacks shown as unavailable with its reason, and its **Model** picker offers the models, efforts, and provider that the chosen host reports, as the models of an initiative's **Settings** do, or a model name typed as written.
 **Any available host**, like no stored choice, starts each run with Codex and its GPT-6 Luna model where Codex lists it, and otherwise on the first host Prism finds on this computer with a small model, Claude Code's `haiku` or Codex's first listed model whose name ends in `-luna` or `-mini`, so its **Model** picker takes no choice.
 **Apply** stores the choice in `prism-runs.json` in the review app folder, readable only by you, and only a tab that Prism opened can apply it; a run already started keeps its own host and model.
 When the chosen host is no longer found, or the stored choice cannot be read, a run starts on the first host Prism finds with its default model and says why, and with no host found it does not start.
 **Coding agents** lists the [ACP agents](#acp-agents) that Prism can launch or install, as [Coding agents in Settings](#coding-agents-in-settings) describes.
-**About Prism** names the version of Prism that runs the review app, and **Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
+**Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [The Prism plugin of each harness](#the-prism-plugin-of-each-harness) describes.
+**About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
+While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
+For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `dist/server/cli.mjs`.
+With every session on the server's release, the list and its heading are absent, and About Prism reads the list again each time you open it.
+**Open the catalog** opens the review app's component catalog in a new tab, which shows every control of the interface with its options, states, and keys.
 The catalog's own toolbar changes its theme, density, and width for that tab only, and stores nothing.
 
 The top bar holds the Prism mark, the workspace switcher, the search button that opens the Jump palette, and the **Agents** button.
 The status bar at the bottom starts with **Settings**, then shows where the project's records live, naming a shared store, with their sync state, whose color the store icon takes, and ends with the repository index.
+A store that only a newer Prism may write reads `Read-only · needs Prism <release>` there instead of its sync state, as [When a newer Prism changed the store](shared-records.md#when-a-newer-prism-changed-the-store) describes.
 Times in words, such as when a question was asked, how long ago the records synced, or how long a claim has left, count on while the page is open, and hovering one shows the exact date and time.
-The rail at the left edge switches between five places, and the sidebar beside it shows only the current place, under its title and a line that says what it holds.
+The rail at the left edge switches between the places Attention, Work, Roadmap, Knowledge, Code, and History, and the sidebar beside it shows only the current place, under its title, whose tooltip says what the place holds.
+**Code** shows on the rail only in a workspace whose store registers at least one repository, and a checkout's own page has no Code place.
 **Attention** shows what waits on you, and the rail's Attention button carries the number of recorded questions that wait for an answer.
 Its sidebar lists **Everything**, then under **By kind** **Questions**, **Review findings**, **Failed verifications**, **Blocked work**, **Ready to ship**, **Problems**, and **Format findings**, each with its count, also at 0, then under **By work** the three initiatives with the most items and a row such as `2 more` that shows the rest below it, and under **Answered** **Answered in the last 7 days**.
 **Work** lists each initiative that has an initiative record and is neither shipped nor superseded, with its slices, under the groups **In progress**, **Blocked**, **Designed, not started**, and **Not on the roadmap**, each with its count, and leaves out an empty group.
@@ -98,11 +109,12 @@ A file that keeps its format shows neither.
 Typing two or more characters in the search replaces the groups with the matching requirements, decisions, glossary terms, and diagrams, grouped by kind and at most 20 of each, titles that hold the text first.
 A record matches when every word you type occurs in its title or its text, ignoring case, and a glossary term opens the Glossary.
 Clearing the field or pressing Esc in it brings the groups back.
-**History** lists the shipped and superseded initiatives, newest decision first, each with the decision's date, such as `9 Nov`, or `14 Jun 2025` in another year, and a muted `Superseded` mark on superseded ones; hover or focus a row to see when it shipped, or when it was superseded and by which initiative.
+**History** lists the shipped and superseded initiatives and the killed, merged, and split work items, newest decision first, each with the decision's date, such as `9 Nov`, or `14 Jun 2025` in another year, and a muted `Superseded`, `Killed`, `Merged`, or `Split` mark on all but shipped ones.
+Hover or focus a row to see when it shipped, when it was superseded and by which initiative, why it was killed, which item it merged into, or which items it split into.
 It says `Nothing has shipped yet.` while there is none.
 Choosing any other place leaves the open page as it is, and the place stays while you change tabs, follow links, use the palette, or go back.
 The browser remembers the current place, so a reload or a new window shows it again, and an address with `place=work`, or another place's name, chooses that place.
-An address that opens a store artifact or a code file and names no place opens Knowledge, whose sidebar holds the scope filter.
+An address that opens a store artifact and names no place opens Knowledge, whose sidebar holds the scope filter, and every Code address, a code file's among them, opens the Code place.
 The page bar's trail starts with the place of the open page, and choosing that crumb makes the place current without leaving the page.
 An initiative's row shows its state as a round glyph and its shipped leaf slices out of all, such as `0/4`.
 Expanded, it lists at most five of its unfinished slices, each with a triangle in the color of its phase, its holder, and `Blocked` when it is blocked: the slice you have open first, then those in progress or claimed, then blocked ones, then the rest.
@@ -122,7 +134,7 @@ If you widen the window past that width while the drawer is open, the drawer clo
 
 The top of the main area holds a tab for each open page.
 A link opens in the preview tab, whose title is italic, and the next link replaces it.
-Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in the side panel to open a tab that stays open.
+Ctrl-click or Cmd-click a link, double-click or middle-click a link in a page, press Ctrl+Enter or Cmd+Enter in the Jump palette, or choose Open as tab in a link's preview or in the side panel to open a tab that stays open.
 Double-click the preview tab, or press Ctrl+Enter or Cmd+Enter while it has the focus, to keep it open.
 A new tab opens right after the selected tab.
 Close a tab with its close button or a middle click, and when you close the last tab the page says that nothing is open.
@@ -136,7 +148,7 @@ With the focus on a tab, the arrow keys, Home, and End move between tabs, Enter 
 The page bar below the tabs holds Back and Forward and the trail of the page's place, initiative, and slice by title.
 Back and Forward, Alt+Left and Alt+Right, and the browser's own buttons move through the pages you visited in that browser tab, and the address names the selected tab.
 A page that an agent presents opens as the next page.
-Prism's records and documents appear by title and kind, such as Design, Diagram, or Change map, and only repository files are named by their path.
+Prism's records and documents appear by title and kind, such as Design, Diagram, or Review ledger, and only repository files are named by their path.
 A tab whose file was moved or deleted, or whose initiative or slice no longer exists, is dimmed and struck through, and its page says so and offers Close tab.
 The tab and its page return to normal on their own when the target comes back, for example after a checkout.
 When Prism moves a record from its legacy location into `.prism/`, a tab on that record follows it to the new path.
@@ -161,7 +173,7 @@ Claims are read-only in the browser.
 
 A banner appears when the review server stops responding, and it clears when the connection returns.
 When the server stays silent for about 15 seconds, the banner says that the review app stopped and the page is no longer live, and actions that need the server say so instead of failing silently.
-A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `./bin/prism review` from a Prism checkout.
+A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `node dist/server/cli.mjs review` from a Prism checkout.
 Opening an old link after a restart, or the app's port without a link, shows a page that says the link no longer works; it cannot list your projects, because the link is what keeps other users of the computer from reading them.
 The app's own address opens the workspace an agent session used most recently, and a link to a workspace or checkout the app no longer lists opens that workspace too, with a notice to choose another from the workspace switcher; with no workspace yet, it opens the page that offers to add one.
 The page keeps checking and recovers on its own when the same app or its upgraded successor answers.
@@ -175,7 +187,7 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention.
+Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
 When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
 That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
 A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
@@ -186,13 +198,19 @@ A design or correctness review needs Approve or Request changes, and Request cha
 Approving the correctness review of a finished initiative lets the agent ship it, which in a project with a record store also accepts the Proposed ADRs that its slice designs link, as [Ship an initiative](workflow.md#ship-an-initiative) describes.
 The approval of a requirement or ADR takes the same answers, and its card names the file, its scope, its recorded status, and the whole status that approving records, wrapped onto further lines when it is long.
 When the agent names the initiative the approval serves, and the slice when there is one, the card's **Asked for** row links to them, and shows an id that the roadmap does not list yet, as requirements that start a new initiative do before their roadmap entry exists, as text marked not on the roadmap yet.
+When the file has open notes, the card says how many are still open beside its answer controls, with a link to read them in the file; open notes do not block approving.
 Approving writes that status into the file's `Status:` line, and for `Approved` the day you answer into its `Approved:` line, as [Statuses change only at gates](shared-records.md#statuses-change-only-at-gates) describes.
 A decision takes one of its options, a note in your own words, or both.
 To answer in your own words after choosing an option, choose that option again, or press **Clear choice** beside **Your answer**.
 An action request needs only Mark as done, with an optional note.
-The button that sends your answer stays disabled until the answer is complete, and the text beside it says what is missing.
+The answer ends in a **Deliver** group: a **Goes to** line that says where your answer goes, and then, together at the group's right end, **Withdraw** where the question can be withdrawn and the button that sends your answer.
+The button that sends your answer stays disabled until the answer is complete, and the card shows no hint beside it.
+**Goes to** is a picker whose button shows the chosen target, such as `Claude Code · cloud` or `New session · studio`, and opens a menu headed **Your answer goes to**, with the targets in two groups, **The session that asked** and **A new orchestration session**.
+Under each target the menu says what it does, such as `Cloud session · wakes it now`, or for another of your computers `Online · seen <time> ago` or `Offline since <time>`, and a target that is unavailable is greyed out and cannot be chosen.
+Where the answer offers no target, the **Goes to** line is plain text: the note for a teammate's question, `<harness> on <machine>` for a session that waits or is open, and `The launched session that asked` for a session that Prism launched.
+When no target is available, the picker is disabled and shows `Only recorded`.
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
-Choose "Notify me about new questions" on Attention to also get a desktop notification when a question arrives while the page is in the background.
+Choose "Notify me about new questions" under Settings › Appearance › Notifications to also get a desktop notification when a question arrives while the page is in the background.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
 In Claude Code a waiting agent resumes on its own shortly after your answer.
 When you resume a session with open questions, Prism lists the ones that session asked for the agent with your first message, and the agent waits on them again, so later browser answers still resume it on its own.
@@ -207,42 +225,102 @@ Agents in other checkouts or on other machines are not told, but any agent that 
 
 Under its question each card names the session that asked it, as `Asked by <harness> on <machine> · <repository>/<branch>`, such as `Asked by Claude Code on studio · shop/main`, with ` · cloud session` added for a Claude Code on the web session.
 A question asked before Prism recorded who asks, or whose record is missing or damaged, reads `Asked by an unknown session`.
-Beside that line a chip names the state of the asking session, and its description says why when Prism cannot tell:
+The name of a known asker is a button that opens a popover headed with that name, which lists the asking session's details:
 
-| Chip | Meaning |
+| Term | Value |
+|---|---|
+| Harness | The harness, such as `Claude Code`. |
+| Computer | The machine it ran on. |
+| Checkout | Its repository and branch, with ` · cloud session` added for a Claude Code on the web session. |
+| Asked | When it asked, in words that keep themselves current, such as `14 min ago`. |
+
+For a Claude Code on the web session the popover ends with an **Open session** link, which opens that session at `claude.ai/code` in a new tab.
+The link opens only for the Claude account that started the session, and the shared records hold only the session's id, never its address.
+Escape or a click outside closes the popover, and Escape returns focus to the name.
+Beside the name an icon names the state of the asking session, and its tooltip says why when Prism cannot tell:
+
+| Icon | Meaning |
 |---|---|
 | Waits for your answer | A wait of an agent, on any machine that shares the records, holds the question, so your answer reaches it on its own. |
 | Open, not waiting | The session is open on this computer but no wait holds the question. |
 | Not running | The session is not open on this computer. |
-| Prism cannot tell | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Prism can't see this session | The session is a cloud session, ran on another machine, ran in a harness that Prism cannot ask, or its harness did not answer. |
+| Owner not verified | The session is a cloud session whose question an older Prism asked, so Prism does not know which Claude account started it; the tooltip says that your answer tries to wake it from this computer, that Claude Code refuses if another account owns it and the card then says so, and that you can always open it from the link. |
 
 Prism tells whether a Claude Code session is open from `claude agents --json`, run in the checkout that asked, a Codex session from its thread lock under `CODEX_HOME`, or `~/.codex` without it, and a session that Prism launched from its launch.
 Only the machine that asked can tell, because the session's id stays in that machine's review app folder and never reaches the shared records.
 A wait holds its questions for 15 minutes and renews the hold every 5 minutes, so a wait that stopped without ending, such as one whose computer crashed, stops counting as waiting within 15 minutes.
 For a session that is open but not waiting, the card says `Prism cannot reach this session, because no wait holds the question. Send any message in that <harness> session, and it reads the answer.`
-A question that no session will read, because its asking session is not running or Prism cannot tell, has **Withdraw** under that line.
+A question that no session will read, because its asking session is not running or Prism cannot tell, has **Withdraw** in its **Deliver** group, a borderless button just before the button that sends your answer, which says what it does in its tooltip.
 Withdraw closes the question without an answer and removes it from Attention, records who withdrew it and when, and starts no session.
 It is unavailable while a session waits on the question, while the asking session is open, and once the question has an answer.
 Withdrawing a requirement's or ADR's approval leaves the file's recorded status and accepted version as they were.
 A session that later waits on a withdrawn question learns at once that you withdrew it, and does not act on it as answered.
-An answered question whose answer cannot reach its asking session, because no wait holds it and that session is not open, has **Continue the work** on its card.
-It lists the ways to continue, and names why each one that does not apply cannot, such as a question that names no initiative or an initiative that the roadmap does not list, was superseded, or shipped.
-**New orchestration session** is the default: it launches the question's initiative as **Launch** does, with the initiative's host and models, and its start names the answered question, so the new session acts on your answer first.
-**Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
-It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there, and never to a cloud session.
-The confirmation names the session's host, the question, and the checkout, and shares the 30-minute window of **Launch**.
-The resumed session then shows under the agents as a launched session, which **Stop** and **Resume** act on as on any other.
-**Wake the cloud session that asked** posts one turn into the Claude Code on the web session that asked, from your own computer, through `claude -p <pointer> --cloud <session>` run in this checkout.
-The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
-It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
-Claude Code delivers the wake only when it is signed in to the account that started the cloud session.
-The confirmation names the cloud session's link, the question, and the initiative, says that Prism sends only a pointer, and shares the 30-minute window of **Launch**.
-Under the asking line the card then shows the latest wake that this computer sent, as `Wake sent <time>` when Claude Code delivered it within 120 seconds, or `Wake not delivered: <reason>` with the last line Claude Code printed, such as a session of another account, or the reason it timed out.
-You can wake the session again from the same card, and the latest wake stays only in this computer's review app folder.
-Nothing starts until you confirm the launch, resume, or wake outside the browser, and a declined confirmation starts or sends nothing.
-Answering a question starts no session by itself, here or when an answer arrives from another machine through the shared records.
-Continue is unavailable while a session waits on the question or the asking session is open, since that session reads your answer itself, and for a session that Prism launched, which resumes from its launched session.
-An answered requirement or ADR approval whose asking session Prism recorded stays under Answered with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
+When no wait holds a question, its asking session is not open, and Prism did not launch that session, your answer also continues its work, in the same press, where its **Goes to** choice names.
+A continuation is one of three ways, each on one named computer:
+
+1. **Wake the cloud session that asked** posts one turn into the Claude Code on the web session that asked, from your own computer, through `claude -p <pointer> --cloud <session>` run in this checkout.
+   The turn is only a pointer, `Prism: question <id> of the initiative <initiative> has an answer in the review app. Read it from Prism's records before you continue.`, so neither your answer nor anything else of the question reaches Claude Code, and the cloud session reads the answer from Prism's records.
+   It applies only to a question that a cloud session asked, only when this review app does not itself run in a Claude Code cloud session, since a wake must be sent from your own computer, and only when `claude` is on `PATH`.
+   It also applies only when this computer's Claude Code is signed in to the Claude account that started the cloud session: the cloud session's Prism records that account with the question, and Prism compares it with `oauthAccount.accountUuid` in `.claude.json` of the folder that `CLAUDE_CONFIG_DIR` names, or of your home folder.
+   A question whose record names no account, such as one that an earlier release asked, is woken from any of your computers whose Claude Code is signed in to an account, and Claude Code itself refuses the wake when another account started that session, so the card then stays in **Needs you** with Claude Code's reason and **Try again**.
+   A computer signed in to an account other than the one that the record names, or whose Claude Code names no account, such as one signed in with an API key, never wakes it.
+   Prism waits for the wake for at most 120 seconds.
+2. **Resume the session that asked** continues the asking Claude Code or Codex session itself, under its own session id and headless in its own checkout, with a message that your answer is in Prism's records.
+   It applies only on the computer where that session ran, while that session is not running and Prism can tell so, and while no launched session of the question's initiative runs there.
+   The resumed session then shows under the agents as a launched session, which **Stop** and **Resume** act on as on any other.
+3. **New orchestration session** launches the question's initiative as **Launch** does, with the initiative's host and models and its one-session rule, and its start names the answered question, so the new session acts on your answer first.
+   It applies only to a question of an initiative that the roadmap lists and that has neither shipped nor been superseded.
+
+None of the three asks you outside the browser: the write session of the review page that Prism opened for you, which [Which tabs can make changes](#which-tabs-can-make-changes) describes, is the only guard, while **Launch** and **Resume** of a launched session still ask.
+
+**Goes to** lists where the answer can go, in this order, and is preset to the first one that is available, so an answer sent without picking goes there:
+
+1. For a cloud session that asked, its wake, sent from this computer when a wake applies here, else from the first of your other computers that is online and can send it, also for a question whose record names no account, as `Cloud session · <computer> wakes it`.
+   A review app that runs in a cloud session cannot send a wake, and with none of your computers online that can, the wake is unavailable with `A wake must be sent from your own computer, and none of yours that can send it is online.`.
+2. For a Claude Code or Codex session that asked, its resume on the computer where it ran, which is unavailable while that computer is offline, and with `Prism does not know which computer this session ran on.` for a question that an earlier release asked on another computer.
+   A session of another harness cannot be resumed by its id.
+3. A new orchestration session on this computer.
+4. A new orchestration session on each of your other computers that can start one, unavailable while that computer is offline.
+
+Your other computers are those whose review app says, in the project's shared records, that they can run sessions.
+Each review app that runs on a computer with Claude Code or Codex on `PATH`, and not in a Claude Code cloud session, writes that record when it starts and again every 2 minutes while it runs, at `computers/<machine id>.json` in the record store, or under `.prism/` without one.
+The record names the computer's machine id and host name, its Claude account, whether it can wake a cloud session, which needs Claude Code signed in to an account, and whether it can start a new session, and when it last said so; it holds no path, session id, or launch.
+Only records of the Claude account that this computer is signed in to count as your computers, and a computer that has not said so for 10 minutes is offline.
+A target that is unavailable shows why, and an answer sent to one is refused with `Goes to: <reason>` before anything is recorded.
+A target you picked that becomes unavailable before you send, such as a computer that goes offline, is dropped at once, also while the **Goes to** menu is open, and **Goes to** returns to its preset, which is where the answer then goes unless you pick again.
+With no target available, the answer is recorded and nothing continues the work.
+
+An answer whose target names this computer continues the work here with that way alone, and when that way no longer applies, its continuation fails with why.
+An answer whose target names another of your computers is only recorded with its target, starts nothing here, and its card says `Waiting for <computer> to wake the cloud session that asked.`, `Waiting for <computer> to resume the session that asked.`, or `Waiting for <computer> to start a new orchestration session.`.
+
+Whose question it is is told by the Claude account, never by a Git name or email.
+In a Claude Code cloud session the account is the session's own, and elsewhere it is the account that this computer's Claude Code is signed in to.
+The session that asks records its computer's machine id and its Claude account with the question.
+A question counts as yours when it was asked on this computer, by a session of the account this computer is signed in to, or by a session whose account is unknown.
+A teammate's question offers no **Goes to**: your answer is only recorded, the card says `Only recorded: the person whose session asked continues the work.`, and nothing starts or wakes.
+
+The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
+A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
+
+The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
+When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
+Otherwise it continues the answer with the target's way alone, but only when one of your computers sent it, by its machine id or by the Claude account it is signed in to, and an answer that another account's computer sent there starts nothing.
+Before it starts anything or records a failure, it records its claim on the answer, and with store sync on it syncs first and continues only when its claim is still the one the store holds, so two computers never continue the same answer.
+When the store's remote cannot be reached, it puts the record back and tries again at its next look, and a claim of another computer, made within the last 10 minutes, keeps it from continuing.
+An answer recorded without a target, as by an agent or by an earlier release, is never continued by itself.
+
+**Continue** lists **Goes to** too, preset to the answer's target while that target is available, else to the first target that is.
+It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
+The card of an answered question shows it in the same **Deliver** group, with the **Goes to** picker and that button at the group's right end, so the card of an answer that waits for another computer shows that wait, the picker preset to its target, and **Send**.
+A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
+**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
+
+A teammate's answer starts nothing by itself on any computer.
+When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
+Which computer continued an answer, how, and how far it got is a shared record beside the question that names the answer's history entry and holds no session id, launch, choice, or note, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
+An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays under Answered, or under **Needs you** while its continuation failed, with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
+Under **Needs you**, after the permission requests, the questions, each group of a format migration run that asks you, and each group of a failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
 Attention also lists blocked slices, open findings, failed verifications, and active work.
 In a window as narrow as a phone, Attention opens on its list, and picking an item shows its card in place of the list, with **All items** to go back.
 A slice that is not done is a failed verification while its latest verification run failed, with the reason in words, such as `The tests failed, 2 tests failed`, until a later run passes or the slice is done.
@@ -251,12 +329,14 @@ Each filtered item opens where it is handled: a question opens Attention with th
 Questions are the recorded questions that wait for an answer and the notes left for you; problems are unreadable or invalid records, a missing or invalid roadmap, initiatives with a record that the roadmap does not list, the roadmap's open questions, and workflow settings warnings.
 Format findings are the requirement files, ADRs, glossaries, and feature files that break their Prism format, one item per kind of file, as `check_artifacts` reports them, in the checkout and in every record store scope the checkout sees.
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
+A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
-Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments on the files this checkout sees, each with the file, its scope, the line, and the start of the comment, and index rebuilds of this checkout.
+Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
-A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a comment made in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
+A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a note action in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
+A note action is read from the note's own files, so it stays under Recent changes after the page reloads, and every checkout that sees the file lists it, on another machine once the record store has synced; it names the host the person wrote from where another change names its checkout.
 An answered approval stays under Recent changes after it leaves Needs you.
 A change that a record store sync brings from another machine appears the next time Attention loads.
 
@@ -265,32 +345,27 @@ See [Upgrading to managed records](upgrading-to-managed-records.md#answering-in-
 
 ### Format migration runs
 
-A [format migration run](workflow.md#format-migrations) that waits for your answers is a question on Attention, which counts its asked points.
-A run that failed is a failed verification with its reason until a later run of its files follows it, and a run that waits for a host is a problem with the reason.
-Each opens the run's page, at the address `migration-run:<run id>`, which an agent can also open with `present_review`.
-The page is titled `Format migration` with the kind of file, and for a record store scope its scope label, and shows the run's status, why Prism started it, when, and each file of the run with its path and scope.
-For each file it shows the summary of what changes and why, and in place of a line diff its statement map: each statement of the source, word for word in source order with its line, and where it landed, followed under **Added by the format** by each line the format added that holds no source statement.
-Text that an agent wrote, such as a summary, a recommendation, or a path inside it, is shown as plain text and never becomes a link.
-
-While the run asks, the page is its one question.
-It numbers every point across the run, says what each asks, such as `Which value is missing?` or `Do these entries mean the same?`, and shows Prism's recommendation.
-Each answer already holds that recommendation, so you change only what you disagree with and press **Send answers** once for the whole run.
-Prism then applies every file of the run together, or none of them.
-A value may be `unknown` only for a Draft requirement file or a Proposed ADR, and a value takes no line break.
-When a run moves a separate source into another file, the page says that Prism removes the source once every statement has a home, and offers no choice to keep it.
-After the run applied, the page shows each statement map, each point Prism settled with its reason, and each point you answered with your answer and who answered when.
-After the run failed, the page shows the reason and offers **Run again**, which starts a new run of the files that still break their format.
-A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date and a link to the run's page.
+A [format migration run](workflow.md#format-migrations) lists on Attention one item for each group of linked migrations, the files that one migration reads and writes together, and never one for the run as a whole.
+A group that holds a point waiting for your answer is a question, also while Prism already applies another group of the run, and counts only its open points.
+A group whose migrations failed, in a failed or partly applied run, is a failed item with its reason until a later run of its files follows it, and a group that applied or holds no open point lists no item.
+A run that waits for a host is a problem with the reason.
+Each item is titled `Format migration · <first file>`, with `and <n> more` when its group reads or writes more than one file.
+Its card lists every file of the group, each source and each target, with how the group uses it, such as `rewritten in place` or `source, its text moves into ledger.md`, and its open points, as a row that opens that file's page.
+An asking group's card offers **Open the file**, where you answer each point as [Review a file in the record store](#review-a-file-in-the-record-store) describes.
+A failed group's card shows the reason, says that nothing of the group was applied and whether the run's other files applied, and offers **Run again**, which starts a new run of the run's files that still break their format after you confirm it.
+The review app has no page for a run, and nothing links to one.
+A file in a record store that a run migrated says on its page `Prism migrated this file into its format`, with the date, and its **Made from** row names the files it was made from.
 
 ## Changes you make in the page
 
-Every change that the review page makes is an action: answering a question, changing an initiative setting, commenting on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
+Every change that the review page makes is an action: answering a question, changing an initiative setting, writing or changing a note on a file in the record store, rebuilding an index, or launching, stopping, or resuming a launched session.
 The page sends each action with the version of the record it showed you, so when an agent or another tab changed that record in the meantime, Prism refuses your action and changes nothing.
-Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), and the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
+Apart from a rebuild, which starts Prism's own indexer, the launched-session actions of [Launched sessions](#launched-sessions) on [the Agents page](#the-agents-page), the agent installs of [Install, update, or remove an agent](#install-update-or-remove-an-agent), which run `npm` or `uv` in Prism's own folder, and the settings actions of [Project and repository settings](#project-and-repository-settings), which write, commit, and push only a checkout's Prism configuration file, an action changes only Prism's records, and it never runs a command, changes a project file, or writes to Git.
 Answering the approval of a requirement or ADR also needs a tab that can make changes, and Prism records nothing when the file changed since the approval was asked.
 When more than one pending approval holds the same id, as a copied status record or a scope move that stopped halfway can leave, Prism lists each one, names every file and scope that holds the id, and refuses an answer to any of them, so the agent asks again for the file it means.
-A comment needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your comment unsent.
-While the record store cannot be used, such as when it is unavailable or the checkout's repository name is refused, Prism refuses an approval answer or a comment with the same reason that reading the file gives, and records nothing.
+A note needs a tab that can make changes and a Git `user.name` in the checkout, and Prism stores nothing when the file changed since the page showed it; the page then shows the current file and keeps your note unsent.
+A reply, an edit, or marking a note addressed or open again is likewise refused when the note changed since the page showed it.
+While the record store cannot be used, such as when it is unavailable or the checkout's repository name is refused, Prism refuses an approval answer or a note with the same reason that reading the file gives, and records nothing.
 
 ### Which tabs can make changes
 
@@ -298,8 +373,28 @@ Only a tab that Prism opened for you can make changes.
 When Prism opens the browser, for a presentation, a session start, or `prism review`, the address it opens carries a one-time grant after `#write=`, which the tab exchanges for a write session as it loads and then removes from its address.
 The grant works once and only within two minutes, and the write session stays with that one browser tab, also across reloads and when you switch it to another checkout of the same review app.
 A review URL that an agent prints, or that a tool returns, carries no grant, so a tab opened from it, a second tab on the same address, or a bookmark can only read.
-A read-only tab says `This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.`, and its controls are disabled.
-To get a tab that can make changes, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
+A change must also come from the review page itself: the review app refuses a request that is not sent as JSON, that names another host as its origin, or that the browser marks as sent from another site, such as a page on another port of this computer, with `origin_refused`, and one without the tab's write session with `write_forbidden`, before any record changes.
+A read-only tab shows a banner at the top of the page that says `This tab can only read.`, then why, and its controls are disabled.
+Below the reason the banner has a button, **Open a tab that can make changes**, which makes the review app open a new tab with a fresh one-time grant in your browser at the page this tab shows, as `prism review` does.
+After it opens, the banner says `Prism opened a new tab that can make changes, so you can close this one. If no tab appeared, your browser may be asking whether to continue.` and offers **Open another tab**.
+Some browsers, such as Safari, first ask whether to visit a plain `http://` address, so a tab can load more than two minutes after Prism opened it, or without its grant; the button is the way out of either.
+When no browser opener takes the address, the banner turns to a warning that says `Prism could not open your browser, so run prism review in this project to get a tab that can make changes.` and offers **Try again**.
+The review app opens at most one such tab every five seconds, and the grant goes only to the browser it opens, never back to the page that asked.
+A review app that cannot open tabs in your browser shows no button, and the banner ends with `To make changes, run prism review in this project, or ask the agent to present the review.` instead.
+You can dismiss the banner, and it shows again when the reason changes or the page loads again.
+The reason is one of these:
+
+| Reason the tab shows | What happened |
+|---|---|
+| `It was opened from a review link, and only a tab that Prism opens itself can make changes.` | The tab was opened from a review URL, a bookmark, history, or a copied address, which carry no grant. |
+| `The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.` | The tab loaded the address Prism opened, but the review app refused the grant in it, and the [Prism log](#logs) says why. |
+| `The review app did not answer when it took the link that Prism opened it with, so try again in a moment.` | The tab could not reach the review app, or the review app did not answer in time, while the tab exchanged its grant. |
+| `Its write session ended, because the review app restarted.` | The review app refused the tab's write session, so the tab dropped it. |
+
+To get a tab that can make changes, press the banner's button, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
+Prism opens the browser with `open` on macOS, through the Windows URL handler on Windows, and with `xdg-open` on Linux.
+Under WSL it tries the Windows URL handler first, through the `rundll32.exe` that Windows puts on the WSL path, so the review opens in your Windows browser, and then `wslview` and `xdg-open`.
+When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in the conversation, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
 The review app keeps the write sessions it issued when a newer session replaces it on the same port, and accepts none after it exits and starts again, so after such a restart open the review again the same way.
 Only a tab that can make changes counts as an open review tab, so a read-only tab never stops Prism from opening a tab that can.
 A session of an earlier Prism release that presents through a newer review app opens only tabs that can read, so for that session any open review tab still counts and it opens no further tab.
@@ -364,13 +459,132 @@ A change that needs your confirmation opens a dialog that says what it lets agen
 Every control works with Tab, Enter, and Space.
 When an agent or another tab changed the setting after the page showed it, the page refuses your change, shows the current value, and says `Someone changed this since you opened it; it now shows the current value.`
 The card checks for changes when the records change and at once when any tab applies an action, so it shows a value an agent set without a reload, and otherwise every 30 seconds, or every few seconds while the tab has lost its connection to the review app.
-In a tab that can only read, the card shows the read-only notice and its controls are disabled.
+In a tab that can only read, the card's controls are disabled under the read-only banner.
 A question's answer shows the situation the agent described, what each option does, and the option the agent recommends with its reason, when the agent gave them.
 
 Each component that `## Components` declares has its own index target, named `<repository>/<component>`, after the root component of the checkout.
 Rebuilding a component's index prepares only that component, also one that has no index yet, retries it when its last build failed, and reuses its index without a build while it is up to date.
 A rebuild is refused while that component's index is already being built, and a rebuild of another component waits for the running build without stopping it.
 In a repository without components, the root component's rebuild prepares the checkout's one index.
+
+### Workspace settings
+
+Each workspace in the workspace switcher ends with a gear named **Settings of <workspace>**, which shows without hovering.
+Choosing the gear, or ArrowRight on the workspace and then Enter, opens the **Workspace settings** window of that workspace over the page you are on, without opening its page, and choosing the workspace's name still opens its page.
+The window reads and saves the settings at that workspace's own address, so configuring another workspace leaves the open page as it was.
+
+The window lists **Project** and **Repositories**, and under the heading **Repositories** one item per repository that the workspace's store registers.
+**Project** holds what everyone in the workspace shares: **Workspace name**, **Workspace address** with **Copy**, the store's address to paste into Add workspace on another computer, and then, under **Product**, **Issues**, **Commits**, and **Rules for agents**, each project-wide setting with a sentence on what it is for.
+**Issue tracker** is a choice of GitHub Issues, GitLab Issues, Jira, Linear, or Other beside its **Project address**, **Issue labels** and **Commit scopes** are lists where Enter adds a value and each value's button removes it, and **Run statistics** is On or Off.
+**Repositories** lists each repository with its address, default branch, and number of components, or its state while Prism is still cloning it or cannot reach it, and **Settings** opens that repository's section.
+
+**Add repository** opens the small **Add a repository** dialog, which needs only the **Repository address**, the HTTPS or SSH address you would clone it from.
+**Name in this workspace** follows the address's last part without `.git`, such as `billing-worker` for `git@github.com:acme/billing-worker.git`, until you type a name of your own.
+**Add** clones the repository into Prism's own folder with this computer's Git credentials, so you must be able to clone it, and only then registers it in the workspace's record store; it needs no working copy of yours.
+A refused add marks the field it is about with the reason and keeps the dialog open: an address that is not HTTPS or SSH, or that holds a password, token, query, or fragment, a name that is not lowercase letters, digits, hyphens, and underscores of at most 64 characters, or that another repository of the workspace already has, an address already in the workspace, or a repository that Git could not clone, with Git's reason.
+An added repository shows in the list and under the heading **Repositories** at once, and when it has no Prism configuration yet, its settings file counts as one unsaved change, which **Save** commits and pushes to its default branch as `.prism/workflow.yaml`, naming the repository and the workspace's store.
+
+**Remove** on a repository's row first asks **Remove <repository> from this workspace?**, with **Cancel** focused.
+While a work item that is not shipped yet has a slice in the repository, the removal is refused, and the section names those work items, such as `api holds slices of exports, which is not shipped yet, so it stays in this workspace.`
+Otherwise **Remove** ends the repository's registration at once: the registration stays in the store with the time it was removed, every record that names the repository stays, and Prism deletes its own clone of the repository's code.
+A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
+A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
+
+**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name**, its **Folder**, and **Uses**, a list of the components whose code it calls, in this repository or another of the workspace, such as `web/ui`.
+**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that overlaps another component's, is marked with the reason beside its field, and Done stays off until the values pass.
+An edited component's dialog also offers **Remove component**.
+A passing edit, or a removal, closes the dialog, shows in the component rows at once, and counts as one unsaved change of that repository's components, which Save commits with its other settings, while **Cancel** and Escape close the dialog without changing anything.
+
+Every change waits for **Save**, and the footer counts the unsaved changes, adding `running agents keep the settings they started with` while agent sessions of the workspace run.
+Leaving a field checks every change, and a value that breaks a rule is marked with the reason beside it and holds Save back until it passes.
+Save stores the project settings in the record store and commits and pushes each changed repository's settings to its default branch with this computer's Git credentials, through the clone that Prism keeps, without asking again, since each repository's section says so.
+The window stays open, and its footer says what was saved and what was not, such as `Project settings saved · api not saved yet`, or `All changes saved`.
+
+- When a repository's settings changed since the window opened, its section says so, keeps your values, and shows `Saved now:` and the current value beside each setting that changed; Save then replaces it with yours.
+- When the default branch does not accept the change, such as a protected branch, your change is kept, **Show Git's message** shows why, and **Push to a new branch** pushes it to `prism/settings-<repository>` instead.
+  The section then offers **Open pull request**, which opens the link the Git server answered with in a new tab, and the change takes effect on the default branch once the pull request is merged.
+- When Git cannot finish the push, such as an unreachable remote, the section shows Git's reason and keeps your values.
+
+**Cancel**, **Close**, and Escape close a window without changes at once; with changes they first ask **Discard <n> unsaved changes?**, naming the settings that would go back to their saved values, and **Keep editing**, which has the focus, returns to the window with every change kept.
+A tab that [can only read](#which-tabs-can-make-changes) shows every value with its controls disabled, **Add repository** and every **Remove** among them, and the read-only notice.
+On a phone the window fills the screen and shows its sections first, and a chosen section shows alone with **All sections** to go back.
+
+### Project and repository settings
+
+The review app reads and changes the [project's settings](workflow.md#yaml-configuration) through its actions, so a change from the page passes the same checks as every other action.
+
+In the review app, `GET <base>/api/project-settings` of a listed workspace answers without a write session, and never names a folder of this computer:
+
+- `workspace`: the workspace's name, the record store's address it is listed by without credentials, and the name's revision, `none` while the store keeps no name.
+- `project`: the store's project-wide settings, each with its label and description, and the revision of the store's record, `none` while it holds none.
+- `repositories`: each repository the store registers, in name order, read from the configuration at the default branch tip of the clone that Prism keeps of it, never from a checkout.
+- `sessions`: how many agent sessions of the workspace run, and the notice they give.
+
+Each repository gives its address without credentials, its default branch, its code state and message, its configuration's format (`yaml`, `markdown`, or `none`) and revision, its `verification` and `components` settings, the languages of its files, and a Markdown configuration's conversion preview.
+The languages come from the clone's file names alone, most files first, at most five, so Prism fetches no file's contents for them.
+A repository whose clone is not ready or cannot be reached lists only its state and message.
+
+The target `settings:project` offers **Change a project-wide setting** (`settings.set`), which writes the setting into the record store and reaches everyone who shares the store.
+A workspace without a record store keeps its project-wide settings in each repository's configuration, so the action is unavailable there and says why.
+
+The target `settings:workspace` of a listed workspace offers `settings.check` and `settings.save`, which both take one field, `changes`: a JSON text of at most 200,000 characters of the form `{ workspaceName, project, repositories }`, each part optional.
+
+- `workspaceName` is `{ revision, value }`.
+- `project` is `{ revision, settings }`, mapping project-wide keys to values.
+- `repositories` lists `{ name, revision, settings, convert, push }`, where `settings` maps `verification` and `components` to values, `convert` is true to convert a Markdown configuration to YAML, and `push` is `default` or `new-branch`.
+
+A change of another form is refused with `invalid_request`.
+Both actions check every value first, and a value that breaks a rule refuses the whole request with `setting_invalid`, naming the repository, or null for a project-wide setting or the name, the key, the rule, and a message.
+`settings.check` then answers `problems: []` and writes nothing.
+
+`settings.save` writes the workspace name and the project-wide settings to the record store, each against its own revision, so a part that changed since the page read it is answered `stale_revision` alone while the other is saved.
+When the request holds a repository, the save first asks you to confirm with `Prism commits and pushes the settings of <repositories> to <default branches> with this computer's Git credentials.`
+Each repository is then saved on its own, so one repository's refusal never stops another's:
+
+1. Prism fetches its clone, and when the configuration at the default branch tip changed since the page read it, it writes nothing and answers `config_changed` with the repository's current entry.
+2. Otherwise it builds the commit in a temporary worktree of the clone without checking out any file, so no other file's contents are fetched, and no checkout of yours changes.
+3. A YAML file keeps every byte but the changed values, a Markdown file keeps every byte outside the bodies of the sections that change, including its line endings, or, with `convert`, becomes `.prism/workflow.yaml`, and a repository without a configuration gets a new `.prism/workflow.yaml` that names the repository and the workspace's store.
+   Prism stores the file's bytes as they are, so no `.gitattributes` filter, such as Git LFS, line-ending conversion, or encoding applies to them.
+4. Prism commits only the configuration with Git's own identity and every hook off, as `Change Prism settings: <keys>`, `Convert Prism settings to YAML`, or `Add Prism settings`.
+   A conversion gives the record store the project-wide values it moves out of the Markdown file before it pushes, and when the store refuses them Prism pushes nothing and answers `push_failed` with the store's reason, so no value is lost.
+5. It pushes the commit to the default branch, or with `push` `new-branch` to `prism/settings-<repository>`, then `-2`, `-3`, and so on when the remote already holds that branch.
+6. It removes the worktree whatever happened, leaving no folder, branch, or ref of its own in the clone.
+
+Each repository's outcome is one of these:
+
+| Outcome | What happened |
+| --- | --- |
+| `saved` | The default branch took the commit, which `commit` names. |
+| `pushed_branch` | The new branch in `branch` took the commit, and `link` is the pull request link the remote answered with, or null. |
+| `config_changed` | The configuration changed on the default branch since the page read it, and `current` holds its entry now. |
+| `push_refused` | The remote refused the push, such as a protected default branch, with Git's message in `reason`; save again with `push` `new-branch` to put the change on its own branch. |
+| `push_failed` | Git failed for another cause, such as an unreachable remote, with its message in `reason`. |
+| `git_identity_missing` | Git resolves no identity, so Prism commits nothing; set `user.name` and `user.email` and save again. |
+
+A push refused because the default branch moved meanwhile is tried again from the fetch at most twice.
+Every `reason` is Git's own message with every user name, password, token, query, and fragment of a URL taken out.
+A save that changed anything answers `takesEffect` with `Running sessions keep the settings they started with. Sessions started after this change use it.`, and while an agent session of the workspace runs, the read and `settings.set` say the same.
+
+Prism runs no command for a save but Git, with every argument built by Prism itself without a shell and every file path after `--`, an empty hooks folder of its own, and no terminal or SSH prompt, so no setting's value becomes part of a command line.
+A `.prism` folder or configuration file that is a symbolic link, or not a regular folder or file, is never written.
+
+The target `settings:workspace` also offers `repository.add`, with the fields `address` and `name`, and `repository.remove`, with the field `name`, and each asks you to confirm first:
+
+- `repository.add` asks `Prism clones <address> with this computer's Git credentials and adds it to this workspace as <name>.`
+  Before any Git command it refuses, writing nothing, an address that is not an `https` or SSH Git address, or that holds a user name other than an SSH login, a password, a token, a query, or a fragment, with 400 `address_invalid`; a name that breaks the repository name rule with 400 `name_invalid`; a name that a repository of the workspace already has with 409 `repository_exists`; and an address already registered with 409 `repository_registered`, naming that repository.
+  Each refusal names its `field`, `address` or `name`, and no credential.
+  It then clones the repository into the review app folder's `code/`, and a clone that fails is refused with 409 `clone_failed` and Git's `reason`, leaving no clone and no registration.
+  Only after the clone succeeds does it write `repositories/<name>.json` to the store, `{ schemaVersion: 1, name, remotes: [address], root, registeredAt }`, with `root` the root commit of the clone's default branch, and answer `repository`, the repository's entry as `GET <base>/api/project-settings` lists it, whose `format` is `none` when the default branch holds no Prism configuration.
+  The new registration is confirmed with the store's remote as a checkout's new registration is: when the store's remote cannot be reached, the add is refused with 409 `store_unreachable` and `reason`, and when another computer registered the same name meanwhile, with 409 `repository_exists`; either way the registration is withdrawn and Prism deletes the clone.
+- `repository.remove` asks `Prism removes <name> from this workspace. Its records stay, and Prism deletes its own copy of <name>'s code.`
+  It first brings the store up to date, and refuses with 409 `store_unreachable` and `reason` when the store's remote cannot be reached, since a teammate's work in the repository may be there alone.
+  It refuses a name that no current registration holds with 404 `repository_unknown`, and a repository in which a slice of an initiative that the roadmap does not record as shipped names its component, as `<name>/<component>`, with 409 `repository_in_use` and `initiatives`, those initiatives in name order; an initiative whose record Prism cannot read counts as one, and the check runs again just before the registration is written.
+  Otherwise it adds `removedAt` to the registration, keeping every other field and every record that names the repository, and Prism deletes its clone.
+
+A store whose sync is off is never synced by either action, as no other record change syncs it: its own records decide, so neither action is refused because its remote cannot be reached, and nothing is committed or pushed.
+
+On a session server, `GET api/project-settings` answers the record store's address, the store's project-wide settings with their revision, and every checkout of the workspace's store that this computer records, each with its id, repository, folder, branch, default branch, and settings.
+The session server offers no `settings:workspace` target, since a repository's settings are saved only through the clone that the review app keeps.
 
 ## ACP agents
 
@@ -458,7 +672,7 @@ A declared agent offers neither, because Prism does not install it; change it in
 An installed or declared agent that cannot run says why under its description, such as `Broken agent was not found: no executable file at /nowhere/broken-agent.`
 **Install** and **Update** wait for the confirmation outside the browser that [Install, update, or remove an agent](#install-update-or-remove-an-agent) describes, and the row says so meanwhile; a refused or declined one shows its message in the row.
 Below the list the section says when the registry was read, and while the registry cannot be read a warning names its reason, such as `it answered HTTP 503`, and the list keeps only the installed and declared agents.
-In a tab that can only read, the section shows the read-only notice and its buttons are disabled.
+In a tab that can only read, the section's buttons are disabled under the read-only banner.
 
 ### Install, update, or remove an agent
 
@@ -498,11 +712,11 @@ It works on the initiative as an agent you started in a terminal would, and you 
 At the start of each launch and each resume, Prism tells the run that no person reads its messages.
 The run then asks you only through a gate that the review page shows, or it decides by itself where its autonomy lets it.
 Claude Code gets this note as an appended system prompt, Codex as the instructions of its thread, and an ACP agent as the last text block of its prompt.
-Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the run's own page.
+Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the pages of the files it proposes.
 
 ### Launch an initiative
 
-**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch.
+**Launch** at the top of the initiative page opens the run configuration, a dialog named **Launch <initiative>**; a slice page offers no launch, and neither does a shipped initiative, whose **Settings** still open to show how its slices ran but change nothing.
 It shows the latest run when there is one, then **Host**, **How the run works** with **Autonomy**, **Commit**, **Push**, **Continuation**, and **Review**, and **Models** with the coordinator and each kind of agent, each set to the initiative's current value as **Settings** shows it.
 Each option says what it does when you point at it, and the chosen option's effect shows under its group.
 Opening the dialog starts nothing.
@@ -556,7 +770,7 @@ A run on an ACP agent fails with `<label> stopped: <reason>.` when the agent sto
 A format migration run's session reads only.
 It runs in an empty folder of its own, `launch-work/<launch id>` in the review app folder, outside the checkout, and that folder is removed with its launch.
 Claude Code runs with `--tools ""`, so it has no built-in tool and reads no file, `--mcp-config` naming only Prism's own server, `prism-run`, scoped to the run, with `--strict-mcp-config`, so no MCP server of your own configuration or of another plugin loads, `--settings` with `disableClaudeAiConnectors` and `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so no claude.ai connector loads, an `--allowedTools` list of that server's five tools alone, a `--disallowedTools` list that denies `Read` of the checkout and everything below it, which wins over any allow rule or added folder in your own Claude Code settings, naming a Windows checkout as Claude Code matches it, such as `//c/Users/me/api`, no `--add-dir`, and `--permission-mode dontAsk` in place of the automatic permission mode, so no shell command runs, and the prompt is `/prism:migrate-artifact <run id>`.
-Codex runs with the approval policy `never` and the permission profile `prism-read-only`, which the thread's configuration defines and which reads only in its folder, Prism's own folder, Codex's plugin cache, the folder of each link on the way from the Codex that Prism started to its real program, that program's own folder, and the platform's minimal ones, writes nowhere, and has no network; the same configuration's `mcp_servers` names only Prism's scoped server, and the prompt is `$prism:migrate-artifact <run id>`.
+Codex runs with the approval policy `never` and the permission profile `prism-read-only`, which the thread's configuration defines and which reads only in its folder, Prism's own folder, Codex's plugin cache, the folder of each link on the way from the Codex that Prism started to its real program, that program's own folder, and the platform's minimal ones, writes nowhere, and has no network; the same configuration's `mcp_servers` names only Prism's scoped server, with `default_tools_approval_mode` set to `approve`, because under `never` Codex refuses a call to any tool it would ask about, such as `finish_migration_run`, and the prompt is `$prism:migrate-artifact <run id>`.
 Whether Codex replaces your own `mcp_servers` with that configuration or adds it to them is not confirmed, and an MCP server that Codex loads runs outside its sandbox, so keep MCP servers that read your files out of the Codex configuration of a computer that runs Prism's own runs on Codex.
 The session's environment holds `PRISM_MIGRATION_RUN` with the run's id and `PRISM_MIGRATION_PROJECT` with the checkout's real path, and a Prism server started with them lists and takes only `get_migration_run`, `get_artifact`, `propose_migration`, `finish_migration_run`, and `fail_migration_run`, each for that run and that project only, so a call may leave `projectRoot` out.
 There `get_migration_run` also gives the configured paths, whether a record store is configured, each source's Git history, and `format`, the set type's current format with the path and exact text of its reference in the Prism that serves the run, which the session takes in place of reading the reference file, and `get_artifact` reads the run's artifacts and the files of their type under its configured path, by that type's extension and name rules, in the checkout too and without a store, and refuses every other path, every dot-file, and everything in a dot-folder, such as `.env`, `.prism`, or `.git/config`, and every other call with `migration_scope`.
@@ -645,10 +859,12 @@ Its groups come in this order, each with the count of what the Show choice shows
 | Claims that expired | Claims whose lease passed, the latest to lapse first. |
 | Archived | Archived launched sessions, the latest launched first, shown only under **Archived**. |
 
-A launched session's name is its initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, which opens the run's page, and under it the row says when it started, how its last run ended, and how many runs it had when more than one.
-A claim's name is the claim's label, such as `Dana on studio-mac`, which opens the slice it works on.
-**Host · model** names the harness and the model as `<harness> · <model>`, the harness alone without a model, and `Agent` when nothing names them.
-**Working on** says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and the slice, such as `design · Retention policy`, or the session's reason.
+**Agent** names the agent by the name its client gave itself, such as `Claude Code` or `codex-mcp-client`, exactly as the client wrote it, and otherwise by its claim's label, such as `Dana on studio-mac`, or `Launched session` for a launched session that holds no claim; it opens nothing.
+Under a claim's own name the row shows the claim's label, and under a launched session's name it says when the session started, how its last run ended, and how many runs it had when more than one.
+**Host · model** names the harness and the model as `<harness> · <model>`, such as `Codex · gpt-5.5`, the harness alone without a model, and `Agent` when nothing names them.
+The harness reads by the label of Prism's list of hosts, so a launched session and a claim of one harness read the same, and a name a client gave itself is never shown as the harness.
+**Working on** starts with a link to the work item: the initiative's title, which opens the initiative page, or for a format migration run's session `Format migration` with the type's label, such as `Format migration · Requirements`, as text without a link, since a run has no page.
+Under it the row says `Ended <time> ago: <reason>` for a failed session, and otherwise the activity and a link to the slice that opens it, such as `design · Retention policy`, or the session's reason.
 **Time** is how long a launched session has run, which counts every second while it runs, `<n> min left` for a live claim, and `expired <time> ago` for an expired one.
 A session that waits offers **Answer**, which opens Attention with the question it waits on selected and its answer form shown; a running session offers **Stop**; any other session offers **Open**, which unfolds its details under its row.
 A finished, failed, stopped, or blocked session that is not archived also offers **Archive** beside **Open**, and an archived one offers **Unarchive** there.
@@ -656,7 +872,7 @@ A session that ended without a result offers **Answer**, which opens its card on
 A claim offers no action.
 
 The details of a session on an ACP agent start with the usage the agent reported for its last run: **Tokens** with the total and the cached tokens, such as `182,400 (12,000 cached)`, **Context** as the used and whole context, such as `61,200 of 200,000`, and **Cost** with its currency, such as `0.42 USD`, each `Not reported by <agent>` when the agent gave none.
-The details hold the session's reason, the command that continues it in a terminal while no run runs and the host reported its session id, `claude --resume <session id>`, `codex resume <thread id>`, or an ACP agent's declared `resumeCommand` with `{session}` replaced, with the folder to run it in and **Copy**, which copies the command, and the session's own actions, such as **Resume**.
+The details hold the session's reason, the command that continues it in a terminal while no run runs and the host reported its session id, `claude --resume <session id>`, `codex resume --sandbox workspace-write <thread id>`, or `codex resume --sandbox read-only <thread id>` for a format migration run, so the session keeps its launch's sandbox in your terminal, or an ACP agent's declared `resumeCommand` with `{session}` replaced, with the folder to run it in and **Copy**, which copies the command, and the session's own actions, such as **Resume**.
 The page reads the list again every 5 seconds and after each action you apply there, and moves a claim to **Claims that expired** once its lease passes.
 In a tab that cannot make changes the page says so, **Stop**, **Archive**, **Unarchive**, and **Archive all ended** stay unavailable with the tip `This tab can only read.`, and the details offer no action, while **Answer** still opens the question.
 With no agent and no launched session it says `No agent works on this workspace, and nothing was launched on this computer.`.
@@ -750,6 +966,12 @@ Click a lane's arrow to collapse it.
 Next to the counts at the top, a link names how many open roadmap questions there are and opens Attention showing only them, where they are answered; the Roadmap page itself lists none.
 A superseded initiative's page says below its title when it was superseded and by which initiative, linked, and the decision's reason.
 
+Every roadmap entry is a work item, and an entry that is still being shaped, because it cites no Approved requirement file or a person has not yet confirmed it ready, shows the state **Emerging**.
+Its card carries a chip that counts the readiness conditions it has yet to meet, and the chip's tooltip names each of them.
+A killed, merged, or split item leaves every lane and every status group, so only History lists it.
+An item's page shows its shaping above the facts fold: **Readiness** with each unmet condition, or that a person confirmed it ready, **Cited requirements and decisions** with each file's status and the other items that cite it, **Questions** with each round's questions, whether readiness needs them, and your answers, and its **Inputs**, **Findings** with their sources, and **Research gaps**.
+A killed item's page says below its title when it was killed and your reason, and a merged or split item's page names, linked, the item it merged into or the items it split into.
+
 An initiative page names its lane and its rank there above its title, such as `Initiative · Now · #1`, and under the title its state and intent.
 Its run totals, **Launch**, and **Settings** sit at the end of its head.
 A bar shows one segment per leaf slice in its status's color, done first and not started last, with a count such as `0 of 4 done · 2 in progress · 1 blocked`.
@@ -763,9 +985,8 @@ Beside the view choice, a line lists the unstarted leaves that can be designed n
 A slice page shows the slice's design views, its design from `slice.md`, the verification run, the review ledger, its [verified files](#a-slices-files-after-verification), and every file in the slice folder.
 It is the page to read at a design gate.
 Under its title a tag line names the slice's phase with its gate or status, such as `Design · design gate open`, beside its requirements, and ends with who holds the slice, the activity, and the time left, with the exact times on hover or focus.
-The tabs are Design, Views, Verification, Review, Files, and Change map.
+The tabs are Design, Views, Verification, Review, and Files.
 The Views tab counts the views, the Review tab the open findings, and the Files tab the slice folder's files.
-The Change map tab is last and marked Deprecated, because the Files tab and the verified result replace it; it stays until existing slices no longer need it.
 The Verification tab shows the latest verification run, and each frozen test, each failing test, and the run's log open in the side panel.
 Its Chosen by row says who chose the run's command: `confirmed by a person`, `decided under autonomy`, or `set in the project configuration`, followed by `, reused from <slice>` when the command was first recorded for another slice; a run from before Prism recorded test commands has no such row.
 A frozen test shows the content the design froze: the work tree's file, the copy Prism keeps for a slice that has not started, or, with a note, the changed file when no frozen copy is left.
@@ -778,7 +999,7 @@ Below, filters show the findings of one reviewer, of the severities you keep pre
 The findings are grouped by status in the order work moves, `OPEN`, `IN PROGRESS`, `REOPENED`, `FIXED`, `VERIFIED`, and `DEFERRED`, each most severe first with its severity's bars, and a line names the statuses that have no findings.
 Choosing a finding shows it beside the list, or under it in a narrow window, with where it was raised, its contract clause, its evidence, what closes it, the implementer's evidence, and its history; the ledger opens on the most severe unresolved finding.
 A deferred finding is one you accepted with a follow-up at the review loop decision, and its row and details name its decision gate, its follow-up, and the wave that deferred it.
-Folds below hold the waves, with their reviewers, what each compared, its findings, its run totals, and a button that filters the list to the findings it raised, then the assessments, any conflicts, the operation history, and the record's details.
+Folds below hold the waves, with their reviewers, what each compared, its findings, its run totals, and a button that filters the list to the findings it raised, then the assessments that a review from an earlier version recorded, any conflicts, the operation history, and the record's details.
 On Attention, the review loop decision shows its summary with the findings of each wave as a table.
 **Details and settings** at the end of the page bar shows the slice's outcome, slug, parent, children, dependencies, and active work, and the initiative's settings.
 
@@ -806,19 +1027,13 @@ Line numbers come from the latest published index, so they can drift if the file
 In a repository with [components](workflow.md#components), they come from each component's latest index, so a file of a component that has no index yet has no line numbers.
 Below the file, the card gives the reason for the change, then the contract clauses it serves and the tests cited for those clauses.
 A change that names no clause supports the slice as a whole.
-After a passing verification run, each card also says what the verified result actually changed, and marks each file "as planned", "partly as planned", or "planned but untouched".
-Files the result changed that the Changes section does not name are listed under "Changed without a plan".
+After a passing verification run, each card marks its file "as planned" when the run recorded the file as changed or removed since the slice started, or "planned but untouched" when it did not, and a removed file says so.
+The run records whole files, so the card says that a file changed, not which functions changed.
+A run that recorded too many files to list them all, or that ran before the current design was accepted, gives no comparison.
+Files the result changed that the Changes section does not name are listed under "Changed without a plan", except the frozen tests.
 An unplanned or untouched file is not an error, but it is the first place to look.
 
-For a slice with an accepted design, Prism derives the change map itself after a passing verification run, by comparing the source when the design was accepted with the source the run tested.
-It lists the functions, sections, and files that were added, changed, or removed, and the slice page says when it is still being built.
-An agent-planned change map, from slices designed before verification runs, starts with a readiness line that jumps to the first blocked change.
-
-Each change has one card with its reason, its before and after references, its own problems, and its reuse evidence.
-A reference opens the file, at the heading when the reference names one.
-Group changes by action or by file, and blocked changes come first.
-An evidence link, such as a receipt or a baseline snapshot, opens the evidence drawer at the right of the page, which leaves the page usable and stays open while you open records from it; Esc or **Close** closes it.
-The graph mode shows the same changes as before, change, and after nodes, and a node jumps to its card.
+An evidence link, such as a search receipt or the snapshot of a review wave from an earlier version, opens the evidence drawer at the right of the page, which leaves the page usable and stays open while you open records from it; Esc or **Close** closes it.
 
 Each review wave card, slice page, and initiative page shows run totals from the recorded runs: runs, wall time, elapsed and summed active time, token categories, and tool calls.
 On an initiative page the head sums them up, such as `3 h 55 min active · ≈ 19.9M tokens`, and opens the whole table.
@@ -827,7 +1042,8 @@ An unavailable measure shows `—`, never `0`, and a scope without recorded runs
 A split parent's slice page shows its own totals and its totals with descendants.
 Active time excludes idle gaps over the stated threshold, and new runs appear without reloading the page.
 
-JSON records such as the coordination state have a Structured and a Raw view.
+JSON records such as a review ledger have a Structured and a Raw view.
+An initiative's record and its coordination state are Prism's own working state, so the app neither lists nor shows them, and a tab still open on one says so.
 
 ### Shipped history
 
@@ -862,7 +1078,8 @@ A preview is as wide as a readable column and never wider than the window, sits 
 The preview follows its link when the page scrolls, and closes once the link leaves the window.
 A link to a PlantUML file previews the diagram drawn small enough to fit.
 A declared design view opened on its own page, or in the side panel, takes its question as its title with its kind above it, and the same line with its clause links under the title.
-A file's preview has a Show in side panel button, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
+A preview has an **Open as tab** icon button in its top end corner, which opens its target as a kept tab, as Ctrl-click or Cmd-click on the link does.
+A file's preview also has a **Show in side panel** icon button beside it, and Alt+click on a link does the same: the whole file opens in a panel beside the current page, at the linked heading or lines.
 The panel draws a PlantUML file, and the diagrams a document links, as its page does, fitted to the panel's width, with the same zoom and source controls.
 The side panel holds one file at a time, so opening another replaces it, and a link inside the panel opens its target in the panel.
 Open as tab opens the file in a tab that stays open, Esc or the close button closes the panel, and dragging its left edge sets its width.
@@ -874,32 +1091,100 @@ A maximized document keeps its Restore button in view while it scrolls, in its c
 In a project whose `.prism/workflow.md` names a record store, a requirement, ADR, plan file, glossary, or roadmap view opens with a Review card above its content.
 The card names the file's scope, `workspace`, the repository, or `<repository>/<component>`, and says whether a person accepted the file and whether it changed since.
 A file is accepted when a person approves it, when the design of the slices whose folder holds it is accepted, when its initiative ships, or when it moves in from the checkout with a status that a person already moved on, such as `Approved`.
-When the file changed since the accepted version, or no version was accepted yet, a line above the file's text says so, and **Show changes** names how many blocks changed.
+A line above the file's text names the version the page compares it with, the version you last decided on: the accepted version, otherwise the version last answered at an approval or at a question on the file, otherwise none.
+It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
+A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
+Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
 It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
-A file that no version was accepted for shows every block as added.
-While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text; **Hide changes** shows the file as it is.
-The changes stay shown, in the way you chose, while comments arrive and the file changes.
-It then lists the comments on the file, oldest first, each with its author's Git name, the host it came from, the line it names, and its time, and marks a comment made on an earlier version of the file.
-Comments that a record store sync brings from other machines appear the next time the page checks the file, and comments from this machine's tabs appear at once.
-The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs, and the review app reads only the comment files that the page lists and those that changed since its last read, so a file with many comments keeps the page responsive.
-The heading counts every comment on the file, while the list shows the first 20; while more follow, select **More comments** under the list to show the next 20, until every comment shows.
-After **More comments** shows the next comments, keyboard focus moves to the **More comments** button that follows them, or to the first comment it added when none follows, also when the page redrew the list meanwhile.
-Agents read the comments in the same pages of at most 20, with the total and where the next page starts.
+An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
+The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
+While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
+A file that waits for your approval opens with its changes shown, and any other file opens with them hidden.
+The changes stay shown or hidden, in the way you chose, while the page is open, notes arrive, and the file changes.
+
+While an approval waits on the file, a **Waiting for your approval** panel above the Review card shows its question and context, how many notes on the file are still open, and the answer controls that Attention shows: **Approve** or **Request changes**, an optional note, and **Send answer**.
+The answer is recorded exactly as an answer on Attention is, and open notes never take it away.
+
+While a format migration run waits for your answers, the page of each file it writes shows the file as the migration proposes it, also a file that does not exist yet, instead of the stored text.
+A **Proposed** chip in the page head and a banner that says `Proposed by a format migration, not applied yet` mark it, and the banner says how many of the file's points wait for your answer.
+The line above the text says `Compared with <source path> as the migration read it` with when the migration proposed the file, and its changes against that source stay hidden until you press **Show changes**.
+Each point about a missing value, an entry the source and the file both hold, or a definition they disagree on shows under its block as a question by Prism, with Prism's recommendation and an answer that already holds it.
+Change the answer if you disagree and press **Send answer**, which records that one point with your name and the time.
+An answered point shows the answer with who gave it and when, and **Change answer** lets you change it until the file's last point is answered.
+When Prism refuses an answer, the question shows why.
+A point that Prism settled without asking shows at its block as an addressed note by Prism, collapsed, whose text is Prism's reason.
+Prism's questions take no reply, so to say more about a block, write a note of your own on it.
+A note you write on a proposed file is a note of that file, so it stays on the file once the migration applies, at the block that best matches the one you wrote it on, and is marked as written on text that changed since when your answers changed that block.
+You and agents can reply to it, edit it, and mark it addressed or reopen it while the run asks, also when the file does not exist yet.
+If the run ends before it creates the file, because it fails or because you change its source while it asks, your notes show again when the run that follows it proposes the file and stay on the file that run creates, and a different file that someone else later creates at that path does not show them.
+**Accept Prism's recommendations** on the banner records Prism's recommendation as your answer to each point of the file that has none yet, in one step.
+Once the file's last point is answered, Prism applies it with the files linked to it, and the page shows the stored file again.
+
+A **Made from** row in the page head names the files a format migration made the file from, while it is proposed and after it applied, each as a link to that file's page.
+The file itself is named `this file before the migration` when the migration rewrote it in place, and a source that the migration removed is named as removed, without a link.
+The page of a source whose text moves into other files names them in a **Text moves to** row.
+While the migration asks whether to remove that source, a **Prism asks about this file** panel below the page head asks `Remove the source document?` with Prism's recommendation and **Send answer**.
+After the source's text, **Text with no place in the new files** lists each statement of the source that the new files leave out, as written.
+Each one shows Prism's question `Where does this text belong?` with its recommended home and an answer that already holds it, or the home Prism settled with its reason, or your answer with who gave it and when.
 
 To find a line's number, open **Lines of the current version** on the Review card, which lists every line of the file as it is now with its number, also when the file matches its accepted version and for lines that the changes leave out.
-The list is closed when the page opens, and it stays open or closed as you left it while comments arrive and the file changes, with the line you scrolled to still in view.
-To comment, enter that line number, with or without spaces around it, and your comment of at most 4000 characters, then select Comment.
-A file takes at most 1000 comments: once it holds 1000, Prism refuses a further comment with `comment_limit` and stores nothing, and a file whose comment folder holds more than 1000 files, as a sync from elsewhere could bring, shows no comments at all.
-The comment goes to the record store as a file of its own, so it reaches every checkout that sees the file and every machine that syncs the store, and the file itself does not change.
-On a workspace's page you can comment on the files of every scope, also another repository's, and the comment names its author by the Git name of the store's clone on this machine.
-Agents read the comments with the file through `get_artifact`.
-A file's comments belong to it: when an agent moves the file to another scope its comments move with it, and when an agent removes the file its comments are removed with it, so a new file at the same path starts without them.
-A comment you are still typing stays in the form when the file moves to another scope, and Comment then sends it to the file in its new scope.
+The list is closed when the page opens, and it stays open or closed as you left it while notes arrive and the file changes, with the line you scrolled to still in view.
+
+#### Notes on the document
+
+People and agents leave notes on the file's blocks, or on words within one block, and the page shows them on the document itself without moving any of its text.
+A block is one of the file's top-level parts as the page renders them: each heading, paragraph, list item, table, fenced code block, and block quote, and a file that is not Markdown, such as a diagram, is one block.
+The words of each open note are highlighted, a note on a whole block highlights that block, and a block with notes shows a marker past the end of its text that counts them.
+A note whose words are no longer in its block highlights the whole block in the warning color, and an addressed note highlights nothing.
+Comments that people left on the file before notes existed show as open notes on the block that held their line.
+
+Select a highlight to open its notes, or a marker to open every open note of its block, in popovers beside the text, or below the words when the window leaves too little room beside the document.
+A popover is titled with the section the block sits in, shows each note's author, time, text, and replies, and closes with **Close**, Escape, or a press outside it.
+A long thread scrolls inside its popover, with the reply box kept at its foot.
+Hover over an agent's name to see its harness, model, work item, who started it, its host, and a link to its session on the Agents page.
+The header counts the file's open notes, and its Previous open note and Next open note buttons step through them in document order, opening each note in turn; beside them it counts the addressed notes.
+
+To write a note on words, select them within one block, and a **New note** popover opens; type the note, then select **Add note**.
+Nothing is stored until you select **Add note**, and Escape, a press outside the popover, or clearing the selection closes it.
+A selection that spans more than one block takes no note, and the popover says so.
+To write a note on a whole block, hover over it, or move focus into it, and select **Note on this block** in the margin beside it, or after a heading's text.
+A note holds at most 4000 characters.
+Type `@` in a note or reply to mention a work item or an agent session: choose the kind, keep typing to narrow the list, move with Up and Down, and press Enter to choose; the mention shows in the note as a chip, and the note lists under **Sent to** whether each mention reached its target.
+The agent sessions you can mention are the sessions the Agents page lists, also those that wrote no note, each with its work, who runs it where, and whether it runs; a tab that can only read lists none.
+Your reply to a note that an agent wrote is sent to that agent's session, and a note or reply that mentions a session is sent to that session; a note that replies to no agent and mentions nothing is sent nowhere.
+A session that waits on a question in Prism, or that runs, reads what you sent with its next Prism call, or with your next prompt there in Claude Code.
+When the session is not running, the page continues it once you confirm outside the browser, unlike an answer to a question, which continues its work in the same press: it wakes an idle cloud session, or resumes the session on this computer under its own id, and it never starts a new session for a note.
+A mention of a work item reaches each running session that works on that item, once each, and wakes or starts nothing; with no such session it is kept for the agents that start on it.
+**Sent to** shows each mention with how far it got: delivered, with how and when, waiting for the session, with why, or not reached, with the reason, and the note stays open either way.
+A reply or mention that a teammate wrote on another machine, which a record store sync brings, starts nothing on this computer.
+
+In a note's popover, write in **Reply** and select **Reply** to answer it, select **Mark addressed** when it is dealt with, or **Reopen** an addressed note.
+The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
+An addressed note shows as one collapsed line until you select **Open the whole thread**.
+An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
+A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
+Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
+A diagram or a structured view, such as an API view, takes notes on the whole view only, and they show after it; selecting text inside it opens no note.
+
+On a window 720 pixels wide or narrower, such as a phone, each block's notes follow it in the document instead of opening in popovers, with their words still highlighted and quoted.
+A thread with more than three replies shows its three newest, and a button shows the earlier ones.
+Tap a block to show its **Note on this block** button.
+
+Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
+The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
+A note you are still typing stays in its box while the page redraws, also when the file moves to another scope, and **Add note** then sends it to the file in its new scope.
+Prism refuses a note with `words_not_found` when the block no longer shows the selected words, and stores nothing on any refusal.
+A file takes at most 1000 notes and a note at most 1000 changes, past which Prism refuses with `note_limit`.
+The note goes to the record store as files of its own, with your Git name and this machine's host name, so it reaches every checkout that sees the file and every machine that syncs the store, and the file itself does not change.
+On a workspace's page you can write notes on the files of every scope, also another repository's, and the note names its author by the Git name of the store's clone on this machine.
+Agents read the notes and every block with the file through `get_artifact`, in pages of at most 20 notes with the total and where the next page starts.
+A file's comments and notes belong to it: when an agent moves the file to another scope they move with it, and when an agent removes the file they are removed with it, so a new file at the same path starts without them.
 A comment made on one machine while another machine moves the file follows the file once the two machines' stores have synced.
 A comment made on one machine while another machine removes the file leaves the store when they sync, whichever machine synced first, also when that machine then writes or moves another file to the same path, which keeps the path.
 The comment is saved in the sync folder of the machine whose sync met the two changes and is named with its line and text to the agent in that machine's next Prism result, so nothing you wrote is lost and it never shows on the later file.
 The notes that name saved files hold at most 32 KiB in one result; when a sync saves more, the note counts the files it leaves out and names the store's `.prism-sync` folder, which holds every saved copy.
-The card and Recent changes on Attention take only comments and approvals in the form Prism writes them, so a damaged file that a sync brings shows nowhere, and Recent changes lists an entry dated more than five minutes ahead of this machine's clock only once that time comes.
+The card and Recent changes on Attention take only comments, notes, and approvals in the form Prism writes them, so a damaged file that a sync brings shows nowhere, and Recent changes lists an entry dated more than five minutes ahead of this machine's clock only once that time comes.
 
 ## Find artifacts
 
@@ -958,8 +1243,9 @@ The filter stays in the page's address as `scopes=<label>,<label>`, so it surviv
 
 A relative Markdown link in a store artifact opens the artifact it names, looked for first beside the artifact's place in the store, and then at the path the link names from the file's checkout path, as a checkout of its repository on this machine configures its folders, or as Prism's default folders do without one, in the file's own scope or else the workspace scope.
 A link whose path falls outside every artifact folder names a code file of the artifact's repository, or, for a workspace artifact, of the checkout the page reads through.
-It opens that file from a checkout of the repository on this machine that offers it for review, in a tab named `code:<repository>:<path>`.
-A file that no registered checkout offers opens from the repository's code clone, while its code content is on, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch; the tab shows that branch's label, and a checkout that offers the file always wins over the clone.
+It opens that file from the repository's code clone, at the remote's default branch, the branch that the remote's `HEAD` named at the clone's last fetch, in a tab named `code:<repository>:<path>` that shows that branch's label.
+A file opens from the clone even when a checkout of the repository on this machine offers it, and never as that checkout's copy.
+When Prism could not clone the repository, the tab shows the **Unreachable** notice with Git's reason.
 A link to a secret by its file name, such as `.env` or a private key, never opens from the clone.
 A checkout never offers a symbolic link whose target is inside a `.git` folder or outside the checkout, so such a file neither lists nor opens from the checkout.
 A binary file or a file over 512 KiB still shows as a link, and opening it says that the file is not shown because it is binary or over 512 KiB, rather than that it was moved or deleted.
@@ -968,49 +1254,102 @@ A link that names no artifact and no file keeps its text and shows **link not fo
 An image, a link inside a fenced code block of backticks or tildes, and a link inside inline code are not links.
 The Jump palette lists each store artifact once, names its scope in its row, and finds only the artifacts of the scopes the filter shows.
 
+### The Code place
+
+**Code** shows what the code in flight changes, across every repository of the workspace.
+Its sidebar starts with a **Filter work and branches** field and **All work and branches**, with the number of lines of work it shows, where a line of work is one pushed branch of one repository other than its default branch.
+**In progress** lists each initiative of Work's **In progress** group with its status and the number of files its lines of work change, or **No changes yet** while no pushed branch holds its work.
+Below an initiative with slices, each slice that changes code shows its phase, the agent that holds it, **Waits** while a question it asked waits for your answer, and its number of changed files.
+A slice, or an initiative without slices, whose work lies on more than one branch lists one row per branch, such as `api · claude/signed-download`, with its number of changed files.
+**Other branches** lists the pushed branches that no slice owns and that change a file, newest commit first, each with its last author, or the number of people who committed since it started, and its number of changed files.
+Hovering or focusing a row names its title, each of its branches with the branch it started from, such as `api · claude/signed-download, from main`, its agent or person, and its number of changed files.
+Prism reads which branch a branch started from from its Git history, since Git records none, so the hover shows that reading.
+A branch whose last commit is older than **Quiet branches after** in Settings is quiet, and the note below the groups says how many are hidden, such as `1 quiet branch is hidden: no push in 30 days. Show them`; **Show them** lists them with the other branches until **Hide them**, and the review app keeps that choice among your preferences.
+The filter keeps the rows whose title, repository, or branch holds the text you type, with the rows that hold them, and Escape clears it.
+Choosing a row opens the Code page narrowed to it, at an address such as `review?artifact=code:work/retries/deadline` or `review?artifact=code:branch/api/feature/http`, and choosing Code on the rail opens **All work and branches** the first time and then the Code address you showed last.
+The sidebar follows pushes and new verification runs within one workspace fetch interval, without a reload.
+A link to a code file, `code:<repository>:<path>`, opens that file in the Code place's file view, from any record, and choosing that link opens Code on the rail.
+
+The Code page shows the files tree of every repository beside the open file.
+Above the tree, a narrowed page says what it shows, such as `Showing what Retry timed-out requests until a deadline changes`, and **Files** offers **All files** and **Touched**: **All files** shows every file and folder, and **Touched** only the files that the shown work changes and the folders that hold them.
+**All work and branches** starts on **All files**, and a narrowed page on **Touched**, until you choose the other.
+A narrowing that the sidebar does not list shows **All work and branches** with a note such as `api · nothing changes no code that the Code place shows.`, while a work item in progress that changes no code yet narrows the tree to no touched file.
+A repository row shows its name and its root component, a folder its components and, while closed, who changed something below it, and a file `<n> versions`, **New**, or **Removed** with the avatars of the agents and people whose work changes it.
+A component that not every shown branch declares also shows `1 branch` or `<n> branches`, and hovering or focusing it names those branches.
+Choosing a file opens it at its address, `code:<repository>:<path>`, with the same narrowing, and a Ctrl or Cmd click opens it in a tab that stays open.
+Opening a file changes only the file view: the tree keeps its open folders and where you scrolled it, and the file becomes its chosen row.
+Each file steps in one level under the folder that holds it, as a folder steps in under its folder.
+The trail names the open file by its repository, folders, and name, such as `api › src › retry › strategy.ts`.
+The file view starts with its head, which stays at the top of the view while you scroll the file: the file's name with its components, then **Versions of this file**: a chip per base branch, such as **main base**, and a chip per distinct version that lines of work hold, named by the first slice that owns it or by its repository and branch, with its agent or person, its added and removed lines, and **verified** when a passing verification run recorded that version.
+The file opens on its first owned version, or else its first version, or else its base; a version shows its difference from the point where its branch started, a row per line with both line numbers, a `+` or `−` mark on each added and removed line, and the syntax colours of the file's language, and a base shows the file in the same rows with one line number each.
+When another version changes lines that overlap or directly follow the open version's, the head says so, such as `Report retry attempts as metrics also changes lines 2–4, so whichever merges second will conflict.`, the changed lines that meet the other version's carry a warning bar, and the view says nothing about versions that do not conflict.
+Beside the view's scrollbar a strip marks where lines are added, removed, or in conflict, and shows which part of the file is in view; clicking a mark scrolls to its lines.
+On a window 720 pixels wide or narrower, the version chips stand on one row that scrolls sideways, and the conflict note stands between the head and the code.
+On a window 1100 pixels wide or narrower the Code sidebar is in the navigation drawer, and the tree and the open file are two screens: the file screen starts with a **Files** button that returns to the tree with the same file chosen.
+When Prism cannot read a repository, a folder, or a file just now, as while a remote is away and the clone has not fetched that file's contents yet, its row or the file view says `Prism could not read <repository> just now.`, `Prism could not read this folder just now.`, or `Prism could not read this file just now.` with **Try again**, and every other repository shows as usual; the note goes once a read succeeds, on Try again or at the next redraw.
+
 A store that holds no artifacts yet, because no Prism session moved a checkout's files into it, shows a note in Knowledge's sidebar that names its repositories and says that each keeps its artifacts in its checkouts until a Prism session there moves them into the store.
 
 ### Code content
 
-The **Code** page under **Knowledge** shows one repository of the workspace at a time, which the repository menu at the start of its toolbar picks.
-Its **Repositories** button opens a dialog that lists each repository with its code content state: **Off**, **On**, or **Unreachable**.
-Choose **Turn code content on** there for a repository to have Prism keep a clone of its code on this machine, also when this machine has no checkout of it.
-Prism clones the first remote that the store's registration of the repository lists, with the machine's Git configuration and credential helpers and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+Prism keeps a copy of the code of every repository that a workspace's store registers, on this machine, also when this machine has no checkout of it, and nobody turns it on or off.
+It starts cloning a repository as soon as the workspace is listed, or at the workspace's next fetch after the store registers the repository, and each repository clones on its own, so one whose remote answers slowly holds no other.
+Prism runs at most four clones and fetches of code at once, and the others wait their turn, so a store that registers many repositories never starts many Git processes at once.
+Prism clones the first network remote that the store's registration of the repository lists, with this machine's credential helpers and SSH keys and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
+A network remote is a URL `<scheme>://[<user>[:<password>]@]<host>[:<port>]/<path>` whose scheme is `https`, `http`, `ssh`, or `git` in lower case, such as `https://github.com/acme/lib.git` or `ssh://git@github.com/acme/lib.git`, or the scp form `[<user>@]<host>:<path>` such as `git@github.com:acme/lib.git`.
+A `git` URL has no user part, because Git looks up a `git` URL's whole authority as its host.
+A user or password holds only letters, digits, and `.`, `_`, `~`, `+`, and `-`, as in `https://x-access-token:<token>@github.com/acme/lib.git`, a host holds letters, digits, dots, and hyphens and starts with a letter or digit, a port holds digits, and a path holds those characters of a user and `/`, with no `.` or `..` segment between slashes.
+Any other remote, such as a path, a `file://` URL, a URL of another scheme or of an upper-case scheme, or a `<transport>::<address>` remote, counts as no network remote.
+So does a remote with any other character, such as a `%` escape, a bracket, a second `@`, a `\`, `?`, `#`, a space or another control character, or a character outside ASCII, because Prism and Git could read such a remote as naming different hosts or paths, and a clone is always named after the host that Git contacts and the path that Git asks it for.
+A remote whose path needs a percent escape, such as `%20` for a space in a project name, is therefore not accepted, and its repository shows the no-network-remote message below; spell the remote without the escape where its host allows it.
+An IPv6 address in brackets as a host is not accepted either.
+Every Git command of a code clone uses only the `https`, `http`, `ssh`, `git`, and `file` transports, `file` for your own `url.<base>.insteadOf` that points a remote at a local mirror, and starts no remote helper other than Git's own for `https` and `http`.
+Of those, it uses only the ones that your own Git policy allows, so a stricter policy of yours holds for code clones too: your `GIT_ALLOW_PROTOCOL` when it is set, else `protocol.<name>.allow`, else `protocol.allow`, else Git's default.
+Prism reads a `protocol.allow` or `protocol.<name>.allow` value as Git does, `always`, `user`, or `never` in any letter case, and any other value refuses the transport.
+A `user` value allows the transport while `GIT_PROTOCOL_FROM_USER` is unset or true as Git reads a boolean, such as `true`, `yes`, `on`, or a nonzero number such as `2`, and refuses it while the variable is `false`, `no`, `off`, empty, zero, or a value that Git does not read as a boolean.
+Prism reads that policy again at the start of each clone and fetch, and a clone or fetch over a transport that your policy refuses fails, and the repository shows **Unreachable** with Git's reason.
 The clone is bare and blobless: it holds every branch of the remote with its commits and folders, and it fetches a file's contents only when someone opens the file, so it uses little disk.
-A repository whose registration lists no remote cannot take code content.
-Only a tab that can make changes turns code content on or off; see [Which tabs can make changes](#which-tabs-can-make-changes).
-Which repositories have code content on survives a restart of the app.
 
-While a page of the workspace is open, each fetch of the workspace also fetches every repository with code content on, bringing new branches and dropping branches that left the remote.
-When a repository's remote cannot be reached, the Repositories dialog shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last; when the first clone fails, Prism keeps no folder and tries the clone again at the next fetch.
-For a repository with code content on, the Code page shows a tree of the files and folders of every branch together, beside the file you open.
-**Compare with** names one branch, at first the remote's default branch, and the tree marks each file that another branch adds, changes, or removes against it, such as **New on 1** or **Differs on 2**, and each folder with the number of branches that change something in it; hover a mark to see the branches.
-A file or folder that every branch holds the same way carries no mark, and a file only another branch holds still shows in the tree.
-**Branch** picks which version of the open file the viewer shows, with line numbers, the branch it is read from, and how it stands against Compare with, such as **New on this branch** or **Differs from main**.
-When the branch in Branch lacks the open file, the viewer shows the version of a branch that holds it and says so.
+While Prism first clones a repository, its row in the Code page's tree shows **Preparing**, and once the clone ends the row opens its files in the same page, without a reload.
+When the first clone fails, the row shows **Unreachable** with Git's reason on hover and opens nothing, a file of that repository shows an **Unreachable** notice with the reason, and Prism keeps no folder and tries the clone again at a later fetch, after a wait that starts at one minute and doubles after each failure, up to one hour.
+A repository whose registration lists no network remote is **Unreachable** too, with `The store's registration of <repository> lists no network remote, so Prism keeps no clone of its code.`
+Prism cannot read a registration whose file in the store's `repositories/` folder is a link, a folder, or another file that is not a regular one, is larger than 64 KiB, is not JSON or nests more than 64 levels deep, or holds no JSON object with a `remotes` list, just as the store's own tools set such a file aside.
+Prism never reads such a registration as listing no network remote, and a `removedAt` in it removes nothing.
+A repository whose registration Prism cannot read is **Unreachable** too when Prism has not read that registration since the app started or never cloned the repository on this machine, with `Prism cannot read the store's registration of <repository> in repositories/<repository>.json, so it keeps no clone of its code.`
+That holds even when a clone of it from before a restart is still in `code/`: the Code page opens none of its files, and the clone stays on disk until Prism reads the registration again.
+
+Each fetch of the workspace also fetches every clone, bringing new branches and dropping branches that left the remote.
+When a repository's remote cannot be reached after a clone, the Code page shows it as **Unreachable** with Git's reason, and the clone keeps what it fetched last.
+The clones survive a restart of the app, which fetches each one again without any request.
+When the store's registration of a repository is removed, or an added workspace leaves the switcher, Prism deletes the clone unless another workspace on this machine still registers the same remote.
+A clone whose registration or workspace left while the app was stopped is deleted once every listed workspace has read its store's registrations after the start.
+A repository that Prism was already showing when its registration became unreadable keeps its state and clone until Prism reads the registration again.
+While any listed workspace has a registration that Prism cannot read, Prism deletes no clone whose registration or workspace left while the app was stopped, since that registration may name it.
+When the store's `repositories/` folder itself is a link, Prism never follows it, as the store's own tools refuse it, and keeps the repositories, states, and clones it read before.
+The Code page reads a file's line counts, differences, and conflicts only when you open the file.
 It shows no secret, binary file, or file over 512 KiB, and it never names the Git host's address.
-Choose **Turn code content off** to delete the repository's clone from this machine.
-Removing an added workspace that leaves the switcher also turns code content off for each of its repositories and deletes each clone that no other workspace on this machine still uses.
 Code clones never show a password prompt or a credential dialog, because a teammate can change the remote they fetch from; they sign in only through a credential helper or SSH key that answers without asking.
 
 ### A slice's files after verification
 
 The **Files** tab of a slice page lists, under **Verified files**, every file that the slice's latest passing verification run recorded: each file whose content differs from the slice's start content, and its frozen tests.
 Each run records only a fingerprint of each file, its Git blob hash, and never its content.
-While the repository's code content is on, the page reads each file at the verified commit when a branch of the repository holds that commit.
+Once Prism has cloned the repository, the page reads each file at the verified commit when a branch of the repository holds that commit.
 After a squash merge or force push removes the verified commit, the page reads the files at the commit of the default branch that Prism recorded when the initiative shipped.
 Each file is marked **same as verified** when its content at that commit is the content the run tested, and **changed after verification** when it differs, as for a file the run tested with an uncommitted change.
 **On branches** names the branches that hold that commit, up to five besides the default branch.
 When the default branch does not hold it, as for a feature branch not merged yet or a ship commit that a force push took off the default branch, the card says **not on the default branch yet**, unless the commit recorded at ship is on the default branch, as after a squash merge that kept the feature branch.
-When neither commit is in the repository's code clone, or the repository's code content is off or unreachable, each file is **not available** and the card says why; a slice without a passing run has no verified files yet.
+When neither commit is in the repository's code clone, or Prism is still cloning the repository or could never clone it, each file is **not available** and the card says why; a slice without a passing run has no verified files yet.
 
 Work on a slice that exists only on the machine that holds it, unpushed or uncommitted, shows only as its presence under **Work in progress**, such as `in progress in feature-x on vm, not pushed`, named from the slice's latest verification run and its live claim, and never as its content.
 The review app shows no content of a commit that no branch of a code clone holds.
 
-### Add a workspace from its store
+### Connect to or create a workspace
 
-Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and give the store's address: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
+Choose **Add workspace…** in the switcher, or **Add a workspace** on the page without one, and answer **What do you want to do?**: **Connect to an existing workspace** when your team already uses Prism or you set it up on another computer, or **Create a new workspace** for a project that does not use Prism yet.
 Only a tab that can make changes adds or removes a workspace; see [Which tabs can make changes](#which-tabs-can-make-changes).
+
+To connect, give the **Workspace address**, which **Workspace settings** › **Project** shows with **Copy** on a computer that has the workspace: an HTTPS or SSH URL, a `host:path` address such as `git@github.com:acme/store.git`, or the absolute path of a folder.
 Prism clones only the store, into `stores/` of its state directory, with the machine's Git configuration and credential helpers, and never asks for a password on a terminal.
 A store that this machine already keeps, because a checkout here names it, is added without cloning.
 An address that carries credentials is refused before Git runs: a user name, password, or token in an HTTP or HTTPS URL, any user name in a `git://` URL, a password in SSH user information, or a query or fragment, which can carry a token.
@@ -1018,13 +1357,24 @@ An SSH login name such as the `git` of `git@github.com:acme/store.git` is no cre
 Credentials come from the machine's Git configuration, such as a credential helper or SSH keys.
 When the clone fails, the dialog shows Git's reason without any user name, password, or token, and Prism keeps no folder and no workspace.
 Prism also refuses, and leaves as it is, a folder at the clone's place in `stores/` that is no clone of that store.
-A store with no commit yet is added only after you confirm it with **Add empty store**.
+A repository that holds no commit yet is refused beside the address with **This repository holds no commit yet. Choose Create a new workspace to start one there.**
 When the store turns out to be one this machine already keeps under another address, such as an SSH host alias, the address joins that workspace instead, which Prism tells by the store's first commit.
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
 An added workspace stays in the switcher across restarts of the app until you remove it.
 Until a checkout of one of its repositories is registered with the app, its page reads the records from the store's clone on this machine, and the switcher's button shows the workspace's name alone.
-An answer, comment, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
+An answer, note, or approval that you give on that page is committed in the store's clone and pushed to the store, as an agent's record write is.
 Those commits carry the clone's Git identity from the machine's Git configuration, or `Prism <prism@localhost>` when Git names none, and each change's history entry names you and this machine's review app.
+
+To create one, first make a new, empty repository on GitHub, GitLab, or your own Git server, with no README, licence, or `.gitignore`, then give a **Workspace name** and that **Empty repository address**, and choose **Create**.
+Prism clones the repository, makes it the workspace's store with a first commit holding the roadmap record that carries the name, and pushes that commit with the machine's Git credentials to the repository's default branch, or to `main` when the repository names none.
+A name that is empty, padded with spaces, longer than 64 characters, or more than one line is refused beside the name before Git runs.
+A repository that already holds a workspace, with `roadmap.json` or a `repositories` or `initiatives` folder at the root of its default branch, is connected instead, and nothing is written to it.
+A repository that holds other files is refused beside the address with **That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.**, and Prism keeps no clone of it.
+When the push fails, the dialog shows Git's reason and Prism keeps no clone.
+
+Once Prism answers, the dialog goes on into the workspace's settings window.
+After **Create** it opens on **Repositories**, where you add the workspace's code next, with **<name> created** in its footer; after connecting it opens on **Project**, so you can check that everything came across, with **Added <name>.**, or **<name> already holds this store, so the address joined it.** when the address joined a workspace this machine already keeps.
+**Open <name>** opens the workspace's page, and closing the window leaves the page you are on as it was; the switcher lists the workspace either way.
 
 ### Keep a workspace in sync
 
@@ -1044,9 +1394,106 @@ Prism deletes the store's clone on this machine only when no checkout here names
 A folder store is your own folder, which Prism never deletes.
 A removed workspace that still has registered checkouts stays in the switcher, no longer marked as added.
 
-The app starts with the MCP server of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
-A session of a newer Prism release replaces an app of an older release on the same port, and open review pages reload into the new version.
-A session never replaces a newer app.
+The app starts with the MCP server or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
+A session never replaces a running app because its Prism release differs, so sessions of two installed releases share the app that runs, and the app answers each of their calls with its own release.
+A session whose plugin release differs from the app's is told so once, as the last note of its first tool result and as the last line of the context that the session-start hook adds, with both releases and how to align them.
+When the plugin is older, it says to update the plugin of that harness and start a new session.
+When the plugin is newer, or either release is not of the form `<major>.<minor>.<patch>`, it gives the `prism restart-server` command of that plugin's folder, or, for an app that the desktop app started, says to update the desktop app.
+A tool call from such a session for a tool that the app's release does not have fails with the code `tool_unavailable`, runs nothing, and says the same.
+A session replaces an app only when the app speaks an older protocol, the number `protocol` in its discovery file, and the desktop app did not start it; the new app takes the same port, and open review pages reload into the new version.
+The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
+It runs the tool calls and hooks of each Prism session that connects to it in a process of that session's own, with that session's project folder and settings, so two sessions never share a claim, a gate wait, or a note.
+The review app keeps only these variables of the session that started it: your machine's variables, such as `PATH`, `HOME`, the locale, the temporary folders, the display, the SSH agent, the proxy, and trusted certificates, the `PRISM_*` settings, the plugin's data folder, and Git's settings for its own store syncs, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, and `GIT_ASKPASS`.
+So no credential of yours reaches it under any name, such as an agent's API key, `DATABASE_URL`, or `MYSQL_PWD`, and neither do `NODE_OPTIONS`, host session variables, or agent settings such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`.
+The one exception is a proxy URL, such as `HTTPS_PROXY`, which is your machine's network setting and passes as it is, also when it holds a user and password.
+A session that the review app launches gets the review app's variables without Git's settings.
+So a session that the review app launches signs in through the agent's own stored sign-in, such as `claude login` or `codex login`, or an `env` or `apiKeyHelper` entry in Claude Code's `settings.json`, never through a variable of your shell.
+A format migration run that a connected session's check starts is launched by the review app, never by that session's own process, with that session's own `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`, and without one of them the agent's default, such as `~/.claude` or `~/.codex`.
+A connected session sends its own `CLAUDE_CONFIG_DIR`, so the review app reads that session's Claude Code settings, such as its `autoCompactWindow`, from the session's own folder.
+Each connected session's process gets only your machine's variables, such as `PATH`, `HOME`, the locale, the proxy, and the SSH agent, and the Prism and agent variables that its own session sends, never another session's, and never a credential.
+A test command that a verification runs gets the whole environment of the session that asked for the run, credentials included, as it would in that session's own shell, so a variable such as `JAVA_HOME`, `VIRTUAL_ENV`, or `PLAYWRIGHT_BROWSERS_PATH` reaches the tests.
+The session sends that environment to its own process alone, which keeps it in memory for that session's commands; no other session, no record, and no log ever holds it.
+Its own environment holds none of the review app's Git settings, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, or `GIT_ASKPASS`, because they can carry a credential or an SSH key.
+The record store clones are the review app's, so Git commands on a store clone in a session's process use the review app's Git settings, and its push and fetch work as the review app's own do.
+No other command of the session gets them: a project's own Git, a verification's test command, a hook's command, and a launched session read Git's settings only from your Git configuration files.
+A connected session counts as a session for the 30 minutes, keeps its project marked as in use while it is open, and ends when it has not renewed its connection for 3 minutes.
+
+The plugin's MCP server connects its session to the app and starts the app when none runs, so the first tool call of a session can wait up to 5 seconds for it, and up to 30 seconds while a start of the app is still under way, as on a busy Windows machine at a session's start.
+It lists the tools of the plugin's own release, and it passes each answer and refusal of the app to the agent as the app wrote it.
+When the connection breaks during a call, or the app ends the session while a call runs, the call fails with the code `server_connection_lost` and says that Prism cannot tell whether the call finished, so read the records before you repeat it; the next call connects again and starts the app when none runs.
+When that next call cannot connect again within 5 seconds, it fails with the same code and a message that gives the reason and says that the call was not applied.
+Each of the plugin's hook commands also sends its input to the app, which runs that hook of its own release with the session's project folder and settings, and the command writes and exits as the app's hook did.
+A hook command starts the app when none runs and waits for it at most 3 seconds, so that the hook still answers within its host's time limit, and otherwise runs that hook apart, as described below, deciding again at each run.
+A session-start hook waits up to 10 seconds while a start of the app is still under way, and the plugin gives its session-start hooks a time limit of 15 seconds to fit that wait.
+On Windows, the session's MCP server and hooks that find no app share one start of it, and wait for that start rather than starting another for as long as the process that started it or the app it started still runs, for at most 30 seconds.
+A hook that the app does not have ends without output, with the app's message on its error output, and lets the session go on.
+A session runs apart from the app when the app's state folder is not private to you or cannot be read, when the app neither answers nor starts within 5 seconds, or within 30 seconds while a start of it is under way, or when the app that runs speaks an older protocol and the desktop app started it.
+A session apart runs Prism in a process of its own, which the plugin's MCP server starts, with its own review server and its own store clones in the folder that `PRISM_APART_DIR` names, or else in `prism-apart-<user id>` in the system's temporary folder, `prism-apart` there on Windows, and never in the app's clones, so its records reach the app only through the record store's sync.
+Its first tool result says that it runs apart and why, and no later result repeats it.
+A hook run apart uses the same apart folder, and only the session-start hook that records the session's facts says so, as its own line in the context it adds at the start, and with the `chmod 700` command when the app folder is yours but readable by others.
+When the apart folder is not private to you either, every tool call of the session fails with the code `state_folder_untrusted` and a message that names both folders.
+An app folder that an earlier Prism release created readable by others, but that is yours and that nobody else can write, makes sessions run apart until you make it private, for example with `chmod 700` and the folder's path, and the first tool result of such a session gives that command with the folder's path.
+An app folder that is a link, belongs to another user, or that others can write may hold entries that are not yours, so do not make it private in place: move it aside, and Prism creates a new private folder there the next time it starts the app, as the first tool result of such a session says.
+
+A session apart moves to a newer Prism release that its harness installs while it runs, between two tool calls, so an update reaches its tool calls without a new session.
+The plugin's MCP server looks for one when a tool call arrives while no call of the session runs, and a call that arrives while another runs goes to the release that answers now.
+A call that the host cancelled still counts as running until the release that runs it answers it or exits, and since Prism answers no cancelled call, a session that cancelled a call moves no more until its Prism process ends.
+It finds the harness from the plugin's own folder: a plugin in `<harness folder>/plugins/cache/<marketplace>/<plugin>/<release>` belongs to that harness, and a plugin anywhere else, such as a checkout or a `--plugin-dir` folder, never moves.
+In Claude Code the newer release is the one that `plugins/installed_plugins.json` in the harness folder names for the session's project, or else for the user, and in Codex it is any other release folder beside the plugin's own.
+It must be of the form `<major>.<minor>.<patch>`, newer than the release that answers, and named by its own `.claude-plugin/plugin.json`; any other install counts for nothing, and the session hears nothing of it.
+Before it runs that release, Prism checks its folder as `prism restart-server` checks the plugin it starts, but more widely: the folder and every folder and file in it must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, and it must hold `dist/server/review-app.mjs` and `dist/server/mcp.mjs`.
+Every folder from the harness's `plugins/cache` folder down to the release must be yours and writable by no other user too, and Prism checks again right before it starts the release.
+To move, Prism holds the call, lets the old release's process end, for at most 10 seconds, starts the newer release's process, which gets the session's own handshake, and sends it the call, so two processes never serve one session at once.
+The call's result then ends with a note that names both releases and says that the skills and hooks the session loaded at its start stay of the old release, with the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+After a move, the newer release lists its own tools when the agent's host asks for them again, which the host is told to do.
+Once the host has done so, a call for a tool that the newer release lacks fails with the code `tool_unavailable` and says to start a new session to use its tools.
+Before that, such a call reaches the newer release, which answers it with its own `Unknown tool` error and no code.
+A newer release whose folder fails the check is not run, and the next result says so once, with the reason, such as that other users can write to the folder.
+A newer release that exits before it answers, or does not answer within 30 seconds, is not tried again in that session: the old release answers again, and the next result says why the move failed.
+When the old release cannot start again either, for example because Codex removed its folder when it installed the newer one, each tool call of the session fails with the code `release_unavailable` and says to start a new session.
+When the session's Prism process exits during a call, the call fails with the code `server_connection_lost`, and the next call starts the same release again.
+A hook of a session apart runs the release that the host started it from, which after a move is still the old one, and on Codex that hook fails once Codex removed the old folder, while the session's tool calls go on.
+A session that the personal server answers never moves this way.
+
+Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
+It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
+When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
+A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
+This matters in Codex, which removes the folder of the release it replaces: a server of that release can then run no hook of its own, so the first hook of the upgraded session moves it.
+By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
+With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
+`end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
+No tool or Settings control changes it, so edit the file by hand.
+Every session's process ends before the old server releases its lock, so two servers never write a store clone at once.
+The old server records the move in `release-move.json` in its state folder, readable only by you, then starts the newer release's server and waits up to 30 seconds for it to answer.
+The move counts as made only once a server of the newer release answers, and a server that it started and that still runs without an answer after 30 seconds is stopped.
+Each session of another plugin release that connects to the newer server within a minute of its start gets a note as the last of its first tool result, after the note of the releases, that names the release the server moved from and the one it moved to, says that the skills the session loaded at its start stay of its plugin's release, and gives the folder where the newer skill text is, such as `<newer folder>/skills/<skill>/SKILL.md`.
+When the newer server exits before it answers, or does not answer within 30 seconds, the old server records why and starts its own release again, which never moves to that release in its process, and each session that connects to it within a minute of its start hears why, once, in its first tool result.
+A failed move holds only a server older than the newer release that starts within 90 seconds of the move, so a later start, such as after the server stopped for being idle, tries that release again, and a server of that release or a newer one says nothing of the failed move.
+A newer release whose folder fails the check is not run, and each session hears so once, with the reason, such as that other users can write to the folder, in its next tool result, until a later look no longer finds that release.
+With `when-idle`, a gate wait that nobody answers keeps the server on its release, and `prism restart-server` from the newer plugin still moves it.
+
+When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
+A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
+A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
+Every other call, `verify_slice` included, gets up to your drain time to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
+A hook in progress also gets up to your drain time, and one still running after it ends as if its connection broke.
+Your drain time is 2 minutes unless `drainSeconds` under `server` in `personal-settings.json` in the app's state folder names a whole number of seconds from 5 to 3600, as in `"server": { "drainSeconds": 300 }`, and any other value counts as 2 minutes.
+No tool or Settings control changes it, so edit the file by hand, and the app reads it each time it starts to stop.
+A call that the stopping app refused, that reached an ended session, or whose connection was refused before it was sent never ran, so the plugin's MCP server sends it once more to the next app, which it waits up to your drain time and 15 seconds more for while an app is stopping, and starts when none runs.
+A session that sits idle through a restart connects to the next app by itself within about 5 seconds, so its project stays listed, but it starts no app until its next call.
+An app that crashes or is killed ends no call this way, and each call it was running fails with the code `server_connection_lost`.
+
+Run `node "<plugin folder>/dist/server/cli.mjs" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
+Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `node dist/server/cli.mjs restart-server` runs the same command.
+A personal Prism server of release 0.41.0 or earlier names the command as `<plugin folder>/bin/prism`, which a plugin of a later release no longer has, so run `dist/server/cli.mjs` of that plugin folder in its place.
+It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
+It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
+For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.
+That plugin's folder and every folder and file of its `dist` tree, such as `dist/server/review-app.mjs`, must be yours, reached through no link, and writable by no other user, which allows a group that only you belong to, as a umask of `002` gives on systems with a private group per user.
+Otherwise the stopping app refuses the restart, keeps running, and `prism restart-server` prints which path broke the rule and how.
 
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.
@@ -1055,16 +1502,63 @@ Cloud, CI, print-mode, and display-less sessions open nothing.
 Set your [personal setting](workflow.md#personal-settings) `reviewBrowserOnStart` to `off` to turn this off for every project, or set `PRISM_REVIEW_BROWSER_ON_START=off` to turn it off for every process that has the variable, whatever your settings say.
 A `reviewBrowser` of `internal` also turns it off, because only the agent can open the internal browser, and a tab there can only read.
 It keeps its state in `~/Library/Application Support/Prism` on macOS, `%LOCALAPPDATA%\Prism` on Windows, and `$XDG_STATE_HOME/prism` or `~/.local/state/prism` elsewhere.
-A session serves its project from its own review server when the shared app cannot start, and `PRISM_REVIEW_APP=off` makes every session do so.
-When a session falls back on its own, its page shows a banner with the reason, and the agent's review links say that the link belongs to that session, because another session may show the same project at a different link.
-Each fallback also adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to the session's error output.
-A shared app that is still running but slow to answer, for example on a busy machine, counts as busy rather than gone: a session waits up to 30 seconds more for it and never starts a second app beside it.
-A session that fell back tries the shared app again at most once a minute while the review is in use, and its new review links lead to the shared app once it answers, while tabs already open on the session's own server keep working.
+`PRISM_REVIEW_APP=off`, a setting for developing Prism, makes every session and every hook command run Prism in its own process with its own review server and the state folder it is given, start no app, and say nothing about it.
+A plugin session waits for the app at most 5 seconds from its start or from its first tool call, whichever is later, and then runs apart from it for the rest of the session, as described above, even when the app answers later.
+It never starts a second app beside one that runs but is slow to answer, for example on a busy machine.
+When `prism review` serves a review itself, its page shows a banner with the reason, its links say that they belong to that review, and it adds a line with the time, project, and reason to `fallbacks.log` in that state directory and to its error output.
 
 `prism review` opens the project's workspace in the shared review app and returns.
 `prism review --workspaces` opens the app's own address, from any folder, with a tab that can make changes when no such tab is open.
 It opens the system browser only when no review tab that can make changes is open, and such a tab shows the project or a notice with a link to it instead.
 When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review` serves the review itself until you stop it with `Ctrl-C`.
+
+## The Prism plugin of each harness
+
+Your personal Prism server knows two harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, and Codex, run as `codex`, each found on the server's `PATH` as a launch finds its host.
+It sets up only each harness's default folder in your home, `~/.claude` and `~/.codex`, because the server keeps no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of the session that started it; a session that runs Claude Code or Codex with another folder keeps its own plugin until you update that folder yourself.
+The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
+
+`GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
+It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, and `codex plugin marketplace list --json`, and changes nothing.
+A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
+A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
+
+`POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
+It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs with `harness_change_running`.
+Then it asks you in a dialog outside the browser, as an agent install does, that names the release, each harness with its folder, and every command it will run, with **Cancel** as its default and **Set up** to go ahead.
+A cancelled or unanswered dialog, or a computer that cannot show one, changes nothing.
+After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code` and `harness-catalog/codex`, pinned to the tag `prism--v<release>`, and points each harness's `prism` marketplace at it:
+
+| Harness | Commands, in order |
+|---|---|
+| Claude Code | `claude plugin marketplace add <catalog> --json`, `claude plugin marketplace update prism --json`, then `claude plugin update prism@prism --scope user --json`, or `claude plugin install prism@prism --scope user --json` when the plugin is not installed |
+| Codex | `codex plugin marketplace remove prism` only when a `prism` marketplace of another source is added, then `codex plugin marketplace add <catalog> --json` and `codex plugin add prism@prism --json` |
+
+Each command runs without a shell, with no input, for at most 5 minutes, and only after the one before it succeeded, in the server's environment without host session variables or any variable whose name says it holds a credential.
+Prism never removes Claude Code's `prism` marketplace, because that removal uninstalls the plugin and deletes its data folder, and it writes nothing in a harness's own folder, uninstalls nothing, and trusts no Codex hook.
+The answer gives each harness's outcome, `aligned` once the harness reports the server's release, or `failed` with the command that failed and the harness's own last error line, and a failed harness does not stop the next one.
+Start a new session of the harness to use the plugin, and in Codex trust Prism's hooks again through `/hooks` first.
+Afterwards each changed harness takes its Prism plugin from Prism's catalog, so `/plugin marketplace update prism` in Claude Code brings it to the release that Prism last set up, and only another change here, or adding the GitHub marketplace again, moves it to another release.
+In Codex, `codex plugin marketplace upgrade prism` then fails with `marketplace prism is not configured as a Git marketplace`, so align Codex here instead.
+
+The server keeps `harness-setup.json` in its state folder, private to you, with the release it last started at, the release it was updated from when it first started at a newer one, the release whose offer you dismissed, and each harness it aligned with its folder, release, and time.
+`GET api/harnesses` answers `updatedFrom` from it, and `offer` true while some harness has a plugin of another release and you have not dismissed the offer for the server's release.
+`POST api/harnesses/dismiss` with `{ "release": "<server release>" }` dismisses that offer until the server starts at a newer release, and changes no harness.
+
+### Harnesses in Settings
+
+**Harnesses**, under **This computer** in [Settings](#layout), lists every harness the server reports, read again each time you open the section, each with its name, its folder, and a mark: **Release** and its plugin's release in green when its plugin has the server's release and in amber when it has another, **Not installed**, **Not found** when its program is not on the server's `PATH`, or **Cannot read** in amber.
+A row also says which release its plugin has against the app's, that the plugin is turned off in that harness, that Prism installed it, or why the harness cannot be read, where each applies.
+**Install release** and the server's release sets up a harness without the plugin, and **Align to release** and that release one with another release; **Set up every harness**, below the rows, shows while two or more harnesses offer a change and sets them all up with one confirmation.
+While the confirmation outside the browser waits, each harness it covers says **Waiting for your confirmation outside the browser…** and every button of the section is disabled.
+Then each harness shows its outcome, a check before the sentence that says it now has the plugin, or the failed command in red, and the rows show the harnesses as they are after the change; a refusal, such as a cancelled confirmation, shows in red above the rows, which stay as they were.
+A tab that [can only read](#which-tabs-can-make-changes) shows the read-only notice in place of the rows and buttons, and suggests nothing.
+
+While a harness has a plugin of another release that Prism can align, and you have not hidden the suggestion for this release, the Settings button suggests the change, read as the page loads and after each change.
+After the server first starts at a newer release it reads **Update Prism plugins** and the section says **Prism advises updating the plugin of Claude Code.**; otherwise it reads **Align Prism plugins** and the section says **Prism advises aligning the plugin of Claude Code.**, naming every such harness.
+Its tooltip lists each such harness with its release, such as **Claude Code has release 0.32.0.**
+**Not now** hides the suggestion until the server runs another release, and leaves each harness's own button in place.
+After an update, the page that loads also shows **Prism updated to release** and the new release at the bottom of the window with **Update plugins**, which opens Harnesses; each browser shows it once for each release, and a browser that keeps no site storage shows it once for as long as the page stays open.
 
 ## Logs
 
@@ -1074,6 +1568,10 @@ The log records each process start and stop, index builds with their phases, dur
 A tool call that Prism refuses with a reason you can act on, such as an invalid argument, is information named `request_refused` with that reason's code, if it has one, not a warning.
 Each record store sync that commits, merges, or pushes records is information named `store_synced`, a sync that fails is a warning named `store_sync_failed` with its reason, once until the reason changes, and a sync with nothing to share leaves no line.
 It also records each time a process stops answering for more than a second, with what it was doing at the time, such as the index phase of the component being built.
+Each browser opener that cannot start or exits with an error is a warning named `browser_open_failed` with the opener's command and reason.
+Each grant that a tab exchanges for a write session is a record named `write_grant_taken` with `ageMs`, the time since the grant was made, so a tab that never sent its grant leaves neither this record nor a refusal.
+Each tab that the read-only banner's button opens is a record named `write_tab_opened` with the asking tab's read-only reason and whether a browser opener took the address.
+Each grant that the review app refuses is a warning named `write_grant_refused` with its reason: `used` or `expired` with the time since the grant was made, `unknown` for a grant this review app did not issue or no longer remembers, such as after a restart, or `malformed`.
 Past 5 MiB the file moves to `prism.log.1`, replacing the older one.
 Set `PRISM_LOG_LEVEL` to `debug`, `info` (the default), `warn`, `error`, or `off`, and set `PRISM_LOG_DIR` to write the log to another folder.
 An MCP server also writes its warnings and errors to its error output, which the agent host keeps with its own logs.

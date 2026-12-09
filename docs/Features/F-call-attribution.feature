@@ -12,7 +12,7 @@ Feature: Session cost attributed per Prism target and role
 
     Example: An undeclared delivery call during design attributes the following cost to the next design run
       Given a slice in design whose two design audits have started
-      When a subagent that declares no role reads that slice's change map
+      When a subagent that declares no role updates that slice's design view
       Then session consumption reports its following cost under design run 3 of that slice and the delivery role
       And the attribution is approximate
 

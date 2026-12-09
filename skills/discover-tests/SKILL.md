@@ -12,7 +12,7 @@ The caller passes the initiative, the slice or scope the command serves, the com
 
 ## 1. Read the sources
 
-1. Read `.prism/workflow.md`, the project instructions, and the component's current record through `get_test_commands`, with its folder, its earlier command, sources, and reason, and its `changedManifests`.
+1. Read the project's settings with `get_project_settings`, the project instructions, and the component's current record through `get_test_commands`, with its folder, its earlier command, sources, and reason, and its `changedManifests`.
 2. Read each [source](#sources) in the component's folder, then in the project root.
 3. When the person rejected an earlier command, read their note and treat what it asks for as a requirement of the new command.
 

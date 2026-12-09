@@ -14,12 +14,21 @@ export async function isolateGit() {
   const environment = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-artifacts-env-")));
   await writeFile(path.join(environment, "gitconfig"), "");
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) delete process.env[name];
+  // Playwright finds its browsers under the home folder, so a script that a test starts with the private home still finds the ones installed for the real home.
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= playwrightBrowsers();
   Object.assign(process.env, {
     HOME: environment, GIT_CONFIG_GLOBAL: path.join(environment, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
     GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
   });
   delete process.env.CLAUDE_PLUGIN_DATA;
   return environment;
+}
+
+/** Where Playwright keeps its browsers for the real home on this platform. */
+function playwrightBrowsers() {
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
 }
 
 export const exists = (target) => access(target).then(() => true, () => false);
@@ -192,6 +201,23 @@ export async function answerGate(review, { initiative = null, id, choice = null,
   assert.ok(action, `the target ${target} lists the gate.answer action`);
   const input = { ...(choice === null ? {} : { choice }), ...(note === null ? {} : { note }) };
   return browserRequest(review, "/api/actions/apply", { method: "POST", body: { action: "gate.answer", target, input, revision: action.revision }, headers });
+}
+
+/**
+ * Add a roadmap entry that cites requirement files which are not Approved yet, as shaping leaves one: the entry first, then a question round the person answers in the review browser,
+ * the agent closing the answered gate, then its requirement references, since an emerging item cites such a file only after an answered round.
+ */
+export async function shapedEntry(prism, review, { requirements = [], ...entry }) {
+  const current = ok(await prism.call("get_roadmap", {}));
+  ok(await prism.call("update_roadmap", { expectedRevision: current.revision ?? null, operations: [{ op: "add_initiative", ...entry }] }));
+  const asked = ok(await prism.call("update_work_item", { item: entry.id, expectedRevision: null, operations: [{ op: "ask_round", questions: [{ question: `Does ${entry.title} cover every account?`, recommended: "Yes.", settles: "Which accounts it covers.", blocking: true }] }] }));
+  const answered = await answerGate(review, { initiative: entry.id, id: asked.openedGates[0].id, choice: "recommended" });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  // The agent that asked reads the answer and closes the gate, so it is no open work.
+  const state = ok(await prism.call("get_coordination_state", { initiative: entry.id }));
+  ok(await prism.call("update_coordination_state", { initiative: entry.id, expectedRevision: state.revision, changes: { gateOperations: [{ op: "resolve", id: asked.openedGates[0].id }] } }));
+  const roadmap = ok(await prism.call("get_roadmap", {}));
+  return ok(await prism.call("update_roadmap", { expectedRevision: roadmap.revision, operations: [{ op: "update_initiative", id: entry.id, requirements }] }));
 }
 
 /** One request to a review browser, with its write session when it holds one: { status, body }, with JSON bodies parsed. */

@@ -4,13 +4,12 @@
 // whose records it keeps in the launches folder of that review app folder, for the Agents page.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ROOT, prepareProject, startTools } from "./project.mjs";
 import { appendRecord } from "../../dist/server/workflow/record-store.mjs";
 import { runRecord, segment } from "../../test/server/fixtures/run-records.mjs";
 
-const examples = JSON.parse(await readFile(path.join(ROOT, "test/server/fixtures/change-map.json"), "utf8"));
 const args = process.argv.slice(2);
 const agentsAt = args.indexOf("--agents");
 const agentsFolder = agentsAt >= 0 ? path.resolve(args[agentsAt + 1] ?? "") : null;
@@ -22,10 +21,12 @@ execFileSync("git", ["init", "--quiet"], { cwd: realRoot, stdio: "ignore" });
 const slice = "docs/plans/retry-hardening/timeout-retries";
 const key = { initiative: "retry-hardening", slice: "timeout-retries" };
 const records = ".prism/initiatives/retry-hardening/slices/timeout-retries";
-const deltaPath = `${records}/change-map.json`;
 const reviewPath = `${records}/review.json`;
 
-await write(".prism/workflow.md", "# Workflow config\n\n## Paths\n- Requirements: docs/requirements/\n- ADRs: docs/ADRs/\n- Plans (scratch): docs/plans/\n- Roadmap: docs/roadmap.md\n- Glossary: docs/Glossary.md\n");
+await write(".prism/workflow.md", `# Workflow config\n\n## Paths\n- Requirements: docs/requirements/\n- ADRs: docs/ADRs/\n- Plans (scratch): docs/plans/\n- Roadmap: docs/roadmap.md\n- Glossary: docs/Glossary.md\n\n## Stack\n- Test command: ${process.execPath} check.mjs\n`);
+// The test command passes, so the timeout slice has a verified result for its review to read.
+await write("check.mjs", "process.exit(0);\n");
+await write("test/retry/deadline.test.mjs", "// The frozen acceptance tests: a timed-out request retries until the total deadline elapses.\nimport test from \"node:test\";\ntest(\"retries until the deadline\", () => {});\ntest(\"restarts the attempt clock\", () => {});\n");
 await write("src/retry/strategy.ts", "export class RequestRetryStrategy {\n  constructor(private attempts = 3) {}\n  shouldRetry(error: Error, attempt: number) {\n    return attempt < this.attempts && error.name === \"TimeoutError\";\n  }\n}\n");
 await write("src/retry/legacy.ts", "export class LegacyRetryHandler {\n  handle(error: Error) {\n    if (error.name === \"TimeoutError\") return true;\n    if (error.name === \"ConnectionError\") return true;\n    return false;\n  }\n}\n");
 await write("config/retry.json", `${JSON.stringify({ attemptTimeoutMs: 2000 }, null, 2)}\n`);
@@ -46,7 +47,7 @@ const unprobed = { kind: "unfrozen", settledBy: "timeout-retries", assumption: "
 await write("docs/plans/retry-hardening/slice.md", `# Harden request retries\n\n## Assumptions\n- Unprobed: ${unprobed.assumption}; until timeout retries land, an unknown error is final.\n`);
 await write("docs/plans/retry-hardening/retry-observability/slice.md", "# Observe retry behavior\n\n## Assumptions\n- Unprobed: the metrics backend accepts one series per retry outcome; the dashboard waits for the metrics slice.\n");
 await write("docs/plans/activity-reports/slice.md", "# Export activity reports\n\n## Assumptions\n- Unprobed: the identity service returns report permissions in one call; downloads wait for authorization.\n\nThe exports follow [the signing decision](../../ADRs/reporting/signed-exports.md).\n");
-await write(`${slice}/slice.md`, "# Retry timed-out requests until a total deadline\n\n## Context\n\nThe existing strategy owns timeout retries, and a total deadline bounds every retry sequence.\nConnection retries stay out of scope until their own slice.\nThe design follows [the deadline decision](../../../ADRs/retries/total-retry-deadline.md).\n\n## Contract\n\n1. A timed-out request retries until the total deadline elapses.\n2. No attempt starts after the total deadline elapses.\n\n## Views\n\n- `timeout-retries.puml` code (§1, §2): Which class owns timeout retries?\n");
+await write(`${slice}/slice.md`, "# Retry timed-out requests until a total deadline\n\n## Context\n\nThe existing strategy owns timeout retries, and a total deadline bounds every retry sequence.\nConnection retries stay out of scope until their own slice.\nThe design follows [the deadline decision](../../../ADRs/retries/total-retry-deadline.md).\n\n## Contract\n\n1. A timed-out request retries until the total deadline elapses.\n2. No attempt starts after the total deadline elapses.\n\n## Changes\n\n- change `src/retry/strategy.ts`: the strategy retries timed-out requests until the total deadline (§1, §2).\n- change `config/retry.json`: add the total deadline option (§1).\n- remove `src/retry/legacy.ts`: the strategy replaces the legacy handler (§1).\n\n## Views\n\n- `timeout-retries.puml` code (§1, §2): Which class owns timeout retries?\n");
 await write(`${slice}/timeout-retries.puml`, "@startuml\nclass RequestRetryStrategy\n@enduml\n");
 
 const { call, close } = startTools(realRoot, dataDir);
@@ -59,35 +60,6 @@ async function review(actor, operations) {
 }
 
 try {
-  const baseline = await call("capture_repository_snapshot", { projectRoot: realRoot, ...key });
-  const search = await call("search_repository_concepts", { projectRoot: realRoot, snapshotId: baseline.snapshotId, query: "retry deadline timeout", limit: 5 });
-  const concepts = examples.concepts.map((entry) => entry.id === "retry-deadline"
-    ? { ...entry, requirements: [{ path: "docs/requirements/retries.md", selector: { type: "heading", value: "Retry requirements" } }], reuseEvidence: { ...entry.reuseEvidence, receiptIds: [search.receiptId] } }
-    : entry);
-  let delta = await call("update_change_map", { projectRoot: realRoot, ...key, expectedRevision: null, baselineId: baseline.snapshotId, scope: examples.scope, operations: concepts.map((entry) => ({ op: "insert", entry })) });
-  delta = await call("update_change_map", { projectRoot: realRoot, ...key, expectedRevision: delta.revision, expectedGrowth: [{ dimension: "configurationOptions", increase: 1, reason: "The total retry deadline is a new option." }], operations: [] });
-  const audit = await call("compare_change_map", { projectRoot: realRoot, ...key, expectedRevision: delta.revision, baselineId: baseline.snapshotId, resultSnapshotId: baseline.snapshotId });
-
-  const coordinator = { id: "coordinator", role: "coordinator" };
-  const reviewer = { id: "independent", role: "reviewer" };
-  const security = { id: "security", role: "reviewer" };
-  const delivery = { id: "delivery", role: "delivery" };
-  await review(coordinator, [{ op: "start_wave", id: "design-audit", mode: "design-audit", deltaRevision: delta.revision, snapshotId: baseline.snapshotId, comparisonId: audit.comparisonId, lanes: [{ id: "main", reviewer: "independent", coverage: ["src", "config", "docs", "instructions"] }, { id: "security", reviewer: "security", coverage: ["src"] }] }]);
-  // The acceptance gate needs native semantic receipts and bound requirements, so this demo keeps the audit wave in flight, and start_wave refuses implementation review until the audit is accepted.
-  await review(reviewer, [
-    { op: "open_finding", lane: "main", localId: "F1", title: "The delta does not say when the deadline is checked", severity: "high", affectedPath: deltaPath, evidence: "The retry-deadline concept bounds retries, but nothing says the deadline is checked before each attempt, so a slow first attempt can exceed it.", conditionToClose: "The retry-policy concept states that no attempt starts after the deadline elapses." },
-    { op: "open_finding", lane: "main", localId: "F2", title: "Deleting LegacyRetryHandler drops connection retries", severity: "blocker", affectedPath: "src/retry/legacy.ts", evidence: "LegacyRetryHandler is the only code that retries ConnectionError, and the delta deletes it without saying where that behavior goes.", conditionToClose: "Either the delta records where connection retries move with a requirement, or a decision removes them." },
-    { op: "open_finding", lane: "main", localId: "F3", title: "The replacement examples omit the deadline value", severity: "low", affectedPath: "docs/retry.md", evidence: "The retry-documentation concept does not say what the default deadline is.", conditionToClose: "The replacement examples name the default deadline." }
-  ]);
-  await review(security, [{ op: "open_finding", lane: "security", localId: "S1", title: "Unbounded deadline from configuration", severity: "medium", affectedPath: "config/retry.json", evidence: "The retry-deadline concept accepts any number, so a misconfiguration can retry for hours.", conditionToClose: "The concept caps retryDeadlineMs at a documented maximum." }]);
-  await review(delivery, [
-    { op: "set_finding_status", id: "design-audit/main/F1", status: "IN PROGRESS", evidence: "Adding a pre-attempt deadline check to the retry-policy concept." },
-    { op: "set_finding_status", id: "design-audit/main/F3", status: "FIXED", evidence: "The retry-documentation concept now names the 10 second default." },
-    { op: "set_finding_status", id: "design-audit/security/S1", status: "FIXED", evidence: "The retry-deadline concept caps the value at 60000." }
-  ]);
-  await review(reviewer, [{ op: "set_finding_status", id: "design-audit/main/F3", status: "VERIFIED", evidence: "The examples state the default." }]);
-  await review(security, [{ op: "set_finding_status", id: "design-audit/security/S1", status: "REOPENED", evidence: "The cap exists, but the rejection message would leak the configuration path." }]);
-
   // Initiative records and the roadmap come from the record tools, exactly as orchestration and the roadmap skill write them.
   const retries = ["docs/requirements/retries.md#1", "docs/requirements/retries.md#2", "docs/requirements/retries.md#3"];
   const initiative = await call("update_initiative", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: null, actor: "orchestrator", operations: [
@@ -105,14 +77,49 @@ try {
     ], evidence: { kind: "unfrozen", settledBy: "retry-metrics", assumption: "the metrics backend accepts one series per retry outcome" } },
     { op: "set_dependencies", slug: "connection-retries", dependencies: ["timeout-retries"] },
     { op: "set_dependencies", slug: "retry-dashboard", dependencies: ["retry-metrics"] },
-    { op: "set_status", slug: "timeout-retries", status: "in-progress" },
     { op: "set_status", slug: "retry-metrics", status: "in-progress" },
     { op: "set_status", slug: "connection-retries", status: "blocked" }
   ] });
+  // The timeout slice's design is accepted and started, its work lands, and its passing run is the verified result that the review reads.
+  const designed = await call("update_initiative", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: (await call("get_initiative", { projectRoot: realRoot, initiative: "retry-hardening" })).revision, actor: "orchestrator", operations: [
+    { op: "accept_design", slug: "timeout-retries", frozenTests: ["test/retry/deadline.test.mjs"], review: "required" }
+  ] });
+  await call("update_initiative", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: designed.revision, actor: "orchestrator", operations: [{ op: "set_status", slug: "timeout-retries", status: "in-progress" }] });
+  await write("src/retry/strategy.ts", "export class RequestRetryStrategy {\n  constructor(private attempts = 3, private deadlineMs = 10000) {}\n  shouldRetry(error: Error, attempt: number, elapsedMs: number) {\n    return attempt < this.attempts && elapsedMs < this.deadlineMs && error.name === \"TimeoutError\";\n  }\n}\n");
+  await write("src/retry/backoff.ts", "export const backoffMs = (attempt: number) => 100 * 2 ** attempt;\n");
+  await write("config/retry.json", `${JSON.stringify({ attemptTimeoutMs: 2000, retryDeadlineMs: 10000 }, null, 2)}\n`);
+  let run = await call("verify_slice", { projectRoot: realRoot, initiative: "retry-hardening", slice: "timeout-retries" });
+  if (run.status === "approval_needed") {
+    const { answerUserGate } = await import("../../dist/server/workflow/state.mjs");
+    await answerUserGate({ projectRoot: realRoot, initiative: "retry-hardening", id: run.gateId, choice: "allow", note: null });
+    run = await call("verify_slice", { projectRoot: realRoot, initiative: "retry-hardening", slice: "timeout-retries", approvalGate: run.gateId });
+  }
+  if (run.status !== "passed") throw new Error(`The demo's verification run did not pass: ${JSON.stringify(run)}`);
+
+  const coordinator = { id: "coordinator", role: "coordinator" };
+  const reviewer = { id: "independent", role: "reviewer" };
+  const security = { id: "security", role: "reviewer" };
+  const delivery = { id: "delivery", role: "delivery" };
+  await review(coordinator, [{ op: "start_wave", id: "review-1", mode: "implementation-review", lanes: [{ id: "main", reviewer: "independent", coverage: ["src", "config", "docs", "instructions"] }, { id: "security", reviewer: "security", coverage: ["src"] }] }]);
+  // The wave stays in flight, so the review shows open, fixed, reopened, and verified findings.
+  await review(reviewer, [
+    { op: "open_finding", lane: "main", localId: "F1", title: "The deadline is not checked before each attempt", severity: "high", affectedPath: "src/retry/strategy.ts", evidence: "shouldRetry compares the elapsed time only after an attempt fails, so a slow first attempt can exceed the deadline.", conditionToClose: "No attempt starts after the deadline elapses." },
+    { op: "open_finding", lane: "main", localId: "F2", title: "Deleting LegacyRetryHandler drops connection retries", severity: "blocker", affectedPath: "src/retry/legacy.ts", evidence: "LegacyRetryHandler is the only code that retries ConnectionError, and the design removes it without saying where that behavior goes.", conditionToClose: "Either connection retries move with a requirement, or a decision removes them." },
+    { op: "open_finding", lane: "main", localId: "F3", title: "The examples omit the deadline value", severity: "low", affectedPath: "docs/retry.md", evidence: "The retry documentation does not say what the default deadline is.", conditionToClose: "The examples name the default deadline." }
+  ]);
+  await review(security, [{ op: "open_finding", lane: "security", localId: "S1", title: "Unbounded deadline from configuration", severity: "medium", affectedPath: "config/retry.json", evidence: "retryDeadlineMs accepts any number, so a misconfiguration can retry for hours.", conditionToClose: "retryDeadlineMs is capped at a documented maximum." }]);
+  await review(delivery, [
+    { op: "set_finding_status", id: "implementation-review/main/F1", status: "IN PROGRESS", evidence: "Adding a deadline check before each attempt." },
+    { op: "set_finding_status", id: "implementation-review/main/F3", status: "FIXED", evidence: "The retry documentation now names the 10 second default." },
+    { op: "set_finding_status", id: "implementation-review/security/S1", status: "FIXED", evidence: "The strategy caps the value at 60000." }
+  ]);
+  await review(reviewer, [{ op: "set_finding_status", id: "implementation-review/main/F3", status: "VERIFIED", evidence: "The examples state the default." }]);
+  await review(security, [{ op: "set_finding_status", id: "implementation-review/security/S1", status: "REOPENED", evidence: "The cap exists, but the rejection message would leak the configuration path." }]);
+
   // Finished run records go through the record store seam, so wave cards and slice and initiative pages show run totals.
   // The leaf spans hours with an approximate wave measure, and the child's unavailable measure makes its parent partial.
   const runs = async (sliceSlug, runId, record) => appendRecord(realRoot, { kind: "runs", initiative: "retry-hardening", slice: sliceSlug }, runId, { ...record, initiative: "retry-hardening" });
-  const auditWave = segment({ kind: "wave", wave: "design-audit" }, { role: "reviewer", wall: 7200, from: 0, to: 5400, tokens: [48200, 210000, 12900000, 9400], tools: 86 });
+  const auditWave = segment({ kind: "wave", wave: "review-1" }, { role: "reviewer", wall: 7200, from: 0, to: 5400, tokens: [48200, 210000, 12900000, 9400], tools: 86 });
   await runs("timeout-retries", "1".repeat(64), runRecord("1".repeat(64), "timeout-retries", [
     { ...auditWave, inputTokens: { value: 48200, coverage: "approximate" } },
     segment({ kind: "slice" }, { role: "coordinator", wall: 5100, from: 7200, to: 12300, tokens: [31500, 96000, 4100000, 6200], tools: 41 })
@@ -147,20 +154,22 @@ try {
     { op: "supersede", id: "csv-exports", by: "activity-reports", reason: "Signed reports cover the CSV use case." }
   ] });
 
-  const state = await call("update_coordination_state", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: null, changes: {
+  // Verifying the slice asked once to run the test command, so the coordination state already exists.
+  const verifiedState = await call("get_coordination_state", { projectRoot: realRoot, initiative: "retry-hardening" });
+  const state = await call("update_coordination_state", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: verifiedState.exists ? verifiedState.revision : null, changes: {
     // The models are kept per host, so switching the Settings host shows each host's own choices.
     settings: { autonomy: "broad", agentFlow: "multi", commit: "on", push: "off", continuation: "stepwise", host: "claude-code", models: {
       "claude-code": { coordinator: { model: "fable", effort: "high" }, codeReview: { model: "opus", effort: "high" }, securityReview: { model: "opus", effort: "max" }, gateSummary: { model: "haiku", effort: "low" } },
       codex: { provider: "openai", coordinator: { model: "gpt-5.5", effort: "medium" } }
     } },
-    activeOperations: [{ op: "start", entry: { slice: "timeout-retries", activity: "review", label: "Design audit", workers: ["independent", "security"], workspace: realRoot, reviewLanes: [{ id: "main", reviewer: "independent" }, { id: "security", reviewer: "security" }] } }]
+    activeOperations: [{ op: "start", entry: { slice: "timeout-retries", activity: "review", label: "Implementation review", workers: ["independent", "security"], workspace: realRoot, reviewLanes: [{ id: "main", reviewer: "independent" }, { id: "security", reviewer: "security" }] } }]
   } });
   // User gates are recorded exactly as the orchestrator records a question before asking it.
   await call("update_coordination_state", { projectRoot: realRoot, initiative: "retry-hardening", expectedRevision: state.revision, changes: {
     next: ["docs/plans/retry-hardening/connection-retries"],
     evidence: [`${slice}/slice.md`],
     gateOperations: [
-      { op: "ask", kind: "visual-review", slice: "timeout-retries", question: "Review the change map and the total-deadline ADR before implementation starts.", artifacts: [deltaPath, "docs/ADRs/retries/total-retry-deadline.md", `${slice}/slice.md`] },
+      { op: "ask", kind: "visual-review", slice: "timeout-retries", question: "Review the design and the total-deadline ADR before the review finishes.", artifacts: [`${slice}/slice.md`, "docs/ADRs/retries/total-retry-deadline.md"] },
       { op: "ask", kind: "decision", slice: "connection-retries", question: "The design deletes the only handler that retries dropped connections (finding F2). Approve requirement 2 for this slice now, or drop connection retries until their slice starts?", context: "The connection slice replaces the old socket wrapper. That wrapper also held `retryOnDrop`, the only code that reconnects after a dropped connection, and the new design has no replacement because requirement 2 (retries) is still Draft.\n\nIf retries are dropped, a client that loses Wi-Fi for five seconds sees **Connection lost** and must reload, where today it reconnects silently.", artifacts: [reviewPath, "docs/requirements/retries.md"], recommended: { reason: "Approve requirement 2 now: users rely on silent reconnects today, and adding them back later means reopening this slice's contract." } }
     ]
   } });
@@ -179,13 +188,13 @@ try {
   if (agentsFolder) await seedAgents(reportsState.openedGates?.[0]?.id ?? null);
 
   // The printed command keeps a real Claude Code or Codex off the review app's PATH, since the demo holds a nonconforming file whose format migration run Prism would launch.
-  process.stdout.write(`Demo project: ${realRoot}\nPrivate evidence: ${dataDir}\n\nStart the review browser with:\n  cd ${realRoot} && PATH="$(node ${path.join(ROOT, "scripts/hostless-path.mjs")})" PLUGIN_DATA=${dataDir} ${path.join(ROOT, "bin/prism")} review\n`);
+  process.stdout.write(`Demo project: ${realRoot}\nPrivate evidence: ${dataDir}\n\nStart the review browser with:\n  cd ${realRoot} && PATH="$(node ${path.join(ROOT, "scripts/hostless-path.mjs")})" PLUGIN_DATA=${dataDir} node ${path.join(ROOT, "dist/server/cli.mjs")} review\n`);
 } finally {
   close();
 }
 
-// Agents at work for the Agents page: claims of other sessions, live and expired, with the harness and model each records, written as a Prism server
-// writes them, and sessions launched on this computer whose runs have ended, one of them archived, so nothing in the demo runs or can be stopped.
+// Agents at work for the Agents page: claims of other sessions, live and expired, with the harness, the client's own name, and the model each
+// records, written as a Prism server writes them, among them sessions whose clients named themselves Claude Code, claude-code, and cli, and sessions launched on this computer whose runs have ended, one of them archived, so nothing in the demo runs or can be stopped.
 // One ended without a result on an ACP agent, whose install record names a command that does not exist, so nothing can start it.
 async function seedAgents(waitedGate) {
   const { createLaunchFolder, prepareLaunchesDirectory, storeLocation, writeArchiveMark, writeGateRecord, writeLaunchRecord, writeResultMarks } = await import("../../dist/server/session/launch-records.mjs");
@@ -194,15 +203,15 @@ async function seedAgents(waitedGate) {
   const now = Date.now();
   const at = (minutes) => new Date(now + minutes * 60000).toISOString();
   const holderOf = (session) => `session-${createHash("sha256").update(session).digest("hex").slice(0, 16)}`;
-  const claim = (initiative, slug, { label, host = null, model = null, activity = "implementation", minutesLeft, holder = null }) => write(`.prism/initiatives/${initiative}/claims/${slug}.json`, `${JSON.stringify({
-    schemaVersion: 1, slug, holder: holder ?? `session-${createHash("sha256").update(`${initiative}/${slug}`).digest("hex").slice(0, 16)}`, label, ...(host ? { host } : {}), ...(model ? { model } : {}),
+  const claim = (initiative, slug, { label, harness = null, client = null, model = null, activity = "implementation", minutesLeft, holder = null }) => write(`.prism/initiatives/${initiative}/claims/${slug}.json`, `${JSON.stringify({
+    schemaVersion: 1, slug, holder: holder ?? `session-${createHash("sha256").update(`${initiative}/${slug}`).digest("hex").slice(0, 16)}`, label, ...(harness ? { harness } : {}), ...(client ? { client } : {}), ...(model ? { model } : {}),
     activity, claimedAt: at(minutesLeft - 60), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567"
   }, null, 2)}\n`);
-  await claim("activity-reports", "download", { label: "Dana on studio-mac", host: "Codex", model: "gpt-5.5", activity: "design", minutesLeft: 22 });
-  await claim("retry-hardening", "timeout-retries", { label: "Michael on mbp", host: "Claude Code", minutesLeft: 30 });
-  await claim("retry-hardening", "retry-metrics", { label: "Sam on ci-runner-04", host: "Claude Code", model: "claude-sonnet-5-5", minutesLeft: 17 });
-  await claim("retry-hardening", "retry-dashboard", { label: "Claude on vm", minutesLeft: 9 });
-  await claim("retry-hardening", "connection-retries", { label: "Michael on work-mac", host: "Claude Code", model: "claude-opus-5", activity: "design", minutesLeft: -120 });
+  await claim("activity-reports", "download", { label: "Dana on studio-mac", harness: "codex", client: "codex-mcp-client", model: "gpt-5.5", activity: "design", minutesLeft: 22 });
+  await claim("retry-hardening", "timeout-retries", { label: "Claude on cloud-vm-1", harness: "claude-code", client: "Claude Code", model: "claude-opus-5-5", minutesLeft: 30 });
+  await claim("retry-hardening", "retry-metrics", { label: "Claude on cloud-vm-2", client: "claude-code", minutesLeft: 17 });
+  await claim("retry-hardening", "retry-dashboard", { label: "Claude on cloud-vm-3", client: "cli", minutesLeft: 9 });
+  await claim("retry-hardening", "connection-retries", { label: "Michael on work-mac", harness: "claude-code", client: "Claude Code", model: "claude-opus-5", activity: "design", minutesLeft: -120 });
 
   await prepareLaunchesDirectory(env);
   const store = await storeLocation(realRoot);
@@ -222,7 +231,7 @@ async function seedAgents(waitedGate) {
   await launch(1, "search-indexing", "codex", "019a2f4e-5b1c-7d20-9e8f-3a4b5c6d7e8f", ended({ minutesAgo: 4, ran: 0.15, model: "gpt-5.5-codex", exit: { code: 1, signal: null }, hostError: "the model is not offered for this account." }));
   const waiting = "6b1f0c3e-2d4a-4e5b-8c7d-9e0f1a2b3c4d";
   await launch(2, "activity-reports", "claude-code", waiting, ended({ minutesAgo: 2, ran: 41, model: "claude-fable-5-2" }), waitedGate ? { marks: [{ gate: waitedGate, at: at(-2) }], answers: [] } : null);
-  await claim("activity-reports", "authorize", { label: "Claude on this computer", host: "Claude Code", model: "claude-fable-5-2", activity: "design", minutesLeft: 26, holder: holderOf(waiting) });
+  await claim("activity-reports", "authorize", { label: "Claude on this computer", harness: "claude-code", client: "Claude Code", model: "claude-fable-5-2", activity: "design", minutesLeft: 26, holder: holderOf(waiting) });
   await launch(3, "retry-hardening", "claude-code", "a7c9e1f3-5b7d-4f9a-8c2e-4d6f8a0b2c4e", ended({ minutesAgo: 6, ran: 12, model: "claude-opus-5-5", refusals: [{ tool: "Bash", reason: "Denied by auto mode." }], refusalCount: 1 }));
   await launch(4, "activity-reports", "claude-code", "c2e4a6b8-0d1f-4a3c-9e5b-7d9f1b3d5f70", ended({ minutesAgo: 35, ran: 26, model: "claude-opus-5-5" }));
   await launch(5, "retry-hardening", "claude-code", "d3f5b7c9-1e2a-4b4d-8f6c-8e0a2c4e6a81", ended({ minutesAgo: 52, ran: 7.7, model: "claude-sonnet-5-5", exit: { code: null, signal: "SIGTERM" }, stopRequestedAt: at(-52) }));

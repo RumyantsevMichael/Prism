@@ -7,6 +7,49 @@ import { createRunChoices, createRunOptionsReader, HOST_HINT, hostFieldOf, hostL
 // and a select prism-field per run action's own choice of host, a prism-picker
 // per run choice, such as a model and its effort, and prism-buttons to apply and reset.
 export const READ_ONLY_NOTICE = "This tab can only read. To make changes, run prism review in this project, or ask the agent to present the review.";
+// Why this tab cannot write, which the page learns as it loads and as the review app refuses its write session; the read-only banner names it.
+export const READ_ONLY_REASONS: Record<string, string> = {
+  link: "It was opened from a review link, and only a tab that Prism opens itself can make changes.",
+  grant: "The link that Prism opened it with was already used, or was more than two minutes old when the page first loaded.",
+  unanswered: "The review app did not answer when it took the link that Prism opened it with, so try again in a moment.",
+  ended: "Its write session ended, because the review app restarted."
+};
+let readOnlyReason = "link";
+let readOnlyListener: ((text: string) => void) | null = null;
+// Whether the review app opens a tab that can write when this tab asks, which the banner's own button offers in place of the remedy in words.
+let writeTabOffered = false;
+// Whether the page has shown the read-only banner, so a later change of its words updates a banner that is already there and shows none for a tab that can write.
+let readOnlyShown = false;
+
+/** The read-only banner's text after its heading: why this tab cannot write, then how to get a tab that can, unless the banner's button offers it. */
+export function readOnlyText() {
+  const reason = READ_ONLY_REASONS[readOnlyReason];
+  return writeTabOffered ? reason : `${reason} ${READ_ONLY_NOTICE.split(". ").slice(1).join(". ")}`;
+}
+
+/** Why this tab cannot write, as a key of READ_ONLY_REASONS. */
+export function currentReadOnlyReason() {
+  return readOnlyReason;
+}
+
+/** Records whether the review app opens a tab that can write for this one, and shows the banner's text again if it changed. */
+export function offerWriteTab(offered: boolean) {
+  if (writeTabOffered === offered) return;
+  writeTabOffered = offered;
+  if (readOnlyShown) readOnlyListener?.(readOnlyText());
+}
+
+/** The page's banner, which shows readOnlyText whenever a view finds or the page learns that this tab cannot write. */
+export function onReadOnly(listener: (text: string) => void) {
+  readOnlyListener = listener;
+}
+
+/** Records why this tab cannot write, as one of READ_ONLY_REASONS, and shows the banner with it. */
+export function noteReadOnlyReason(reason: string) {
+  if (reason in READ_ONLY_REASONS) readOnlyReason = reason;
+  readOnlyShown = true;
+  readOnlyListener?.(readOnlyText());
+}
 export const STALE_MESSAGE = "Someone changed this since you opened it; it now shows the current value.";
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -120,9 +163,11 @@ export function valueText(action: any, input = currentInput(action)) {
   return isRecord(action.value) ? Object.values<any>(action.value).filter((item) => item !== null).join(", ") : String(action.value);
 }
 
-/** The note that a tab without a write session can only read, as the kit's notice. */
+/** A view that finds this tab cannot write shows the page's read-only banner, once for the whole page, and places no notice of its own. */
 export function readOnlyNotice() {
-  return `<p class="notice action-notice" role="note">${escapeHtml(READ_ONLY_NOTICE).replace("prism review", "<code>prism review</code>")}</p>`;
+  readOnlyShown = true;
+  readOnlyListener?.(readOnlyText());
+  return "";
 }
 
 const keyOf = (target: any, action: any) => `${target}|${action.id}`;
@@ -229,23 +274,69 @@ function fieldHtml(action: any, field: any, input: any, { disabled, key, layout,
 // which reads as ready once the action can be sent.
 function formWords(form: any, action: any, state: any) {
   const words = form.wording?.(action, state) ?? {};
-  return { field: words.field ?? {}, submit: { label: words.submit?.label ?? action.label, variant: words.submit?.variant ?? "primary" }, hint: words.hint ?? state.hint, ready: Boolean(words.ready) && state.ready };
+  return { field: words.field ?? {}, submit: { label: words.submit?.label ?? action.label, variant: words.submit?.variant ?? "primary", tip: words.submit?.tip ?? "" }, hint: words.hint ?? state.hint, ready: Boolean(words.ready) && state.ready };
 }
 
-function formHintHtml(id: string, words: any) {
+// A form that asks for no hint, as hint false does, draws no line beside its submit button.
+function formHintHtml(id: string, words: any, form: any) {
+  if (form.hint === false) return "";
   return `<p class="action-hint is-form${words.ready ? " is-ready" : ""}" id="${id}-hint" aria-live="polite"><prism-icon name="check-circle" size="sm"${words.ready ? "" : " hidden"}></prism-icon><span class="action-hint-text">${escapeHtml(words.hint)}</span></p>`;
+}
+
+// The option of a choice field with this value that can be chosen now, or null.
+const availableOption = (field: any, value: any) => (value === null ? null : (field.options ?? []).find((option: any) => option.value === value && !option.reason) ?? null);
+
+// A choice field of a Deliver group as a kit menu picker: its options in the named groups, each with its label and a detail under it,
+// the chosen one's display in the button after the form's icon for it, and disabled when no option can be chosen.
+function deliverPickerHtml(field: any, input: any, { disabled, key, deliver }: { disabled: any; key: any; deliver: any }) {
+  const options = field.options ?? [];
+  const chosen = availableOption(field, normalized(input[field.name])) ?? availableOption(field, field.preset ?? null);
+  const groups = (deliver.groups ?? [[null, ""]]).map(([group, label]: any) => {
+    const own = options.filter((option: any) => group === null || option.group === group);
+    if (!own.length) return "";
+    const items = own.map((option: any) => {
+      const detail = deliver.detail?.(option) ?? option.reason ?? option.consequence ?? "";
+      return `<prism-menu-item type="radio" value="${escapeHtml(option.value)}" data-display="${escapeHtml(option.display ?? option.label ?? option.value)}"${option.reason ? " disabled" : ""}>${escapeHtml(option.label ?? option.value)}${detail ? `<span slot="detail">${escapeHtml(detail)}</span>` : ""}</prism-menu-item>`;
+    }).join("");
+    return `<prism-menu-group label="${escapeHtml(label)}">${items}</prism-menu-group>`;
+  }).join("");
+  const none = !options.some((option: any) => !option.reason);
+  const icon = deliver.icon?.(chosen) ?? "";
+  return `<prism-menu-picker class="action-deliver-picker" label="${escapeHtml(field.label)}" heading="${escapeHtml(deliver.heading ?? "")}" placeholder="${escapeHtml(deliver.empty ?? "")}"${chosen ? ` value="${escapeHtml(chosen.value)}"` : ""} data-select data-field="${escapeHtml(field.name)}" data-focus-key="${escapeHtml(`${key}|${field.name}`)}"${disabled || none ? " disabled" : ""}>${icon}${groups}</prism-menu-picker>`;
+}
+
+// A form's Deliver group: its heading, the line that says where the action goes, as the picker of its field or the form's plain words,
+// and then, together at its end, what the form places beside its submit button, the submit button, and what the form adds after it.
+function deliverHtml(action: any, state: any, { disabled, key, form, words, ready }: any) {
+  const deliver = form.deliver;
+  const field = action.fields.find((candidate: any) => candidate.name === deliver.field && Array.isArray(candidate.options));
+  const plain = field ? "" : deliver.plain?.(action) ?? "";
+  const line = field
+    ? `<div class="action-deliver-line">${deliverPickerHtml(field, state.input, { disabled, key, deliver })}</div>`
+    : plain ? `<p class="action-deliver-line is-plain"><span class="action-deliver-label">${escapeHtml(deliver.label ?? "")}</span><span class="action-deliver-text">${escapeHtml(plain)}</span></p>` : "";
+  const tip = words.submit.tip ? ` tip="${escapeHtml(words.submit.tip)}"` : "";
+  return `<section class="action-deliver${deliver.className ? ` ${escapeHtml(deliver.className)}` : ""}" aria-label="${escapeHtml(deliver.title ?? "Deliver")}">
+    <p class="label-caps">${escapeHtml(deliver.title ?? "Deliver")}</p>${line}
+    <div class="action-submit is-form is-deliver">${form.beside ? '<span data-form-beside hidden></span>' : ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>
+  </section>`;
 }
 
 // One action drawn as a form, such as a question's answer: its fields, then the line that says what is missing or that it is ready, its submit button, and what the form adds after it.
 // The page around the form shows the action's context and recommendation unless the form asks for them.
+// A field that the form names in hidden is not drawn, so it sends its empty value, which the action reads as its preset.
+// A form with a deliver group draws its field there as a picker, and its submit button at the group's end.
 function formHtml(action: any, entry: any, state: any, { disabled, layout, renderMarkdown, form, id }: any) {
   const { key } = entry;
   const words = formWords(form, action, state);
-  const fields = shownFields(action, state.input).map((field: any) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
+  const own = (field: any) => !form.hidden?.includes(field.name) && field.name !== form.deliver?.field;
+  const fields = shownFields(action, state.input).filter(own).map((field: any) => fieldHtml(action, field, state.input, { disabled, key, layout, form: { ...form, words } })).join("");
   const guidance = form.guidance ? `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, null)}` : "";
   const heading = !fields.includes("action-cards") && form.heading ? `<p class="label-caps">${escapeHtml(form.heading)}</p>` : "";
   const ready = !disabled && state.ready;
-  return `${guidance}${heading}${fields ? `<div class="action-fields is-form">${fields}</div>` : ""}<div class="action-submit is-form">${formHintHtml(id, words)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
+  const body = `${guidance}${heading}${fields ? `<div class="action-fields is-form">${fields}</div>` : ""}`;
+  if (form.deliver) return `${body}${formHintHtml(id, words, form)}${deliverHtml(action, state, { disabled, key, form, words, ready })}`;
+  const tip = words.submit.tip ? ` tip="${escapeHtml(words.submit.tip)}"` : "";
+  return `${body}<div class="action-submit is-form">${formHintHtml(id, words, form)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
 }
 
 function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form = null, named = false }: { writable: any; renderMarkdown: any; heading: any; submitLabel: any; batch: any; unavailableButtons: any; layoutOf: any; form?: any; named?: boolean }) {
@@ -290,6 +381,53 @@ function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading
   </div>`;
 }
 
+// Gives element the attributes of model, leaving the ones named in own, which the element sets itself, as they are.
+function copyAttributes(element: any, model: any, own: Set<string> | null) {
+  for (const name of element.getAttributeNames()) if (!model.hasAttribute(name) && !own?.has(name)) element.removeAttribute(name);
+  for (const name of model.getAttributeNames()) if (element.getAttribute(name) !== model.getAttribute(name)) element.setAttribute(name, model.getAttribute(name));
+}
+
+// The attributes that kit elements set on themselves as they draw, which a newer drawing of the same element does not hold.
+const SELF_SET = new Set(["role", "aria-label", "aria-checked", "aria-disabled", "tabindex", "detailed", "checked"]);
+
+// A drawn kit menu picker takes a newer drawing of it in place: its attributes, its icon, and its groups and items,
+// keeping each item whose group and value stay, so its menu stays open and a focused item keeps its focus.
+function updatePicker(live: any, fresh: any) {
+  const focusedValue = live.menu.contains(document.activeElement) ? document.activeElement?.closest?.("prism-menu-item")?.getAttribute("value") ?? null : null;
+  copyAttributes(live, fresh, SELF_SET);
+  const icon = [...fresh.children].filter((child: any) => child.getAttribute("slot") === "icon");
+  if (live.iconElement && live.iconElement.innerHTML !== icon.map((child: any) => child.outerHTML).join("")) live.iconElement.replaceChildren(...icon);
+  const freshGroups = [...fresh.children].filter((child: any) => child.localName === "prism-menu-group");
+  const liveGroups = [...live.menu.children].filter((child: any) => child.localName === "prism-menu-group");
+  const label = (group: any) => group.getAttribute("label") ?? "";
+  const itemsOf = (group: any) => [...group.querySelectorAll("prism-menu-item")];
+  const values = (group: any) => itemsOf(group).map((item: any) => item.getAttribute("value")).join("\n");
+  const kept = freshGroups.length === liveGroups.length && freshGroups.every((group: any, at: number) => label(group) === label(liveGroups[at]) && values(group) === values(liveGroups[at]));
+  if (!kept) {
+    for (const group of liveGroups) group.remove();
+    live.menu.append(...freshGroups);
+  } else {
+    freshGroups.forEach((group: any, at: number) => {
+      const liveItems = itemsOf(liveGroups[at]);
+      itemsOf(group).forEach((item: any, index: number) => {
+        const own = liveItems[index];
+        copyAttributes(own, item, SELF_SET);
+        if (own.innerHTML !== item.innerHTML) own.replaceChildren(...item.childNodes);
+      });
+    });
+  }
+  live.sync?.();
+  live.menu.place?.();
+  // A picker that no longer takes input has closed its menu, so focus goes back to its button.
+  if (!live.menu.isOpen) {
+    if (live.contains(document.activeElement)) live.focus({ preventScroll: true });
+    return;
+  }
+  // An item that was drawn anew takes the focus its earlier drawing held, even when it is now disabled, as one kept in place does, or the first enabled item does when its value left.
+  if (focusedValue === null || live.menu.contains(document.activeElement)) return;
+  live.menu.focusValue?.(focusedValue);
+}
+
 const panels = new Set();
 
 // A kit control takes focus on its native control: the button inside a prism-button, the input of a prism-field, or the radio of a prism-choice-option.
@@ -297,6 +435,8 @@ const ENABLED = "prism-button:not([disabled]), prism-field:not([disabled]), pris
 const focusKeyOf = (element: any) => element?.closest?.("[data-focus-key]")?.dataset.focusKey ?? null;
 const nativeOf = (element: any) => element?.control ?? (element?.localName === "prism-choice-option" ? element.querySelector("input.prism-choice-input") : null) ?? element;
 const isEnabled = (element: any) => Boolean(element) && !element.hasAttribute("disabled");
+// A row's own element, never one of another list's row that a form places inside it, such as Withdraw beside an answer's submit button.
+const inRow = (row: any, selector: string) => [...row.querySelectorAll(selector)].find((element: any) => element.closest("[data-action-key]") === row) ?? null;
 
 // prism-field names no length limit, so each drawn text field passes its limit to its native control.
 function limitFields(root: any) {
@@ -328,13 +468,17 @@ const lastListings = new WeakMap();
  * sections, [{ heading, actions }], heads the rows of the action ids each lists with its heading, in the list's order.
  * unavailableButtons keeps the button of an unavailable action without fields, disabled, beside the reason it is unavailable.
  * actions, when given, keeps only the listed actions of those ids, such as one question's answer apart from its other actions.
- * form draws each action as a form, such as a question's answer: { heading, tone(option), wording(action, state), leading(action), trailing(action), unavailable(action), guidance }, where wording gives
- * { field: { <name>: { label, placeholder } }, submit: { label, variant }, hint, ready } for the form's state. A form keeps the person's input when the record changed
+ * form draws each action as a form, such as a question's answer: { heading, tone(option), wording(action, state), leading(action), trailing(action), unavailable(action), guidance, hint, deliver, beside() }, where wording gives
+ * { field: { <name>: { label, placeholder } }, submit: { label, variant, tip }, hint, ready } for the form's state; hint false draws no hint line; deliver,
+ * { field, title, className, label, heading, groups: [[group, label]], detail(option), icon(option), empty, plain(action) }, ends the form in a group that shows its field
+ * as a menu picker, or the plain words for an action without it, with the submit button at its end; and beside() gives an element that stays across redraws and sits
+ * just before that button. A form keeps the person's input when the record changed
  * under it, and sends once more against the current revision when the action is still available, since its input does not depend on the record's other values.
+ * readOnly draws every action disabled whatever the listing allows, with no read-only notice when notice is false.
  * onApplied(action, input, result) replaces the toast of an applied change, and onRefused(action, result) may return the words to show for a refusal.
  * The list's loaded promise settles once its first listing is drawn, so a page built out of sight can wait for it before it shows; a list drawn from its targets' last listings is loaded at once.
  */
-export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null }: any) {
+export function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null, readOnly = false }: any) {
   if (!lastListings.has(api)) lastListings.set(api, new Map());
   const known = lastListings.get(api);
   const listings = new Map(targets.filter((target: any) => known.has(target)).map((target: any) => [target, known.get(target)]));
@@ -353,12 +497,25 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     const key = keyOf(target, action);
     let entry = entries.get(key);
     if (!entry) entries.set(key, entry = { key, id: ++sequence, target, error: null, sending: false });
+    if (!hostFieldOf(action)) dropStalePick(key, action);
     entry.draft = hostFieldOf(action) ? runDraftOf(target, action) : drafts[key] ?? null;
     return entry;
   }
 
+  // A Deliver group's pick that a later listing marks unavailable or no longer lists is discarded, so the form falls back to the field's preset.
+  function dropStalePick(key: string, action: any) {
+    const name = form?.deliver?.field;
+    const values = drafts[key]?.values;
+    const field = name && values && Object.hasOwn(values, name) ? (action.fields ?? []).find((candidate: any) => candidate.name === name && Array.isArray(candidate.options)) : null;
+    const picked = field ? normalized(values[name]) : null;
+    if (picked === null || availableOption(field, picked)) return;
+    delete values[name];
+    if (!Object.keys(values).length) delete drafts[key];
+  }
+
   const actionsOf = () => wanted.flatMap((target) => ((listings.get(target) as any)?.actions ?? []).filter((action: any) => (!groups || groups.includes(action.group)) && (!actions || actions.includes(action.id))).map((action: any) => ({ target, action })));
-  const writable = () => wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
+  // readOnly shows the actions as they stand without letting them change, such as the settings of a shipped initiative.
+  const writable = () => !readOnly && wanted.length > 0 && wanted.every((target) => (listings.get(target) as any)?.writable === true);
   const itemOf = (target: any, action: any, items: any[] = actionsOf()) => items.find((item: any) => item.target === target && item.action.id === action.id) ?? { target, action };
 
   // A run action follows the choice of host that another action of its list offers, such as the initiative's Host, and otherwise draws its own.
@@ -486,6 +643,55 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     return `${readOnly}<div class="action-list${compact ? " is-compact" : ""}${form ? " is-form" : ""}">${rows.join("")}</div>`;
   }
 
+  // A form's element beside its submit button, such as another list's Withdraw, lives on across redraws, so each draw puts it back in its place.
+  function placeBeside() {
+    const place = root.querySelector("[data-form-beside]");
+    const element = place ? form?.beside?.() : null;
+    if (element) place.replaceWith(element);
+  }
+
+  // A redraw would close a Goes to menu the person has open, so the open picker stays in the page and takes the new listing in place:
+  // the rest of the list is drawn anew around it, while the picker takes the new value, button, and items, keeping its menu open and the focused item focused.
+  // So the card always shows what a press sends, as a pick that became unavailable shows disabled with its reason and the button falls back to the preset at once.
+  function draw(next: string) {
+    const live: any = [...root.querySelectorAll("prism-menu-picker")].find((picker: any) => picker.menu?.isOpen);
+    if (!live) {
+      root.innerHTML = next;
+      return null;
+    }
+    const template = document.createElement("template");
+    template.innerHTML = next;
+    const fresh: any = [...template.content.querySelectorAll("prism-menu-picker")].find((picker: any) => picker.dataset.focusKey === live.dataset.focusKey) ?? null;
+    const chain = (node: any, top: any) => {
+      const nodes = [];
+      for (let at = node; at && at !== top; at = at.parentNode) nodes.push(at);
+      return nodes;
+    };
+    const liveChain = fresh ? chain(live, root) : [];
+    const freshChain = fresh ? chain(fresh, template.content) : [];
+    // Only plain elements lie around the picker, so the ones that hold it can take the new ones' attributes; another shape is drawn anew.
+    const same = fresh && liveChain.length === freshChain.length && liveChain.every((node: any, at: number) => node.localName === freshChain[at].localName && (at === 0 || !node.localName.includes("-")));
+    if (!same) {
+      root.innerHTML = next;
+      return null;
+    }
+    for (let at = 0; at < liveChain.length; at += 1) {
+      const kept = liveChain[at];
+      const model = freshChain[at];
+      const parent = at + 1 < liveChain.length ? liveChain[at + 1] : root;
+      for (const node of [...parent.childNodes]) if (node !== kept) node.remove();
+      const before = [];
+      for (let node = model.previousSibling; node; node = node.previousSibling) before.unshift(node);
+      const after = [];
+      for (let node = model.nextSibling; node; node = node.nextSibling) after.push(node);
+      kept.before(...before);
+      kept.after(...after);
+      if (at > 0) copyAttributes(kept, model, null);
+    }
+    updatePicker(live, fresh);
+    return live;
+  }
+
   // A re-render keeps the focused control and the cursor in a text field, so a refresh never takes the person's place.
   function render() {
     const next = html();
@@ -501,11 +707,14 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     waitingFocus = null;
     const selection = focused && "selectionStart" in focused ? [focused.selectionStart, (focused as any).selectionEnd] : null;
     rendered = next;
-    root.innerHTML = next;
+    const kept = draw(next);
+    placeBeside();
     limitFields(root);
     syncRunChoices();
-    if (inRun?.isConnected) (inRun as any).focus({ preventScroll: true });
-    else if (focusKey) {
+    // An open picker that took the new listing in place keeps the focus it holds.
+    const keeps = Boolean(kept?.contains(document.activeElement));
+    if (inRun?.isConnected && !keeps) (inRun as any).focus({ preventScroll: true });
+    else if (focusKey && !keeps) {
       const target = [...root.querySelectorAll("[data-focus-key]")].find((element) => element.dataset.focusKey === focusKey);
       const fallback = isEnabled(target) ? target : root.querySelector(`[data-action-key="${CSS.escape(focusKey.split("|").slice(0, 2).join("|"))}"] :is(${ENABLED})`);
       if (!isEnabled(target) && target) waitingFocus = focusKey;
@@ -518,12 +727,19 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     onRender?.();
   }
 
+  // The sends on their way per target, and a count of the sends started per target. A listing read while a send of its target was on its way
+  // may already show the change that send makes, such as an answered question's answer as unavailable, before the send's own answer
+  // arrives, so it does not replace the listing: the send's answer brings the listing after the change.
+  const sendsOf = new Map<string, number>();
+  const sendsStarted = new Map<string, number>();
   // A listing asked for again while one is on its way is read once more after it, never twice at once.
   const refresh = coalesce(async () => {
+    const before = new Map(wanted.map((target) => [target, sendsStarted.get(target) ?? 0]));
     const results = await Promise.all(wanted.map((target) => Promise.resolve(api.list(target)).then((listing) => ({ target, listing }), (error) => ({ target, error }))));
     failure = null;
     for (const { target, listing, error } of results as any[]) {
       if (error) failure = error.message;
+      else if ((sendsOf.get(target) ?? 0) > 0 || (sendsStarted.get(target) ?? 0) !== before.get(target)) continue;
       else {
         listings.set(target, listing);
         known.set(target, listing);
@@ -577,10 +793,14 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     entry.error = null;
     render();
     let answer;
+    sendsOf.set(target, (sendsOf.get(target) ?? 0) + 1);
+    sendsStarted.set(target, (sendsStarted.get(target) ?? 0) + 1);
     try {
       answer = await api.apply({ action: action.id, target: action.target ?? target, input: requestInput(action, state.input), revision: action.revision, ...(confirmed ? { confirmed: true } : {}) });
     } catch (error) {
       answer = { status: 0, json: { message: error.message } };
+    } finally {
+      sendsOf.set(target, (sendsOf.get(target) ?? 1) - 1);
     }
     entry.sending = false;
     const result = answer.json ?? {};
@@ -625,12 +845,12 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
   // Typing in a form updates its words in place: the fields' labels, the submit button, and the line beside it, so the field keeps its focus.
   function updateForm(item: any, state: any) {
     const words = formWords(form, item.action, state);
-    const apply = item.row.querySelector("[data-apply]");
+    const apply = inRow(item.row, "[data-apply]");
     if (apply) {
       if (apply.textContent !== words.submit.label) apply.textContent = words.submit.label;
       apply.setAttribute("variant", words.submit.variant);
     }
-    const hint = item.row.querySelector(".action-hint");
+    const hint = inRow(item.row, ".action-hint");
     if (hint) {
       const text = hint.querySelector(".action-hint-text");
       if (text.textContent !== words.hint) text.textContent = words.hint;
@@ -646,7 +866,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
         if (field.getAttribute("placeholder") !== (own.placeholder ?? "")) field.setAttribute("placeholder", own.placeholder ?? "");
       }
     }
-    item.row.querySelector(".action-error").hidden = true;
+    inRow(item.row, ".action-error").hidden = true;
   }
 
   root.addEventListener("click", (event: any) => {
@@ -654,7 +874,8 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     const button = event.target.closest("prism-button");
     if (!button || button.disabled || !root.contains(button)) return;
     const item = locate(button);
-    if (!item) return;
+    // A press while the action's request is on its way sends nothing more, so a double press sends once.
+    if (!item || item.entry.sending) return;
     const values = { ...(item.entry.draft?.values ?? {}) };
     if (button.hasAttribute("data-option")) {
       // An option of a choice of several joins or leaves the chosen list, kept in option order.
@@ -698,15 +919,15 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
     setDraft(item.entry, { ...(item.entry.draft?.values ?? {}), [field.dataset.field]: field.value });
     item.entry.error = null;
     const state = actionFormState(item.action, item.entry.draft);
-    const apply = item.row.querySelector("[data-apply]");
+    const apply = inRow(item.row, "[data-apply]");
     if (apply) apply.toggleAttribute("disabled", !state.ready || item.entry.sending);
     if (form) {
       updateForm(item, state);
       return;
     }
-    const hint = item.row.querySelector(".action-hint");
+    const hint = inRow(item.row, ".action-hint");
     if (hint && hint.textContent !== state.hint) hint.textContent = state.hint;
-    item.row.querySelector(".action-error").hidden = true;
+    inRow(item.row, ".action-error").hidden = true;
     for (const other of item.row.querySelectorAll("prism-field[data-field]")) {
       const required = isRequired(item.action.fields.find((candidate: any) => candidate.name === other.dataset.field), state.input);
       other.toggleAttribute("required", required);
@@ -720,7 +941,7 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
 
   // A choice of host waits in the draft like a pick, and a run action's own choice of host shows that host's choices.
   root.addEventListener("change", (event: any) => {
-    const field = event.target.closest?.(":is(prism-field, prism-choice)[data-select]");
+    const field = event.target.closest?.(":is(prism-field, prism-choice, prism-menu-picker)[data-select]");
     const item = field && root.contains(field) ? locate(field) : null;
     if (!item) return;
     item.entry.error = null;
@@ -730,7 +951,8 @@ export function createActionList({ root, targets, api, drafts = {}, renderMarkdo
       return;
     }
     const values = { ...(item.entry.draft?.values ?? {}), [field.dataset.field]: field.value };
-    if (!batch && appliesOnPick(item.action)) {
+    // A Deliver group's pick says where the form's action goes, so it waits for the form's own button.
+    if (!batch && !form?.deliver && appliesOnPick(item.action)) {
       if (actionFormState(item.action, { values }).ready) void send(item, values);
       else render();
       return;

@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { defer } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
-// A claim names the harness its agent runs in, as the harness names itself to Prism, and the model of that agent only when Prism can
+// A claim names the harness its agent runs in, from the hooks Prism runs in it, and the model of that agent only when Prism can
 // tell the call came from the session's main agent, whose model the session-facts hook observed; a sub-agent's call, or a call nobody
 // attributed, records no model. Each test drives a real MCP server and the real hooks, and reads the stored claim record.
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -24,7 +24,7 @@ const CODEX = { name: "codex-mcp-client", version: "0.147.0" };
 
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  defer(context, () => rm(directory, { recursive: true, force: true }));
+  removeLast(context, directory);
   return directory;
 }
 
@@ -120,25 +120,6 @@ const codexCall = ({ subagent = false } = {}) => ({
   "x-codex-turn-metadata": { session_id: CODEX_SESSION, thread_id: subagent ? "019a-codex-child" : CODEX_SESSION, ...(subagent ? { parent_thread_id: CODEX_SESSION, thread_source: "subagent" } : { thread_source: "user" }) }
 });
 
-test("§1 a claim records the harness by the title its MCP client gives, else by its name, and none without either", async (context) => {
-  const cases = [
-    [CLAUDE_CODE, "Claude Code"],
-    [CODEX, "codex-mcp-client"],
-    [{ name: "  Another\t\tHarness  ", title: "   " }, "Another Harness"],
-    [{ name: "x", title: `Harness ${"y".repeat(100)}` }, `Harness ${"y".repeat(56)}`],
-    [null, undefined]
-  ];
-  for (const [clientInfo, expected] of cases) {
-    const space = await workspace(context);
-    const tools = await server(context, space, { clientInfo });
-    await createInitiative(tools, null);
-    await tools.update(null, [{ op: "claim", slug: "reports" }]);
-    const claim = await storedClaim(space.root);
-    assert.equal(claim.host, expected, `client ${JSON.stringify(clientInfo)}`);
-    assert.equal(Object.hasOwn(claim, "host"), expected !== undefined, "a client that names itself in neither field leaves host out");
-  }
-});
-
 test("§2 §3 a Claude Code main agent's claim records the model its session-facts hook observed, and §6 every view shows it", async (context) => {
   const space = await workspace(context);
   await claudeFacts(space, "claude-opus-5-5");
@@ -151,7 +132,7 @@ test("§2 §3 a Claude Code main agent's claim records the model its session-fac
   const claimed = await tools.call(claudeCall("toolu_claim"), "update_initiative", { expectedRevision: revision, operations: [{ op: "claim", slug: "reports" }] });
   assert.equal(claimed.error, undefined, JSON.stringify(claimed.error));
   const claim = await storedClaim(space.root);
-  assert.equal(claim.host, "Claude Code");
+  assert.equal(claim.harness, "claude-code");
   assert.equal(claim.model, "claude-opus-5-5");
   const read = (await tools.call(null, "get_initiative", {})).result.structuredContent;
   assert.equal(read.record.slices.reports.claim.host, "Claude Code");
@@ -175,7 +156,7 @@ test("§2 a Claude Code sub-agent's claim, and a call no hook recorded, record n
   claudeToolUse(space, "toolu_sub", { agentId: "a36908f3a203b2a99" });
   await tools.update(claudeCall("toolu_sub"), [{ op: "claim", slug: "reports" }]);
   const bySubagent = await storedClaim(space.root);
-  assert.equal(bySubagent.host, "Claude Code", "the harness is the session's, whichever agent calls");
+  assert.equal(bySubagent.harness, "claude-code", "the harness is the session's, whichever agent calls");
   assert.equal(Object.hasOwn(bySubagent, "model"), false, "a sub-agent's claim records no model");
   await tools.update(null, [{ op: "release_claim", slug: "reports" }]);
   await tools.update(claudeCall("toolu_unrecorded"), [{ op: "claim", slug: "reports" }]);
@@ -193,7 +174,7 @@ test("§2 a main agent's call records no model while the session-facts hook obse
   claudeToolUse(space, "toolu_main");
   await tools.update(claudeCall("toolu_main"), [{ op: "claim", slug: "reports" }]);
   const claim = await storedClaim(space.root);
-  assert.equal(claim.host, "Claude Code");
+  assert.equal(claim.harness, "claude-code");
   assert.equal(Object.hasOwn(claim, "model"), false);
 });
 
@@ -205,7 +186,7 @@ test("§2 §3 a Codex root thread's claim records its model, and a sub-agent thr
   await createInitiative(tools, codexCall());
   await tools.update(codexCall(), [{ op: "claim", slug: "reports" }]);
   const byRoot = await storedClaim(space.root);
-  assert.equal(byRoot.host, "codex-mcp-client");
+  assert.equal(byRoot.harness, "codex");
   assert.equal(byRoot.model, "gpt-5.5", "the sub-agent thread's hook left the root thread's model in place");
   await tools.update(codexCall(), [{ op: "release_claim", slug: "reports" }]);
   await tools.update(codexCall({ subagent: true }), [{ op: "claim", slug: "reports" }]);
@@ -232,7 +213,7 @@ test("§4 §7 a renewal follows the main agent's change of model, and never give
   const audit = await settled(() => storedClaim(space.root, "audit"), (claim) => Date.parse(claim.renewedAt) > Date.parse(before.renewedAt));
   assert.ok(Date.parse(audit.renewedAt) > Date.parse(before.renewedAt), "the sub-agent's claim is renewed too");
   assert.equal(Object.hasOwn(audit, "model"), false, "a renewal never gives a sub-agent's claim a model");
-  assert.equal(audit.host, "codex-mcp-client");
+  assert.equal(audit.harness, "codex");
 });
 
 test("§5 a claim record whose model is malformed reads as a claim without a model and is never refused", async (context) => {
@@ -243,7 +224,7 @@ test("§5 a claim record whose model is malformed reads as a claim without a mod
   const at = (minutes) => new Date(now + minutes * 60000).toISOString();
   for (const [slug, model] of [["a", 5], ["b", "m".repeat(129)], ["c", "bad\u0007model"], ["d", "gpt-5.5"]]) {
     await mkdir(path.dirname(claimFile(space.root, slug)), { recursive: true });
-    await writeFile(claimFile(space.root, slug), `${JSON.stringify({ schemaVersion: 1, slug, holder: `session-${"0".repeat(15)}${slug}`, label: "Dana on studio-mac", host: "Codex", model, activity: "design", claimedAt: at(-5), renewedAt: at(-5), expiresAt: at(25), nonce: "0123456789abcdef01234567" }, null, 2)}\n`);
+    await writeFile(claimFile(space.root, slug), `${JSON.stringify({ schemaVersion: 1, slug, holder: `session-${"0".repeat(15)}${slug}`, label: "Dana on studio-mac", harness: "codex", model, activity: "design", claimedAt: at(-5), renewedAt: at(-5), expiresAt: at(25), nonce: "0123456789abcdef01234567" }, null, 2)}\n`);
   }
   for (const slug of ["a", "b", "c"]) {
     const read = (await tools.call(null, "get_initiative", { initiative: slug })).result.structuredContent;
@@ -271,7 +252,7 @@ test("§8 a claim of the server's own host session records the session a person 
   await tools.update(null, [{ op: "claim", slug: "reports" }]);
   const stored = await storedClaim(space.root);
   assert.deepEqual(stored.session, { kind: "claude-code-web", id: CLOUD_SESSION });
-  assert.deepEqual(Object.keys(stored), ["schemaVersion", "slug", "holder", "label", "host", "session", "activity", "claimedAt", "renewedAt", "expiresAt", "nonce"], "the session sits in the claim's fixed field order");
+  assert.deepEqual(Object.keys(stored), ["schemaVersion", "slug", "holder", "label", "client", "session", "activity", "claimedAt", "renewedAt", "expiresAt", "nonce"], "the session sits in the claim's fixed field order");
   const read = (await tools.call(null, "get_initiative", {})).result.structuredContent;
   assert.deepEqual(read.record.slices.reports.claim.session, { url: CLOUD_URL, label: "Claude Code on the web" }, "a read shows the link, not the raw id");
 });

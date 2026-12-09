@@ -5,9 +5,8 @@ import { runOptions, runOptionsReview } from "./fixtures/run-options-hosts.mjs";
 // A run options query takes no command, arguments, environment, prompt, or folder: those come only from Prism's own host
 // definitions and an agent's declaration or install record, so a query that names one is refused and starts nothing.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("a run options query that names a command, arguments, environment, prompt, or folder is refused and starts nothing", { skip: posixOnly }, async (t) => {
+test("a run options query that names a command, arguments, environment, prompt, or folder is refused and starts nothing", async (t) => {
   const s = await runOptionsReview(t);
   for (const field of ["command", "args", "env", "prompt", "cwd"]) {
     for (const host of ["claude-code", "acp-gemini"]) {

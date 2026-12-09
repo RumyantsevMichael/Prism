@@ -9,7 +9,7 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-v
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
-const { comparePlannedChanges, contractClauses, loadDesignView, plannedChanges, updateDesignView } = await import("../../dist/server/workflow/design-view.mjs");
+const { comparePlannedFiles, contractClauses, loadDesignView, plannedChanges, updateDesignView } = await import("../../dist/server/workflow/design-view.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
 const INITIATIVE = "reports";
@@ -85,7 +85,7 @@ test("the design view keeps only examples that cite a real clause and test, and 
   assert.deepEqual(view.changeProblems, []);
 });
 
-test("an accepted design limits examples to its frozen tests, and a changed contract or test marks the view stale", async (context) => {
+test("an accepted design limits examples to its frozen tests, and a changed contract marks the view stale while a later test edit does not", async (context) => {
   const root = await project(context);
   await writeFile(path.join(root, "tests", "other.rs"), "fn download_writes_bytes() {}\n");
   const current = await getInitiative({ projectRoot: root, initiative: INITIATIVE });
@@ -93,11 +93,29 @@ test("an accepted design limits examples to its frozen tests, and a changed cont
   await assert.rejects(updateDesignView({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, examples: [{ ...examples[0], file: "tests/other.rs" }] }), /not a frozen test/);
   await updateDesignView({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, examples });
 
+  // Work after the slice landed may edit its tests, and the examples still describe the tests the design froze.
   await writeFile(path.join(root, "tests", "report_download.rs"), `${TESTS}fn download_large() {}\n`);
+  assert.deepEqual((await loadDesignView(root, INITIATIVE, INITIATIVE)).stale, []);
+  await rm(path.join(root, "tests", "report_download.rs"));
+  assert.deepEqual((await loadDesignView(root, INITIATIVE, INITIATIVE)).stale, [], "a frozen test removed later is not stale either");
+
   await writeFile(path.join(root, "docs", "plans", INITIATIVE, "slice.md"), DESIGN.replace("exits 0", "exits 0 and flushes"));
   const view = await loadDesignView(root, INITIATIVE, INITIATIVE);
-  assert.equal(view.stale.length, 2);
+  assert.deepEqual(view.stale, ["The contract changed after the examples were written."]);
   assert.deepEqual(view.gaps, [], "a stale view claims no gaps");
+});
+
+test("examples written before the design froze a different version of a test stay stale after later edits", async (context) => {
+  const root = await project(context);
+  await updateDesignView({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, examples });
+  await writeFile(path.join(root, "tests", "report_download.rs"), `${TESTS}fn download_large() {}\n`);
+  assert.equal((await loadDesignView(root, INITIATIVE, INITIATIVE)).stale.length, 1, "before acceptance the work tree is the design being written");
+
+  const current = await getInitiative({ projectRoot: root, initiative: INITIATIVE });
+  await updateInitiative({ projectRoot: root, initiative: INITIATIVE, expectedRevision: current.revision, operations: [{ op: "set_status", slug: INITIATIVE, status: "in-progress" }, { op: "accept_design", slug: INITIATIVE, frozenTests: ["tests/report_download.rs"], review: "none" }] });
+  assert.match((await loadDesignView(root, INITIATIVE, INITIATIVE)).stale.join(" "), /report_download\.rs changed after the examples were written, before the design froze it/);
+  await writeFile(path.join(root, "tests", "report_download.rs"), TESTS);
+  assert.equal((await loadDesignView(root, INITIATIVE, INITIATIVE)).stale.length, 1, "the frozen version is compared, not the work tree's");
 });
 
 test("a planned change to a missing file is flagged before implementation", async (context) => {
@@ -158,21 +176,21 @@ test("a slice of a split scope cites the scope's Contract and shows only the cla
   await assert.doesNotReject(updateInitiative({ projectRoot: root, initiative: INITIATIVE, expectedRevision: next.revision, operations: [{ op: "set_status", slug: "errors", status: "in-progress" }, { op: "accept_design", slug: "errors", frozenTests: ["tests/report_download.rs"], review: "none" }] }), "a clause of the scope's Contract is a valid citation");
 });
 
-test("planned changes line up against the verified result's change map", () => {
+test("planned changes line up against the files the passing run recorded as changed", () => {
   const { changes } = plannedChanges(DESIGN);
-  const unit = (action, file, label) => ({ action, kind: "function", label, before: action === "ADD" ? [] : [{ path: file }], after: action === "DELETE" ? [] : [{ path: file }] });
-  const concepts = [
-    unit("ADD", "src/cli/report.rs", "download"),
-    unit("ADD", "src/cli/report.rs", "parse_id"),
-    unit("MODIFY", "src/storage/client.rs", "retry"),
-    { action: "MODIFY", kind: "file", label: "src/config.rs", before: [{ path: "src/config.rs" }], after: [{ path: "src/config.rs" }] }
+  const files = [
+    { path: "src/cli/report.rs", blob: "a".repeat(40) },
+    { path: "src/storage/client.rs", blob: null },
+    { path: "src/config.rs", blob: "b".repeat(40) },
+    { path: "tests/report_download.rs", blob: "c".repeat(40) }
   ];
-  const rows = Object.fromEntries(comparePlannedChanges(changes, concepts).map((row) => [row.path, row]));
+  const rows = Object.fromEntries(comparePlannedFiles(changes, files, ["tests/report_download.rs"]).map((row) => [row.path, row]));
   assert.equal(rows["src/cli/report.rs"].reading, "as-planned");
-  assert.deepEqual(rows["src/cli/report.rs"].extra, ["parse_id"]);
-  assert.equal(rows["src/storage/client.rs"].reading, "partly");
-  assert.deepEqual(rows["src/storage/client.rs"].missing, ["get"]);
+  assert.deepEqual(rows["src/cli/report.rs"].actual, [{ action: "MODIFY", unit: null }]);
+  assert.equal(rows["src/storage/client.rs"].reading, "as-planned");
+  assert.deepEqual(rows["src/storage/client.rs"].actual, [{ action: "DELETE", unit: null }], "a file without a blob was removed");
   assert.equal(rows["src/report/source.rs"].reading, "untouched");
   assert.equal(rows["src/config.rs"].reading, "unplanned");
-  assert.equal(comparePlannedChanges([{ action: "change", path: "src/", units: [], note: "" }], concepts)[0].reading, "as-planned", "a planned folder covers the files under it");
+  assert.equal(rows["tests/report_download.rs"], undefined, "a frozen test is not an unplanned change");
+  assert.equal(comparePlannedFiles([{ action: "change", path: "src/", units: [], note: "" }], files)[0].reading, "as-planned", "a planned folder covers the files under it");
 });

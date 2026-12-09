@@ -25,6 +25,6 @@ test("a notification is only for a new question while the page is in the backgro
 test("the Attention page offers notifications only while the browser can still ask", () => {
   assert.match(notifyControl("default"), /data-notify/);
   assert.doesNotMatch(notifyControl("granted"), /data-notify/);
-  assert.match(notifyControl("denied"), /blocked/);
+  assert.match(notifyControl("denied"), /blocked/i);
   assert.equal(notifyControl(null), "", "a browser without notifications shows nothing");
 });

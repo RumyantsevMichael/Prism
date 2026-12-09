@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// Under the personal server, this takes the store Git settings the server handed this hook out of its environment, so no command it runs sees them.
+import "../server/machine-environment.mjs";
+import { runHookCommand } from "../server/hook-relay.mjs";
 
 // An orchestrating session coordinates and leaves setup, design, implementation, review, triage, and ideation to child
 // agents. This hook remembers which Claude Code executions loaded the orchestrate skill and refuses their own load of
@@ -106,15 +109,23 @@ export async function keepOrchestratorRole({ input = process.stdin, environment 
   return null;
 }
 
-async function main() {
+// What the hook writes for one input, returned rather than written, so a run of an event's hooks in one process can join their answers.
+export async function hookText(input: NodeJS.ReadableStream) {
+  const written: string[] = [];
   try {
-    const output = await keepOrchestratorRole();
-    if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+    const output = await keepOrchestratorRole({ input });
+    if (output) written.push(`${JSON.stringify(output)}\n`);
   } catch {
   }
+  return written.join("");
+}
+
+async function main(input: NodeJS.ReadableStream) {
+  const text = await hookText(input);
+  if (text) process.stdout.write(text);
 }
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await main();
+  await runHookCommand("keep-orchestrator-role", main);
 }

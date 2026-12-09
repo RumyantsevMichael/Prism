@@ -6,6 +6,7 @@ import { loadStyles } from "./elements/base.js";
 import { PrismButton } from "./elements/prism-button.js";
 import { PrismIcon } from "./elements/prism-icon.js";
 import { PrismChip } from "./elements/prism-chip.js";
+import { PrismChipList } from "./elements/prism-chip-list.js";
 import { PrismBadge } from "./elements/prism-badge.js";
 import { PrismTab } from "./elements/prism-tab.js";
 import { PrismTabs } from "./elements/prism-tabs.js";
@@ -25,6 +26,7 @@ import { PrismSegmented } from "./elements/prism-segmented.js";
 import { PrismStat } from "./elements/prism-stat.js";
 import { PrismMeter } from "./elements/prism-meter.js";
 import { PrismSpinner } from "./elements/prism-spinner.js";
+import { PrismLoader } from "./elements/prism-loader.js";
 import { PrismAvatar } from "./elements/prism-avatar.js";
 import { PrismPanel } from "./elements/prism-panel.js";
 import { PrismTree } from "./elements/prism-tree.js";
@@ -38,6 +40,7 @@ import { PrismDialog } from "./elements/prism-dialog.js";
 import { PrismPopover } from "./elements/prism-popover.js";
 import { PrismHoverCard } from "./elements/prism-hover-card.js";
 import { PrismPicker } from "./elements/prism-picker.js";
+import { PrismMenuPicker } from "./elements/prism-menu-picker.js";
 import { PrismDisclosure } from "./elements/prism-disclosure.js";
 import { PrismEmptyState } from "./elements/prism-empty-state.js";
 import { PrismBanner } from "./elements/prism-banner.js";
@@ -49,6 +52,7 @@ import { PrismStep } from "./elements/prism-step.js";
 import { PrismBreadcrumbs } from "./elements/prism-breadcrumbs.js";
 import { PrismDoc } from "./elements/prism-doc.js";
 import { PrismCode } from "./elements/prism-code.js";
+import { PrismScrollMap } from "./elements/prism-scroll-map.js";
 import { PrismInbox } from "./elements/prism-inbox.js";
 import { PrismInboxItem } from "./elements/prism-inbox-item.js";
 import { PrismRow } from "./elements/prism-row.js";
@@ -65,6 +69,15 @@ import { PrismKbd } from "./elements/prism-kbd.js";
 import { PrismTable } from "./elements/prism-table.js";
 import { PrismMaximize } from "./elements/prism-maximize.js";
 import { PrismContents } from "./elements/prism-contents.js";
+import { PrismLineDelta } from "./elements/prism-line-delta.js";
+import { PrismInlineNote } from "./elements/prism-inline-note.js";
+import { PrismFacts } from "./elements/prism-facts.js";
+import { PrismNoteMarker } from "./elements/prism-note-marker.js";
+import { PrismNoteNav } from "./elements/prism-note-nav.js";
+import { PrismNote } from "./elements/prism-note.js";
+import { PrismMention } from "./elements/prism-mention.js";
+import { PrismMentionKind } from "./elements/prism-mention-kind.js";
+import { PrismMentionPicker } from "./elements/prism-mention-picker.js";
 
 /**
  * Every kit element class; each carries a static `tag` and a static `catalog` of
@@ -84,6 +97,7 @@ export const KIT_ELEMENTS = [
   PrismStat,
   PrismMeter,
   PrismSpinner,
+  PrismLoader,
   PrismAvatar,
   PrismTabs,
   PrismDocTab,
@@ -92,6 +106,7 @@ export const KIT_ELEMENTS = [
   PrismMenu,
   PrismMenuGroup,
   PrismField,
+  PrismChipList,
   PrismOption,
   PrismChoice,
   PrismChoiceOption,
@@ -109,6 +124,7 @@ export const KIT_ELEMENTS = [
   PrismPopover,
   PrismHoverCard,
   PrismPicker,
+  PrismMenuPicker,
   PrismDisclosure,
   PrismEmptyState,
   PrismBanner,
@@ -122,6 +138,7 @@ export const KIT_ELEMENTS = [
   PrismCanvas,
   PrismContents,
   PrismCode,
+  PrismScrollMap,
   PrismInbox,
   PrismInboxItem,
   PrismRow,
@@ -133,6 +150,15 @@ export const KIT_ELEMENTS = [
   PrismSliceBar,
   PrismSeverity,
   PrismStatus,
+  PrismLineDelta,
+  PrismInlineNote,
+  PrismFacts,
+  PrismNoteMarker,
+  PrismNoteNav,
+  PrismNote,
+  PrismMention,
+  PrismMentionKind,
+  PrismMentionPicker,
   PrismResizer
 ];
 
