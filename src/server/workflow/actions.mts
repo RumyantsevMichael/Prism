@@ -1335,6 +1335,12 @@ const GATE_CONTINUE = {
         const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
         throw fail("action_unavailable", reason, { reason });
       }
+      // A take that the claim's sync brought here puts the record back as it was, and starts nothing.
+      const parsed = parseTarget(context.reference);
+      if (parsed && (await takenSince(projectRoot, parsed, env))) {
+        await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+        throw fail("action_unavailable", TAKEN_CONTINUE, { reason: TAKEN_CONTINUE });
+      }
     }
     const record = claim.record;
     const done = await continueClaimed({ projectRoot, context, env, claimed: record, goal });

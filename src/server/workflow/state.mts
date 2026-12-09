@@ -17,7 +17,7 @@ import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider }
 
 const SCHEMA_VERSION = 1;
 
-const TOP_LEVEL_KEYS = new Set(["schemaVersion", "settings", "active", "pending", "next", "evidence", "closed", "history", "personSettings"]);
+const TOP_LEVEL_KEYS = new Set(["schemaVersion", "settings", "active", "pending", "next", "evidence", "closed", "history", "personSettings", "takeClosings"]);
 // Only the review app's action registry writes the person's history and setting marks, so agents' state changes never carry them.
 const REGISTRY_KEYS = new Set(["history", "personSettings"]);
 // The initiative settings that coordination state accepts, in the order the review app lists their actions.
@@ -232,7 +232,8 @@ function normalizeState(raw: any) {
     evidence: raw.evidence ?? [],
     ...(raw.closed === undefined ? {} : { closed: raw.closed }),
     ...(raw.history === undefined ? {} : { history: raw.history }),
-    ...(raw.personSettings === undefined ? {} : { personSettings: raw.personSettings })
+    ...(raw.personSettings === undefined ? {} : { personSettings: raw.personSettings }),
+    ...(raw.takeClosings === undefined ? {} : { takeClosings: raw.takeClosings })
   };
   for (const [key, value] of Object.entries<any>(raw)) {
     if (!TOP_LEVEL_KEYS.has(key)) {
@@ -676,6 +677,10 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       if (operation.reason !== undefined && (!reason || reason.length > REASON_LIMIT)) {
         throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
       }
+      // Only a session's take closes a gate with the take's reason, so a resolve never writes it.
+      if (reason === TAKEN_REASON) {
+        throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
+      }
       if (!next[position].answer && !reason) {
         throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give a reason, such as the user's answer in the conversation or why the question no longer applies.`);
       }
@@ -731,6 +736,9 @@ function decidedGate(operation: any, index: number, autonomy: string) {
   }
   if (!boundedText(operation.reason, REASON_LIMIT)) {
     throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
+  }
+  if (operation.reason.trim() === TAKEN_REASON) {
+    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
   }
   return { ...gate, closedAt: gate.askedAt, reason: operation.reason.trim(), choice: operation.choice };
 }
@@ -857,6 +865,9 @@ function validateStateValue(raw: any) {
   if (raw.personSettings !== undefined) {
     validatePersonSettings(raw.personSettings, errors);
   }
+  if (raw.takeClosings !== undefined && !wellFormedTakeClosings(raw.takeClosings)) {
+    addWarning(warnings, "takeClosings", `must be { from, state } with at most ${TAKE_CLOSINGS_LIMIT} state revisions and the state's content hash, and is ignored`);
+  }
   for (const key of ["next", "evidence"]) {
     if (raw[key] !== undefined) {
       validateStringArray(raw[key], key, errors);
@@ -878,7 +889,7 @@ function validateChanges(changes: any) {
     if (REGISTRY_KEYS.has(key)) {
       throw error("invalid_changes", `The state field ${key} records the person's changes in the review app, so only the review app's actions write it.`);
     }
-    if ((!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations") || key === "schemaVersion" || key === "closed") {
+    if ((!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations") || key === "schemaVersion" || key === "closed" || key === "takeClosings") {
       throw error("invalid_changes", `The state field ${key} cannot be changed through this capability.`);
     }
   }
@@ -947,7 +958,7 @@ function publicStateResult(resolved: any, loaded: any) {
     initiative: resolved.initiative,
     exists: loaded.exists,
     revision: loaded.revision,
-    state: loaded.state,
+    state: isRecord(loaded.state) ? withoutTakeClosings(loaded.state) : loaded.state,
     valid: loaded.valid,
     errors: loaded.errors,
     warnings: loaded.warnings
@@ -998,7 +1009,7 @@ function fitState(state: any, keep = null) {
 
 // Every coordination state write serializes through here, so no state that a writer accepts exceeds the limit a merge applies.
 function stateContents(state: any, keep = null) {
-  const fitted = fitState(state, keep);
+  const fitted = fitState(withoutTakeClosings(state), keep);
   if (fitted === null) throw error("artifact_too_large", "The coordination state exceeds 1 MiB with its history and closed gates dropped and was not written.");
   return fitted.contents;
 }
@@ -1107,7 +1118,8 @@ export function mergeCoordinationState(versions: any) {
   try {
     const parsed = parseVersions(versions, defaultState);
     if (Object.values<any>(parsed).some((state) => !isRecord(state))) throw new MergeConflict("A version of the coordination state is not a JSON object.");
-    const [base, local, upstream] = [parsed.base, parsed.local, parsed.upstream].map(normalizeState);
+    // The record of take closings holds only for the bytes one take wrote, so a merged state drops it, as any other write does.
+    const [base, local, upstream] = [parsed.base, parsed.local, parsed.upstream].map(normalizeState).map((state: any) => isRecord(state) ? withoutTakeClosings(state) : state);
     for (const state of [base, local, upstream]) {
       if (!isRecord(state.settings) || (state.personSettings !== undefined && !isRecord(state.personSettings))) throw new MergeConflict("A version of the coordination state has malformed settings.");
       for (const key of ["active", "pending", "evidence", "closed", "history"]) {
@@ -1218,54 +1230,38 @@ function takenResolves(before: any, changes: any) {
     && closed.findLast((gate: any) => isRecord(gate) && gate.id === operation.id)?.reason === TAKEN_REASON);
 }
 
-// The most gates and pending positions tried when a stale revision is read back past take closings; past these, the revision conflicts.
-const TAKE_REBASE_GATES = 5;
-const TAKE_REBASE_TRIES = 2000;
+// How many earlier revisions the record of take closings keeps: a change made at one of them still applies after the takes since.
+const TAKE_CLOSINGS_LIMIT = 20;
+const REVISION = /^[0-9a-f]{64}$/;
+
+function wellFormedTakeClosings(value: any) {
+  return isRecord(value) && Object.keys(value).every((key) => key === "from" || key === "state") && Array.isArray(value.from)
+    && value.from.length <= TAKE_CLOSINGS_LIMIT && value.from.every((item: any) => typeof item === "string" && REVISION.test(item))
+    && typeof value.state === "string" && REVISION.test(value.state);
+}
+
+function withoutTakeClosings(state: any) {
+  if (!Object.hasOwn(state, "takeClosings")) return state;
+  const { takeClosings: _closings, ...rest } = state;
+  return rest;
+}
+
+// The hash of a state's content other than its record of take closings, which binds that record to the one write that made it.
+const takeContentOf = (state: any) => revisionOf(canonicalJson(withoutTakeClosings(state)));
 
 /**
- * Whether expectedRevision is the state as it stood before only take closings, closeTakenGate's moves of a pending gate to the end of
- * closed with the take's reason, so a change made at that revision loses nothing by applying to the current state. Each run of trailing
- * closed gates with the take's reason is put back into pending, without its closedAt and reason, at each position, and the
- * revision is current when one of these states hashes to it. A change that replaces the pending list could bring a taken gate back, so it
- * never counts, and any other write since, such as a closed list the limit trimmed, leaves no match, so the revision stays a conflict.
+ * The earlier revisions from which only take closings, closeTakenGate's moves of a pending gate to closed, led to this state. Only a take closing
+ * writes the record, and it holds only while the rest of the state hashes to the content it names: every other writer of this release drops it,
+ * and a write that keeps it, such as an earlier release's or a merge, changes that content, so the record then names no revision.
  */
-// Each pending list that the reopened gates and the current pending ones could have formed: the reopened gates in any order, each
-// one anywhere, and the current pending gates in their own order, as each close spliced one gate out.
-function* reopenings(reopened: any[], pending: any[]): Generator<any[]> {
-  if (!reopened.length) {
-    yield pending;
-    return;
-  }
-  for (let pick = 0; pick < reopened.length; pick += 1) {
-    const others = [...reopened.slice(0, pick), ...reopened.slice(pick + 1)];
-    for (const rest of reopenings(others, pending)) {
-      for (let at = 0; at <= rest.length; at += 1) yield [...rest.slice(0, at), reopened[pick], ...rest.slice(at)];
-    }
-  }
+function takeClosingsOf(loaded: any): string[] {
+  if (!loaded.exists || !loaded.valid || !isRecord(loaded.state)) return [];
+  const record = loaded.state.takeClosings;
+  if (!wellFormedTakeClosings(record) || takeContentOf(loaded.state) !== record.state) return [];
+  return record.from;
 }
 
-function onlyTakesSince(current: any, expectedRevision: any, changes: any) {
-  if (typeof expectedRevision !== "string" || !current.exists || !current.valid || changes?.pending !== undefined) return false;
-  const pending = Array.isArray(current.state.pending) ? current.state.pending : [];
-  const closed = Array.isArray(current.state.closed) ? current.state.closed : [];
-  let tries = 0;
-  for (let count = 1; count <= Math.min(TAKE_REBASE_GATES, closed.length); count += 1) {
-    const moved = closed.slice(closed.length - count);
-    if (!moved.every((gate: any) => isRecord(gate) && gate.reason === TAKEN_REASON && typeof gate.closedAt === "string")) return false;
-    const reopened = moved.map(({ closedAt: _at, reason: _reason, ...gate }: any) => gate);
-    const kept = closed.slice(0, closed.length - count);
-    for (const order of reopenings(reopened, pending)) {
-      if ((tries += 1) > TAKE_REBASE_TRIES) return false;
-      const { closed: _closed, ...rest } = current.state;
-      const before = normalizeState({ ...rest, pending: order, ...(kept.length ? { closed: kept } : {}) });
-      // A stored state was already fitted to its bound, so its exact contents are its serialization.
-      if (revisionOf(serialize(before)) === expectedRevision) return true;
-    }
-  }
-  return false;
-}
-
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null): Promise<any> {
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, settledTakes = false): Promise<any> {
     const current = await loadState(resolved.path);
     // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
     const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
@@ -1282,10 +1278,13 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
         return { ...publicStateResult(resolved, current), created: false, changedFields: [], previousRevision: current.revision, completions: [], openedGates: [], alreadyClosed };
       }
       // A resolve that the take already settled is left out, so the rest of the change applies under its own revision rule.
-      const result: any = await applyStateChange(resolved, expectedRevision, others, standing);
+      const result: any = await applyStateChange(resolved, expectedRevision, others, standing, true);
       return { ...result, alreadyClosed };
     }
-    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !onlyTakesSince(current, expectedRevision, changes)) {
+    // A change that resolves a gate a take closed, made at a revision that only take closings moved past, loses nothing by applying to the current
+    // state; a change that replaces the pending list could bring a taken gate back, so it never counts.
+    const pastTakes = settledTakes && changes.pending === undefined && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
+    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !pastTakes) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
     if (current.exists && !current.valid) {
@@ -1351,9 +1350,14 @@ export async function closeTakenGate(projectRoot: string, initiative: string, id
     const pending = [...current.state.pending];
     const [gate] = pending.splice(position, 1);
     const closed = [...(current.state.closed ?? []), { ...gate, closedAt: at, reason: TAKEN_REASON }].slice(-CLOSED_LIMIT);
-    const candidate = normalizeState({ ...current.state, pending, closed });
+    const candidate = normalizeState({ ...withoutTakeClosings(current.state), pending, closed });
     if (validateStateValue(candidate).errors.length > 0) return false;
-    await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+    // The take records the revision it moved past, after those that only earlier take closings moved past, bound to the content it writes.
+    const from = [...takeClosingsOf(current), current.revision].slice(-TAKE_CLOSINGS_LIMIT);
+    const fitted = fitState({ ...candidate, takeClosings: { from, state: "0".repeat(64) } });
+    if (fitted === null) throw error("artifact_too_large", "The coordination state exceeds 1 MiB with its history and closed gates dropped and was not written.");
+    const written = { ...fitted.state, takeClosings: { from, state: takeContentOf(fitted.state) } };
+    await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, serialize(written));
     return true;
   }, error));
 }
