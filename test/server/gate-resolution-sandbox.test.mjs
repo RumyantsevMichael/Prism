@@ -93,8 +93,8 @@ test("clause 25: the ask records its sandbox-exit kind beside the gate and this 
   assert.deepEqual([record.schemaVersion, record.gate, record.askedAt, record.kind, record.allows], [1, asked.gateId, gate.askedAt, "sandbox-exit", [{ command: COMMAND, folder: "" }]]);
   assert.equal(record.resolver, undefined, "the ask has no resolution yet");
   const asks = path.join(app, "sandbox-asks.json");
-  const kept = JSON.stringify(JSON.parse(readFileSync(asks, "utf8")));
-  assert.ok(kept.includes(asked.gateId) && kept.includes(JSON.stringify(COMMAND).slice(1, -1)) && kept.includes(root), kept);
+  const kept = JSON.parse(readFileSync(asks, "utf8"));
+  assert.ok(kept.asks.some((ask) => ask.gate === asked.gateId && ask.root === root && ask.commands.some((item) => item.command === COMMAND)), JSON.stringify(kept));
   if (process.platform !== "win32") assert.equal(statSync(asks).mode & 0o077, 0, "only its owner reads the machine's asks");
   assert.equal(existsSync(APPROVALS), false, "no approval file is written");
 });
