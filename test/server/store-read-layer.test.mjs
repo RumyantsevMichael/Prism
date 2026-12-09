@@ -10,8 +10,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Requirements: docs/requirements/store-read-performance.md §6, §7, §8, §9.
-// Contract: docs/plans/store-read-hardening/slice.md clauses 7 to 11.
+// Contract: docs/plans/store-read-hardening/slice.md clauses 2 and 7 to 11.
 // The store read layer keeps what it read for the store's revision: a sync reads again only what it changed, and own writes and synced changes show at once.
+// Another Prism process on the same machine that writes or syncs the same store moves the revision too, so its change shows in this process's next read and derived value.
 
 const opened = [];
 for (const name of ["open", "readFile"]) {
@@ -31,7 +32,7 @@ Object.assign(process.env, {
 delete process.env.CLAUDE_PLUGIN_DATA;
 const { cancelRecordSyncs, configureRecordSync, syncRecordStore } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { withRecordReads } = await import("../../dist/server/workflow/record-store.mjs");
-const { getArtifact, updateArtifact } = await import("../../dist/server/workflow/store-artifacts.mjs");
+const { getArtifact, storeLinkingArtifacts, updateArtifact } = await import("../../dist/server/workflow/store-artifacts.mjs");
 const { updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
@@ -123,6 +124,42 @@ test("clause 10: a new process reads every store file from disk, so a hand edit 
   const script = `const { getArtifact } = await import(${JSON.stringify(new URL(`file://${dist}`).href)}); process.stdout.write((await getArtifact({ projectRoot: ${JSON.stringify(b)}, path: "docs/plans/x/slice.md" })).content);`;
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: process.env }).toString();
   assert.equal(output, "# Edited by hand\n");
+});
+
+// Runs a script in another Prism process of this machine, with this process's environment, and waits for it to end.
+function otherProcess(script) {
+  const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist/server/workflow");
+  const module = (name) => JSON.stringify(new URL(`file://${path.join(dist, name)}`).href);
+  const prelude = `const sync = await import(${module("record-store-sync.mjs")}); sync.configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 }); const artifacts = await import(${module("store-artifacts.mjs")});`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", `${prelude} ${script} sync.cancelRecordSyncs(); process.exit(0);`], { env: process.env, stdio: "pipe" });
+}
+const links = async (root) => Object.fromEntries((await storeLinkingArtifacts(root)).map((entry) => [entry.path, entry.links]));
+
+test("clauses 2, 8, and 9: a write or sync of another Prism process on this machine shows in the next read and derived value", async (context) => {
+  const { a, b, storeA, storeB } = await machines(context);
+  await write(b, "docs/plans/x/slice.md", "# X\n");
+  assert.equal((await syncRecordStore(storeB)).state, "ok");
+  await read(b, "docs/plans/x/slice.md");
+  assert.deepEqual(await links(b), { "docs/plans/x/slice.md": [] });
+  // Another process of machine b, such as an agent's MCP server, writes a slice that links x.
+  otherProcess(`await artifacts.updateArtifact({ projectRoot: ${JSON.stringify(b)}, operations: [{ op: "write", path: "docs/plans/w/slice.md", content: "# W\\n\\nSee [x](../x/slice.md).\\n", expectedVersion: null }] });`);
+  assert.equal((await read(b, "docs/plans/w/slice.md")).content, "# W\n\nSee [x](../x/slice.md).\n");
+  assert.deepEqual((await links(b))["docs/plans/w/slice.md"], ["docs/plans/x/slice.md"], "the other process's write shows in a derived value");
+  // Machine a writes a slice that links x, and another process of machine b runs b's sync, which brings it.
+  await write(a, "docs/plans/y/slice.md", "# Y\n\nSee [x](../x/slice.md).\n");
+  assert.equal((await syncRecordStore(storeA)).state, "ok");
+  const before = git(storeB, "rev-parse", "HEAD");
+  otherProcess(`const outcome = await sync.syncRecordStore(${JSON.stringify(storeB)}); if (outcome.state !== "ok") throw new Error(outcome.state);`);
+  const changed = new Set(git(storeB, "diff", "--name-only", before, "HEAD").split("\n").filter(Boolean));
+  assert.ok(changed.has("artifacts/plans/y/slice.md"), "the other process's sync brought y");
+  opened.length = 0;
+  assert.equal((await read(b, "docs/plans/y/slice.md")).content, "# Y\n\nSee [x](../x/slice.md).\n", "the other process's sync shows in a read");
+  assert.equal((await read(b, "docs/plans/x/slice.md")).content, "# X\n");
+  assert.deepEqual((await links(b))["docs/plans/y/slice.md"], ["docs/plans/x/slice.md"], "the other process's sync shows in a derived value");
+  assert.deepEqual(storeFiles(storeB).filter((relative) => !changed.has(relative)), [], "no store file outside that sync's changes is read again");
+  // This process's own next sync finds HEAD where the other process left it, and the derived value still shows the synced change.
+  assert.equal((await syncRecordStore(storeB)).state, "ok");
+  assert.deepEqual((await links(b))["docs/plans/y/slice.md"], ["docs/plans/x/slice.md"]);
 });
 
 function get(review, route) {
