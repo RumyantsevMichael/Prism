@@ -894,6 +894,12 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       },
       closed: () => {
         editing = null;
+      },
+      dependencies: async () => {
+        const response = await fetch(`${base}/api/component-dependencies?repository=${encodeURIComponent(name)}`, { cache: "no-store" }).catch(() => null);
+        const json = await response?.json().catch(() => null);
+        if (!response?.ok || !json) return { ok: false, message: json?.message ?? "The review app did not answer. Open the dialog again in a moment." };
+        return { ok: true, components: json.components ?? [], unreadCode: json.unreadCode ?? [] };
       }
     });
   }

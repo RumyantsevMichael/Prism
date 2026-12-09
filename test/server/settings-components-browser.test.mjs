@@ -7,12 +7,14 @@ import { escaped, settingsPage, text } from "./fixtures/settings-window.mjs";
 
 // Requirements: docs/requirements/project-settings.md §5, §30.
 // Contract: docs/plans/workspace-management/project-settings-screen/slice.md clauses 48 to 50; each test names the clauses it checks at the start of its title.
+// The dialog's read-only Depends on list and its hint follow docs/plans/derived-component-dependencies/slice.md clause 29.
 // The approved mockup is scripts/review-demo/mockups/workspace-management/mockup.html, scene 6.
 // A repository's components are added, edited, and removed in a small dialog whose Done checks them, and Save writes them with the repository's other changes.
 
 await isolateGit();
 
 const NAME_HINT = "Short and unique in this repository. Agents name it in plans, as api/<name>.";
+const DEPENDENCIES_HINT = "Prism works these out from manifests, code references, and recorded runtime calls each time it picks the tests to run.";
 
 async function editor(context) {
   const opened = await settingsPage(context);
@@ -32,13 +34,18 @@ test("clause 48: Add component and each row's Edit open the dialog with its fiel
   for (const label of ["Name", "Folder"]) assert.equal(await dialog.getByRole("textbox", { name: label, exact: true }).count(), 1, label);
   assert.equal(await dialog.locator("prism-chip-list").count(), 0, "the dialog edits no dependencies");
   assert.equal(await dialog.getByRole("button", { name: "Remove component", exact: true }).count(), 0);
+  await dialog.getByText("Prism works out its dependencies once it is saved.", { exact: true }).waitFor();
+  assert.doesNotMatch(await text(dialog), escaped(DEPENDENCIES_HINT), "a new component has no dependencies to explain yet");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   await api.getByRole("button", { name: /^Edit/ }).first().click();
   await dialog.waitFor();
   assert.equal(await dialog.getByRole("textbox", { name: "Name", exact: true }).inputValue(), "server");
   assert.equal(await dialog.getByRole("textbox", { name: "Folder", exact: true }).inputValue(), "packages/server");
-  assert.equal(await dialog.locator("prism-chip").count(), 0, "the dialog shows no dependencies");
+  assert.equal(await dialog.locator("prism-chip").count(), 0, "the dialog takes no dependencies");
+  await dialog.getByRole("list", { name: "Depends on", exact: true }).waitFor();
+  assert.match(await text(dialog), escaped(DEPENDENCIES_HINT));
+  await dialog.getByText("Prism found no dependencies.", { exact: true }).waitFor();
   assert.equal(await dialog.getByRole("button", { name: "Remove component", exact: true }).count(), 1);
 });
 
