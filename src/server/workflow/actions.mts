@@ -15,7 +15,7 @@ import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
-import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, TAKEN_REASON, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
@@ -35,7 +35,7 @@ import { answerRequest, launchRequests } from "../session/permission-requests.mj
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
-import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { claimContinuation, continuationView, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, waitsOnPerson } from "./gate-continuations.mjs";
 import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
@@ -323,13 +323,18 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
   if (parsed.kind === "gate") {
-    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate);
+    // A gate that Prism closed as a session took its answer stays a target while Attention lists it under Answered, so its card still says what continued it.
+    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate) ?? takenTarget(coordination!.state, parsed.gate);
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
     // A gate that a launched session of this machine marked as its own resumes from that session, also without an asker record.
     context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
     await withContinuationRecord(projectRoot, context, env);
+    // An answer more than 7 days old that no session took lists under Not taken, where the person may withdraw it, unless it waits on the
+    // person in Needs you; an answer time that does not parse counts as old, as Attention counts it.
+    context.notTaken = Boolean(gate.answer) && gate.reason !== TAKEN_REASON && Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) > ANSWERED_APPROVAL_KEPT_MS && context.asker.taken === null
+      && !(await waitsOnPersonHere(context, env));
     // The ways to continue read the initiative's launch and this machine's hosts, which only a listing or a continuation needs, never an answer under the state lock.
     if (state === undefined) {
       context.continuation = await continuationOf(projectRoot, context, env, readOptions);
@@ -337,6 +342,25 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     }
   }
   return context;
+}
+
+// Whether the gate's answer waits on the person, as Attention lists it in Needs you: its continuation failed, or a teammate answered the
+// person's own gate and the answer waits with no target. A teammate's gate whose answer is only recorded for its asker does not.
+async function waitsOnPersonHere(context: any, env: NodeJS.ProcessEnv) {
+  const here = await hereOf(context, env);
+  const view = continuationView(context.continuationRecord ?? null, here);
+  if (!view) return false;
+  const asker = context.asker ?? {};
+  const own = ["waiting", "open"].includes(asker.state) || asker.launched || gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) !== "teammate";
+  return waitsOnPerson(view, own);
+}
+
+// An initiative's gate that a take closed with an answer at most 7 days old, as Attention lists it under Answered, or null.
+function takenTarget(state: any, id: string) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+  if (gate?.reason !== TAKEN_REASON || !isRecord(gate.answer)) return null;
+  return Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS ? gate : null;
 }
 
 // The state of a gate's asker as its card reads it, { state, reason }: waiting while a wait holds it, then open, not-running, or unknown from this machine's kept session.
@@ -347,7 +371,7 @@ async function askerOf(projectRoot: string, key: { initiative?: string; gate: st
   const target = targetOf(key as any);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
 }
 
 // The gate's shared continuation record and this computer as records name it, which Continue's label and reasons read.
@@ -673,8 +697,9 @@ const APPROVAL_ANSWER = {
 
 // The person withdraws a question that no session can read: it closes without an answer, leaves Attention, and starts nothing.
 // It is unavailable while a session could still read an answer, since a wait or an open asker would act on it.
+// An initiative's answered gate can be withdrawn only while Attention lists it under Not taken: its answer is more than 7 days old and no session took it.
 function withdrawUnavailable(context: any) {
-  if (context.gateRecord.answer) return "The question already has an answer.";
+  if (context.gateRecord.answer && !(context.kind === "gate" && context.notTaken)) return "The question already has an answer.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so withdraw the question only after that session ends.";
   return null;
@@ -695,7 +720,7 @@ const GATE_WITHDRAW = {
   revision: (context: any) => context.coordination.revision,
   unavailable: withdrawUnavailable,
   after: () => "withdrawn",
-  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
+  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON, answered: Boolean(context.gateRecord.answer) } })
 };
 
 // A question at a block is answered as a decision gate is, against its note's newest change, and the answer marks its note addressed by the person who answered.
@@ -1172,6 +1197,10 @@ function goalWay(context: any, goal: any): any {
 // The record's state as this computer reads it now: a lapsed claim counts as pending.
 const recordState = (context: any) => effectiveState(context.continuationRecord ?? null);
 
+// A session took the answer, so no continuation starts again for it; the card says who took it, where the person follows up.
+const TAKEN_CONTINUE = "A session already took this answer.";
+const answerTaken = (context: any) => Boolean(context.asker?.taken) || context.gateRecord?.reason === TAKEN_REASON;
+
 // Continue is unavailable while the answer reaches the asker by itself, before an answer, once the work continued, while another
 // computer continues it, and when no way applies on this computer.
 function continueUnavailable(context: any) {
@@ -1179,6 +1208,7 @@ function continueUnavailable(context: any) {
   if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (!context.gateRecord.answer) return "Answer the question first.";
+  if (answerTaken(context)) return TAKEN_CONTINUE;
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
   if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
@@ -1304,6 +1334,12 @@ const GATE_CONTINUE = {
         const winner = await readContinuation(projectRoot, key as any);
         const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
         throw fail("action_unavailable", reason, { reason });
+      }
+      // A take that the claim's sync brought here puts the record back as it was, and starts nothing.
+      const parsed = parseTarget(context.reference);
+      if (parsed && (await takenSince(projectRoot, parsed, env))) {
+        await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+        throw fail("action_unavailable", TAKEN_CONTINUE, { reason: TAKEN_CONTINUE });
       }
     }
     const record = claim.record;
@@ -2615,6 +2651,8 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
   return serializeContinuation(projectRoot, key, async () => {
     const context: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
     if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    // An answer that a session already took continues no more, as Continue refuses it, and its record stays as it is.
+    if (answerTaken(context)) return null;
     const record = context.continuationRecord ?? null;
     if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
     const kind = record.target.kind;
@@ -2629,10 +2667,21 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
     if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+    // A take that a sync brought here since the read puts the record back as it was, and starts nothing.
+    if (await takenSince(projectRoot, parsed, env)) {
+      await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+      return null;
+    }
     const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
+}
+
+// Whether the gate's answer is taken as it reads now; a read that fails leaves the continuation to the way it already chose.
+async function takenSince(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  const again: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
+  return again ? answerTaken(again) : false;
 }
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that

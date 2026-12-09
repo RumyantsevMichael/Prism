@@ -1900,9 +1900,10 @@ const questionBlock = (block: any) => block ? { index: block.index, kind: block.
 /**
  * Every question gate on the store artifacts the checkout sees, as { ...gate, note, version, block, words, state, revision, target, artifact: { path, location, scope, kind, title } },
  * with gate as a note read returns it, block { index, kind, text } the block it was asked at as a reader sees it, and target its note-gate target.
- * pending lists the gates without an answer; answered lists those answered at most 7 days ago, newest answer first, for their continuations.
+ * pending lists the gates without an answer; answered lists those answered at most 7 days ago, newest answer first, for their continuations,
+ * or with older those answered more than 7 days ago, which Attention lists apart when no session took their answers.
  */
-export async function questionGates(projectRoot: string, { answered = false, now = Date.now() }: { answered?: boolean; now?: number } = {}) {
+export async function questionGates(projectRoot: string, { answered = false, older = false, now = Date.now() }: { answered?: boolean; older?: boolean; now?: number } = {}) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
@@ -1916,7 +1917,7 @@ export async function questionGates(projectRoot: string, { answered = false, now
       const stored = await readStored(entry.target).catch(() => null);
       for (const item of found) {
         const kept = answered
-          ? item.gate.status === "answered" && now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS
+          ? item.gate.status === "answered" && (now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS) !== older
           : item.gate.status === "pending";
         if (!kept) continue;
         gates.push({
@@ -1969,7 +1970,7 @@ export async function answerStoreQuestion(projectRoot: string, { label, below, i
 }
 
 /**
- * The question gates of the store artifact at a project-relative path as a gate wait reads them, each as { id, kind, question, options, status, answer?, withdrawn? }:
+ * The question gates of the store artifact at a project-relative path as a gate wait reads them, each as { id, kind, question, options, status, target, answer?, withdrawn? }:
  * pending ones without an answer, answered ones with it, and withdrawn ones with withdrawn { at, by }; [] when no seen scope holds the path or it is no artifact path.
  */
 export async function artifactQuestionGates(projectRoot: string, file: string, scope: any, component: any) {
@@ -1983,9 +1984,11 @@ export async function artifactQuestionGates(projectRoot: string, file: string, s
     const held = await holders(seen, address, scopesFor(seen, address.kind, given));
     const gates = [];
     for (const entry of held) {
+      // Each gate names its note-gate target, under which its asker record and the record of who took its answer live.
+      const location = artifactLocation(entry.scope, address);
       for (const { gate } of await questionGatesOf(seen, entry.scope, address)) {
         const { answer, withdrawn, ...rest } = gate;
-        gates.push({ ...rest, ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}) });
+        gates.push({ ...rest, target: noteGateTarget(entry.scope, location, gate.id), ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}) });
       }
     }
     return gates;
@@ -2296,9 +2299,10 @@ export const ANSWERED_APPROVAL_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Every answered approval gate of the requirements and ADRs that the checkout sees whose answer is at most 7 days old and after which
- * no newer approval of the same artifact was asked, newest answer first, in the shape pendingApprovalGates gives with the gate's answer.
+ * no newer approval of the same artifact was asked, newest answer first, in the shape pendingApprovalGates gives with the gate's answer;
+ * with older, those whose answer is more than 7 days old instead.
  */
-export async function answeredApprovalGates(projectRoot: string, now = Date.now()) {
+export async function answeredApprovalGates(projectRoot: string, now = Date.now(), { older = false }: { older?: boolean } = {}) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
@@ -2308,7 +2312,7 @@ export async function answeredApprovalGates(projectRoot: string, now = Date.now(
       const record = await statusRecordOf(seen, entry.scope, artifactAddress(seen.kinds, entry.path), resolve);
       const asked = (gate: any) => Date.parse(gate?.askedAt ?? "") || 0;
       const latest = Math.max(0, ...[...record.pending, ...record.closed].map(asked));
-      const current = record.closed.filter((gate: any) => gate.answer && asked(gate) === latest && now - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS);
+      const current = record.closed.filter((gate: any) => gate.answer && asked(gate) === latest && (now - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS) !== older);
       if (!current.length) continue;
       const stored = await readStored(entry.target).catch(() => null);
       for (const gate of current) gates.push({ ...gate, artifact: { path: entry.path, scope: entry.scope, kind: entry.kind, title: documentTitle(stored) }, recorded: record.status, current: stored?.version ?? null, changed: stored?.version !== gate.version });
