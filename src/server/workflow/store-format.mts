@@ -1,6 +1,6 @@
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
-import { recordOwnWrite } from "./own-writes.mjs";
+import { recordOwnWrite, withOwnWriteLock } from "./own-writes.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
@@ -272,11 +272,14 @@ export async function beforeStoreWrite(base: string, { renameFile }: { renameFil
       const handle = await open(temporary, "wx", 0o644);
       try { await handle.writeFile(storeFormatText(pending.format), "utf8"); await handle.sync(); } finally { await handle.close(); }
       if (await markerExists()) return;
-      await recordOwnWrite(marker, storeFormatText(pending.format));
-      // Another process of this store, possibly of another release and format, can write a marker in the meantime, and Windows then refuses this rename while that one holds the file.
-      // A marker that is on disk before a retry or after the refusal stands, as one found before the rename does, so a retry never replaces it.
-      try { await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists }); }
-      catch (error) { if (!(await markerExists())) throw error; }
+      // The marker's write lock covers its record and its rename, as every own write's does.
+      await withOwnWriteLock(marker, async () => {
+        await recordOwnWrite(marker, storeFormatText(pending.format));
+        // Another process of this store, possibly of another release and format, can write a marker in the meantime, and Windows then refuses this rename while that one holds the file.
+        // A marker that is on disk before a retry or after the refusal stands, as one found before the rename does, so a retry never replaces it.
+        try { await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists }); }
+        catch (error) { if (!(await markerExists())) throw error; }
+      });
     } finally { await rm(temporary, { force: true }).catch(() => {}); }
   })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
   await pending.writing;

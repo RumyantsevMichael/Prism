@@ -3,18 +3,19 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileLockHeldHere, withFileLock } from "./artifact-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // Before Prism writes, removes, or renames a file that a record store shares, it writes a record of that write in the store's sync folder,
 // so a sync commits, as this machine's change, only a difference between the disk and the branch that such a record explains, and sets every other one aside.
+// Every writer holds the file's write lock from its record until its write or removal lands, so whoever reads a record and then takes that lock finds the write on disk,
+// and an entry whose state neither the branch nor the disk then holds was replaced by a later change and goes.
 export const OWN_WRITES = ".prism-sync/own-writes";
 export const OWN_WRITES_SCHEMA = 1;
 const HASH = /^[0-9a-f]{64}$/;
 // The most bytes a record file holds, which a record that Prism writes never reaches, since it splits its entries into records of at most OWN_WRITES_RECORD_BYTES.
 export const OWN_WRITES_FILE_MAX = 1024 * 1024;
 const OWN_WRITES_RECORD_BYTES = 256 * 1024;
-// How long a record's write may still be on its way to the disk after the record: a record younger than this keeps an entry that the disk does not hold yet.
-export const OWN_WRITES_YOUNG_MS = 10 * 60 * 1000;
 // The record files a store's folder holds before a write compacts the older ones, and after a compaction twice what it left, so a folder that cannot shrink is not read again at every write.
 const OWN_WRITES_COMPACT_AT = 64;
 const compactAt = new Map<string, number>();
@@ -72,7 +73,6 @@ async function placeOf(target: string) {
 /**
  * Write one record of own writes in the store at base: files lists { path, sha256 }, with sha256 null for a removal; entries past OWN_WRITES_RECORD_BYTES go into further records,
  * so no record reaches the bound a sync reads; at, a time in milliseconds, names them in place of the current time. Returns the store-relative path of the first record, or null when files is empty.
- * A write outside a sync then compacts the folder's records once it holds too many.
  */
 export async function writeOwnWriteRecord(base: string, files: { path: string; sha256: string | null }[], at = Date.now()): Promise<string | null> {
   if (!files.length) return null;
@@ -92,7 +92,6 @@ export async function writeOwnWriteRecord(base: string, files: { path: string; s
     await placeRecord(folder, name, chunk);
     first ??= `${OWN_WRITES}/${name}`;
   }
-  if (unrecorded.getStore() !== true) await boundOwnWrites(base, folder);
   return first;
 }
 
@@ -108,7 +107,9 @@ async function placeRecord(folder: string, name: string, files: { path: string; 
 }
 
 // Compact the store's records once its folder holds more than its bound, through the sync module, which holds the store's sync lock for it and skips it while a sync runs.
-async function boundOwnWrites(base: string, folder: string) {
+// A writer compacts after its write lands and its lock goes, so the compaction finds that write on disk.
+async function boundOwnWrites(base: string) {
+  const folder = path.join(base, ...OWN_WRITES.split("/"));
   const count = (await readdir(folder).catch(() => [] as string[])).filter((name) => name.endsWith(".json") && !name.startsWith(".")).length;
   const key = path.resolve(base);
   if (count <= (compactAt.get(key) ?? OWN_WRITES_COMPACT_AT)) return;
@@ -116,49 +117,55 @@ async function boundOwnWrites(base: string, folder: string) {
   if (typeof left === "number") compactAt.set(key, Math.max(OWN_WRITES_COMPACT_AT, left * 2));
 }
 
-/** Record, before Prism writes contents at target, that the write is this machine's own when target is a file that a registered store shares. */
+/**
+ * Run action, which writes or removes target, under target's write lock when target is a file that a registered store shares and this is no sync's write,
+ * so the lock covers the write's record and the write itself; a caller that already holds that lock keeps it. The store's records are then compacted once they are too many.
+ */
+export async function withOwnWriteLock<T>(target: string, action: () => Promise<T>): Promise<T> {
+  const place = await placeOf(target);
+  if (!place) return action();
+  const result = await withFileLock(target, action, undefined, { reentrant: true });
+  await boundOwnWrites(place.base);
+  return result;
+}
+
+/** Record, before Prism writes contents at target, that the write is this machine's own when target is a file that a registered store shares; the caller holds target's write lock. */
 export async function recordOwnWrite(target: string, contents: string | Uint8Array | null) {
   const place = await placeOf(target);
   if (place) await writeOwnWriteRecord(place.base, [{ path: place.file, sha256: contents === null ? null : sha256(contents) }]);
 }
 
-/** Record, before Prism removes target, a removal of every shared file at or below it, in one record per store. */
-export async function recordOwnRemoval(target: string) {
-  if (!stores.size || unrecorded.getStore() === true) return;
-  const found: string[] = [];
-  const visit = async (current: string) => {
-    const info = await lstat(current).catch(() => null);
-    if (!info) return;
-    if (info.isDirectory()) {
-      for (const name of await readdir(current).catch(() => [])) await visit(path.join(current, name));
-      return;
-    }
-    found.push(current);
-  };
-  await visit(target);
-  const byStore = new Map<string, { path: string; sha256: null }[]>();
-  for (const file of found) {
-    const place = await placeOf(file);
-    if (place) byStore.set(place.base, [...(byStore.get(place.base) ?? []), { path: place.file, sha256: null }]);
-  }
-  for (const [base, files] of byStore) await writeOwnWriteRecord(base, files);
-}
-
-/** Remove target, a file or a folder, after recording the removal of each shared file it holds. */
+/**
+ * Remove target, a file or a folder: each shared file at or below it is removed under its write lock after a record of its removal, and then the rest of target goes.
+ */
 export async function removeOwnFiles(target: string, options: { recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number } = { force: true }) {
-  await recordOwnRemoval(target);
+  if (stores.size && unrecorded.getStore() !== true) {
+    const found: string[] = [];
+    const visit = async (current: string) => {
+      const info = await lstat(current).catch(() => null);
+      if (!info) return;
+      if (info.isDirectory()) {
+        for (const name of await readdir(current).catch(() => [])) await visit(path.join(current, name));
+        return;
+      }
+      found.push(current);
+    };
+    await visit(target);
+    const bases = new Set<string>();
+    for (const file of found) {
+      const place = await placeOf(file);
+      if (!place) continue;
+      bases.add(place.base);
+      await withFileLock(file, async () => {
+        await writeOwnWriteRecord(place.base, [{ path: place.file, sha256: null }]);
+        await rm(file, { force: true });
+      }, undefined, { reentrant: true });
+    }
+    for (const base of bases) await boundOwnWrites(base);
+    // A shared file that was target itself is gone already, and a removal that does not force would refuse it.
+    if (found.length === 1 && found[0] === target && !(await lstat(target).catch(() => null))) return;
+  }
   await rm(target, options);
-}
-
-/** Record, before Prism moves a file from source to target, the removal of source and the bytes that target takes. */
-export async function recordOwnRename(source: string, target: string) {
-  const [from, to] = await Promise.all([placeOf(source), placeOf(target)]);
-  if (!from && !to) return;
-  const bytes = to ? await fileSha256(source) : null;
-  const byStore = new Map<string, { path: string; sha256: string | null }[]>();
-  if (from) byStore.set(from.base, [{ path: from.file, sha256: null }]);
-  if (to) byStore.set(to.base, [...(byStore.get(to.base) ?? []), { path: to.file, sha256: bytes }]);
-  for (const [base, files] of byStore) await writeOwnWriteRecord(base, files);
 }
 
 /**
@@ -232,14 +239,30 @@ export async function diskHolds(base: string, entry: { path: string; sha256: str
 }
 
 /**
- * Settle the records that a sync read, by their store-relative names: an entry stays while consumed says that no commit holds it and holds says that it may still be needed,
- * as a file that the commit withheld, a write that reached the disk after the sync read the files, or a write still on its way does; a record left with no entry is removed,
- * and one that lost entries is written again under its own name. A record written since the read is never touched.
+ * Whether an entry's write may still be needed, checked under its file's write lock, which every writer holds from its record until its write lands:
+ * true while the disk holds the entry's state, as a file that a commit withheld or a write that reached the disk after a sync read the files does,
+ * and while the lock stays busy for timeoutMs or this call chain holds it, since the write may then still be on its way; false once the disk holds another state,
+ * since a later change replaced that write. A path that leaves the store holds nothing an entry records.
  */
-export async function settleOwnWriteRecords(base: string, records: { name: string; files: { path: string; sha256: string | null }[]; at: number }[], consumed: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean, holds: (entry: { path: string; sha256: string | null }, record: { at: number }) => Promise<boolean> | boolean = (entry) => diskHolds(base, entry)) {
+export async function ownWriteNeeded(base: string, entry: { path: string; sha256: string | null }, timeoutMs: number) {
+  const names = entry.path.split("/");
+  if (path.isAbsolute(entry.path) || entry.path.includes("\\") || names.some((name) => !name || name === "." || name === "..")) return false;
+  const target = path.join(base, ...names);
+  const folder = await lstat(path.dirname(target)).catch(() => null);
+  // A lock needs the file's folder; where that is gone, so is the file, and no writer can hold its lock.
+  if (!folder?.isDirectory()) return diskHolds(base, entry);
+  if (await fileLockHeldHere(target)) return true;
+  return withFileLock(target, () => diskHolds(base, entry), undefined, { timeoutMs }).catch((error: any) => error.code === "lock_timeout" || diskHolds(base, entry));
+}
+
+/**
+ * Settle the records that a sync read, by their store-relative names: an entry stays while consumed says that no commit holds it and holds says that its write may still be needed;
+ * a record left with no entry is removed, and one that lost entries is written again under its own name. A record written since the read is never touched.
+ */
+export async function settleOwnWriteRecords(base: string, records: { name: string; files: { path: string; sha256: string | null }[] }[], consumed: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean, holds: (entry: { path: string; sha256: string | null }) => Promise<boolean> | boolean = (entry) => diskHolds(base, entry)) {
   for (const record of records) {
     const kept = [];
-    for (const entry of record.files) if (!(await consumed(entry)) && await holds(entry, record)) kept.push(entry);
+    for (const entry of record.files) if (!(await consumed(entry)) && await holds(entry)) kept.push(entry);
     const target = path.join(base, ...record.name.split("/"));
     if (!kept.length) await rm(target, { force: true }).catch(() => {});
     else if (kept.length < record.files.length) await placeRecord(path.dirname(target), path.basename(target), kept).catch(() => {});
@@ -247,25 +270,22 @@ export async function settleOwnWriteRecords(base: string, records: { name: strin
 }
 
 /**
- * Compact the records in the store at base into as few records as their entries need, each entry once: an entry of a record older than OWN_WRITES_YOUNG_MS stays only while the disk holds its state,
- * and an entry of a younger record stays, named by the oldest such record's time, so its write keeps the time it may still need to reach the disk and no more.
- * Unreadable records stay as they are. The caller holds the store's sync lock. Returns the number of record files the folder holds after it.
+ * Compact the records in the store at base into as few records as their entries need, each entry once, keeping an entry only while its write may still be needed,
+ * which its file's write lock settles without waiting for it. Unreadable records stay as they are. The caller holds the store's sync lock.
+ * Returns the number of record files the folder holds after it.
  */
-export async function compactOwnWrites(base: string, now = Date.now()) {
+export async function compactOwnWrites(base: string) {
   const read = await readOwnWrites(base);
   const kept = new Map<string, { path: string; sha256: string | null }>();
-  let young: number | null = null;
   for (const record of read.records) {
-    const fresh = now - record.at < OWN_WRITES_YOUNG_MS;
-    if (fresh) young = Math.min(young ?? record.at, record.at);
     for (const entry of record.files) {
       const key = `${entry.path}\0${entry.sha256}`;
-      if (!kept.has(key) && (fresh || await diskHolds(base, entry))) kept.set(key, entry);
+      if (!kept.has(key) && await ownWriteNeeded(base, entry, 1)) kept.set(key, entry);
     }
   }
   // The compacted records are in place before the records they replace go, so a reader of the folder finds every entry in one or the other.
   if (read.records.length > 1 || (read.records.length === 1 && kept.size < read.records[0].files.length)) {
-    await withoutOwnWrites(() => writeOwnWriteRecord(base, [...kept.values()], young ?? now));
+    await withoutOwnWrites(() => writeOwnWriteRecord(base, [...kept.values()]));
     await removeOwnWriteRecords(base, read.names);
   }
   const folder = path.join(base, ...OWN_WRITES.split("/"));

@@ -205,9 +205,10 @@ So no `.gitignore` or `.gitattributes` line, in the store or in your Git configu
 A sync pushes only the changes that Prism made on this machine.
 Before Prism writes, removes, or moves a file that the store shares, from any session, hook, or review app, it writes a record of that write under `.prism-sync/own-writes/`, named by the UTC time and a random suffix, such as `2026-12-08T09-30-00-000Z-1a2b3c4d.json`.
 Prism writes these records also while the store's sync is off, so a sync turned on later commits those changes; with sync off, they stay under `.prism-sync/own-writes/` and nothing is committed.
-Once the folder holds more than 64 records, the next write merges them into as few records as their entries need, and drops each entry older than ten minutes whose bytes the file no longer holds, so the folder stays small while no sync empties it.
+Prism holds the file's write lock from its record until the write lands, so a record's write is on disk by the time anyone else takes that lock.
+Once the folder holds more than 64 records, the next write merges them into as few records as their entries need, and drops each entry whose bytes the file no longer holds, so the folder stays small while no sync empties it.
 A sync removes each record it read once its commits hold the record's writes, and keeps an entry whose write no commit holds while the file on disk still holds it, as a write that reached the disk while the sync ran does.
-It also keeps such an entry for ten minutes after its record whatever the file holds, since the write may still be on its way, unless the sync set the file aside with bytes changed after the record.
+Both check each entry under its file's write lock and keep it while a write still holds that lock, so an entry goes once a later write by Prism or a change by hand has replaced its bytes, and a record's time never keeps it.
 The files that a sync's merge writes are recorded the same way until the sync moves the branch, so a sync that stops in between, as when its host closes, leaves them for the next sync to commit rather than set aside.
 A record holds `{"schemaVersion":1,"files":[{"path":"<store path>","sha256":"<hash of the bytes written>"}]}`, with `sha256` null for a removal, and a move records its source as removed and its target with its bytes.
 A sync commits a file whose state on disk differs from the store's branch only when a record names that file with the hash of the bytes it holds, or names its removal while the disk lacks it.
