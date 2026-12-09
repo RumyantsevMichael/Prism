@@ -252,6 +252,8 @@ An agent cannot answer it for you: Prism refuses an agent's quote of your chat a
 The question names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
 Your allow counts only on the machine whose verification asked, which keeps its asks in `sandbox-asks.json` in its review app folder, readable only by you.
 So the same records read on a teammate's machine ask again there, even though the gate and how it ended reach that machine through the record store.
+Your allow counts only for the question as verification asked it: if anything you were shown changed after the ask, such as the question, its context, or an option's label, your answer allows nothing, Prism withdraws that gate, and verification asks again with a new one.
+The machine keeps an allow it counted, and an ask still waiting for you, also while the folder is away for a while, such as on a branch switch or an unmounted drive.
 An approval that an earlier release of Prism kept in `verification-approvals.json` in its local plugin data still counts, and Prism never changes that file.
 An approval you gave before components existed still allows that command in the project root.
 Each verification result and run record names the gate resolution that allowed its command in `allowedBy`, or `null` where no ask applied.

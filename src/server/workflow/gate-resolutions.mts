@@ -53,6 +53,12 @@ export const askingKey = (initiative: string, gate: any): { initiative: string; 
 /** The key of the record that an earlier build wrote under a gate's id alone, without its asking. */
 const earlierKey = (key: ResolutionKey): ResolutionKey => ({ ...key, askedAt: null });
 
+// What a gate shows the person on its card, so an answer can be bound to the words it was given on.
+const SHOWN_KEYS = ["kind", "slice", "question", "context", "artifacts", "options", "recommended"];
+
+/** The SHA-256 of what a gate shows the person: its kind, slice, question, context, artifacts, options with their ids, labels, and consequences, and its recommendation. */
+export const shownDigest = (gate: any) => createHash("sha256").update(canonicalJson(Object.fromEntries(SHOWN_KEYS.map((key) => [key, gate?.[key] ?? null]))), "utf8").digest("hex");
+
 /** The gate ids that an initiative's shaping record names as the gate of a question or a proposal, open or closed. */
 export async function workItemGates(projectRoot: string, initiative: string) {
   const ids = new Set<string>();

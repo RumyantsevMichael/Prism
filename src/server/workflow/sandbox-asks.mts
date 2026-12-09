@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -23,24 +23,21 @@ const ALLOW = "allow";
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /**
- * One ask of this machine: { gate, initiative, askedAt, root, scope?, commands: [{ key, command, cwd, folder }], allowedBy? },
+ * One ask of this machine: { gate, initiative, askedAt, root, scope?, shown?, commands: [{ key, command, cwd, folder }], allowedBy? },
  * where askedAt is the gate's askedAt, cwd each command's real working folder, scope the finished scope of a dependents' run,
- * and allowedBy the resolution that allowed it once verification counted it.
+ * shown the digest of what the gate showed the person when verification asked, and allowedBy the resolution that allowed it once verification counted it.
  */
-export type SandboxAsk = { gate: string; initiative: string; askedAt: string; root: string; scope?: string; commands: { key: string; command: string; cwd: string; folder: string }[]; allowedBy?: any };
+export type SandboxAsk = { gate: string; initiative: string; askedAt: string; root: string; scope?: string; shown?: string; commands: { key: string; command: string; cwd: string; folder: string }[]; allowedBy?: any };
 
 /** The plugin data folder that verification read its approvals from before this change, where its log folder stays too. */
 export function dataDirectoryOf(dataDirectory: any) {
   return dataDirectory || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), RECORD_DIRECTORY);
 }
 
-async function exists(folder: string) {
-  try { return (await stat(folder)).isDirectory(); } catch { return false; }
-}
-
 /**
  * Run an action on this machine's asks under the file's lock, and write them back, readable only by their owner, when the action changed them.
- * An ask none of whose folders exists any more can run nothing, so it is dropped; the same folder made again asks again.
+ * No ask is dropped because its folder is missing, since a folder can be away only for a while, as on a branch switch or an unmounted drive:
+ * an ask leaves only when it ends without an allow, and a counted allow stays as long as the file does.
  */
 export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Promise<T>, makeError?: any): Promise<T> {
   const directory = reviewAppDirectory();
@@ -50,8 +47,7 @@ export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Pro
     let stored: any;
     try { stored = parseStoreJson(await readFile(target, "utf8")); } catch { stored = null; }
     const read: SandboxAsk[] = isRecord(stored) && stored.schemaVersion === SCHEMA_VERSION && Array.isArray(stored.asks) ? stored.asks.filter(isAsk) : [];
-    const asks: SandboxAsk[] = [];
-    for (const ask of read) if ((await Promise.all(ask.commands.map((item) => exists(item.cwd)))).some(Boolean)) asks.push(ask);
+    const asks: SandboxAsk[] = [...read];
     const before = JSON.stringify(read);
     const result = await action(asks);
     if (JSON.stringify(asks) !== before) await writeAtomically(target, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, asks }, null, 2)}\n`, { mode: 0o600 });
@@ -61,7 +57,7 @@ export async function withSandboxAsks<T>(action: (asks: SandboxAsk[]) => T | Pro
 
 function isAsk(value: any): value is SandboxAsk {
   return isRecord(value) && typeof value.gate === "string" && typeof value.initiative === "string" && typeof value.askedAt === "string" && typeof value.root === "string"
-    && Array.isArray(value.commands) && value.commands.length > 0
+    && (value.shown === undefined || typeof value.shown === "string") && Array.isArray(value.commands) && value.commands.length > 0
     && value.commands.every((item: any) => isRecord(item) && typeof item.key === "string" && typeof item.command === "string" && typeof item.cwd === "string" && typeof item.folder === "string");
 }
 
