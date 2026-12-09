@@ -25,7 +25,7 @@ syncBuiltinESMExports();
 const data = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-record-checks-data-")));
 process.env.PLUGIN_DATA = data;
 delete process.env.CLAUDE_PLUGIN_DATA;
-const { appendRecord, forgetMigrations, listClaimRecords, listComputerRecords, listFormatFindingRecords, listFormatMigrationRecords, listRecordEntries, locateRecord, readRecord, storePathsChanged, withRecordReads, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
+const { appendRecord, forgetMigrations, listClaimRecords, listComputerRecords, listFormatFindingRecords, listFormatMigrationRecords, listRecordEntries, locateRecord, readRecord, sliceDocumentFolder, storePathsChanged, withRecordReads, writeRecord } = await import("../../dist/server/workflow/record-store.mjs");
 test.after(() => rm(data, { recursive: true, force: true }));
 
 const noLinks = process.platform === "win32" ? "creating a symlink needs a privilege Windows runners do not grant" : false;
@@ -133,4 +133,36 @@ test("a runs folder that is a link, also one that resolves inside the store, is 
   await assert.rejects(listRecordEntries(root, RUNS), refused);
   await assert.rejects(appendRecord(root, RUNS, "run-2", { run: 2 }), refused);
   assert.ok(!fs.existsSync(path.join(store, "elsewhere", "run-2.json")), "nothing is written through the link");
+});
+
+test("a checkout runs folder that is replaced with a link outside the project is refused in the next read scope", { skip: noLinks }, async (context) => {
+  const { parent, root, base } = await workspace(context, { external: false });
+  await appendRecord(root, RUNS, "run-1", { inside: true });
+  assert.deepEqual((await withRecordReads(() => listRecordEntries(root, RUNS))).map((entry) => entry.id), ["run-1"]);
+  const folder = path.join(base, "initiatives/demo/slices/first/runs");
+  await mkdir(path.join(parent, "outside"));
+  await writeFile(path.join(parent, "outside", "run-9.json"), "{\"outside\":true}\n");
+  await rm(folder, { recursive: true });
+  await symlink(path.join(parent, "outside"), folder);
+  await assert.rejects(withRecordReads(() => listRecordEntries(root, RUNS)), { code: "invalid_path" });
+  await assert.rejects(listRecordEntries(root, RUNS), { code: "invalid_path" });
+});
+
+test("an initiative folder of an external store replaced with a link outside the store gives sliceDocumentFolder no record from outside the store", { skip: noLinks }, async (context) => {
+  const { parent, root } = await workspace(context);
+  const key = { kind: "initiative", initiative: "ini" };
+  await writeRecord(root, key, JSON.stringify({ slices: { good: { parent: null } } }));
+  const file = (await locateRecord(root, key)).target;
+  assert.equal(await withRecordReads(() => sliceDocumentFolder(root, "ini", "good")), "docs/plans/ini");
+  assert.equal(await withRecordReads(() => sliceDocumentFolder(root, "ini", "evil")), "docs/plans/ini/evil");
+  await mkdir(path.join(parent, "outside"));
+  await writeFile(path.join(parent, "outside", path.basename(file)), JSON.stringify({ slices: { evil: { parent: null } } }));
+  const folder = path.dirname(file);
+  await rename(folder, `${folder}.moved`);
+  await symlink(path.join(parent, "outside"), folder);
+  // A sync that changed the folder reports it, as a start would find it unchecked.
+  storePathsChanged([folder]);
+  assert.equal(await withRecordReads(() => sliceDocumentFolder(root, "ini", "evil")), "docs/plans/ini/evil", "the outside record does not make evil the root slice");
+  await assert.rejects(withRecordReads(() => readRecord(root, key)), { code: "invalid_path" });
+  assert.equal(await sliceDocumentFolder(root, "ini", "evil"), "docs/plans/ini/evil");
 });

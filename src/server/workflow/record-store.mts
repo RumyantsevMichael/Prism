@@ -1075,7 +1075,7 @@ async function storedFrozenTests(store: RecordStore) {
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
   for (const name of names) {
     let record;
-    try { record = parseStoreJson((await readBytes(physical(store, recordPath({ kind: "initiative", initiative: name })), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null"); }
+    try { record = parseStoreJson((await readBytes(await checkedRecordFile(store, { kind: "initiative", initiative: name }), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null"); }
     catch { continue; }
     for (const slice of Object.values<any>(record?.slices ?? {})) {
       for (const test of Array.isArray(slice?.design?.frozenTests) ? slice.design.frozenTests : []) {
@@ -1209,6 +1209,17 @@ async function openStore(projectRootPath: string, { write = false } = {}) {
   return store;
 }
 
+// The file of a record key in an opened store, after the same folder checks as a read through locate, for a reader that takes no legacy location.
+async function checkedRecordFile(store: RecordStore, key: any) {
+  const target = physical(store, recordPath(key));
+  if (store.external) {
+    const checks = scopedChecks(store.base);
+    await assertUnlinked(store.base, target, checks);
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else await assertContained(store.contain, target, storeLabel(store));
+  return target;
+}
+
 async function locate(projectRootPath: string, key: any, options?: any) {
   const store = await openStore(projectRootPath, options);
   const relative = recordPath(key);
@@ -1221,7 +1232,10 @@ async function locate(projectRootPath: string, key: any, options?: any) {
     // A list key such as runs names a folder, so a link there is refused as a store folder.
     await assertUnlinked(store.base, target, checks, { folder: key.kind === "runs" });
     await assertContained(store.contain, target, storeLabel(store), checks);
-  } else await assertContained(store.contain, target, storeLabel(store));
+  } else {
+    // A list key's folder is resolved itself, through a name below it, so a listing never follows a link out of the project.
+    await assertContained(store.contain, key.kind === "runs" ? path.join(target, "x") : target, storeLabel(store));
+  }
   const located = { root: store.root, path: relative, target };
   if (key.kind === "runs" || await regularFile(target)) return { store, located };
   // Before the first write moves them, a record is read where an older Prism kept it.
@@ -1430,7 +1444,8 @@ export async function sliceDocumentFolder(projectRootPath: string, initiative: s
   if (directory === null) return null;
   requireSlug(slice, "slice");
   const store = await recordStoreOf(root);
-  const bytes = await readBytes(physical(store, recordPath({ kind: "initiative", initiative })), STORE_FILE_BOUNDS.initiative).catch(() => null);
+  // A record behind a linked folder or outside the store is not taken, so the identifier convention decides.
+  const bytes = await checkedRecordFile(store, { kind: "initiative", initiative }).then((target) => readBytes(target, STORE_FILE_BOUNDS.initiative)).catch(() => null);
   let rootSlice = initiative;
   try {
     const found = bytes && Object.entries<any>(parseStoreJson(bytes.toString("utf8"))?.slices ?? {}).find(([, value]) => value?.parent === null)?.[0];
