@@ -660,7 +660,7 @@ input.on("line", (line) => {
     const info = request.params?.clientInfo;
     client = typeof info?.name === "string" && typeof info?.version === "string" ? { name: info.name, version: info.version } : null;
     initializeRequest = request;
-    void write({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: request.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: "prism-review", version: release } } });
+    void write({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: request.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true }, experimental: { "codex/sandbox-state": { version: "1.0.0" } } }, serverInfo: { name: "prism-review", version: release } } });
     hostInitialized();
     return;
   }

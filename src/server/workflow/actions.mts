@@ -2551,7 +2551,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }
       return { entry, ...definition.change(context, checked.after) };
-    } })).entry;
+    }, env })).entry;
     // An answer to a work item's question is recorded on the question in the same action, so the shaping record holds what the person said,
     // and an answer to a work item's ready, merge, split, or kill gate applies its proposal in the same action, so no agent applies a choice the person did not make;
     // an answer to a kill's gates that withdraws or declines an artifact still in use, or kills before every artifact is answered or without a reason, is refused and records nothing.
@@ -2692,7 +2692,7 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const wake = { ...(outcome.wake === undefined ? {} : { wake: outcome.wake }), ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }) };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
-    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }) });
+    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }), env });
   } catch (error: any) {
     // A wake already posted its turn and cannot be taken back, so its result stands and the missing history entry is only a warning;
     // answering with an error would invite the person to wake the session again and post a second turn.
