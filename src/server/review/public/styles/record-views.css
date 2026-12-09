@@ -2035,6 +2035,5 @@ a.code-link:hover {
 }
 
 .side-panel-gate {
-  display: block;
   margin-block-end: var(--prism-space-4);
 }

@@ -57,7 +57,7 @@ function panelChanges(data: any, state: any, render: (content: string) => string
   const words = `<prism-inline-note slot="end" class="side-panel-baseline" tone="muted"${tip ? ` tip="${escapeHtml(tip)}" tabindex="0"` : ""} data-panel-baseline><prism-icon slot="start" name="${view.icon}" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(view.text)}</span></prism-inline-note>`;
   if (view.state !== "changed" || !view.diff) return { end: words, marked: null, gate };
   const shown = state.changesShown ?? view.shownAtOpen;
-  const toggle = `<prism-button slot="end" size="sm" pressed="${shown}" aria-pressed="${shown}" data-panel-changes-toggle><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(changesToggleLabel(shown, view.diff))}</span></prism-button>`;
+  const toggle = `<prism-button slot="end" size="sm" pressed="${shown}" aria-pressed="${shown}" data-panel-changes-toggle data-focus-key="panel-changes-toggle"><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(changesToggleLabel(shown, view.diff))}</span></prism-button>`;
   return { end: words + toggle, marked: shown ? view.diff.html : null, gate };
 }
 
@@ -90,6 +90,24 @@ function fileBody(data: any, { renderMarkdown, notes = false, marked = null }: {
 }
 
 const NARROW = "(max-width: 720px)";
+
+const controlsOf = (root: any) => [...root.querySelectorAll("button, a[href], input, textarea, select, summary, [tabindex], prism-button")];
+
+// The control focused in the panel's body before a redraw, by its data-focus-key when its view names one, such as the changes toggle, and otherwise by its place among the body's controls.
+function captureFocus(body: any) {
+  const active = document.activeElement;
+  if (!active || !body.contains(active)) return null;
+  const key = (active.closest("[data-focus-key]") as any)?.dataset.focusKey ?? null;
+  return { key, index: controlsOf(body).indexOf(active) };
+}
+
+// After a redraw the same control takes focus again, so a keyboard or screen reader user keeps their place.
+function restoreFocus(body: any, focus: any) {
+  if (!focus || body.contains(document.activeElement)) return;
+  const keyed = focus.key ? [...body.querySelectorAll("[data-focus-key]")].find((control: any) => control.dataset.focusKey === focus.key) : null;
+  const target: any = keyed ?? (focus.index >= 0 ? controlsOf(body)[focus.index] : null);
+  target?.focus({ preventScroll: true });
+}
 
 /**
  * One island beside the main island that shows a single item at a time: a file opened from a link preview or link, or other context such as a review finding.
@@ -206,6 +224,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
 
   function render(data: any, anchor: any, { keepScroll = false }: any = {}) {
     const top = body!.scrollTop;
+    const focus = captureFocus(body);
     viewHeader(data);
     const notes = Boolean(mountNotes) && takesNotes(data, current);
     // The notes showing keep their unsent text before the body is drawn again.
@@ -224,6 +243,7 @@ export function createSidePanel({ shell, sheet = null, fetchJson, fetchArtifact 
     });
     for (const content of body!.querySelectorAll(".document-content")) decorateFolds(content, current.folds);
     if (notes) mountNotes({ root: body, data, ref: current.ref, refresh: () => refresh({ force: true }) });
+    restoreFocus(body, focus);
     void drawDiagrams(data, request).then(() => {
       if (keepScroll) body!.scrollTop = top;
     });
