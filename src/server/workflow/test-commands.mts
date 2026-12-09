@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { execGitAsync } from "../git.mjs";
 import { componentPath, configuredCommand, findComponent, readComponents, type Component, type ComponentDeclaration } from "./components.mjs";
 import { fitScopes, readInitiative, requireClaimedWork } from "./initiative.mjs";
 import { currentCallAgent } from "./call-agent.mjs";
@@ -18,7 +17,6 @@ import { readWorkflowConfig } from "./workflow-config.mjs";
 // The record is shared like the other records, in the record store when .prism/workflow.md names one and under .prism/test-commands/ otherwise.
 // An entry's id, command, folder, sources, reason, needs, and manifests never change once written; its state, note, and answer follow the person's answer to its gate.
 
-const run = promisify(execFile);
 
 export class TestCommandError extends Error {
   declare code: string;
@@ -97,9 +95,8 @@ export async function blobIds(projectRoot: string, files: string[]) {
   if (present.length) {
     let hashed: string[] | null = null;
     try {
-      const child = run("git", ["hash-object", "--stdin-paths"], { cwd: projectRoot, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-      child.child.stdin!.end(`${present.join("\n")}\n`);
-      hashed = (await child).stdout.trim().split("\n");
+      const { stdout } = await execGitAsync(["hash-object", "--stdin-paths"], { cwd: projectRoot, maxBuffer: 16 * 1024 * 1024, input: `${present.join("\n")}\n` });
+      hashed = stdout.trim().split("\n");
       if (hashed.length !== present.length) hashed = null;
     } catch {
       hashed = null;

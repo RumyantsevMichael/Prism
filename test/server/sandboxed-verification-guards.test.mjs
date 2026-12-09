@@ -40,11 +40,13 @@ test("a Claude Code session whose own project folder turns its sandbox on never 
   await mkdir(path.join(start, ".claude"), { recursive: true });
   await writeFile(path.join(start, ".claude/settings.json"), JSON.stringify({ sandbox: { enabled: true } }));
   // The checkout lies below the session's start folder, as Claude Code allows, with settings of its own that leave the sandbox off.
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = start;
+  // os.tmpdir() reads TMPDIR on POSIX and TEMP or TMP on Windows.
+  const names = ["TMPDIR", "TEMP", "TMP"];
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of names) process.env[name] = start;
   let result;
   try { result = await run(context, { sandbox: false, env: { CLAUDE_PROJECT_DIR: start } }); }
-  finally { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; }
+  finally { for (const name of names) if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name]; }
   assert.equal(result.status, "approval_needed", JSON.stringify(result.sandbox));
   assert.deepEqual(result.sandbox, { state: "unknown", harness: "Claude Code", source: "settings", kept: null, reason: "unknown" });
 });
