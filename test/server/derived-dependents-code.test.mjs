@@ -87,7 +87,9 @@ test("clause 24: a component whose code graph fails is named with why, and the r
   assert.match(result.unreadCode[0].reason, /file limit/);
   assert.equal(result.dependencies.some((item) => item.component === "shop/billing"), false);
   assert.ok(result.dependencies.some((item) => item.component === "shop/web" && item.dependsOn === "shop/billing"), "other components' references still count");
-  assert.deepEqual(result.components.map((item) => item.name), ["shop/web"]);
+  // Billing's own imports are not read, so nothing derived links web to the scope's shared through billing, and no dependent runs.
+  assert.equal(result.status, "no_dependents", JSON.stringify(result).slice(0, 3000));
+  assert.deepEqual(result.components, []);
   assert.match(result.message, /shop\/billing/, "the message names the component whose code was not read");
 });
 
@@ -96,9 +98,12 @@ test("clause 24: a code graph that is not ready within the wait is named, and th
   control.hold("apps/web/index.ts", "structure");
   context.after(() => control.release("apps/web/index.ts"));
   const started = Date.now();
-  const result = await runDependents(root, undefined, { runtime, graphWaitMs: 300 });
+  const result = await runDependents(root, undefined, { runtime, graphWaitMs: 5000 });
   assert.ok(Date.now() - started < 60000);
-  assert.deepEqual(result.unreadCode.map((item) => item.component), ["shop/web"]);
-  assert.match(result.unreadCode[0].reason, /not ready/i);
+  // Builds run one at a time, the declared components in declaration order and the root component last, so every build queued behind web's waits with it.
+  const unread = result.unreadCode.map((item) => item.component);
+  assert.ok(unread.includes("shop/web"), JSON.stringify(result.unreadCode));
+  assert.equal(unread.includes("shop/shared") || unread.includes("shop/billing"), false, "builds queued before web are read");
+  for (const item of result.unreadCode) assert.match(item.reason, /not ready/i);
   assert.deepEqual(result.components.map((item) => item.name), ["shop/billing"]);
 });
