@@ -188,6 +188,9 @@ A tab in the background checks nothing until you show it again, and then it catc
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
 Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
+When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
+That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
+A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -300,6 +303,15 @@ A teammate's question offers no **Goes to**: your answer is only recorded, the c
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
 
+Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a read of the answer by the session that a continuation woke, resumed, or started.
+A continuation alone takes nothing, so an answer that woke, resumed, or started a session keeps its spinner under **Answered** until that session reads it, and its **Taken by** group then says, for example, `Prism resumed the session that asked, and it read the answer.`
+Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
+An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
+An answer stays under **Answered** for 7 days.
+An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, unless its continuation failed, which keeps it in **Needs you**, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
+Withdrawing it closes the question and keeps your answer, starts no session, and a session that later waits on it learns that you withdrew it.
+A taken answer older than 7 days moves to **Earlier questions**.
+
 The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
 When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
 Otherwise it continues the answer with the target's way alone, but only when one of your computers sent it, by its machine id or by the Claude account it is signed in to, and an answer that another account's computer sent there starts nothing.
@@ -311,7 +323,7 @@ An answer recorded without a target, as by an agent or by an earlier release, is
 It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
 The card of an answered question shows it in the same **Deliver** group, with the **Goes to** picker and that button at the group's right end, so the card of an answer that waits for another computer shows that wait, the picker preset to its target, and **Send**.
 A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
-**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
+**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, with `A session already took this answer.` once a session took the answer, once the work continued, while another computer continues it, and when no target is available, each with why.
 
 A teammate's answer starts nothing by itself on any computer.
 When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
@@ -328,7 +340,7 @@ Format findings are the requirement files, ADRs, glossaries, and feature files t
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
 A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
-**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
+**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each once with its initiative and slice and your answer, with `Taken by <harness> on <computer>` for an answer a session took, or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
 Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
@@ -989,6 +1001,7 @@ Under its title a tag line names the slice's phase with its gate or status, such
 The tabs are Design, Views, Verification, Review, and Files.
 The Views tab counts the views, the Review tab the open findings, and the Files tab the slice folder's files.
 The Verification tab shows the latest verification run, and each frozen test, each failing test, and the run's log open in the side panel.
+Its Chosen by row says who chose the run's command: `confirmed by a person`, `decided under autonomy`, or `set in the project configuration`, followed by `, reused from <slice>` when the command was first recorded for another slice; a run from before Prism recorded test commands has no such row.
 A frozen test shows the content the design froze: the work tree's file, the copy Prism keeps for a slice that has not started, or, with a note, the changed file when no frozen copy is left.
 A failing test opens its frozen test at the line that names it when exactly one frozen test names it, and otherwise stays plain text, so it never opens a test that only shares its name.
 Open the log opens the run's output at its end: the whole log, or its last 2 MB when it is larger, on the machine that ran the command, and elsewhere the last 4,000 characters that the run record keeps, with a note naming the machine and where the full log is.

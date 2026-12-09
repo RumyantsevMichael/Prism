@@ -12,7 +12,7 @@ Each slice is designed when it is next, implemented in fresh agent sessions agai
 | Run an initiative | `prism:orchestrate` | One root slice, then each slice in turn |
 | Design | `prism:design` | A frozen contract, probed assumptions, and failing acceptance tests, or a split into child slices |
 | Implement | `prism:implement` | Working code for one step of a designed slice, committed |
-| Verify | the Prism server | A recorded run of your test command |
+| Verify | the Prism server | A recorded run of the slice's discovered test command |
 | Review | `prism:review` | Independent findings on a verified slice whose design asks for review |
 | Refactor | `prism:refactor` | Relationship analysis, a desired model, and proposed or verified behavior-preserving changes |
 
@@ -250,26 +250,54 @@ Prism keeps each run under `format-migrations/`, in the store when one is config
 ## Verification
 
 A slice whose design is accepted lists its frozen acceptance tests and says whether its implementation needs independent review.
-Before such a slice can be marked done, Prism runs your project's test command and records the run on the slice.
+Before such a slice can be marked done, Prism runs the slice's test command and records the run on the slice.
 The implementer asks for that run itself and fixes failures in its own session; when it finds the contract wrong, it reports the clauses instead, and the slice waits for a revised design.
-Configure the command in `.prism/workflow.md`:
 
-```markdown
-## Stack
-- Test command: npm test
-```
+### Discovered test commands
 
-A project with no tests yet, such as a new project, sets `- Test command: none yet`.
-Verification then refuses with `test_command_placeholder` instead of passing, and design puts the test runner and the real `Test command` line into the first slice, whose verification runs that command once it is set and you allow it.
-A no-op command such as `true` would let every slice pass without running its tests, so Prism never suggests one.
+You never write a test command.
+Before design proposes a plan, it reads each planned slice's component with `get_test_commands`, and for a component that has no command yet, whose command you rejected, whose needs were missing, or whose manifest files changed since its command was chosen, it runs `prism:discover-tests`.
+That agent reads the component's package manifests, build files, task runners, test runner configurations, and CI workflows, chooses the one command that runs all of the component's tests from its folder, checks on this machine each service, container, secret, or tool those tests need, and records the command with `record_test_command`, together with the files it read it from and its reason.
+The agent that implements a slice never chooses its command: Prism refuses `record_test_command` from an agent that verified that slice with `test_command_implementer`, and refuses a new command for a slice in progress with `test_command_fixed` unless its verification asked for one.
 
-A slice that records a [component](#components) runs that component's own `Test command` in the component's folder, or the `Test command` under `## Stack` in the project root when the component declares none.
-The root component, and a slice accepted before components existed, run the `Test command` under `## Stack` in the project root.
+Each component keeps its commands in a test command record, which every checkout that shares the record store reuses:
+
+- Under `conservative` autonomy a new command waits for you: the review app asks you to confirm it or reject it, showing the command, its component and folder, the files it came from, and the agent's reason.
+  A rejection with a note sends the note to a new discovery, and a newer discovery replaces a command you have not answered yet.
+- Under `broad` or `full` autonomy the command is used at once, and Prism records the decision with the agent's reason as a closed decision on the slice, so you can still read it on Attention.
+- When the tests need something the machine lacks, such as a database, a container runtime, or a secret, Prism names each missing need and asks you to provide it, and the agent never records a smaller command that leaves those tests out.
+- A component without tests is recorded as having none, and its slices never pass verification until a command is recorded, which happens once a slice adds a test runner and so changes the component's manifest files.
+
+Once you confirm a command, or autonomy decides it, later slices of the same component reuse it without a new discovery until one of the component's manifest files appears, disappears, or changes.
+A component's manifest files are the files its command came from and the package manifests, build files, and test runner configurations at the top level of its folder.
+A slice records its component's command when its design is accepted, or when it starts if a newer command was confirmed since, and a slice whose command still waits for your answer does not start, which `set_status` refuses with `test_command_unsettled`.
+Verification runs the command the slice recorded, in its folder, so a later change of the record or of a `Test command` line does not change what the slice proves.
+When the slice has no usable command, its command was rejected or misses a need, or the slice itself changed one of the manifest files, verification runs nothing and returns `test_command_needed` with the changed manifests, and the orchestrator has an agent other than the implementer discover the command again before the implementer verifies anew.
+A slice whose component has no tests is refused with `test_command_none`.
+Each result names how its command was chosen in `testCommand`, as `person`, `autonomy`, or `configuration`, and the slice it was first recorded for when it reuses another slice's command.
+
+A project set up by an earlier Prism may still state a `Test command` under `## Stack` or under a component in `## Components`.
+Such a line stays the configured command of its component until a discovered command is recorded for it, and `none yet` there means the component has no tests.
+A slice accepted before slices recorded their command runs that configured command: its component's own `Test command` in the component's folder, or the `Test command` under `## Stack` in the project root.
+
+### Where the command runs
+
 Each result names the command, the folder it runs in, as a project-relative path that is empty for the project root, and the slice's component.
 The folder is where the command really runs once symbolic links are followed, so a component folder that is a link to `lib/billing` runs, and is named, in `lib/billing`.
 
-The first run of a command in a folder asks you in the review browser to allow that exact command in that folder, and a changed command, or the same command in another folder, asks again.
+Prism runs no sandbox of its own: the command always runs directly under the Prism server, with your rights.
+Where the agent's harness runs its commands without a sandbox, the command runs without a question, and where the Prism server itself already runs inside the harness's sandbox, the command runs there as it is.
+Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you in the review browser to allow that exact command in that folder, because it would run outside that sandbox, and a changed command, or the same command in another folder, asks again.
+Prism reads the harness's sandbox from `PRISM_HARNESS_SANDBOX` in the server's environment (`none`, `sandboxed`, or `inherited`), from the sandbox policy that Codex reports, or from Claude Code's `sandbox.enabled` setting, and each result carries it as `sandbox`.
+Where your sessions share Prism's personal server, which runs apart from the agent's harness, Prism reads these from the session's own environment, and a test command never runs inside the harness's sandbox, so `inherited`, or a sign that the harness started the session's Prism server in its sandbox, counts as `sandboxed` and asks.
 The question, in the review browser and in a cloud session's chat alike, names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
+An approval counts only when you allow the command in a review page that Prism serves on this machine: the Prism process that serves the page writes a record of your answer under `gate-answers/` in Prism's [application folder](shared-records.md), outside the project, before it records the answer in the coordination state.
+The record holds the question and the option you chose as the page showed them, and counts in every checkout on this machine whose coordination state holds that question, whichever checkout the page reads through.
+Prism keeps its own copy of each approval question in its plugin data when it asks, so an allow counts only when the page showed that question exactly, with Prism's own option labels: when an agent reworded the question or swapped its options in the project, Prism closes it with a reason saying that the question shown did not match the one Prism asked, asks a new one, and runs nothing.
+An approval question that an earlier Prism version asked and you have not yet allowed is asked again in the same way, while the approvals you already gave still count.
+An allow that only the coordination state holds, whether an agent wrote it into the project or you gave it on another machine, allows nothing: Prism closes that question with a reason saying that no answer in this machine's review app allowed the command, asks a new one, and returns `approval_needed` with the new question's id, running nothing.
+A decline, an answer with only a note, and a cloud session's chat answer count as before.
+A harness sandbox whose writable paths include Prism's application folder lets its agent write that record and so allow its own test commands, so keep the application folder out of the folders your harness lets its agent write.
 An approval you gave before components existed still allows that command in the project root.
 Approvals stay in Prism's local plugin data, never in your repository.
 The command runs with your shell in its folder and the environment of the Prism server, except `NODE_USE_ENV_PROXY`, which Prism sets only for its own downloads, and the plugin directories that the agent host sets for Prism, such as `CLAUDE_PLUGIN_DATA`.
@@ -365,21 +393,20 @@ A repository can declare its packages as components in `.prism/workflow.md`, so 
 ```markdown
 ## Components
 - billing: packages/billing
-  - Test command: npm test
 - shared: packages/shared/
 - Shared paths: package-lock.json, config/shared/
 ```
 
 Each top-level item names a component and its folder, relative to the project root, with forward slashes and without `.` or `..` segments; a trailing `/` is ignored, and the folder need not exist yet.
 A name has 1 to 64 lowercase letters, digits, hyphens, or underscores, and starts and ends with a letter or digit.
-The nested `Test command` item is optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
+A `Test command` item that an earlier setup wrote is optional, labels match without case and without a parenthesized note, and lines that are not list items are ignored.
 A component declares no dependencies, because Prism works them out itself.
 Prism ignores a `Depends on` item, or a `dependsOn` key in `.prism/workflow.yaml`, whatever it holds, and never refuses the configuration for it.
 The first answer of `get_roadmap`, `get_project_settings`, `update_project_settings`, `verify_slice`, and an `update_initiative` that reads the components, after the Prism server starts or after those entries change, holds `notices` with `{ code: "dependencies_ignored", file, components, message }`, where `components` lists each component's identity and its ignored entries as `{ component, dependsOn }`.
 The next save of the components, through `update_project_settings` or the review browser, removes those entries from the file.
-[Verification](#verification) runs a slice's component's test command in the component's folder.
+[Verification](#verification) runs a slice's component's discovered test command in the folder it was recorded for.
 
-Every file outside the declared folders belongs to the root component, which is named after the repository and tests with the `Test command` under `## Stack`.
+Every file outside the declared folders belongs to the root component, which is named after the repository and whose configured command is the `Test command` under `## Stack`, when one is stated.
 A repository that declares no components is its root component alone.
 A component's folder may lie inside another component's folder, and a file belongs to the innermost component whose folder holds it, so with components at `apps/app` and `apps/app/packages/ui`, `apps/app/packages/ui/button.mjs` is the inner component's file and `apps/app/main.mjs` the outer one's.
 A folder holds only the files inside it, so `packages/billing-extra/a.mjs` lies outside `packages/billing`.
@@ -490,17 +517,24 @@ The setting keeps a dropped entry, so update or remove it once the call has move
 
 The members of a dependency cycle depend on each other, and nothing refuses a cycle.
 Dependents run after the components they depend on, the members of a dependency cycle together in declaration order, and ties in declaration order.
-Which components run is the commit's to say, while each one's test command comes from the configuration in your checkout, as a slice's own command does.
+Which components run is the commit's to say, while each one's test command is read in your checkout, as below.
 When nothing depends on the scope, the result is `no_dependents` with an empty `components`, and the run is still recorded on the scope as passed, with `run` naming its record.
 A dependency on another repository's component never runs there: Prism reads no other repository's configuration, and the result does not mention it.
 
-Each dependent runs its own `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none, and each distinct command and folder runs once.
+Each dependent runs the command of its component's latest confirmed or decided test command record entry whose manifest files have not changed since, in that entry's folder, and a component without entries runs its configured `Test command` in its folder, or the `Test command` under `## Stack` in the project root when it declares none.
+Each distinct command and folder runs once.
 The commands run in dependency order, each in the place of the first dependent that uses it.
-Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order that has no command, a missing folder, or a folder that leads outside the project.
+While a dependent has no command, one that waits for your confirmation, one you rejected, one whose needs are missing, or one whose manifest files changed, Prism asks nothing and runs nothing, and the result is `test_command_needed` with `scope` and `components`, one `{ component, state, gate, changedManifests, missing }` per such dependent.
+An agent other than the implementer then discovers each one's command and records it with `record_test_command`, naming the done scope as `slice`, and once you confirm it or autonomy decides it the next dependents' run runs it.
+A dependent whose component is recorded as having no tests runs nothing, is listed with status `no_tests`, and blocks nothing, neither the run nor `ship`.
+Before anything is asked, Prism refuses as for a slice's [verification](#verification), naming the first dependent in that order whose folder is missing or leads outside the project.
 
-One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
+Each command of a result and of the run record carries `testCommand` `{ command, folder, component, chosenBy, gate, from }` as a slice's verification does, naming the first component that uses it, and `sandbox` `{ state, harness, source, kept }` for the calling harness.
+Where the harness runs its agent without a sandbox, or the Prism server runs inside that sandbox, the commands run without a question.
+Otherwise one approval question lists every command and folder that you have not allowed yet, with the components each one tests and why Prism asks, and the result is `approval_needed` with `commands`, each `{ command, folder, components, testCommand, sandbox }`, where `sandbox.kept` is `null` and `sandbox.reason` is `sandboxed` or `unknown`.
 In a cloud session the chat question names the same commands and folders, because Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
 Allowing it allows each listed command in its folder, as a slice's approval does, so later runs ask only about new commands or folders.
+An allow counts only from this machine's review page, as for a slice's approval, so an allow that only the coordination state holds closes that question and asks a new one.
 Declining it marks the components of every listed command `declined` for this run, while the commands you allowed earlier still run, and the next run asks again.
 An answer with only a note returns `approval_unclear` and runs nothing.
 The dependents' runs of one work tree run one at a time, and a call while a scope's run is still going returns that run instead of asking again.
@@ -511,7 +545,8 @@ The run is recorded on the scope, and its result has `status` `passed` when ever
 Every finished result, `no_dependents` included, and its record also name the tested commit as `commit` and list `dependencies`, `skipped`, `unreadCode`, and `droppedRuntime`.
 `dependencies` lists every dependency Prism found in the repository as `{ component, dependsOn, evidence, omitted }`, where `evidence` gives the proof as `{ kind, file, detail }`, such as `{ kind: "manifest", file: "apps/web/package.json", detail: "@shop/billing" }`, at most 5 items of each kind, and `omitted` counts the items left out.
 `droppedRuntime` lists the recorded runtime dependencies that the run left out, as described above.
-A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent.
+An allowed command that ran carries `sandbox.kept` `approved`, one that needed no question `none` or `inherited`, and a declined one `null` with its reason.
+A run whose commands change project files fails with reason `tracked_files_changed` and blocks every dependent that has tests.
 `get_initiative` returns `dependents` keyed by scope with the latest run's `status`, `passed` or `blocked`, `run`, `finishedAt`, and `blocked`.
 
 In a repository that declares at least one component, every finished scope whose leaves record a component needs a dependents' run before `ship`, also one that nothing depends on.
@@ -820,13 +855,14 @@ A `## Components` section that Prism refuses, such as two components whose folde
 
 `prism:setup` asks you one topic at a time, with what it found in the project filled in and a recommended answer, so you mostly confirm, and then writes your answers through Prism's `update_project_settings` tool, never by editing a configuration file itself.
 A new project gets a `.prism/workflow.yaml`, each setting goes where [it is kept](#where-each-setting-is-kept), and the repository's changes stay uncommitted for you to review and commit.
-It covers whether the project is new or existing, the stack and test command, a shared store with this repository's name and the workspace name, components, the tracker and commit conventions, how questions reach you, and project constraints.
+It covers whether the project is new or existing, the stack, a shared store with this repository's name and the workspace name, components, the tracker and commit conventions, how questions reach you, and project constraints.
 How questions reach you, the review browser, whether it opens at session start, and whether a new conversation offers Prism are your [personal settings](#personal-settings), so setup saves them for you on this machine with `update_personal_settings` and writes none of them into the project's settings.
 In Claude Code the questions use the structured question prompt; elsewhere they are numbered options in the message.
+Setup never asks for a test command, because design [discovers each one](#discovered-test-commands), and it keeps any `Test command` line or `testCommand` value that an earlier setup wrote.
 
 When the project's configuration is still `.prism/workflow.md`, setup first shows you the [conversion's](#convert-a-markdown-configuration) preview in words, what moves to the file, what moves to the record store, which personal settings you adopt, and how many notes it keeps, and converts only after you agree, because Prism changes no setting of a Markdown configuration.
 Setup stays the owner of the project's settings after the first run.
-Run it again, or the agent runs it for you, when you add a test, lint, or BDD tool, when a project with no tests gets its first test runner, when you bring in another repository, or when Prism reports a setting or record from an earlier version.
+Run it again, or the agent runs it for you, when you add a lint or BDD tool, when you bring in another repository, or when Prism reports a setting or record from an earlier version.
 During an orchestrated run, the orchestrator runs setup between slices in a child agent and asks you its questions on Attention.
 Setup never adds a component declaration, store, or repository name that you did not approve.
 

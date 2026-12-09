@@ -13,7 +13,7 @@ The [workflow](../workflow/SKILL.md) defines the terms.
 To run a skill in a child, start a fresh child agent with its kind's model and effort from the [`models` setting](#1-settings), whose prompt asks it to use that skill and passes the identifiers and folders below, and when no child agent can start, stop and ask the user to run the orchestration where child agents are available.
 
 - Don't
-  - Load or follow `setup`, `design`, `implement`, `review`, `triage`, or `ideate` yourself; only their child agents do.
+  - Load or follow `setup`, `design`, `discover-tests`, `implement`, `review`, `triage`, or `ideate` yourself; only their child agents do.
   - Run git, hash files, or read code while slices run; children commit their own work and Prism checks the frozen tests.
   - Read a [store artifact](../workflow/SKILL.md#common-terms), such as a requirement, from a checkout file or from git; read it with `get_artifact`, and treat a checkout file that Prism moved into the store as moved, not deleted.
   - Keep a child's transcript; keep its status.
@@ -61,10 +61,10 @@ A scope is the root slice, a part that a split design created, or a fix scope, a
 Repeat for the next leaf that is `not-started`, has an accepted design, and whose effective dependencies are done.
 
 1. Read the slice's state with `get_initiative`.
-2. Call `update_initiative` with `set_status` `in-progress`, which puts its frozen tests in place and writes the slice's component changes into the checkout's `components` [project setting](../workflow/SKILL.md#common-terms), uncommitted.
+2. Call `update_initiative` with `set_status` `in-progress`, which puts its frozen tests in place and writes the slice's component changes into the checkout's `components` [project setting](../workflow/SKILL.md#common-terms), uncommitted, and when Prism refuses it with `test_command_unsettled`, wait for the gate it names as in [user gates](#6-user-gates) before you start the slice, and when the person rejected the command, first run `discover-tests` for the slice's component in a fresh child agent, never the implementation session, passing the slice and the person's note, and start the slice again.
 3. Run `implement` for the slice in one fresh child agent, passing the contract's `slice.md` and the slice folder; it verifies the slice through `verify_slice` itself.
 4. When it returns `DONE`, read the slice with `get_initiative`: when its review mark is `required`, review it through [review](#5-review), then call `update_initiative` with `set_status` `done`; when it is not done otherwise, call `set_status` `done`, which refuses without a fresh passing run.
-5. When the slice was the last leaf of its contract scope that was not done, call `verify_slice` with the scope as `slice` and `dependents` `true` for its dependents' run; call it again after `running`, after `approval_needed` get the user's answer as for an implementer's approval gate below and call it again with `approvalGate` and any `chatApproval`, and report a `failed` or `approval_unclear` scope to the user as blocked, with each `blocked` component.
+5. When the slice was the last leaf of its contract scope that was not done, call `verify_slice` with the scope as `slice` and `dependents` `true` for its dependents' run; call it again after `running`, after `test_command_needed` run `discover-tests` in a fresh child agent for each listed component, never the implementation session, naming the scope as the slice it serves, wait for the gates it asks, and call it again, after `approval_needed` get the user's answer as for an implementer's approval gate below and call it again with `approvalGate` and any `chatApproval`, and report a `failed` or `approval_unclear` scope to the user as blocked, with each `blocked` component.
 6. Push when push is on, and in a project without a store, accept the slice's Proposed ADRs and, in the same change, add to the glossary each term that one of them introduces and the glossary lacks, with that ADR as its source.
 7. When continuation is `stepwise`, pause and report the finished slice.
 
@@ -72,7 +72,7 @@ Repeat for the next leaf that is `not-started`, has an accepted design, and whos
   1. Call `update_initiative` with a `claim` operation and `restore_tests` for the scope.
   2. Return the defects to design with the scope.
   3. Accept design's revised proposal, then start the slice again with a fresh implementation session.
-- When the implementer returns `BLOCKED` on an approval gate that needs the user's chat approval, ask the user in chat whether Prism may run the exact command, then run a fresh implementation session with the gate id and their answer quoted word for word; on any other approval gate, wait for it as in [user gates](#6-user-gates), then run a fresh implementation session.
+- When the implementer returns `BLOCKED` on `test_command_needed`, run `discover-tests` for the slice's component in a fresh child agent, never the implementation session, naming the slice and passing the changed manifests and any rejection note, wait for the gate it asks, then run a fresh implementation session; on an approval gate that needs the user's chat approval, ask the user in chat whether Prism may run the exact command, then run a fresh implementation session with the gate id and their answer quoted word for word; on any other approval gate, wait for it as in [user gates](#6-user-gates), then run a fresh implementation session.
 - When triage, design, or implementation returns `BLOCKED` or a question, ask the user with its blocker as the gate, never shortening it, and continue with another eligible slice meanwhile.
 
 On resume, continue an `in-progress` slice with a fresh implementation session before starting another slice.
@@ -89,7 +89,7 @@ On resume, continue an `in-progress` slice with a fresh implementation session b
 
 - Record every question to the user before asking it, through `update_coordination_state` with a `gateOperations` `ask` operation that names the kind, `visual-review` for a design gate, `correctness` to confirm a ship, `decision` for a choice, or `assistance` for an action the user must take, and the slice, question, its context, artifacts, and for a decision its options with consequences and the recommended answer, written as a [blocker](../workflow/SKILL.md#common-terms).
 - After asking, call `wait_for_user_gate` once with the ids just recorded, and when it returns without an answer, end the turn; a [withdrawn gate](../workflow/SKILL.md#common-terms) has no answer, so never act on it as answered.
-- Treat an answer recorded in the review browser as the user's answer, never ask an answered gate again, and `resolve` each gate after acting on it or as soon as it no longer applies, such as when its artifacts are gone, with a reason unless the browser recorded the answer, and for a decision answered in conversation with the chosen option's id as `choice`.
+- Treat an answer recorded in the review browser as the user's answer, never ask an answered gate again, know that Prism closes a gate once its answer reaches you as a [taken gate](../workflow/SKILL.md#common-terms), whose `resolve` changes nothing, and `resolve` each other gate after acting on it or as soon as it no longer applies, such as when its artifacts are gone, with a reason unless the browser recorded the answer, and for a decision answered in conversation with the chosen option's id as `choice`.
 
 ## 7. Finish or pause
 

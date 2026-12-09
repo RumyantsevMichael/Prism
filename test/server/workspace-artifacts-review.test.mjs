@@ -133,7 +133,7 @@ async function noteAction(review, id, action, input = {}) {
 test("clause 40: every applied note shows in Attention's recent changes of each checkout that sees the artifact, and reaches every connected tab as it is applied", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-  const scope = (await artifactView(review)).artifact.scope;
+  const scope = (await eventually(async () => (await artifactView(review)).artifact, 30000, "the written artifact to show")).scope;
   const tabs = await Promise.all([viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2), viewerEvents(context, `${review.baseUrl}/api/events`, "action", 2)]);
   const first = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
@@ -152,7 +152,7 @@ test("clause 40: every applied note shows in Attention's recent changes of each 
 test("clause 40: a note's reply, edit, addressing, and reopening each show in Attention's recent changes of every checkout that sees the artifact, read from the note's files", async (context) => {
   const { place, prism, review } = await project(context);
   const written = await writeArtifact(prism, FILE, requirementFile("Billing"));
-  const scope = (await artifactView(review)).artifact.scope;
+  const scope = (await eventually(async () => (await artifactView(review)).artifact, 30000, "the written artifact to show")).scope;
   const posted = await note(review, { path: FILE, scope: "workspace", version: written.version, block: 3, text: "Which currency?" });
   assert.equal(posted.status, 200, JSON.stringify(posted.body));
   const id = (await artifactView(review)).artifact.notes[0].id;
@@ -677,6 +677,7 @@ test("clause 42: a comment file is read only after its size is checked from the 
     finally { clearInterval(timer); }
   };
   const limit = 32 * 1024 * 1024;
+  await eventually(async () => (await artifactView(review)).artifact, 30000, "the artifact to show");
   const viewed = await growth(() => artifactView(review));
   assert.deepEqual(viewed.response.artifact.comments.map((item) => item.text), ["Here."]);
   assert.ok(viewed.grown < limit, `reading the artifact allocated ${Math.round(viewed.grown / 1048576)} MiB`);

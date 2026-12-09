@@ -46,6 +46,9 @@ async function started(context, slug = "billing-totals", options = {}) {
 
 const recorded = async (root, result) => JSON.parse(await readFile(path.join(root, result.run ?? result.path), "utf8"));
 
+// Remove the test command records of slices, as slices accepted before slices recorded their command have none and read the configuration as before.
+const forgetCommands = (root, ...slugs) => Promise.all(slugs.map((slug) => rm(path.join(root, `.prism/initiatives/${INITIATIVE}/slices/${slug}/test-command.json`), { force: true })));
+
 // Remove a slice's component from its record, as a slice accepted before components existed has none.
 async function forgetComponent(root, slug) {
   const current = await read(root);
@@ -122,6 +125,11 @@ test("clause 18: a component that is gone, a missing test command, or a missing 
   assert.deepEqual(unknown.components, ["root/root", "root/shared", "root/web"]);
 
   const commandless = await started(context, "web-pages", { config: workflow({ stack: null }) });
+  // A slice accepted while its component has no command needs one before verification runs (test-discovery.md§8).
+  const needed = await verify(commandless, "web-pages");
+  assert.equal(needed.status, "test_command_needed");
+  assert.equal(needed.component, "root/web");
+  await forgetCommands(commandless, "web-pages");
   const missing = await refusal(verify(commandless, "web-pages"), "test_command_missing");
   assert.equal(missing.component, "root/web");
 
@@ -310,6 +318,10 @@ test("clause 21: a slice's boundary follows the declaration recorded when it sta
 
   const widened = DECLARATION.replace("- shared paths: package-lock.json, config/shared/", "- shared paths: package-lock.json, config/shared/, packages/shared");
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: widened }));
+  // The configuration is a manifest of a configured command, so a slice that recorded it needs a new command once it changes (test-discovery.md§8);
+  // without that record the slices read the configuration as slices accepted before slices recorded their command do.
+  assert.equal((await verify(root, "billing-totals")).status, "test_command_needed");
+  await forgetCommands(root, "billing-totals", "web-pages");
   const sharedLater = await verify(root, "billing-totals");
   assert.equal(sharedLater.reason, "component_boundary", "a shared path added after the start does not apply");
   assert.deepEqual(sharedLater.crossing, ["packages/shared/index.mjs"]);
@@ -417,6 +429,9 @@ test("clauses 20 and 23: a slice started while the declaration was invalid or la
   // The repaired declaration also makes packages/shared shared, which must not move the boundary of a slice already started.
   const widened = DECLARATION.replace("- shared paths: package-lock.json, config/shared/", "- shared paths: package-lock.json, config/shared/, packages/shared");
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: widened }));
+  // A changed configuration needs a new command for a slice that recorded the configured one (test-discovery.md§8), so the boundary is checked as for a slice accepted before slices recorded their command.
+  assert.equal((await verifyAllowed(root, "billing-totals")).status, "test_command_needed");
+  await forgetCommands(root, "billing-totals");
   const invalidAtStart = await verifyAllowed(root, "billing-totals");
   assert.equal(invalidAtStart.status, "failed");
   assert.equal(invalidAtStart.reason, "start_content_missing");

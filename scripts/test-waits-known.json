@@ -57,6 +57,7 @@
   "test/server/review-theme-browser.test.mjs": 1,
   "test/server/review-workflow-views-browser.test.mjs": 1,
   "test/server/review-write-credential.test.mjs": 2,
+  "test/server/sandboxed-verification.test.mjs": 1,
   "test/server/shipped-history-ship-race.test.mjs": 1,
   "test/server/slice-claims.test.mjs": 7,
   "test/server/store-artifacts-logs.test.mjs": 2,

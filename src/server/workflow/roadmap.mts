@@ -281,6 +281,7 @@ export async function dependentsBlockers(projectRoot: string, config: any, initi
       scopes.push({ scope, blocked: ran, reason: "stale", run: latest.path });
       continue;
     }
+    // A run passed when it passed and blocked no dependent, as a no_tests dependent that ran nothing is never blocked.
     const blocked = Array.isArray(latest.entry?.blocked) ? latest.entry.blocked : [];
     if (latest.entry?.passed !== true || blocked.length) scopes.push({ scope, blocked: blocked.length ? blocked : ran, reason: "failed" });
   }

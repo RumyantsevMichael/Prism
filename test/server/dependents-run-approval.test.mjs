@@ -53,11 +53,13 @@ test("a dependents' gate and a slice's gate never answer each other", async (con
   const root = await finishedScope(context);
   const asked = await verify(root, { dependents: true });
   assert.equal(asked.status, "approval_needed");
-  assert.deepEqual(asked.commands, [
+  assert.deepEqual(asked.commands.map(({ command, folder, components }) => ({ command, folder, components })), [
     { command: command("billing"), folder: "packages/billing", components: ["root/billing"] },
     { command: command("root", 0), folder: "", components: ["root/web"] }
   ]);
   // A changed slice command opens a slice gate, which cannot answer the dependents' gate, nor the other way round.
+  // A slice that recorded its command needs a new one once the configuration changes (test-discovery.md§8), so the slice reads the configuration as one accepted before slices recorded their command.
+  await rm(path.join(root, `.prism/initiatives/${INITIATIVE}/slices/${INITIATIVE}/test-command.json`));
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(command("shared"), `${command("shared")} again`) }));
   const sliceGate = await verify(root);
   assert.equal(sliceGate.status, "approval_needed");
@@ -84,5 +86,5 @@ test("the dependents' question names each command and its project-relative folde
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DECLARATION.replace("- web: apps/web\n", `- web: apps/web\n  - Test command: ${command("root", 2)}\n`) }));
   const again = await verify(root, { dependents: true });
   assert.equal(again.status, "approval_needed");
-  assert.deepEqual(again.commands, [{ command: command("root", 2), folder: "apps/web", components: ["root/web"] }]);
+  assert.deepEqual(again.commands.map(({ command, folder, components }) => ({ command, folder, components })), [{ command: command("root", 2), folder: "apps/web", components: ["root/web"] }]);
 });
