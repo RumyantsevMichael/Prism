@@ -1110,6 +1110,43 @@ async function moveBranch(base: string, commit: string, previous: any, message: 
   });
 }
 
+/**
+ * Take off the store's branch every commit that the fetched upstream lacks and that no sync of a release that records its own writes made, as a commit made with Git in the store or by an older release on a shared clone,
+ * so none is ever pushed: the branch and the index move back to the merge base of the branch and the fetched upstream while every file on disk stays as it is,
+ * and the sync's commit then takes in the recorded own writes again and sets every other change of those commits aside as a difference that no record explains.
+ * The commits that a sync held for an older store format named, from its merge base to its head, stay, so where the branch still holds that head it moves back to it instead.
+ * A branch with no fetched upstream, or none that shares a commit with it, is left as it is.
+ */
+async function takeOffHandCommits(base: string, run: any) {
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
+  if (!head.ok || !head.text || !upstream.ok || !upstream.text) return;
+  const shared = await git(base, ["merge-base", head.text, upstream.text]);
+  if (!shared.ok || !shared.text) return;
+  let target = shared.text;
+  const held = await readSyncNote(base, HELD_FILE);
+  const heldHead = commitId(held?.head);
+  const isAncestor = async (ancestor: string, of: string) => (await git(base, ["merge-base", "--is-ancestor", ancestor, of])).ok;
+  if (heldHead && heldHead !== target && await isAncestor(heldHead, head.text) && await isAncestor(target, heldHead)) target = heldHead;
+  if (target === head.text) return;
+  // The commits after the target, newest first, each with its Prism-Writes trailers' values; the listing stops at the first commit that carries no Prism-Writes: own trailer.
+  let found = false;
+  const listed = await gitRecords(base, ["log", "--no-show-signature", "--no-decorate", "--no-mailmap", "-z", "--format=%H %(trailers:key=Prism-Writes,valueonly,separator=%x2C,unfold)", "--stdin"], {
+    separator: 0, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 4096, input: `${head.text}\n^${target}\n${heldHead ? `^${heldHead}\n` : ""}`,
+    take: (record: Buffer) => {
+      const values = record.toString("utf8").trim().split(" ").slice(1).join(" ").split(",").map((value) => value.trim().toLowerCase());
+      if (values.includes("own")) return true;
+      found = true;
+      return false;
+    }
+  });
+  if (!listed.ok) throw Object.assign(new Error(listed.stderr || "git log failed."), { git: listed });
+  // A listing past its bounds is a history that only commits made by hand grow so large, so the branch moves back as well.
+  if (!found && !listed.over && !listed.long) return;
+  await moveBranch(base, target, head.text, "prism: take off commits made outside a sync");
+  run.made = null;
+}
+
 // The sync folder's record that a clone's files hold their blobs' bytes, which the line-ending migration writes once it has run.
 const RAW_FILES = "raw-files.json";
 const migrated = new Set();
@@ -1461,6 +1498,7 @@ const TOO_LONG = `its name holds more than ${STORE_NAME_BYTES_MAX} bytes or its 
 async function commitLocal(base: string, author: any, run: any) {
   run.pending = null;
   run.lockBusy = false;
+  await takeOffHandCommits(base, run);
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const previous = head.ok ? head.text : null;
   let branch;
