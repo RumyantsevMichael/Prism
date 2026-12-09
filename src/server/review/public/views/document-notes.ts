@@ -215,6 +215,7 @@ class Controller {
   composers: Map<string, HTMLElement> = new Map();
   selectionTimer = 0;
   pointerInPopover = false;
+  crossLive: HTMLElement | null = null;
 
   constructor(options: Options) {
     this.options = options;
@@ -321,6 +322,7 @@ class Controller {
     }
     this.drawAfter();
     this.drawSupplied();
+    if (this.narrow) this.mountCrossLive();
     this.bindDocument();
     if (!this.narrow) this.reopen();
     else this.restorePhoneComposer();
@@ -332,6 +334,8 @@ class Controller {
     for (const [target, type, listener, capture] of this.listeners) target.removeEventListener(type, listener, capture);
     this.listeners = [];
     hideHoverCard(true);
+    this.crossLive?.remove();
+    this.crossLive = null;
   }
 
   on(target: EventTarget, type: string, listener: any, capture?: any) {
@@ -753,20 +757,37 @@ class Controller {
     popover.anchorTo(range.cloneRange(), this.column());
   }
 
+  // The live region that announces the message about a selection across blocks: it is in the page, empty, before any message, so assistive technology announces the text it gets.
+  // It sits right after the notes' root rather than in it, so a drawing of the document again does not replace it and it never joins a selection there.
+  // It stays in the same container as the document, so it is exposed wherever the document is, also in the phone's modal bottom sheet, which makes the rest of the page inert.
+  mountCrossLive() {
+    this.crossLive?.remove();
+    this.crossLive = make("div", { class: "sr-only", role: "status", "data-note-cross-live": this.place });
+    if (this.options.root.parentElement) this.options.root.after(this.crossLive);
+    else document.body.append(this.crossLive);
+  }
+
   // In the narrow layout a selection across blocks says so in the flow, right after the block where it starts, and opens no composer.
+  // The message stays out of the selection, which it sits inside: it is drawn unselectable, so it is neither painted as selected nor copied with it.
   showCrossInline(range: Range) {
     const start = range.startContainer;
     const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("[data-block]");
     if (!block || !this.doc?.contains(block)) return;
     this.clearCross();
-    const message = make("div", { class: "note-cross", role: "status", "data-note-cross": "" },
-      make("p", { class: "note-cross-message" }, "A note covers words within one block."),
-      make("p", { class: "note-overlay-hint" }, "Select words inside one block, or use Note on this block to note it whole."));
+    const text = "A note covers words within one block.";
+    const hint = "Select words inside one block, or use Note on this block to note it whole.";
+    const message = make("div", { class: "note-cross", "data-note-cross": "" },
+      make("p", { class: "note-cross-message" }, text),
+      make("p", { class: "note-overlay-hint" }, hint));
     block.after(message);
+    // The region was emptied above, so its new text is a change it announces, also when the same message shows again.
+    const live = this.crossLive;
+    if (live) requestAnimationFrame(() => { if (message.isConnected && live.isConnected) live.textContent = `${text} ${hint}`; });
   }
 
   clearCross() {
     for (const message of this.options.root.querySelectorAll("[data-note-cross]")) message.remove();
+    if (this.crossLive) this.crossLive.textContent = "";
   }
 
   // A new note on a block, or on words within it: a popover on a wide window, inline under the block on a phone.

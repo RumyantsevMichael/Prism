@@ -402,9 +402,11 @@
   font-weight: var(--prism-font-weight-semibold);
 }
 
-/* In the narrow layout the message about a selection across blocks follows the block where the selection starts. */
+/* In the narrow layout the message about a selection across blocks follows the block where the selection starts.
+   It sits inside that selection, so it takes no part in it: it is not painted as selected and a copy leaves it out. */
 .note-cross {
   margin-block: var(--prism-space-3) var(--prism-space-4);
+  user-select: none;
 }
 
 [data-note-popover] > .prism-popover-body {
