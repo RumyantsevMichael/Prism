@@ -247,10 +247,13 @@ Each result names the command, the folder it runs in, as a project-relative path
 The folder is where the command really runs once symbolic links are followed, so a component folder that is a link to `lib/billing` runs, and is named, in `lib/billing`.
 
 The first run of a command in a folder on a machine asks you to allow that exact command in that folder, because it runs with your full rights outside any agent harness's sandbox, and a changed command, or the same command in another folder, asks again.
-This ask is a `sandbox-exit` gate on Attention, and you answer it only in a review app, on the machine that asked or on any other machine that shares the records.
-An agent cannot answer it for you: Prism refuses an agent's quote of your chat answer, also in a cloud session where no review app is reachable from the session, and the agent waits for your answer instead.
+This ask is a `sandbox-exit` gate on Attention, and you answer it in a review app, on the machine that asked or on any other machine that shares the records.
+Where the session cannot reach a review app, as Prism reads it for [answering in the conversation](#answering-in-the-conversation), such as a Claude Code cloud session, the `approval_needed` result carries `chatApproval: true`, and the agent asks you in the conversation whether Prism may run that exact command in that folder.
+The agent passes your answer word for word as `chatApproval` with the gate, and Prism records it as an answer the agent quoted, which rests on the agent's word alone, closes the gate with the choice `allow`, and runs the command.
+Prism takes that quote only for an ask that this machine's verification made and still keeps, while its gate shows the question Prism asked: a quote for another machine's ask, or one left open by an earlier release, is refused, and a quote for a gate that an agent reworded counts for nothing, so Prism closes that gate, asks a new question, and runs nothing.
+Where a review app is reachable, or Prism cannot tell, Prism refuses `chatApproval`, and the agent waits for your answer in a review app instead; an agent never quotes your answer into this ask through a gate operation.
 The question names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
-Your allow counts only on the machine whose verification asked, which keeps its asks in `sandbox-asks.json` in its review app folder, readable only by you.
+Your allow, in a review app or in the conversation, counts only on the machine whose verification asked, which keeps its asks in `sandbox-asks.json` in its review app folder, readable only by you.
 So the same records read on a teammate's machine ask again there, even though the gate and how it ended reach that machine through the record store.
 Prism keeps its own copy of each such question in this machine's `sandbox-asks.json` when it asks, and when you answer in this machine's review app, it keeps there the question and option as the page showed them.
 Your allow counts only when the page showed that question exactly, with Prism's own option labels: when an agent reworded the question or swapped its options, Prism closes the gate with a reason saying that the question shown did not match the one Prism asked, asks a new one, and runs nothing.
@@ -435,7 +438,7 @@ Before anything is asked, Prism refuses as for a slice's [verification](#verific
 
 One approval question lists every command and folder that you have not allowed yet, with the components each one tests, and the result is `approval_needed` with `commands`, each `{ command, folder, components }`.
 Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
-You answer it in a review app, as a slice's ask, and allowing it allows each listed command in its folder on the machine that asked, so later runs there ask only about new commands or folders.
+You answer it in a review app, or in the conversation where no review app is reachable, as a slice's ask, and allowing it allows each listed command in its folder on the machine that asked, so later runs there ask only about new commands or folders.
 Each command in the result names the resolution that allowed it in `allowedBy`, or `null` for a declined command.
 Declining it marks the components of every listed command `declined` for this run, while the commands you allowed earlier still run, and the next run asks again.
 An answer with only a note returns `approval_unclear` and runs nothing.
@@ -546,6 +549,7 @@ Each record belongs to one asking of its question, the question with the time it
 When two machines that share the record store each recorded how the same asking ended, the store sync keeps the same record on both, your answer in the review app over an answer the agent quoted, that over autonomy's decision, and that over an agent's closing, whichever machine's clock read earlier.
 An agent cannot close a question whose own asking already holds your answer from another machine, which the sync may bring before the question shows it.
 Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
+The ask to run a test command outside a sandbox takes your quoted answer only through `verify_slice`, as [verification](#verification) describes.
 
 ### Answering in the conversation
 
@@ -557,7 +561,7 @@ Prism reads that from the first of these that answers:
 3. A session that this machine's review app launched, which reaches it.
 
 When none of them answers, Prism cannot tell, so it refuses the quote, as it does where a review app is reachable, and the agent asks you to answer in a review app on this or any machine that shares the records.
-An agent never gives a question your choice without your quoted words, and a ship's correctness question, an approval, and a work item's question never take a quote at all.
+An agent never gives a question your choice without your quoted words, a ship's correctness question, an approval, and a work item's question never take a quote at all, and the ask to run a test command takes one only through `verify_slice`.
 
 ## Autonomy
 
