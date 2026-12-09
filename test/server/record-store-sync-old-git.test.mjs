@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -110,8 +111,15 @@ test("on a Git that packs with a filter only to standard output and lacks the .g
   checkedClone(remote, path.join(parent, "fresh"));
 });
 
-// The trailer that every commit of a sync carries, which the hand commits below claim, so the sync keeps them on the branch and only the push check stands between them and the remote.
-const OWN = ["-m", "Prism-Writes: own"];
+// Name commits made by hand in the clone's record of the commits its own syncs made, in the shape a sync writes it, so they stand for sync commits whose objects the push check refuses:
+// the sync keeps them on the branch, since a trailer alone keeps no commit, and only the push check stands between them and the remote.
+function listOwn(store, ...commits) {
+  const record = path.join(store, ".prism-sync", "own-commits.json");
+  let listed = [];
+  try { listed = JSON.parse(readFileSync(record, "utf8")).commits ?? []; } catch {}
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, `${JSON.stringify({ schemaVersion: 1, commits: [...new Set([...listed, ...commits])] })}\n`);
+}
 
 // Commit by hand an entry at a name given as bytes, then a commit that removes it again, so the store's history holds the entry and its tip does not.
 function handHistory(store, name, content, mode = "100644") {
@@ -120,8 +128,10 @@ function handHistory(store, name, content, mode = "100644") {
   const blob = run(["hash-object", "-w", "--no-filters", "--stdin"], content);
   run(["read-tree", "HEAD"]);
   run(["update-index", "-z", "--index-info"], Buffer.concat([Buffer.from(`${mode} ${blob}\t`), Buffer.from(name), Buffer.from([0])]));
-  const holding = run(["commit-tree", run(["write-tree"]), "-p", "HEAD", "-m", "by hand", ...OWN]);
-  run(["update-ref", "HEAD", run(["commit-tree", run(["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand", ...OWN])]);
+  const holding = run(["commit-tree", run(["write-tree"]), "-p", "HEAD", "-m", "by hand"]);
+  const tip = run(["commit-tree", run(["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+  listOwn(store, holding, tip);
+  run(["update-ref", "HEAD", tip]);
   return blob;
 }
 
@@ -174,9 +184,11 @@ const longName = Buffer.from(`notes/${"n".repeat(5000)}.md`);
 // Point the store's branch at a commit made by hand on top of HEAD, then, unless kept, at one more that restores HEAD's tree.
 function handCommit(store, tree, { kept = false, author } = {}) {
   const head = git(store, ["rev-parse", "HEAD"]);
-  const header = `tree ${tree}\nparent ${head}\nauthor ${author ?? "Prism Test <test@example.invalid> 1700000000 +0000"}\ncommitter Prism Test <test@example.invalid> 1700000000 +0000\n\nby hand\n\nPrism-Writes: own\n`;
+  const header = `tree ${tree}\nparent ${head}\nauthor ${author ?? "Prism Test <test@example.invalid> 1700000000 +0000"}\ncommitter Prism Test <test@example.invalid> 1700000000 +0000\n\nby hand\n`;
   const holding = git(store, ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"], header);
-  git(store, ["update-ref", "HEAD", kept ? holding : git(store, ["commit-tree", git(store, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand", ...OWN])]);
+  const tip = kept ? holding : git(store, ["commit-tree", git(store, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+  listOwn(store, holding, tip);
+  git(store, ["update-ref", "HEAD", tip]);
 }
 
 // A tree holding notes/a, notes/a-b, and the folder notes/a, which Git before 2.27 reads as sorted and later Git as a duplicate, since a folder sorts as its name with "/" added.
@@ -283,7 +295,8 @@ test("on a Git that lacks Git 2.43's checks, a store refuses an upstream, a bran
   git(storeA, ["push", "-q", "-f", "origin", `${before}:main`]);
   git(storeB, ["fetch", "-q", "origin"]);
   git(storeB, ["update-index", "--add", "--cacheinfo", `100644,${git(storeB, ["hash-object", "-w", "--stdin"], "[submodule \"x\"]\n\tpath = x\n\turl = https://example.com/x\n")},.gitmodules`]);
-  git(storeB, ["commit", "-q", "-m", "a valid .gitmodules by hand", ...OWN]);
+  git(storeB, ["commit", "-q", "-m", "a valid .gitmodules by hand"]);
+  listOwn(storeB, git(storeB, ["rev-parse", "HEAD"]));
   const tip = syncWithOldGit(storeB);
   assert.equal(tip.state, "merge_failed", JSON.stringify(tip));
   assert.ok(tip.message.includes("\".gitmodules\"") && tip.message.includes("not pushed"), tip.message);
@@ -301,7 +314,8 @@ test("on a Git that lacks the .gitattributes check, a sync refuses to push a .gi
   assert.equal(syncWithOldGit(storeB).state, "ok");
   const before = git(remote, ["rev-parse", "main"]);
   git(storeB, ["update-index", "--add", "--cacheinfo", `100644,${git(storeB, ["rev-parse", "HEAD:notes/long.txt"])},notes/.gitattributes`]);
-  git(storeB, ["commit", "-q", "-m", "by hand", ...OWN]);
+  git(storeB, ["commit", "-q", "-m", "by hand"]);
+  listOwn(storeB, git(storeB, ["rev-parse", "HEAD"]));
   const status = syncWithOldGit(storeB);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.ok(status.message.includes("\"notes/.gitattributes\"") && status.message.includes("not pushed"), status.message);

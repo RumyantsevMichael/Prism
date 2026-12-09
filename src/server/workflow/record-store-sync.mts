@@ -1110,41 +1110,101 @@ async function moveBranch(base: string, commit: string, previous: any, message: 
   });
 }
 
+// The clone's record of the commits that its own syncs made, which alone keeps a commit that the fetched upstream lacks on the branch: a trailer does not, since Git copies it into commits made by hand.
+// Only this machine's syncs write it, since no fetch or merge writes the sync folder; a missing record, or one of another shape, lists no commit.
+const OWN_COMMITS = "own-commits.json";
+
+async function readOwnCommits(base: string): Promise<string[]> {
+  const record = await readSyncNote(base, OWN_COMMITS);
+  if (record === null || typeof record !== "object" || Array.isArray(record) || record.schemaVersion !== 1 || !Array.isArray(record.commits)) return [];
+  return record.commits.every((commit: any) => commitId(commit) !== null) ? [...new Set<string>(record.commits)] : [];
+}
+
+const writeOwnCommits = (base: string, commits: string[]) => writeSyncNote(base, OWN_COMMITS, { schemaVersion: 1, commits });
+
+// Add a commit that this sync made to the clone's record before the branch points at it, so a sync that stops in between leaves it listed.
+async function recordOwnCommit(base: string, commit: string) {
+  const commits = await readOwnCommits(base);
+  if (!commits.includes(commit)) await writeOwnCommits(base, [...commits, commit]);
+}
+
 /**
- * Take off the store's branch every commit that the fetched upstream lacks and that no sync of a release that records its own writes made, as a commit made with Git in the store or by an older release on a shared clone,
- * so none is ever pushed: the branch and the index move back to the merge base of the branch and the fetched upstream while every file on disk stays as it is,
- * and the sync's commit then takes in the recorded own writes again and sets every other change of those commits aside as a difference that no record explains.
- * The commits that a sync held for an older store format named, from its merge base to its head, stay, so where the branch still holds that head it moves back to it instead.
- * A branch with no fetched upstream, or none that shares a commit with it, is left as it is.
+ * Drop from the clone's record each commit that the fetched upstream holds or that the branch no longer holds, keeping the commits that the branch holds and the upstream lacks.
+ * A listing past its bounds drops nothing, since a kept id that is no longer needed only keeps a commit that a later sync drops.
  */
-async function takeOffHandCommits(base: string, run: any) {
+async function settleOwnCommits(base: string) {
+  const commits = await readOwnCommits(base);
+  if (!commits.length) return;
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!head.ok || !head.text) return writeOwnCommits(base, []);
   const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
-  if (!head.ok || !head.text || !upstream.ok || !upstream.text) return;
-  const shared = await git(base, ["merge-base", head.text, upstream.text]);
-  if (!shared.ok || !shared.text) return;
-  let target = shared.text;
+  const wanted = new Set(commits);
+  const held = new Set<string>();
+  const listed = await gitRecords(base, ["rev-list", "--stdin"], {
+    separator: 10, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 128, input: `${head.text}\n${upstream.ok && upstream.text ? `^${upstream.text}\n` : ""}`,
+    take: (line: Buffer) => { const commit = line.toString("latin1").trim(); if (wanted.has(commit)) held.add(commit); return held.size < wanted.size; }
+  });
+  if (!listed.ok || listed.over || listed.long) return;
+  const kept = commits.filter((commit) => held.has(commit));
+  if (kept.length !== commits.length) await writeOwnCommits(base, kept);
+}
+
+/**
+ * Take off the store's branch every commit that the freshly fetched upstream lacks and that no sync of this machine made, as a commit made with Git in the store, one that copies a sync commit's message with its trailer,
+ * or one that an older release made on a shared clone, so none is ever pushed. A commit stays when the clone's record of its own commits lists it, or when a sync held for an older store format named it, from its merge base to its head.
+ * The branch and the index move, while every file on disk stays as it is, to the newest commit along first parents from the branch's tip whose every commit that the upstream lacks stays,
+ * or, where none does, to the merge base of the branch and the upstream, or to the held head where the branch still holds it; it answers whether the branch moved,
+ * and the sync's next commit takes in the recorded own writes again and sets every other change of those commits aside as a difference that no record explains.
+ * Where the remote no longer holds the upstream branch, the commits that the store knows the remote's machines share stand in for it, and the branch moves back no further than the first of them along first parents.
+ * A branch with neither, or one that shares no commit with the upstream, is left as it is.
+ */
+async function takeOffHandCommits(base: string, run: any, remote: string) {
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!head.ok || !head.text) return false;
+  const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
+  const fetched = upstream.ok && upstream.text ? upstream.text : null;
+  const known = fetched ? [fetched] : await knownCommits(base, remote);
+  if (!known.length) return false;
+  let fallback: string | null = null;
+  if (fetched) {
+    const shared = await git(base, ["merge-base", head.text, fetched]);
+    if (!shared.ok || !shared.text) return false;
+    fallback = shared.text;
+  }
   const held = await readSyncNote(base, HELD_FILE);
   const heldHead = commitId(held?.head);
   const isAncestor = async (ancestor: string, of: string) => (await git(base, ["merge-base", "--is-ancestor", ancestor, of])).ok;
-  if (heldHead && heldHead !== target && await isAncestor(heldHead, head.text) && await isAncestor(target, heldHead)) target = heldHead;
-  if (target === head.text) return;
-  // The commits after the target, newest first, each with its Prism-Writes trailers' values; the listing stops at the first commit that carries no Prism-Writes: own trailer.
-  let found = false;
-  const listed = await gitRecords(base, ["log", "--no-show-signature", "--no-decorate", "--no-mailmap", "-z", "--format=%H %(trailers:key=Prism-Writes,valueonly,separator=%x2C,unfold)", "--stdin"], {
-    separator: 0, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 4096, input: `${head.text}\n^${target}\n${heldHead ? `^${heldHead}\n` : ""}`,
-    take: (record: Buffer) => {
-      const values = record.toString("utf8").trim().split(" ").slice(1).join(" ").split(",").map((value) => value.trim().toLowerCase());
-      if (values.includes("own")) return true;
-      found = true;
-      return false;
+  if (fallback && heldHead && heldHead !== fallback && await isAncestor(heldHead, head.text) && await isAncestor(fallback, heldHead)) fallback = heldHead;
+  const own = new Set(await readOwnCommits(base));
+  // The commits that the upstream lacks, parents first, each with its parents; a commit is taken off when it, or one of those that it holds, is neither listed nor named.
+  const parents = new Map<string, string[]>();
+  const off = new Set<string>();
+  const listed = await gitRecords(base, ["rev-list", "--topo-order", "--reverse", "--parents", "--stdin"], {
+    separator: 10, limit: historyRecordsMax(), maxBytes: historyBytesMax(), maxRecord: 4096, input: `${head.text}\n${known.map((commit) => `^${commit}\n`).join("")}${heldHead ? `^${heldHead}\n` : ""}`,
+    take: (line: Buffer) => {
+      const [commit, ...of] = line.toString("latin1").trim().split(" ");
+      parents.set(commit, of);
+      if (!own.has(commit) || of.some((parent) => off.has(parent))) off.add(commit);
+      return true;
     }
   });
-  if (!listed.ok) throw Object.assign(new Error(listed.stderr || "git log failed."), { git: listed });
-  // A listing past its bounds is a history that only commits made by hand grow so large, so the branch moves back as well.
-  if (!found && !listed.over && !listed.long) return;
+  if (!listed.ok) throw Object.assign(new Error(listed.stderr || "git rev-list failed."), { git: listed });
+  let target = fallback;
+  // A listing past its bounds is a history that only commits made by hand grow so large, so the branch moves back to the merge base.
+  if (!listed.over && !listed.long) {
+    if (!off.size) return false;
+    let commit: string | undefined = head.text;
+    for (; commit && parents.has(commit); commit = parents.get(commit)![0]) {
+      if (!off.has(commit)) { target = commit; break; }
+    }
+    // Without the upstream, the walk ends at the first commit along first parents that the remote's machines share.
+    if (!fallback && target === null) target = commit ?? null;
+  }
+  if (!target || target === head.text) return false;
   await moveBranch(base, target, head.text, "prism: take off commits made outside a sync");
   run.made = null;
+  await settleOwnCommits(base);
+  return true;
 }
 
 // The sync folder's record that a clone's files hold their blobs' bytes, which the line-ending migration writes once it has run.
@@ -1392,7 +1452,10 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
     const target = path.join(base, ...file.split("/"));
     const next = branch.has(file) ? branchBytes.get(file) : null;
     const bytes = diskBytes[index];
-    if (await outsideStore(base, file) || (branch.has(file) && !Buffer.isBuffer(next)) || !Buffer.isBuffer(bytes)) continue;
+    if (await outsideStore(base, file) || !Buffer.isBuffer(bytes)) continue;
+    // A branch's version above its kind's bound, as a commit made elsewhere leaves where the branch went back past the commits it took off, is never read:
+    // the disk keeps its file, the commit the branch's version, and the local version is held back, so a merge that replaces the file saves it as a conflict's local version.
+    if (branch.has(file) && !Buffer.isBuffer(next)) { if (overBytes(next)) run.heldBack.set(file, entry); continue; }
     if (cannot) { notSetAside.push({ path: file, reason: cannot }); run.heldBack.set(file, entry); continue; }
     await guarded(file, async () => {
       if (!(await holdsBlob(base, file, entry))) return;
@@ -1498,7 +1561,6 @@ const TOO_LONG = `its name holds more than ${STORE_NAME_BYTES_MAX} bytes or its 
 async function commitLocal(base: string, author: any, run: any) {
   run.pending = null;
   run.lockBusy = false;
-  await takeOffHandCommits(base, run);
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const previous = head.ok ? head.text : null;
   let branch;
@@ -1598,6 +1660,7 @@ async function commitLocal(base: string, author: any, run: any) {
       run.pending = { commit, from: previous, files: entries.size, entries };
       return false;
     }
+    await recordOwnCommit(base, commit);
     await moveBranch(base, commit, previous, message);
     // The commits that this sync made of this machine's changes one after another, which a stop at the bound on a store tree's files takes off together.
     run.made = previous && run.made?.to === previous ? { from: run.made.from, to: commit } : { from: previous, to: commit };
@@ -1885,6 +1948,7 @@ async function alignWithUpstream(base: string, author: any, head: any, theirs: a
   const entries = besides((await partition(mine)).shared, (await partition(upstream)).other);
   if (sameFiles(entries, mine)) return;
   const commit = (await required(base, [...author, "commit-tree", await writeTree(base, entries), "-p", head, "-m", "prism: keep the remote's files that Prism does not write", ...TRAILERS()])).text;
+  await recordOwnCommit(base, commit);
   await moveBranch(base, commit, head, "prism: sync records");
 }
 
@@ -2192,6 +2256,7 @@ async function sync(base: string, options: any) {
   const done = async (status: any) => {
     const holds = async (entry: any) => await outsideStore(base, entry.path).catch(() => true) ? diskHolds(base, entry) : ownWriteNeeded(base, entry, SETTINGS.applyLockMs);
     await settleOwnWriteRecords(base, [...run.ownWritesRead.values()], await committedState(base), holds);
+    await settleOwnCommits(base);
     return report(status);
   };
   // Records of own writes that this release cannot read, as a newer Prism may write, stop the sync before it commits, sets aside, merges, or pushes anything, and stay in place.
@@ -2215,18 +2280,22 @@ async function sync(base: string, options: any) {
   // it is no failure, so it ends as a sync that found another sync running does, writes no status, and the next sync, which the update's write schedules, tries again.
   const locked = () => ({ state: "skipped" });
   // A commit of its own comes first, holding only the files it names, and every other change of this machine follows in the sync's usual commit.
-  if (options.commit) {
-    run.own = { message: options.commit.message, files: new Set(options.commit.files) };
-    try { await commitLocal(base, author, run); }
-    finally { run.own = null; }
-    if (run.lockBusy) return locked();
-  }
-  await commitLocal(base, author, run);
+  const commitAll = async () => {
+    if (options.commit) {
+      run.own = { message: options.commit.message, files: new Set(options.commit.files) };
+      try { await commitLocal(base, author, run); }
+      finally { run.own = null; }
+      if (run.lockBusy) return;
+    }
+    await commitLocal(base, author, run);
+  };
+  await commitAll();
   if (run.unreadable) return unreadable(run.unreadable);
   if (run.lockBusy) return locked();
   let upstream = await upstreamOf(base);
-  // A branch whose tree a commit made by hand took past the files that a store's tree may hold is refused before it is merged or pushed, with the command that takes that commit off.
-  if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream?.remote ?? "origin", { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
+  // A branch whose tree a commit made by hand took past the files that a store's tree may hold is refused before it is merged or pushed, with the command that takes that commit off;
+  // with an upstream, the commit is first compared with the upstream that the fetch brings, which takes it off.
+  if (run.wideBranch && !upstream) return report({ state: "merge_failed", message: await wideBranchRefusal(base, "origin", { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
   // With no upstream to merge, the tree that a push would send is this machine's own, so changes that take it past the bound stop the sync.
   if (run.pending && !upstream) return stopped({ files: run.pending.files });
   if (!upstream && managed.has(base)) {
@@ -2243,10 +2312,17 @@ async function sync(base: string, options: any) {
     if (attempt > 1) await commitLocal(base, author, run);
     if (run.unreadable) return unreadable(run.unreadable);
     if (run.lockBusy) return locked();
-    if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream.remote, { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
     const fetched = await fetchRemote(base, upstream.remote);
     if (!fetched.ok) return report({ state: "fetch_failed", message: fetched.stderr, ...await counts(base) });
     lastFetch.set(base, Date.now());
+    // The branch is compared with the upstream as this fetch left it, before anything merges: a commit that it lacks and that no sync of this machine made is taken off,
+    // and the files of the commits taken off are committed again, this machine's recorded own writes as its change and every other change set aside.
+    if (await takeOffHandCommits(base, run, upstream.remote)) {
+      await commitAll();
+      if (run.unreadable) return unreadable(run.unreadable);
+      if (run.lockBusy) return locked();
+    }
+    if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream.remote, { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
     // An upstream of a store format newer than this process understands is merged by no sync of it: the branch keeps this machine's changes and nothing is pushed or changed on disk.
     const hold = await holdForFormat(base);
     if (hold) return report(hold);
@@ -2591,6 +2667,8 @@ async function merge(base: string, author: any, options: any, run: any, remote: 
   if (clash) return { failed: `The merge would hold ${describeUnsafeEntry({ path: clash[1], clash: clash[0] })}, so the store was left as it was. Remove or rename one of them.`, conflicts: [] };
   const tree = await writeTree(base, merged);
   const commit = (await required(base, [...author, "commit-tree", tree, "-p", head.text, "-p", theirs, "-m", `prism: merge records from ${(await git(base, ["rev-parse", "--abbrev-ref", "@{upstream}"])).text || "upstream"}`, ...TRAILERS()])).text;
+  // The merge is listed as this machine's own before any file is replaced, so a sync that stops before its push keeps it on the branch.
+  await recordOwnCommit(base, commit);
   // The files that this machine changed whose merged version is this machine's latest one, as one the upstream left as the base had it, or neither side's alone, which holds both sides' changes combined,
   // and those it removed that the merge leaves removed.
   run.reached = [...placed.local].filter(([file, entry]) => !sameEntry(placed.original.get(file), entry) && merged.has(file) && (sameEntry(merged.get(file), entry) || !sameEntry(merged.get(file), placed.upstream.get(file)))).map(([file]) => file)
@@ -3890,10 +3968,11 @@ async function apply(base: string, from: any, to: any, options: any, progress: a
               next.push(await blobOf(file, after.get(file)));
               continue;
             }
-            // The branch's version is read only within its bound, as every blob the sync reads is, and one above it, which only a commit made by hand puts on the branch, is refused by name.
-            const [bytes, expected] = await Promise.all([ownBytes(index, listings), blobOf(file, before.get(file))]);
-            // A file whose local version the sync withheld still holds that version, which the caller saved.
-            if (!sameBytes(bytes, expected) && !(held.has(file) && sameBytes(bytes, await blobOf(file, held.get(file))))) return false;
+            // A file whose local version the sync withheld still holds that version, which the caller saved, and the branch's version is then not read,
+            // since it can be above its bound where the branch went back past commits that it took off.
+            // Any other file holds the branch's version, which is read only within its bound, as every blob the sync reads is, and one above it, which only a commit made by hand puts on the branch, is refused by name.
+            const bytes = await ownBytes(index, listings);
+            if (!(held.has(file) && sameBytes(bytes, await blobOf(file, held.get(file)))) && !sameBytes(bytes, await blobOf(file, before.get(file)))) return false;
             next.push(await blobOf(file, after.get(file)));
           }
           // A comment that this machine wrote after the sync read its comment folders, as while the sync fetched or while an update held the artifact lock, is in neither commit,

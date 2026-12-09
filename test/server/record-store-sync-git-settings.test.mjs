@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -115,8 +116,15 @@ test("a replace ref that hides a link at the branch tip leaves the sync reading 
   assert.equal((await syncWith(storeA)).state, "ok", "every other machine keeps syncing");
 });
 
-// The trailer that every commit of a sync carries.
-const OWN = ["-m", "Prism-Writes: own"];
+// Name commits made by hand in the clone's record of the commits its own syncs made, in the shape a sync writes it, so they stand for sync commits whose objects the push check refuses:
+// the sync keeps them on the branch, since a trailer alone keeps no commit, and only the push check stands between them and the remote.
+function listOwn(store, ...commits) {
+  const record = path.join(store, ".prism-sync", "own-commits.json");
+  let listed = [];
+  try { listed = JSON.parse(readFileSync(record, "utf8")).commits ?? []; } catch {}
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, `${JSON.stringify({ schemaVersion: 1, commits: [...new Set([...listed, ...commits])] })}\n`);
+}
 
 test("a replace ref or a grafts file that hides a commit of the branch's history leaves the history check reading the real commits, so the push is refused", async (context) => {
   for (const hide of ["replace", "graft"]) {
@@ -124,11 +132,12 @@ test("a replace ref or a grafts file that hides a commit of the branch's history
     const before = git(remote, ["rev-parse", "main"]);
     const head = git(storeB, ["rev-parse", "HEAD"]);
     const blob = git(storeB, ["hash-object", "-w", "--stdin"], "notes\n");
-    // The commits claim with their trailer that a sync made them, so the sync keeps them on the branch and only the push check stands between them and the remote.
-    const holding = git(storeB, ["commit-tree", git(storeB, ["mktree"], `${git(storeB, ["ls-tree", "HEAD"])}\n040000 tree ${git(storeB, ["mktree"], `100644 blob ${blob}\t.GitAttributes\n`)}\tnotes\n`), "-p", head, "-m", "by hand", ...OWN]);
-    const tip = git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand", ...OWN]);
+    // The clone's record lists the commits, so the sync keeps them on the branch and only the push check stands between them and the remote.
+    const holding = git(storeB, ["commit-tree", git(storeB, ["mktree"], `${git(storeB, ["ls-tree", "HEAD"])}\n040000 tree ${git(storeB, ["mktree"], `100644 blob ${blob}\t.GitAttributes\n`)}\tnotes\n`), "-p", head, "-m", "by hand"]);
+    const tip = git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+    listOwn(storeB, holding, tip);
     git(storeB, ["update-ref", "HEAD", tip]);
-    if (hide === "replace") git(storeB, ["replace", tip, git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", head, "-m", "removed by hand", ...OWN])]);
+    if (hide === "replace") git(storeB, ["replace", tip, git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", head, "-m", "removed by hand"])]);
     else await writeFile(path.join(storeB, ".git", "info", "grafts"), `${tip} ${head}\n`);
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
     await takeHandChanges(storeB, ["roadmap.json"]);

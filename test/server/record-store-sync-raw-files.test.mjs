@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -244,13 +245,23 @@ test("a store file whose object Git's object check refuses is never committed, t
   assert.equal(remoteBytes(remote, ".gitattributes").toString(), "* -text\n");
 });
 
-test("a sync refuses to push a commit that claims a sync made it and whose objects Git's object check refuses, and names the file", async (context) => {
+// Name commits made by hand in the clone's record of the commits its own syncs made, in the shape a sync writes it, so they stand for sync commits whose objects the push check refuses:
+// the sync keeps them on the branch, since a trailer alone keeps no commit, and only the push check stands between them and the remote.
+function listOwn(store, ...commits) {
+  const record = path.join(store, ".prism-sync", "own-commits.json");
+  let listed = [];
+  try { listed = JSON.parse(readFileSync(record, "utf8")).commits ?? []; } catch {}
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, `${JSON.stringify({ schemaVersion: 1, commits: [...new Set([...listed, ...commits])] })}\n`);
+}
+
+test("a sync refuses to push a commit that the clone's record lists as a sync's own and whose objects Git's object check refuses, and names the file", async (context) => {
   const { parent, remote, storeB } = await stores(context);
   const before = git(remote, ["rev-parse", "main"]);
   await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
   git(storeB, ["add", ".gitattributes"]);
-  // The trailer that every commit of a sync carries keeps the commit on the branch, so only the push check stands between it and the remote.
-  git(storeB, ["commit", "-q", "-m", "by hand", "-m", "Prism-Writes: own"]);
+  git(storeB, ["commit", "-q", "-m", "by hand"]);
+  listOwn(storeB, git(storeB, ["rev-parse", "HEAD"]));
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.ok(status.message.includes("\".gitattributes\"") && status.message.includes("gitattributesLineLength"), status.message);
