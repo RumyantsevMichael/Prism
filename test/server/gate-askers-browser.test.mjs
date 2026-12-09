@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLAUDE_SESSION, MACHINE, askGate, askerFixture, askerServer, card } from "./fixtures/gate-askers.mjs";
-import { launch, openPage, reviewUrl, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { launch, openPage, reviewUrl, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §3, §4, §6.
 // Contract: docs/plans/late-gate-answers/slice.md clause 9.
 // The gate's card says who asked and in what state that session is, and how to reach an open session that no wait holds.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 
 test("clause 9: the card names the asker, its state chip, and how to reach an open session", { skip, timeout: 90000 }, async (t) => {
   const s = await askerFixture(t);

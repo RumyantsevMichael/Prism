@@ -1093,6 +1093,22 @@ export async function questionGatesOf(seen: any, scope: any, address: any, { who
   return gates.sort((left, right) => left.gate.askedAt < right.gate.askedAt ? -1 : left.gate.askedAt > right.gate.askedAt ? 1 : left.note < right.note ? -1 : left.note > right.note ? 1 : 0);
 }
 
+/** The question of an artifact's notes answered last by answer time, as { gate, version, at, by, choice, note }, with version the artifact's version it was asked on, or null when none was answered. */
+export async function lastAnsweredQuestion(seen: any, scope: any, address: any) {
+  let last: any = null;
+  for (const { model } of await questionModels(seen, scope, address)) {
+    const answer = buildNote(model, GONE).note.gate?.answer ?? null;
+    if (!answer || typeof answer.answeredAt !== "string" || (last && last.at >= answer.answeredAt)) continue;
+    last = { gate: model.gate.id, version: model.version, at: answer.answeredAt, by: answer.by ? { name: answer.by.name, host: answer.by.host ?? null } : null, choice: answer.choice ?? null, note: answer.note ?? null };
+  }
+  return last;
+}
+
+/** The text of one version of an artifact from the record store's history, or null when the history does not hold it or it is no UTF-8 text. */
+export async function historyText(seen: any, scope: any, address: any, version: string) {
+  return (await versionTextsOf(seen, artifactLocation(scope, address), new Set([version]))).get(version) ?? null;
+}
+
 /**
  * Record a person's answer to a question gate of an artifact's notes, or its withdrawal, while the caller holds the store's artifact lock:
  * an answer adds an answer file and a state file that marks the question's note addressed by the person who answered, and a withdrawal adds only an answer file with withdrawn true.

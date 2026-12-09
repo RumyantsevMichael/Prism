@@ -45,6 +45,10 @@ function withoutHidden(folder) {
   return kept;
 }
 
+// Nor does a test process or a server it starts take the host's harness sandbox for its own, so verification reads an unknown
+// sandbox unless a test states one.
+for (const name of ["PRISM_HARNESS_SANDBOX", "SANDBOX_RUNTIME", "CODEX_SANDBOX"]) delete process.env[name];
+
 const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
 if (!process.env.PRISM_TEST_PATH_GUARDED) {
   process.env[key] = (process.env[key] ?? "").split(path.delimiter).filter(Boolean).map(withoutHidden).filter(Boolean).join(path.delimiter);

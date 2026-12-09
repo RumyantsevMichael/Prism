@@ -7,6 +7,8 @@ import { INITIATIVE, launchFixture, waitFor } from "./fixtures/launched-sessions
 import { apply } from "./fixtures/acp-agents.mjs";
 import { geminiWithReplies } from "./fixtures/acp-replies.mjs";
 
+const posixAgent = process.platform === "win32" ? "the fake ACP agent and the dialogs are POSIX scripts" : false;
+
 // headless-run-questions §1 and §2: every launched run, its launch and each resume, is told at its start that no person reads its
 // messages: Claude Code and Codex through their own instruction channel while their prompt stays the orchestrate prompt, and an ACP
 // agent, which has no such channel, through one more text block of the prompt that Prism composes for it.
@@ -14,7 +16,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-l
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 const hosts = () => import("../../dist/server/session/launch-hosts.mjs");
 const sessions = () => import("../../dist/server/session/launched-sessions.mjs");
@@ -64,7 +65,7 @@ test("§2 Codex gets the note as developerInstructions of thread/start and threa
   assert.equal(JSON.stringify(turn).includes(LAUNCH_NOTE), false, "the note is not part of the prompt");
 });
 
-test("§2 a launched Claude Code run and its resume both start with the note", { skip: posixOnly }, async (t) => {
+test("§2 a launched Claude Code run and its resume both start with the note", async (t) => {
   const fixture = await launchFixture(t, { gates: true, plans: { claude: [{ hold: 50 }, { hold: 50 }] } });
   const LAUNCH_NOTE = await note();
   const { startLaunch, resumeLaunch, listLaunches } = await sessions();
@@ -79,7 +80,7 @@ test("§2 a launched Claude Code run and its resume both start with the note", {
   for (const run of fixture.runs("claude")) assert.equal(valueAfter(run.argv, "--append-system-prompt"), LAUNCH_NOTE);
 });
 
-test("§2 a launched Codex run starts its thread with the note", { skip: posixOnly }, async (t) => {
+test("§2 a launched Codex run starts its thread with the note", async (t) => {
   const fixture = await launchFixture(t, { gates: true, plans: { codex: [{ hold: 50 }] } });
   const LAUNCH_NOTE = await note();
   const { startLaunch } = await sessions();
@@ -89,7 +90,7 @@ test("§2 a launched Codex run starts its thread with the note", { skip: posixOn
   assert.equal(start.params.developerInstructions, LAUNCH_NOTE);
 });
 
-test("§2 a launched ACP agent's prompt ends with the note as a text block, in the launch and in the resume", { skip: posixOnly }, async (t) => {
+test("§2 a launched ACP agent's prompt ends with the note as a text block, in the launch and in the resume", { skip: posixAgent }, async (t) => {
   const s = await geminiWithReplies(t);
   const LAUNCH_NOTE = await note();
   const id = await s.launch();

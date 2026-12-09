@@ -98,7 +98,7 @@
   margin: 0 0 var(--prism-space-5);
 }
 
-/* The line above a store artifact's text: whether it changed since accepted, the button that shows the changes, and how they show. */
+/* The line above a store artifact's text: the version its marks compare with, when and by whom it was decided, the one button that shows the changes, and how they show. */
 .artifact-changes {
   display: flex;
   flex-wrap: wrap;
@@ -106,10 +106,167 @@
   gap: var(--prism-space-2) var(--prism-space-3);
   min-width: 0;
   margin: 0 0 var(--prism-space-3);
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-md);
+  background: var(--prism-color-sunken);
+  color: var(--prism-color-ink-muted);
 }
 
-.artifact-changes-notice {
-  margin: 0 0 var(--prism-space-3);
+.artifact-baseline-text {
+  flex: 1 1 16rem;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.artifact-baseline-text strong {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.artifact-baseline-quote,
+.artifact-baseline-notice {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The approval panel of a store document: each waiting approval's question beside its answer, stacked on a phone. */
+.document-approval {
+  display: block;
+  margin: 0 0 var(--prism-space-4);
+}
+
+.document-approval-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--prism-space-5);
+}
+
+.document-approval-body + .document-approval-body {
+  margin-top: var(--prism-space-4);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.document-approval-ask,
+.document-approval-answer {
+  display: grid;
+  align-content: start;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.document-approval-ask p {
+  margin: 0;
+}
+
+.document-approval-question {
+  color: var(--prism-color-ink-strong);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.document-approval-context {
+  overflow-wrap: anywhere;
+}
+
+/* The banner above a format migration's proposed file, which says it is not applied yet and holds the accept of Prism's recommendations. */
+.artifact-proposed {
+  display: block;
+  margin: 0 0 var(--prism-space-4);
+}
+
+.artifact-proposed-error {
+  margin: var(--prism-space-2) 0 0;
+  color: var(--prism-color-danger);
+  overflow-wrap: anywhere;
+}
+
+/* The Made from row in the page head of a file a format migration writes, and the Text moves to row of its source, each file a link. */
+.artifact-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--prism-space-1) var(--prism-space-3);
+  margin: var(--prism-space-2) 0 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Prism's question whether to remove a source file, below its page head. */
+.artifact-remove-source {
+  display: block;
+  margin: 0 0 var(--prism-space-4);
+}
+
+.artifact-remove-source-body {
+  display: grid;
+  gap: var(--prism-space-3);
+}
+
+/* A source file's text with no place in the new files, after its document, each statement with Prism's question about its home. */
+.artifact-leftovers {
+  display: grid;
+  gap: var(--prism-space-3);
+  margin: var(--prism-space-6) 0 0;
+  padding: var(--prism-space-4) 0 0;
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.artifact-leftovers > p {
+  margin: 0;
+}
+
+.artifact-leftovers-heading {
+  margin: 0;
+  color: var(--prism-color-ink-strong);
+  font-size: var(--prism-font-size-lg);
+  font-weight: var(--prism-font-weight-semibold);
+}
+
+.artifact-leftover {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.artifact-leftover-text {
+  margin: 0;
+  padding: var(--prism-space-2) var(--prism-space-3);
+  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-warning);
+  background: var(--prism-color-warning-soft);
+  color: var(--prism-color-ink);
+  overflow-wrap: anywhere;
+}
+
+/* The answer form of Prism's question note on a proposed file: the control, the hint, a refusal, and the send at the end. */
+.migration-answer {
+  display: grid;
+  gap: var(--prism-space-2);
+}
+
+.migration-answer-hint {
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+}
+
+.migration-answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--prism-space-2);
+}
+
+@media (max-width: 720px) {
+  .document-approval-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .artifact-diff-legend {

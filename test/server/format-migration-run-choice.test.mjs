@@ -6,7 +6,6 @@ import { entryFor, readRun, runCheckout, runFor, waitFor } from "./fixtures/form
 // A format migration run launches on the host and model that this computer chose for Prism's own runs, still read-only,
 // and on the first available host with its default model when the chosen host is not found.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const BROKEN = { ...CONFORMING, [PATHS.requirements]: REQUIREMENT.replace('<a id="2"></a>\n', "") };
 
 // Stores the computer's choice for Prism's own runs in the stub hosts' review app folder, as Settings does.
@@ -20,7 +19,7 @@ const running = (call, run) => waitFor(async () => {
   return record.status === "running" ? record : null;
 }, { what: `the run ${run} to run` });
 
-test("a run launches Codex with the model chosen for Prism's runs, though Claude Code comes first, and its thread stays read-only", { skip: posixOnly }, async (context) => {
+test("a run launches Codex with the model chosen for Prism's runs, though Claude Code comes first, and its thread stays read-only", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude", "codex"] });
   await choose(hosts, { host: "codex", model: "gpt-5.5", effort: "low" });
   const run = await runFor(call, PATHS.requirements);
@@ -37,7 +36,7 @@ test("a run launches Codex with the model chosen for Prism's runs, though Claude
   assert.deepEqual(turn.params.input, [{ type: "text", text: `$prism:migrate-artifact ${run}` }]);
 });
 
-test("a run launches Claude Code with --model of the choice and no built-in tool", { skip: posixOnly }, async (context) => {
+test("a run launches Claude Code with --model of the choice and no built-in tool", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude", "codex"] });
   await choose(hosts, { host: "claude-code", model: "opus" });
   const run = await runFor(call, PATHS.requirements);
@@ -48,7 +47,7 @@ test("a run launches Claude Code with --model of the choice and no built-in tool
   assert.equal(started.argv[started.argv.indexOf("--tools") + 1], "");
 });
 
-test("a chosen host that is not found leaves the run on the first available host with its default model, and the run says why", { skip: posixOnly }, async (context) => {
+test("a chosen host that is not found leaves the run on the first available host with its default model, and the run says why", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude"] });
   await choose(hosts, { host: "codex", model: "gpt-5.5" });
   const run = await runFor(call, PATHS.requirements);
@@ -60,7 +59,7 @@ test("a chosen host that is not found leaves the run on the first available host
   assert.match(entry.migration.reason, /^Codex, chosen for Prism's own runs, was not found: .+\. Claude Code runs it with its default model\.$/);
 });
 
-test("a choice that cannot be read leaves the run on the first available host, and the run says why", { skip: posixOnly }, async (context) => {
+test("a choice that cannot be read leaves the run on the first available host, and the run says why", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude"] });
   const { mkdir, writeFile } = await import("node:fs/promises");
   await mkdir(hosts.app, { recursive: true });
@@ -70,7 +69,7 @@ test("a choice that cannot be read leaves the run on the first available host, a
   assert.equal((await entryFor(call, PATHS.requirements)).migration.reason, "The choice for Prism's own runs could not be read, so the first available host runs it with its default model.");
 });
 
-test("a run on the chosen host records no reason", { skip: posixOnly }, async (context) => {
+test("a run on the chosen host records no reason", async (context) => {
   const { call, hosts } = await runCheckout(context, BROKEN, { hosts: ["claude"] });
   await choose(hosts, { host: "claude-code" });
   const run = await runFor(call, PATHS.requirements);

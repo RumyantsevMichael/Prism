@@ -3,14 +3,14 @@
 // The claude stub answers `claude agents --json` and `claude -p <text> --cloud <id>` from plan files and runs every other
 // command as the launched-session stub, so no test starts a real Claude Code or Codex.
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./isolated-env.mjs";
-import { INITIATIVE, launchFixture } from "./launched-sessions.mjs";
+import { INITIATIVE, launchFixture, stubScript, writeStub } from "./launched-sessions.mjs";
 import { actionOf, apply, get, listing, pageSession, startActionReview } from "./review-actions.mjs";
 import { defer } from "./teardown.mjs";
 
@@ -82,9 +82,8 @@ export async function askerFixture(context, { hosts = ["claude", "codex"], dialo
   const fixture = await launchFixture(context, { hosts, dialog, plans, gates: false });
   const scratch = path.dirname(fixture.app);
   if (hosts.includes("claude")) {
-    await rename(path.join(fixture.bin, "claude"), path.join(fixture.bin, "claude-session"));
-    await writeFile(path.join(fixture.bin, "claude"), WRAPPER);
-    chmodSync(path.join(fixture.bin, "claude"), 0o755);
+    await rename(stubScript(fixture.bin, "claude"), path.join(fixture.bin, "claude-session"));
+    await writeStub(fixture.bin, "claude", WRAPPER);
   }
   const askerLog = path.join(scratch, "asker-stub.jsonl");
   const agentsFile = path.join(scratch, "agents-plan.json");

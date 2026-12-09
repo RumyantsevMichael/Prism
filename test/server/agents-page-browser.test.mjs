@@ -14,7 +14,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-a
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const skipHere = skip || (process.platform === "win32" ? "the stub hosts are POSIX scripts" : false);
 const SUBTITLE = "Every agent working on this workspace, and every session launched on this computer.";
 
 async function busy(t) {
@@ -61,7 +60,7 @@ const cellOf = (page, id, index) => row(page, id).locator(":scope > .prism-lib-c
 const groups = (page) => page.locator("prism-lib-table .prism-lib-group-name").evaluateAll((items) => items.filter((item) => item.getClientRects().length).map((item) => item.innerText.replace(/\s+/g, " ").trim()));
 const shownRef = (page) => page.evaluate(() => new URL(location.href).searchParams.get("artifact"));
 
-test("§20 the Agents page has its title and lead, the old Launched sessions address opens it, and the Jump palette lists it", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§20 the Agents page has its title and lead, the old Launched sessions address opens it, and the Jump palette lists it", { skip, timeout: 120000 }, async (t) => {
   const s = await agentsProject(t, {});
   const browser = await launchBrowser(t);
   for (const ref of ["agents", "launches"]) {
@@ -87,7 +86,7 @@ test("§20 the Agents page has its title and lead, the old Launched sessions add
   assert.equal(await palette.getByRole("option", { name: /^Launched sessions/ }).count(), 0, "the palette no longer lists Launched sessions");
 });
 
-test("§21 §22 the table groups the agents in order, and Show narrows it to one group, also from its address", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§21 §22 the table groups the agents in order, and Show narrows it to one group, also from its address", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   const show = page.getByRole("radiogroup", { name: "Show", exact: true });
@@ -113,7 +112,7 @@ test("§21 §22 the table groups the agents in order, and Show narrows it to one
   assert.deepEqual(page.errors, []);
 });
 
-test("§23 each row shows the agent, its harness and model, what it works on, its state, its time, and its one action", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§23 each row shows the agent, its harness and model, what it works on, its state, its time, and its one action", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open();
   await row(page, `claim:${INITIATIVE}/naming`).waitFor();
@@ -149,7 +148,7 @@ test("§23 each row shows the agent, its harness and model, what it works on, it
   assert.deepEqual(page.errors, []);
 });
 
-test("§24 §25 a launched session keeps its start, running time, exit status, terminal command, and actions in its row", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§24 §25 a launched session keeps its start, running time, exit status, terminal command, and actions in its row", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open("agents", { write: true });
   const failedRow = row(page, `launch:${s.failed}`);
@@ -184,7 +183,7 @@ test("§24 §25 a launched session keeps its start, running time, exit status, t
   assert.deepEqual(page.errors, []);
 });
 
-test("§26 §20 a tab that can only read says so, offers no stop, still opens the waited question, and the initiative page leads to Agents", { skip: skipHere, timeout: 120000 }, async (t) => {
+test("§26 §20 a tab that can only read says so, offers no stop, still opens the waited question, and the initiative page leads to Agents", { skip, timeout: 120000 }, async (t) => {
   const s = await busy(t);
   const page = await s.open("agents");
   await row(page, `launch:${s.running}`).waitFor();

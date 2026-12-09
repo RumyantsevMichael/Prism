@@ -12,7 +12,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-r
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 const sessions = () => import("../../dist/server/session/launched-sessions.mjs");
 const records = () => import("../../dist/server/session/launch-records.mjs");
@@ -58,7 +57,7 @@ async function holdLock(file) {
 }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("a run that starts while the result check records the no-result gate leaves no pending no-result gate", { skip: posixOnly }, async (t) => {
+test("a run that starts while the result check records the no-result gate leaves no pending no-result gate", async (t) => {
   const { fixture, id, token } = await endedLaunch(t, [{ hold: 50 }, { hold: "forever" }]);
   const { resumeLaunch, settleRunResult } = await sessions();
   // The coordination state's lock holds the check between its first read of the launch and the write of the gate.
@@ -84,7 +83,7 @@ test("a run that starts while the result check records the no-result gate leaves
   assert.equal((await viewOf(fixture, id)).state, "running");
 });
 
-test("no view shows the session waiting on a no-result gate that the launch marked", { skip: posixOnly }, async (t) => {
+test("no view shows the session waiting on a no-result gate that the launch marked", async (t) => {
   const { fixture, id, record, token, firstGate } = await endedLaunch(t, [{ hold: 50 }]);
   const { settleRunResult } = await sessions();
   const { noticeDirectory } = await import("../../dist/server/workflow/change-notices.mjs");

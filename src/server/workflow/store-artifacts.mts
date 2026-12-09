@@ -4,13 +4,14 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { answerQuestionGate, applyNoteOperations, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf } from "./artifact-notes.mjs";
+import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
-import { acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
+import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
+import { migrationSources, proposedFile, sourceQuestions } from "./proposed-files.mjs";
 import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
@@ -952,9 +953,12 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     }
   };
   // Each artifact's notes move and go with it in the same update too, each change file with its bytes as they are, since a note records the location it was written at.
-  const takeNotes = async (scope: any, address: any, file: string) => {
+  // A note whose first change was written on one of the kept versions stays where it is.
+  const takeNotes = async (scope: any, address: any, file: string, keep: string[] = []) => {
     const files = await noteFilesOf(seen, scope, address);
+    const kept = keptNotes(files, keep);
     for (const entry of files) {
+      if (kept.has(entry.relative.split("/")[0])) continue;
       if (!original.has(entry.target)) original.set(entry.target, { version: "held" });
       state.set(entry.target, null);
       names.set(entry.target, file);
@@ -1049,7 +1053,8 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
       }
       // A created artifact never shows a comment made on an earlier artifact at its path, such as one a sync brought after another machine removed that artifact.
       const removed = current === null ? await takeComments(scope, address, file) : [];
-      if (current === null) await takeNotes(scope, address, file);
+      // A format migration's apply that creates its target keeps the notes people wrote on the proposed versions it names, and those alone.
+      if (current === null) await takeNotes(scope, address, file, operation.keepNotes ?? []);
       // A moved checkout file keeps its exact bytes, which need not be text.
       const next = operation.bytes ?? Buffer.from(operation.content, "utf8");
       state.set(target, stored(next));
@@ -1127,6 +1132,8 @@ async function applyOperations(seenStore: any, checked: any, { held = null, note
     } else if (operation.op === "answer_approval") {
       const status = await statusOf(source.scope, address);
       const answered = answerApproval(address.kind, file, status.record, { ...operation.answer, version: source.record.version, text: decode(contentOf(file, source.record), file) });
+      // The version the person answered is kept by its hash, as an accepted version is, so the file's page compares a later version with it in a store without history.
+      await keepAccepted(file, contentOf(file, source.record));
       let record = answered.record;
       let version = source.record.version;
       if (answered.text !== null) {
@@ -1470,6 +1477,9 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
     const seen = await seenScopes(projectRoot);
     const held = await holders(seen, address, scopesFor(seen, address.kind, null));
     if (held.length > 1) throw ambiguous(normalized, held);
+    // While a format migration run asks, the page of a file it writes shows the proposed file, also before the file exists.
+    const proposal = await proposedFile(projectRoot, normalized, held.length ? { scope: held[0].scope } : {});
+    if (proposal) return reviewedProposal(projectRoot, seen, address, normalized, held[0] ?? null, proposal, { commentOffset, noteOffset });
     if (!held.length) return null;
     const [{ scope, target, record }] = held;
     const modifiedAt = (await lstat(target).catch(() => null))?.mtimeMs ?? null;
@@ -1482,10 +1492,96 @@ export async function reviewStoreArtifact(projectRoot: string, file: string, { c
       changed: acceptedVersion !== record.version,
       // The format migration run that recorded the accepted version, so the page says that Prism migrated the file.
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
+      baseline: await changeBaseline(seen, scope, address, normalized, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
+      ...(await migrationLinks(projectRoot, seen, normalized, scope)),
       ...(await listComments(seen, scope, address, commentOffset)),
       ...(await reviewedNotes(seen, scope, address, normalized, record, noteOffset))
     };
   });
+}
+
+/**
+ * What a store artifact's page shows of the format migrations that wrote it or moved its text out: sources, the files it was made from as migrationSources lists them,
+ * each with its location below artifacts/, or null for a checkout file, and sourceOf, the leftovers and removal question of a migration whose source it is, as sourceQuestions answers, or null.
+ */
+async function migrationLinks(projectRoot: string, seen: any, name: string, scope: any) {
+  const located = (entry: any) => {
+    const address = entry.scope ? artifactAddress(seen.kinds, entry.path) : null;
+    return { ...entry, location: address ? artifactLocation(entry.scope, address) : null };
+  };
+  const [sources, sourceOf] = await Promise.all([
+    migrationSources(projectRoot, name, { scope }).catch(() => []),
+    sourceQuestions(projectRoot, name, { scope }).catch(() => null)
+  ]);
+  return { sources: sources.map(located), sourceOf: sourceOf ? { ...sourceOf, targets: sourceOf.targets.map(located) } : null };
+}
+
+/**
+ * What the review browser shows of a file that an asking format migration run proposes, as reviewStoreArtifact answers for a stored one:
+ * the proposed text with its version, blocks, and notes in place of the stored ones, compared with the source as the migration read it,
+ * and proposed { run, migration, version, proposedAt, source, points, open }; the stored artifact, when the target holds one, keeps its acceptance and comments.
+ */
+async function reviewedProposal(projectRoot: string, seen: any, address: any, name: string, stored: any, proposal: any, { commentOffset, noteOffset }: { commentOffset: number; noteOffset: number }) {
+  const scope = stored?.scope ?? seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  const bytes = Buffer.from(proposal.content, "utf8");
+  const record = { version: proposal.version };
+  let acceptance: any = { accepted: null, changed: true, acceptedFrom: null };
+  let modifiedAt = null;
+  if (stored) {
+    modifiedAt = (await lstat(stored.target).catch(() => null))?.mtimeMs ?? null;
+    const status = await withMovedAcceptance(seen, scope, address, name, await statusRecordOf(seen, scope, address), contentOf(name, stored.record));
+    const { acceptedVersion } = status;
+    const acceptedText = acceptedVersion === null ? null : await acceptedBytes(seen, name, acceptedVersion).then((kept) => artifactText(kept), () => null);
+    acceptance = {
+      accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
+      changed: acceptedVersion !== proposal.version,
+      acceptedFrom: statusFields(address.kind, status, stored.record.version).acceptedFrom ?? null
+    };
+  }
+  // The proposed file compares with its source as the migration read it, which the run keeps; a run that kept no source text compares with nothing it can show.
+  const held = typeof proposal.sourceText === "string";
+  const baseline = { kind: "source", version: held ? proposal.sourceVersion : null, content: held ? proposal.sourceText : null, at: proposal.proposedAt, by: null, gate: null, held, source: proposal.source };
+  const { content: _content, sourceText: _sourceText, sourceVersion: _sourceVersion, target: _target, ...proposed } = proposal;
+  return {
+    path: name, scope, bytes, version: proposal.version, modifiedAt, ...acceptance, baseline, approvals: [], proposed,
+    ...(await migrationLinks(projectRoot, seen, name, scope)),
+    ...(stored ? await listComments(seen, scope, address, commentOffset) : { comments: [], totalComments: 0, nextCommentOffset: null }),
+    ...(await listNotes(seen, scope, address, { name, content: proposal.content, version: record.version }, noteOffset, { first: 1, last: Infinity }, { whole: true }))
+  };
+}
+
+const NO_BASELINE = Object.freeze({ kind: "none", version: null, content: null, at: null, by: null, gate: null, held: false });
+
+/**
+ * The version a reader last decided on, which the review app compares an artifact with: { kind, version, content, at, by, gate, held }.
+ * kind is accepted while the artifact has an accepted version, otherwise answered while a person answered an approval gate or a question note's gate of it on some version,
+ * the one answered last by answer time, with its choice and note, otherwise none, whose other fields are null.
+ * content is the version's text, held whether the record store still holds it: the accepted or answered bytes kept by their hash, the store's history, or the current bytes when they are that version.
+ */
+async function changeBaseline(seen: any, scope: any, address: any, name: string, status: any, record: any, acceptedText: string | null) {
+  const current = Buffer.from(contentOf(name, record)).toString("utf8");
+  const textOf = async (version: string) => {
+    if (version === record.version) return current;
+    const kept = await acceptedBytes(seen, name, version).then((bytes) => artifactText(bytes), () => null);
+    return kept ?? await historyText(seen, scope, address, version).catch(() => null);
+  };
+  if (status.acceptedVersion !== null) {
+    const content = acceptedText ?? await textOf(status.acceptedVersion);
+    const { at, by } = acceptanceOf(status)!;
+    return { kind: "accepted", version: status.acceptedVersion, content, at, by, gate: null, held: content !== null };
+  }
+  const approval = lastAnsweredApproval(status);
+  const question = await lastAnsweredQuestion(seen, scope, address).catch(() => null);
+  const answered = approval && question ? (question.at > approval.at ? { ...question, choice: "answered" } : approval) : approval ?? (question ? { ...question, choice: "answered" } : null);
+  if (!answered) return { ...NO_BASELINE };
+  const content = await textOf(answered.version);
+  return { kind: "answered", version: answered.version, content, at: answered.at, by: answered.by, gate: answered.gate, held: content !== null, choice: answered.choice, note: answered.note };
+}
+
+/** The pending approval gates of an artifact as its page offers them: { id, status, question, context, askedAt, version, changed }, changed whether the artifact changed since the gate asked. */
+function pendingApprovals(status: any, record: any) {
+  return status.pending.map((gate: any) => ({ id: gate.id, status: gate.status, question: gate.question, context: gate.context ?? null, askedAt: gate.askedAt ?? null, version: gate.version, changed: gate.version !== record.version }));
 }
 
 /**
@@ -1519,14 +1615,32 @@ export async function workspaceArtifacts(projectRoot: string) {
 
 // The artifact at a location below artifacts/ of a scope the store holds, as { scope, address, target, record }, or null when the location names no stored artifact.
 async function atLocation(seen: any, location: any) {
+  const placed = await placeAt(seen, location);
+  return placed?.record ? { ...placed, record: placed.record } : null;
+}
+
+// The scope, address, and file of a location below artifacts/ of a seen scope, with record null when the store holds no artifact there, or null for a malformed location or an unseen scope.
+async function placeAt(seen: any, location: any) {
   const found = typeof location === "string" ? locationArtifact(location) : null;
   if (!found || location.split("/").some((name: string) => !wellFormedName(name))) return null;
   const scope = seen.all.find((candidate: any) => candidate.label === found.scope.label);
   if (!scope) return null;
   const address = { kind: found.kind, rest: found.rest };
   const target = await resolveArtifactFile(seen, location);
-  const record = await readStored(target, seen.base);
-  return record === null ? null : { scope, address, target, record };
+  return { scope, address, target, record: await readStored(target, seen.base) };
+}
+
+/**
+ * The proposed file that the page of an artifact in a scope shows while a format migration run asks, as proposedFile answers, or null:
+ * a held artifact shows the proposal of a migration that writes it in its scope, and a file the store does not hold yet the one that reviewStoreArtifact places in that scope.
+ */
+async function proposalIn(projectRoot: string, seen: any, scope: any, address: any, held: boolean) {
+  const file = checkoutPath(seen.kinds, address);
+  if (file === null) return null;
+  const proposal = await proposedFile(projectRoot, file, held ? { scope } : {}).catch(() => null);
+  if (!proposal || held) return proposal;
+  const placed = seen.all.find((candidate: any) => candidate.label === proposal.target.scope?.label) ?? scopesFor(seen, address.kind, null)[0];
+  return placed?.label === scope.label ? proposal : null;
 }
 
 /**
@@ -1550,6 +1664,8 @@ export async function reviewStoreArtifactAt(projectRoot: string, location: any, 
       accepted: acceptedVersion === null ? null : { version: acceptedVersion, content: acceptedText },
       changed: acceptedVersion !== record.version,
       acceptedFrom: statusFields(address.kind, status, record.version).acceptedFrom ?? null,
+      baseline: await changeBaseline(seen, scope, address, file ?? location, status, record, acceptedText),
+      approvals: pendingApprovals(status, record),
       ...(await listComments(seen, scope, address, commentOffset)),
       ...(await reviewedNotes(seen, scope, address, file ?? location, record, noteOffset))
     };
@@ -1583,9 +1699,13 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     if (typeof file === "string" && normalizeArtifactPath(file) === file) {
       const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
       const location = seen && belowScope(seen, label, file);
-      const held = location && await atLocation(seen, location);
+      const placed = location && await placeAt(seen, location);
       // The location names its own scope, so a target names it only under that scope's label, and an artifact has one comment target.
-      if (held && held.scope.label === label) return { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version };
+      // While a format migration run proposes the file, its version is the proposed one, which a note on its page is written on.
+      if (placed && placed.scope.label === label) {
+        const proposal = await proposalIn(projectRoot, seen, placed.scope, placed.address, placed.record !== null);
+        if (placed.record || proposal) return { path: checkoutPath(seen.kinds, placed.address), location, scope: placed.scope, kind: placed.address.kind, version: proposal?.version ?? placed.record!.version };
+      }
     }
     let checked;
     try { checked = await ownArtifact(projectRoot, file); }
@@ -1595,7 +1715,8 @@ export async function storeArtifactTarget(projectRoot: string, label: string, fi
     const scope = labeledScope(seen, label);
     if (!scope || !kindInScope(checked.address.kind, scope)) return null;
     const [held] = await holders(seen, checked.address, [scope]);
-    return held ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: held.record.version } : null;
+    const proposal = await proposalIn(projectRoot, seen, scope, checked.address, Boolean(held));
+    return held || proposal ? { path: checked.file, location: artifactLocation(scope, checked.address), scope, kind: checked.address.kind, version: proposal?.version ?? held.record.version } : null;
   });
 }
 
@@ -1637,12 +1758,15 @@ export async function storeNoteTarget(projectRoot: string, label: string, below:
   return refusing(async () => {
     const seen = await seenScopes(projectRoot).catch((error) => { if (error?.code === "store_not_configured") return null; throw error; });
     const location = seen && belowScope(seen, label, below);
-    const held = location && await atLocation(seen, location);
+    const held = location && await placeAt(seen, location);
     if (!held || held.scope.label !== label) return null;
+    // While a format migration run proposes the file, its notes are read on the proposed version, as applyPersonNote changes them, also before the file exists.
+    const proposal = await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null);
+    if (!held.record && !proposal) return null;
     const name = checkoutPath(seen.kinds, held.address) ?? location;
-    const artifact = { name, content: Buffer.from(contentOf(name, held.record)).toString("utf8"), version: held.record.version };
+    const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: Buffer.from(contentOf(name, held.record!)).toString("utf8"), version: held.record!.version };
     const found = await noteOf(seen, held.scope, held.address, artifact, id);
-    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: held.record.version, ...found } : null;
+    return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: artifact.version, ...found } : null;
   });
 }
 
@@ -1656,11 +1780,14 @@ export async function applyPersonNote(projectRoot: string, { location, label, ve
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     return withArtifactStoreLock(seen, async () => {
-      const held = await atLocation(seen, location);
-      if (!held || held.scope.label !== label) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
+      const held = await placeAt(seen, location);
+      // While a format migration run proposes the file, a note is written on the proposed text and its version, which the page shows, also before the file exists,
+      // so it is a note of the migrated artifact from the start and places by its block's text once the migration applies.
+      const proposal = held && held.scope.label === label ? await proposalIn(projectRoot, seen, held.scope, held.address, held.record !== null) : null;
+      if (!held || held.scope.label !== label || (!held.record && !proposal)) throw fail("artifact_not_found", `No scope of the record store holds the artifact at ${location}.`);
       const name = checkoutPath(seen.kinds, held.address) ?? location;
-      const artifact = { name, content: decode(contentOf(name, held.record), name), version: held.record.version };
-      if (version !== null && held.record.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: held.record.version });
+      const artifact = proposal ? { name, content: proposal.content, version: proposal.version } : { name, content: decode(contentOf(name, held.record!), name), version: held.record!.version };
+      if (version !== null && artifact.version !== version) throw fail("version_conflict", `${name} changed since the page read it.`, { version: artifact.version });
       if (operation.note !== undefined) {
         const current = await noteOf(seen, held.scope, held.address, artifact, operation.note);
         if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
@@ -1726,11 +1853,24 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       const candidates = (given ? [scopeOf(seen, given)] : seen.all).filter((scope: any) => kindInScope(address.kind, scope));
       const held = await holders(seen, address, candidates);
       if (held.length > 1) throw ambiguous(file, held);
-      if (held.length === 0) throw notFound(file);
-      const [{ scope, record }] = held;
-      const content = decode(contentOf(file, record), file);
+      let scope, artifact;
+      if (held.length) {
+        const [{ scope: holder, record }] = held;
+        scope = holder;
+        artifact = { name: file, content: decode(contentOf(file, record), file), version: record.version };
+      } else {
+        // A file the store does not hold yet takes notes on its proposed version while a format migration run proposes it, as the review app writes them on its page.
+        const proposed = [];
+        for (const candidate of candidates) {
+          const proposal = await proposalIn(input.projectRoot, seen, candidate, address, false);
+          if (proposal) proposed.push({ scope: candidate, proposal });
+        }
+        if (proposed.length !== 1) throw notFound(file);
+        scope = proposed[0].scope;
+        artifact = { name: file, content: proposed[0].proposal.content, version: proposed[0].proposal.version };
+      }
       const initiative = typeof input.initiative === "string" ? input.initiative : null;
-      const applied = await applyNoteOperations(seen, scope, address, { name: file, content, version: record.version }, input.operations, { author, itemExists, initiative });
+      const applied = await applyNoteOperations(seen, scope, address, artifact, input.operations, { author, itemExists, initiative });
       // The session that wrote is recorded as the asker of its notes, so the review app that a person's reply to it reaches can tell how to continue it.
       if (author?.type === "agent") {
         const { recordNoteSession } = await import("./note-deliveries.mjs");
@@ -2801,15 +2941,31 @@ export async function applyStoreRun(projectRoot: any, { writes, removes = [], ap
     const { config, kinds } = await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
     const operations = [
-      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom })),
+      ...writes.map((target: any) => ({ op: "write", path: target.path, content: target.content, expectedVersion: target.expectedVersion, ...scopeFieldsOf(target.scope), ...(target.expectedVersion === null && target.status ? { writtenStatus: target.status } : {}), acceptedFrom, ...(target.keepNotes?.length ? { keepNotes: target.keepNotes } : {}) })),
       ...removes.map((source: any) => ({ op: "remove", path: source.path, expectedVersion: source.expectedVersion, ...scopeFieldsOf(source.scope) }))
     ];
     const checked = operations.map((operation) => {
-      const { writtenStatus, acceptedFrom: from, ...plain } = operation;
+      const { writtenStatus, acceptedFrom: from, keepNotes, ...plain } = operation;
       return { ...checkOperation(config, kinds, plain), operation };
     });
     return withArtifactStoreLock(seen, () => applyOperations(seen, checked, { noteWrites: true, formatCheck: { unknownAside: false, appliedMigration } }));
   });
+}
+
+// The ids of the notes among a notes folder's files whose first change is a note written on one of the given versions.
+function keptNotes(files: any[], versions: string[]) {
+  const kept = new Set<string>();
+  if (!versions.length) return kept;
+  const first = new Map<string, any>();
+  for (const entry of files) {
+    const [note, name] = entry.relative.split("/");
+    if (!first.has(note) || name < first.get(note).name) first.set(note, { name, bytes: entry.bytes });
+  }
+  for (const [note, { name, bytes }] of first) {
+    const change = storedChange(name, bytes);
+    if (change?.kind === "note" && versions.includes(change.version)) kept.add(note);
+  }
+  return kept;
 }
 
 /** The store's base folder, where a sync of its records runs, and whether it syncs, in a project with a record store; null without one. */

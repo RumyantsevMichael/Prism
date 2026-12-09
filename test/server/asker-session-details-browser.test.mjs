@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { CLOUD_ENV, CLOUD_SESSION, LOCAL_ENV, MACHINE, askedGate, card } from "./fixtures/answer-continues.mjs";
-import { escapes, launch, openPage, ROOT, reviewUrl, serveProject, skip as noBrowser, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
+import { escapes, launch, openPage, ROOT, reviewUrl, serveProject, skip, useAppDirectory, waitForView } from "./fixtures/kit-browser.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/late-gate-answers.md §48, §50.
@@ -13,7 +13,6 @@ import { repainted, settled } from "./fixtures/wait.mjs";
 // The Asked by chip is a quiet kit button that opens a popover with the asking session's harness, computer, checkout, and time,
 // and for a cloud asker a link that opens its cloud session; the tooltip of a cloud asker whose account is unknown says what an answer does.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const NAME = `Claude Code on ${MACHINE}`;
 const SESSION_URL = `https://claude.ai/code/session_${CLOUD_SESSION.slice("cse_".length)}`;
 const UNVERIFIED_TIP = "Prism knows this cloud session but not which Claude account started it, because an older Prism asked this question. Your answer tries to wake it from this computer. If another account owns it, Claude Code refuses and the card says so. You can always open it from the link.";
@@ -162,7 +161,7 @@ async function catalog(context, viewport = { width: 1280, height: 800 }) {
   return page;
 }
 
-test("clause 6: the kit registers prism-facts in light DOM with its catalog entry and a specimen per state", { skip: noBrowser, timeout: 120000 }, async (t) => {
+test("clause 6: the kit registers prism-facts in light DOM with its catalog entry and a specimen per state", { skip, timeout: 120000 }, async (t) => {
   const kit = await import(pathToFileURL(path.join(ROOT, "dist/server/review/public/kit/kit.js")).href);
   const element = kit.KIT_ELEMENTS.find((item) => item.tag === "prism-facts");
   assert.ok(element, "KIT_ELEMENTS lists prism-facts");
@@ -175,7 +174,7 @@ test("clause 6: the kit registers prism-facts in light DOM with its catalog entr
   assert.equal(await page.evaluate(() => Boolean(document.querySelector('[data-catalog-entry="prism-facts"] prism-facts').shadowRoot)), false, "it renders in light DOM");
 });
 
-test("clause 6: prism-facts sets each term beside its value, and a long value wraps inside it", { skip: noBrowser, timeout: 120000 }, async (t) => {
+test("clause 6: prism-facts sets each term beside its value, and a long value wraps inside it", { skip, timeout: 120000 }, async (t) => {
   const page = await catalog(t, { width: 390, height: 800 });
   await page.evaluate(() => {
     const region = document.createElement("div");

@@ -5,11 +5,10 @@ import { INITIATIVE, actionOf, apply, listing, runOptionsReview } from "./fixtur
 // A models change checks its values once on the state as read and again under the state lock; the second check reuses the first
 // check's host reads, so no host process starts while the lock is held, even for a report that Prism does not keep.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const TARGET = `initiative:${INITIATIVE}`;
 const KINDS = ["coordinator", "designImplementation", "codeReview", "securityReview", "gateSummary"];
 
-test("a models change reads its host once, also when the host's report is not kept", { skip: posixOnly }, async (t) => {
+test("a models change reads its host once, also when the host's report is not kept", async (t) => {
   const s = await runOptionsReview(t);
   const catalog = await s.readCatalog();
   // A refused model list leaves the report unkept, so only the apply's own reader can spare the check under the lock a second read.
