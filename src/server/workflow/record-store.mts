@@ -1069,6 +1069,7 @@ export async function artifactsInCheckout(projectRootPath: string) {
 async function storedFrozenTests(store: RecordStore) {
   const tests = new Set();
   let names: any[] = [];
+  await checkListedFolder(store, path.join(store.base, "initiatives"));
   try { names = (await readdir(path.join(store.base, "initiatives"), { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name); }
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
   for (const name of names) {
@@ -1357,16 +1358,26 @@ export async function listRecordEntries(projectRootPath: string, key: any, { max
   return entries;
 }
 
-async function directoryNames(target: string) {
+// The folder names a store listing takes from target, after the folder checks a record read makes, so a listing never names what a linked folder outside holds:
+// in an external store no folder from the store down to target may be a link, and in either kind of store target itself must resolve inside the folder no record leaves.
+// A write that removes what it lists checks every folder again, as every write does.
+async function directoryNames(store: RecordStore, target: string, { write = false } = {}) {
+  await checkListedFolder(store, target, { write });
   try { return (await readdir(target, { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name).sort(); }
   catch (error) { if (error.code === "ENOENT") return []; throw error; }
+}
+
+async function checkListedFolder(store: RecordStore, folder: string, { write = false } = {}) {
+  if (store.external) await assertUnlinked(store.base, folder);
+  // The folder is resolved itself, through a name below it, because a check of a record resolves only the folders above the record.
+  await assertContained(store.contain, path.join(folder, "x"), storeLabel(store), null, { write });
 }
 
 /** The initiatives that hold an initiative record or coordination state. */
 export async function listInitiatives(projectRootPath: string) {
   const store = await openStore(projectRootPath);
   const ids = new Set<string>();
-  for (const initiative of await directoryNames(physical(store, INITIATIVES))) {
+  for (const initiative of await directoryNames(store, physical(store, INITIATIVES))) {
     for (const kind of ["initiative", "state"]) if (await regularFile(physical(store, recordPath({ kind, initiative })))) { ids.add(initiative); break; }
   }
   for (const relative of (await legacyLocations(store.root, store)).keys()) {
@@ -1380,14 +1391,14 @@ export async function listInitiatives(projectRootPath: string) {
 export async function listWorkItemRecords(projectRootPath: string) {
   const store = await openStore(projectRootPath);
   const ids = [];
-  for (const item of await directoryNames(physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
+  for (const item of await directoryNames(store, physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
   return ids;
 }
 
 /** The slices of an initiative that hold any record. */
 export async function listSliceRecords(projectRootPath: string, initiative: string) {
   const store = await openStore(projectRootPath);
-  const slices = new Set(await directoryNames(path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
+  const slices = new Set(await directoryNames(store, path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
   for (const relative of (await legacyLocations(store.root, store)).keys()) {
     const key = parseRecordPath(relative);
     if (key?.slice && key.initiative === initiative) slices.add(key.slice);
@@ -1409,7 +1420,7 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
   await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
-  for (const slice of await directoryNames(path.join(target, "slices"))) {
+  for (const slice of await directoryNames(store, path.join(target, "slices"), { write: true })) {
     const folder = path.join(target, "slices", slice);
     for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {});
