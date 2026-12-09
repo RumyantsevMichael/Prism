@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { removeLast } from "./fixtures/teardown.mjs";
 import { BILLING, CLAUDE_CODE, DESIGNER, DISCOVERER, IMPLEMENTER, INITIATIVE, billingDiscovery, commitAll, discoveryProject, node, plannedAndStarted, prismServer, setAutonomy } from "./fixtures/test-commands.mjs";
 
 // Verification reads Claude Code's settings where the harness reads them, so a session whose own folder turns its sandbox on is
@@ -15,7 +16,7 @@ test.after(() => rm(privateData, { recursive: true, force: true }));
 
 async function temporary(context, prefix) {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  removeLast(context, folder);
   return folder;
 }
 
