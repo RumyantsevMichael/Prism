@@ -1140,14 +1140,16 @@ async function withAskers(projectRoot: string, items: any[]) {
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
     // When it asked, the link that opens its cloud session, and whether its record names the Claude account that started that session.
     const details = { askedAt: read.askedAt, session: sessionLinkView(read.cloudLink), accountKnown: read.cloud ? read.cloudAccount !== null : null };
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
+    // Who took the answer, or, for a gate that a take closed while its record holds none, an unknown session at its closing time.
+    const taken = takenView(read.taken, item.reason === TAKEN_REASON ? { closedAt: item.closedAt, reason: item.reason } : null);
+    // A session that took the answer already has it, so the card tells the person no way to reach it.
+    const reach = taken === null ? askerReach(state, read) : null;
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach, wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
     const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
     // The answer's author is named by its history entry, which the answer on the gate repeats.
     const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
     // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
     const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
-    // Who took the answer, or, for a gate that a take closed while its record holds none, an unknown session at its closing time.
-    const taken = takenView(read.taken, item.reason === TAKEN_REASON ? { closedAt: item.closedAt, reason: item.reason } : null);
     return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null }, taken };
   }));
 }

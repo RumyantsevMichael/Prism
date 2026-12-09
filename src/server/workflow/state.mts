@@ -1218,6 +1218,53 @@ function takenResolves(before: any, changes: any) {
     && closed.findLast((gate: any) => isRecord(gate) && gate.id === operation.id)?.reason === TAKEN_REASON);
 }
 
+// The most gates and pending positions tried when a stale revision is read back past take closings; past these, the revision conflicts.
+const TAKE_REBASE_GATES = 5;
+const TAKE_REBASE_TRIES = 2000;
+
+/**
+ * Whether expectedRevision is the state as it stood before only take closings, closeTakenGate's moves of a pending gate to the end of
+ * closed with the take's reason, so a change made at that revision loses nothing by applying to the current state. Each run of trailing
+ * closed gates with the take's reason is put back into pending, without its closedAt and reason, at each position, and the
+ * revision is current when one of these states hashes to it. A change that replaces the pending list could bring a taken gate back, so it
+ * never counts, and any other write since, such as a closed list the limit trimmed, leaves no match, so the revision stays a conflict.
+ */
+// Each pending list that the reopened gates and the current pending ones could have formed: the reopened gates in any order, each
+// one anywhere, and the current pending gates in their own order, as each close spliced one gate out.
+function* reopenings(reopened: any[], pending: any[]): Generator<any[]> {
+  if (!reopened.length) {
+    yield pending;
+    return;
+  }
+  for (let pick = 0; pick < reopened.length; pick += 1) {
+    const others = [...reopened.slice(0, pick), ...reopened.slice(pick + 1)];
+    for (const rest of reopenings(others, pending)) {
+      for (let at = 0; at <= rest.length; at += 1) yield [...rest.slice(0, at), reopened[pick], ...rest.slice(at)];
+    }
+  }
+}
+
+function onlyTakesSince(current: any, expectedRevision: any, changes: any) {
+  if (typeof expectedRevision !== "string" || !current.exists || !current.valid || changes?.pending !== undefined) return false;
+  const pending = Array.isArray(current.state.pending) ? current.state.pending : [];
+  const closed = Array.isArray(current.state.closed) ? current.state.closed : [];
+  let tries = 0;
+  for (let count = 1; count <= Math.min(TAKE_REBASE_GATES, closed.length); count += 1) {
+    const moved = closed.slice(closed.length - count);
+    if (!moved.every((gate: any) => isRecord(gate) && gate.reason === TAKEN_REASON && typeof gate.closedAt === "string")) return false;
+    const reopened = moved.map(({ closedAt: _at, reason: _reason, ...gate }: any) => gate);
+    const kept = closed.slice(0, closed.length - count);
+    for (const order of reopenings(reopened, pending)) {
+      if ((tries += 1) > TAKE_REBASE_TRIES) return false;
+      const { closed: _closed, ...rest } = current.state;
+      const before = normalizeState({ ...rest, pending: order, ...(kept.length ? { closed: kept } : {}) });
+      // A stored state was already fitted to its bound, so its exact contents are its serialization.
+      if (revisionOf(serialize(before)) === expectedRevision) return true;
+    }
+  }
+  return false;
+}
+
 async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null): Promise<any> {
     const current = await loadState(resolved.path);
     // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
@@ -1238,7 +1285,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
       const result: any = await applyStateChange(resolved, expectedRevision, others, standing);
       return { ...result, alreadyClosed };
     }
-    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
+    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !onlyTakesSince(current, expectedRevision, changes)) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
     if (current.exists && !current.valid) {

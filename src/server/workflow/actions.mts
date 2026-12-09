@@ -1199,6 +1199,7 @@ const recordState = (context: any) => effectiveState(context.continuationRecord 
 
 // A session took the answer, so no continuation starts again for it; the card says who took it, where the person follows up.
 const TAKEN_CONTINUE = "A session already took this answer.";
+const answerTaken = (context: any) => Boolean(context.asker?.taken) || context.gateRecord?.reason === TAKEN_REASON;
 
 // Continue is unavailable while the answer reaches the asker by itself, before an answer, once the work continued, while another
 // computer continues it, and when no way applies on this computer.
@@ -1207,7 +1208,7 @@ function continueUnavailable(context: any) {
   if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (!context.gateRecord.answer) return "Answer the question first.";
-  if (context.asker?.taken || context.gateRecord.reason === TAKEN_REASON) return TAKEN_CONTINUE;
+  if (answerTaken(context)) return TAKEN_CONTINUE;
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
   if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
@@ -2644,6 +2645,8 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
   return serializeContinuation(projectRoot, key, async () => {
     const context: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
     if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    // An answer that a session already took continues no more, as Continue refuses it, and its record stays as it is.
+    if (answerTaken(context)) return null;
     const record = context.continuationRecord ?? null;
     if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
     const kind = record.target.kind;
@@ -2658,10 +2661,21 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
     if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+    // A take that a sync brought here since the read puts the record back as it was, and starts nothing.
+    if (await takenSince(projectRoot, parsed, env)) {
+      await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+      return null;
+    }
     const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
+}
+
+// Whether the gate's answer is taken as it reads now; a read that fails leaves the continuation to the way it already chose.
+async function takenSince(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  const again: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
+  return again ? answerTaken(again) : false;
 }
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
