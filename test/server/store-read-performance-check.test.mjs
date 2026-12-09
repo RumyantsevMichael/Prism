@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Requirements: docs/requirements/store-read-guards.md §2 to §7, docs/requirements/store-read-performance.md §1 to §5.
-// Contract: docs/plans/store-read-hardening/slice.md clauses 17 to 22.
+// Contract: docs/plans/store-read-hardening/slice.md clauses 17 to 23.
 // The store read performance check runs on its own schedule, apart from every test and pull request, and fails a passed budget by name.
 // These tests run the check on a small generated store, so they check its outcome and report, not the budgets of a large one.
 
@@ -64,14 +64,17 @@ test("clause 19: a failed scheduled run opens or updates one issue that names th
   assert.match(workflow, /issues: write/);
 });
 
-test("clause 20, 22: within its budgets the check passes and reports every measurement in the run's summary", async (context) => {
+test("clause 20, 22, 23: within its budgets the check passes, a sync makes a page open no unchanged store file, and the run's summary reports every measurement", async (context) => {
   const folder = await scratch(context);
   const summary = path.join(folder, "summary.md");
   const generous = path.join(folder, "budgets.json");
-  await writeFile(generous, JSON.stringify(Object.fromEntries(BUDGETS.map((name) => [name, 1e9]))));
+  // Every time and CPU budget is generous, since a small run cannot meet them, while sync-file-reads keeps its default of 0.
+  const TIMED = BUDGETS.filter((name) => name !== "sync-file-reads");
+  await writeFile(generous, JSON.stringify(Object.fromEntries(TIMED.map((name) => [name, 1e9]))));
   const result = await check([...SMALL, "--budgets", generous], { GITHUB_STEP_SUMMARY: summary });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  for (const name of BUDGETS) assert.match(result.stdout, new RegExp(`^${name} measured \\d+(\\.\\d+)? budget 1000000000 ok$`, "m"));
+  for (const name of TIMED) assert.match(result.stdout, new RegExp(`^${name} measured \\d+(\\.\\d+)? budget 1000000000 ok$`, "m"));
+  assert.match(result.stdout, /^sync-file-reads measured 0 budget 0 ok$/m, "a page after a sync opens no store file the sync left unchanged");
   const report = await readFile(summary, "utf8");
   for (const name of BUDGETS) assert.match(report, new RegExp(`\\| ${name} \\| \\d`));
 });
@@ -84,8 +87,11 @@ test("clause 21: a measured value above a budget fails the check and names each 
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /^warm-page-ms measured \d+(\.\d+)? budget 0 over$/m);
   assert.match(result.stdout, /^synced-action-ms measured \d+(\.\d+)? budget 0 over$/m);
-  assert.match(result.stdout, /^over budget: warm-page-ms, synced-action-ms$/m);
   assert.match(result.stdout, /^idle-cpu-percent measured \d+(\.\d+)? budget 5 (ok|over)$/m, "a budget the file leaves out keeps its default");
+  // A small run may also pass a budget it leaves at its default, such as idle-cpu-percent, so the line names exactly the budgets reported over, in budget order.
+  const over = BUDGETS.filter((name) => new RegExp(`^${name} measured \\d+(\\.\\d+)? budget \\d+(\\.\\d+)? over$`, "m").test(result.stdout));
+  assert.ok(over.includes("warm-page-ms") && over.includes("synced-action-ms"), result.stdout);
+  assert.match(result.stdout, new RegExp(`^over budget: ${over.join(", ")}$`, "m"));
 });
 
 test("clause 20: the defaults are the requirements' budgets on a store of 5,000 files and 2,000 run records", async () => {
