@@ -121,6 +121,7 @@
   display: none;
   flex: none;
   align-items: center;
+  gap: var(--prism-space-1);
   margin-inline-end: calc(-1 * var(--prism-space-2));
 }
 

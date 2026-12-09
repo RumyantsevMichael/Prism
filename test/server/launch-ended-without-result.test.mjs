@@ -5,8 +5,10 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { alive, INITIATIVE, launchFixture, processesNaming, waitFor } from "./fixtures/launched-sessions.mjs";
+import { alive, INITIATIVE, launchFixture, waitFor } from "./fixtures/launched-sessions.mjs";
 import { chunk, geminiWithReplies, toolCall } from "./fixtures/acp-replies.mjs";
+
+const posixAgent = process.platform === "win32" ? "the fake ACP agent and the dialogs are POSIX scripts" : false;
 
 // headless-run-questions §3 to §7: when a launched run ends normally without a result, on any host, Claude Code, Codex, or an ACP
 // agent, the supervisor records one
@@ -15,7 +17,6 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-n
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 // A test can end a run while a listing reads that run's result marks: the hook runs once, after the next lstat of a results file,
 // and that lstat answers as the file stood before the hook ran.
@@ -71,7 +72,7 @@ async function launch(fixture, host) {
   return (await startLaunch({ projectRoot: fixture.root, initiative: INITIATIVE, host, env: fixture.env })).launch.id;
 }
 
-test("§5 §6 §7 a Claude Code run that ends normally without a result ends without a result, with one no-result gate that holds its last message", { skip: posixOnly }, async (t) => {
+test("§5 §6 §7 a Claude Code run that ends normally without a result ends without a result, with one no-result gate that holds its last message", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50 }] } });
   const id = await launch(fixture, "claude-code");
   const view = await settled(fixture, id);
@@ -90,7 +91,7 @@ test("§5 §6 §7 a Claude Code run that ends normally without a result ends wit
   assert.equal(gate.answer, undefined);
 });
 
-test("§5 §7 a Codex run that ends normally without a result and leaves no message ends without a result, and its gate says that it left no message", { skip: posixOnly }, async (t) => {
+test("§5 §7 a Codex run that ends normally without a result and leaves no message ends without a result, and its gate says that it left no message", async (t) => {
   const fixture = await launchFixture(t, { plans: { codex: [{ hold: 50 }] } });
   const id = await launch(fixture, "codex");
   const view = await settled(fixture, id);
@@ -101,7 +102,7 @@ test("§5 §7 a Codex run that ends normally without a result and leaves no mess
   assert.equal(view.questionGate, gate.id);
 });
 
-test("§3 an open gate of the initiative, or a pause that the run recorded, is a result, so the run finishes and no gate is added", { skip: posixOnly }, async (t) => {
+test("§3 an open gate of the initiative, or a pause that the run recorded, is a result, so the run finishes and no gate is added", async (t) => {
   await control(t);
   const withGate = await launchFixture(t, { gates: true, plans: { claude: [{ hold: 50 }] } });
   const before = (await pending(withGate.root)).length;
@@ -128,7 +129,7 @@ test("§3 an open gate of the initiative, or a pause that the run recorded, is a
   assert.equal((await noResultGates(paused.root)).length, 0);
 });
 
-test("§3 a shipped initiative is a result, so its run finishes and no gate is added", { skip: posixOnly }, async (t) => {
+test("§3 a shipped initiative is a result, so its run finishes and no gate is added", async (t) => {
   await control(t);
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 1500 }] } });
   const id = await launch(fixture, "claude-code");
@@ -142,7 +143,7 @@ test("§3 a shipped initiative is a result, so its run finishes and no gate is a
   assert.equal((await noResultGates(fixture.root)).length, 0);
 });
 
-test("§4 a run that fails, is refused an action, or is stopped keeps its own state and adds no gate", { skip: posixOnly }, async (t) => {
+test("§4 a run that fails, is refused an action, or is stopped keeps its own state and adds no gate", async (t) => {
   await control(t, "codex");
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50, isError: true }], codex: [{ hold: 50, declined: ["rm -rf build"] }] } });
   const failed = await launch(fixture, "claude-code");
@@ -201,7 +202,7 @@ test("§5 the last message of each host: Claude Code's last successful result te
   assert.equal(codex.facts.lastMessage, "Should I delete the draft requirement?");
 });
 
-test("§6 a run that ends without a result again replaces the earlier unanswered no-result gate, and the gate is one the host session asked", { skip: posixOnly }, async (t) => {
+test("§6 a run that ends without a result again replaces the earlier unanswered no-result gate, and the gate is one the host session asked", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50 }, { hold: 50 }] } });
   const { resumeLaunch } = await sessions();
   const id = await launch(fixture, "claude-code");
@@ -221,7 +222,7 @@ test("§6 a run that ends without a result again replaces the earlier unanswered
   assert.ok(asked.includes(gates[0].id), "the host session's gate delivery knows the gate");
 });
 
-test("§7 a no-result gate never makes the session wait, and a gate that cannot be recorded still shows the session ended without a result with the reason", { skip: posixOnly }, async (t) => {
+test("§7 a no-result gate never makes the session wait, and a gate that cannot be recorded still shows the session ended without a result with the reason", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: 50 }] } });
   const id = await launch(fixture, "claude-code");
   const view = await settled(fixture, id);
@@ -238,7 +239,7 @@ test("§7 a no-result gate never makes the session wait, and a gate that cannot 
   assert.equal(failed.questionGate, null);
 });
 
-test("§4 §5 §6 an ACP agent's prompt that answers end_turn without a result ends without a result, and its gate holds the reply after the last tool call", { skip: posixOnly }, async (t) => {
+test("§4 §5 §6 an ACP agent's prompt that answers end_turn without a result ends without a result, and its gate holds the reply after the last tool call", { skip: posixAgent }, async (t) => {
   const s = await geminiWithReplies(t, { updates: [chunk("Reading the plan."), toolCall(), chunk("Should I park the entry", "m2"), chunk(" or supersede it?", "m2")] });
   const id = await s.launch();
   const view = await s.ended(id);
@@ -251,7 +252,7 @@ test("§4 §5 §6 an ACP agent's prompt that answers end_turn without a result e
   assert.equal(gates[0].context, withMessage("Should I park the entry or supersede it?"));
 });
 
-test("§5 §7 an ACP agent that sends no message chunk leaves no message, and a chunk with a new message id starts the message anew", { skip: posixOnly }, async (t) => {
+test("§5 §7 an ACP agent that sends no message chunk leaves no message, and a chunk with a new message id starts the message anew", { skip: posixAgent }, async (t) => {
   const silent = await geminiWithReplies(t, { updates: [toolCall()] });
   const quiet = await silent.launch();
   assert.equal((await silent.ended(quiet)).state, "ended-without-result");
@@ -263,7 +264,7 @@ test("§5 §7 an ACP agent that sends no message chunk leaves no message, and a 
   assert.equal((await noResultGates(replaced.root))[0].context, withMessage("Final question?"));
 });
 
-test("§4 an ACP run that fails on its stop reason, or that a stop cancels, keeps its own state and adds no gate", { skip: posixOnly }, async (t) => {
+test("§4 an ACP run that fails on its stop reason, or that a stop cancels, keeps its own state and adds no gate", { skip: posixAgent }, async (t) => {
   const control = await geminiWithReplies(t, { updates: [chunk("I cannot do that.")] });
   assert.equal((await control.ended(await control.launch())).state, "ended-without-result", "the same agent run that answers end_turn ends without a result");
   const refused = await geminiWithReplies(t, { stopReason: "refusal", updates: [chunk("I cannot do that.")] });
@@ -282,17 +283,16 @@ test("§4 an ACP run that fails on its stop reason, or that a stop cancels, keep
   assert.equal((await noResultGates(held.root)).length, 0);
 });
 
-test("§5 a listing that reads the result marks before the run ends and the record after its supervisor exited shows the run ended without a result, not finished", { skip: posixOnly }, async (t) => {
+test("§5 a listing that reads the result marks before the run ends and the record after its supervisor exited shows the run ended without a result, not finished", async (t) => {
   const fixture = await launchFixture(t, { plans: { claude: [{ hold: "release" }] } });
   const id = await launch(fixture, "claude-code");
   await settled(fixture, id, ["running"]);
-  const supervisor = path.join(fixture.app, "launches", id);
   let ended = false;
-  const supervisors = processesNaming(supervisor);
+  const supervisors = fixture.supervisors(id);
   assert.ok(supervisors.length > 0, "the run's supervisor runs");
   onResultMarks = async () => {
     // The run ends, and its supervisor checks its result and exits, after the listing read the marks and before it confirms the record.
-    // An exited supervisor that this process has not reaped yet no longer names its folder in ps but still answers a signal, as Prism checks
+    // An exited supervisor that this process has not reaped yet no longer names its launch in ps but still answers a signal, as Prism checks
     // whether it lives, so the wait is for each supervisor to answer no signal.
     await fixture.release();
     await waitFor(async () => !supervisors.some(alive), { what: "the run's supervisor to exit" });

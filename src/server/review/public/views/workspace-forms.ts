@@ -139,7 +139,11 @@ export function createWorkspaceForms({ appRoot, writeHeaders, canWrite, confirm,
       toast(READ_ONLY, { tone: "warning" });
       return null;
     }
-    const accepted = await confirm({
+    // A workspace whose folder is gone leaves only the list: nothing on disk or in its store changes.
+    const accepted = await confirm(entry.missing ? {
+      title: `Remove ${entry.name} from the list?`,
+      message: `Its folder is missing: ${entry.missingCheckouts.join(", ")}. The app stops listing it. Nothing is deleted: its records and its store stay as they are, and a Prism session started in the folder lists it again.`
+    } : {
       title: `Remove ${entry.name}?`,
       message: "The app stops listing this workspace unless a checkout of it is registered. Its store's clone on this machine is deleted only when no checkout here names the store and it holds nothing that is not pushed; the store itself is not changed."
     });

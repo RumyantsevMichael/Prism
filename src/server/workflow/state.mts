@@ -11,6 +11,7 @@ import { revisionMismatch } from "./revision.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { initiativeDirectory, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { writeGateAnswer } from "./gate-answers.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
@@ -614,7 +615,7 @@ function droppedGates(before: any, replacement: any) {
   return dropped.map((gate: any) => closedGate(gate, null));
 }
 
-function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative") {
+function applyGateOperations(pending: any, operations: any, standing = null, autonomy = "conservative", prism = false) {
   const next = [...pending];
   const opened: any[] = [];
   const closed: any[] = [];
@@ -663,7 +664,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      closed.push(decidedGate(operation, index, autonomy));
+      closed.push(decidedGate(operation, index, autonomy, prism));
     } else if (operation.op === "resolve") {
       const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
       if (unknown.length) {
@@ -703,8 +704,9 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
 
 // Under full autonomy a run decides an undoable step by itself: the decision is checked as a decision ask and kept as a closed gate
 // with the run's choice and reason, so the person can read it later, while no question opens.
-function decidedGate(operation: any, index: number, autonomy: string) {
-  if (autonomy !== "full") {
+// Prism's own decisions, such as a discovered test command, are recorded this way under broad autonomy too.
+function decidedGate(operation: any, index: number, autonomy: string, prism = false) {
+  if (autonomy !== "full" && !(prism && autonomy === "broad")) {
     throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
   }
   const unknown = Object.keys(operation).filter((key) => !DECIDE_KEYS.includes(key));
@@ -1168,7 +1170,11 @@ export async function validateCoordinationState({ projectRoot, initiative }: { p
   return readCoordinationState({ projectRoot, initiative });
 }
 
-export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any }) {
+/**
+ * Change an initiative's coordination state at expectedRevision.
+ * prism is true only for a change Prism makes itself, never for an agent's update_coordination_state call: its decide operations are recorded under broad autonomy as under full.
+ */
+export async function updateCoordinationState({ projectRoot, initiative, expectedRevision, changes, prism = false }: { projectRoot: string; initiative: string; expectedRevision: any; changes: any; prism?: boolean }) {
   validateChanges(changes);
   if (expectedRevision !== null && typeof expectedRevision !== "string") {
     throw error("invalid_revision", "The expectedRevision argument must be a state revision string or null.");
@@ -1182,7 +1188,7 @@ export async function updateCoordinationState({ projectRoot, initiative, expecte
   const result = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     // A ship that landed after the first check refuses the change too, so the state never changes after the initiative shipped.
     await refuseShipped(projectRoot, initiative);
-    return applyStateChange(resolved, expectedRevision, changes, standing);
+    return applyStateChange(resolved, expectedRevision, changes, standing, prism);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
   // A resolve of a gate that a take closed lists the gate with its answer and who took it.
   if (Array.isArray(result.alreadyClosed)) {
@@ -1261,7 +1267,7 @@ function takeClosingsOf(loaded: any): string[] {
   return record.from;
 }
 
-async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null): Promise<any> {
+async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, prism = false): Promise<any> {
     const current = await loadState(resolved.path);
     // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
     const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
@@ -1278,7 +1284,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
         return { ...publicStateResult(resolved, current), created: false, changedFields: [], previousRevision: current.revision, completions: [], openedGates: [], alreadyClosed };
       }
       // A resolve that the take already settled is left out, so the rest of the change applies under its own revision rule.
-      const result: any = await applyStateChange(resolved, expectedRevision, others, standing);
+      const result: any = await applyStateChange(resolved, expectedRevision, others, standing, prism);
       return { ...result, alreadyClosed };
     }
     // A change made at a revision that only take closings moved past, such as a continuation session's write after its own read took the answer,
@@ -1297,7 +1303,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
     // A replacement pending list keeps an answered gate as it stands too, so a resolve in the same change cannot close a reworded copy.
     if (Array.isArray(changes.pending)) assertAnsweredGatesUnchanged(before.pending, changes.pending, []);
     const dropped = droppedGates(before.pending, changes.pending);
-    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy);
+    const gateResult = applyGateOperations(changes.pending ?? before.pending, changes.gateOperations ?? [], standing, effectiveSettings(before).autonomy, prism);
     assertAnsweredGatesUnchanged(before.pending, gateResult.pending, gateResult.opened);
     const closed = [...(before.closed ?? []), ...dropped, ...gateResult.closed].slice(-CLOSED_LIMIT);
     const requested = changes.settings === undefined ? null : keepPersonSettings(before, changes.settings);
@@ -1384,7 +1390,7 @@ export async function closeShipGate(projectRoot: string, initiative: string, id:
   return true;
 }
 
-export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any }) {
+export async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord, env = process.env }: { projectRoot: string; initiative: string; id: string; choice?: any; note?: any; write?: any; env?: NodeJS.ProcessEnv }) {
   await refuseShipped(projectRoot, initiative);
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
@@ -1409,12 +1415,15 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
       throw error("invalid_answer", `The answer is invalid: ${problem}.`);
     }
     const pending = [...current.state.pending];
-    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt: new Date().toISOString() } };
+    const answeredAt = new Date().toISOString();
+    pending[position] = { ...gate, answer: { choice, note: normalizedNote, via: "browser", answeredAt } };
     const candidate = normalizeState({ ...current.state, pending });
     const validation = validateStateValue(candidate);
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
+    // The answer's record in this machine's application folder comes first, with the gate as the page showed it, so the coordination state never holds a person's answer that the record lacks.
+    await writeGateAnswer({ projectRoot, initiative, gate, choice, note: normalizedNote, answeredAt, env });
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
@@ -1427,7 +1436,7 @@ export async function answerUserGate({ projectRoot, initiative, id, choice = nul
  * or { entry, setting?: { name, value }, answer?: { id, choice, note }, withdraw?: { id, reason } }: a setting is stored and marked in personSettings, an answer is recorded on its gate with its author and entry,
  * a withdrawal closes its unanswered gate without an answer and with its reason, and the entry joins history at its place, in the same write.
  */
-export async function recordPersonAction({ projectRoot, initiative, prepare }: { projectRoot: string; initiative: string; prepare: any }) {
+export async function recordPersonAction({ projectRoot, initiative, prepare, env = process.env }: { projectRoot: string; initiative: string; prepare: any; env?: NodeJS.ProcessEnv }) {
   const decide = async (resolved: any, current: any) => {
     const change = await prepare({ exists: current.exists, revision: current.revision, state: current.state, valid: current.valid });
     if (change !== null && current.exists && !current.valid) {
@@ -1482,6 +1491,8 @@ export async function recordPersonAction({ projectRoot, initiative, prepare }: {
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
+    // The answer's record in this machine's application folder comes first, with the gate as the page showed it, so the coordination state never holds a person's answer that the record lacks.
+    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: before.pending.find((item: any) => isRecord(item) && item.id === answer.id), choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));

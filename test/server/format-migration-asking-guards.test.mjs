@@ -15,7 +15,6 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const PATTERN = "Event-driven";
 const BILLING = "docs/requirements/billing.md";
@@ -63,7 +62,7 @@ async function bothAsking(call) {
   return run;
 }
 
-test("fail_migration_run without artifacts on a continuing run fails every group without an outcome, the asking one included", { skip: posixOnly }, async (context) => {
+test("fail_migration_run without artifacts on a continuing run fails every group without an outcome, the asking one included", async (context) => {
   const { call, act } = await served(context);
   const run = await bothAsking(call);
   assert.equal((await act(run, "migration-run.accept", { migration: migrationOf(await readRun(call, run), AUDIT).id })).status, 200);
@@ -76,7 +75,7 @@ test("fail_migration_run without artifacts on a continuing run fails every group
   assert.equal(migrationOf(record, BILLING).outcome?.status, "failed");
 });
 
-test("a continuing run whose session the check finds ended applies the continuing file that needs no new proposal and keeps the asking file asked", { skip: posixOnly }, async (context) => {
+test("a continuing run whose session the check finds ended applies the continuing file that needs no new proposal and keeps the asking file asked", async (context) => {
   const { root, call, hosts, act } = await served(context);
   const run = await bothAsking(call);
   assert.equal((await act(run, "migration-run.accept", { migration: migrationOf(await readRun(call, run), AUDIT).id })).status, 200);
@@ -101,7 +100,7 @@ test("a continuing run whose session the check finds ended applies the continuin
   assert.equal(await readFile(path.join(root, BILLING), "utf8"), BILLING_SOURCE);
 });
 
-test("an orphan check that read a continuing run before an answer continued it again leaves the new continuation alone", { skip: posixOnly }, async (context) => {
+test("an orphan check that read a continuing run before an answer continued it again leaves the new continuation alone", async (context) => {
   const { root, call, hosts, act } = await served(context);
   const run = await bothAsking(call);
   assert.equal((await act(run, "migration-run.accept", { migration: migrationOf(await readRun(call, run), AUDIT).id })).status, 200);

@@ -26,6 +26,7 @@ import { isAcpHost } from "./acp-agents.mjs";
 import { askerResumeOf, hostArguments, hostConversation, hostEnvironment, migrationServerDefinition, MIGRATION_SERVER, redactSessionId, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import { approvalText, confirmApproval } from "./launch-confirmation.mjs";
 import { permissionBroker, shownForm } from "./permission-requests.mjs";
+import { nameProcess } from "../process-title.mjs";
 
 // The tail of a host's standard error that a run keeps in run-<n>.stderr of its launch folder, with the host session id redacted.
 const STDERR_KEEP = 64 * 1024;
@@ -381,6 +382,8 @@ async function reportRunEnd(folder: any, token: any) {
 
 const [folder, cause, token] = process.argv.slice(2);
 if (folder && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // The title names the launch the supervisor runs, by the name of its folder, since the title takes the place of the command line that named it.
+  nameProcess("run", path.basename(folder));
   // Errors are caught so a failing write never leaves an unhandled rejection behind; the launch view then shows the lost supervision.
   superviseRun({ folder, cause: ["launch", "person", "gate"].includes(cause) ? cause : "person", token: token ?? "" }).catch(() => {}).finally(() => process.exit(0));
 }

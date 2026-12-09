@@ -11,7 +11,6 @@ import { settled } from "./fixtures/wait.mjs";
 // The initiative's host and its per-host model and effort choices as coordination state settings and as review app actions, and the
 // earlier model names that the host cannot take, kept for the person to replace and never passed to a host.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const TARGET = `initiative:${INITIATIVE}`;
 const HOST_DEFAULT = { model: null, effort: null, typed: false };
 const KINDS = ["coordinator", "designImplementation", "codeReview", "securityReview", "gateSummary"];
@@ -51,7 +50,7 @@ async function filesHolding(folder, text, found = []) {
   return found;
 }
 
-test("clause 1: the initiative settings are host, autonomy, commit, push, continuation, review, and models, and models read per host", { skip: posixOnly }, async (t) => {
+test("clause 1: the initiative settings are host, autonomy, commit, push, continuation, review, and models, and models read per host", async (t) => {
   const s = await runOptionsReview(t);
   const { INITIATIVE_SETTINGS, effectiveSettings } = await import("../../dist/server/workflow/state.mjs");
   assert.deepEqual([...INITIATIVE_SETTINGS], ["host", "autonomy", "commit", "push", "continuation", "review", "models"]);
@@ -62,7 +61,7 @@ test("clause 1: the initiative settings are host, autonomy, commit, push, contin
   assert.deepEqual(listed.filter((action) => action.group === "Initiative settings").map((action) => action.id), INITIATIVE_SETTINGS.map((name) => `initiative.${name}`));
 });
 
-test("clause 2: a stored models value is an object of supported hosts, each with a provider and the five kinds' model, effort, and typed mark", { skip: posixOnly }, async (t) => {
+test("clause 2: a stored models value is an object of supported hosts, each with a provider and the five kinds' model, effort, and typed mark", async (t) => {
   const s = await runOptionsReview(t);
   const stored = { "claude-code": { coordinator: { model: "fable", effort: "high" }, codeReview: { model: "opus" }, gateSummary: { model: "my-proxy", typed: true } }, codex: { provider: "local", designImplementation: { effort: "low" } } };
   await write(s.root, { models: stored });
@@ -87,14 +86,14 @@ test("clause 2: a stored models value is an object of supported hosts, each with
   assert.deepEqual((await state(s.root)).state.settings.models, stored, "a refused write changes nothing");
 });
 
-test("clause 3: a stored host is a supported host", { skip: posixOnly }, async (t) => {
+test("clause 3: a stored host is a supported host", async (t) => {
   const s = await runOptionsReview(t);
   await write(s.root, { host: "codex" });
   assert.equal((await state(s.root)).state.settings.host, "codex");
   await assert.rejects(write(s.root, { host: "gemini" }), (error) => /settings\.host/.test(error.message + JSON.stringify(error.errors ?? error.details ?? "")));
 });
 
-test("clause 4: earlier models values migrate without loss: host defaults to no choice, and named models to typed choices of every host", { skip: posixOnly }, async (t) => {
+test("clause 4: earlier models values migrate without loss: host defaults to no choice, and named models to typed choices of every host", async (t) => {
   const s = await runOptionsReview(t);
   const { effectiveSettings } = await import("../../dist/server/workflow/state.mjs");
   for (const legacy of ["defaults", "host defaults"]) {
@@ -113,7 +112,7 @@ test("clause 4: earlier models values migrate without loss: host defaults to no 
   assert.deepEqual(action.value.codex.gateSummary, HOST_DEFAULT);
 });
 
-test("clause 4: an earlier name that breaks the model rule is kept as an earlier name of every host, never as a model, and the record stays valid", { skip: posixOnly }, async (t) => {
+test("clause 4: an earlier name that breaks the model rule is kept as an earlier name of every host, never as a model, and the record stays valid", async (t) => {
   const s = await runOptionsReview(t);
   const { effectiveSettings } = await import("../../dist/server/workflow/state.mjs");
   const long = `${"a".repeat(150)} ${"b".repeat(100)}`;
@@ -139,7 +138,7 @@ test("clause 4: an earlier name that breaks the model rule is kept as an earlier
   assert.deepEqual(JSON.parse(await readFile(files[0], "utf8")).settings.models, { "claude-code": migrated, codex: migrated }, "the record stores it migrated");
 });
 
-test("clause 5: the host action offers every supported host, marks one this computer lacks with its reason, and shows the first one found", { skip: posixOnly }, async (t) => {
+test("clause 5: the host action offers every supported host, marks one this computer lacks with its reason, and shows the first one found", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["codex"] });
   const action = actionOf(await listing(s.base, TARGET, s.headers), "initiative.host");
   assert.equal(action.label, "Host");
@@ -156,7 +155,7 @@ test("clause 5: the host action offers every supported host, marks one this comp
   assert.equal(actionOf(await listing(s.base, TARGET, s.headers), "initiative.host").value, "claude-code", "a stored host shows even where it is not found");
 });
 
-test("clause 6: choosing a host stores it as the person's setting, and a host this computer lacks is refused with its reason", { skip: posixOnly }, async (t) => {
+test("clause 6: choosing a host stores it as the person's setting, and a host this computer lacks is refused with its reason", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const refused = await send(s, "initiative.host", { value: "codex" });
   assert.equal(refused.status, 400);
@@ -170,7 +169,7 @@ test("clause 6: choosing a host stores it as the person's setting, and a host th
   assert.equal((await state(s.root)).state.settings.host, "claude-code", "an agent's write keeps the person's host");
 });
 
-test("clause 7: the models action lists the host, the provider, and the five kinds with plain words, and its value holds every host's choices", { skip: posixOnly }, async (t) => {
+test("clause 7: the models action lists the host, the provider, and the five kinds with plain words, and its value holds every host's choices", async (t) => {
   const s = await runOptionsReview(t);
   const action = actionOf(await listing(s.base, TARGET, s.headers), "initiative.models");
   assert.equal(action.label, "Models");
@@ -189,7 +188,7 @@ test("clause 7: the models action lists the host, the provider, and the five kin
   assert.deepEqual(action.value, emptyModels());
 });
 
-test("clause 8: a models change sets one host's choices and keeps every other host's, and an unchanged one records nothing", { skip: posixOnly }, async (t) => {
+test("clause 8: a models change sets one host's choices and keeps every other host's, and an unchanged one records nothing", async (t) => {
   const s = await runOptionsReview(t);
   const claude = await send(s, "initiative.models", models({ coordinator: { model: "fable", effort: "high", typed: false }, codeReview: { model: "opus", effort: null, typed: false } }));
   assert.equal(claude.status, 200, JSON.stringify(claude.json));
@@ -211,7 +210,7 @@ test("clause 8: a models change sets one host's choices and keeps every other ho
   assert.ok((await state(s.root)).state.personSettings.models);
 });
 
-test("clause 9: a models change takes only values the host reports, or a model name typed as such", { skip: posixOnly }, async (t) => {
+test("clause 9: a models change takes only values the host reports, or a model name typed as such", async (t) => {
   const s = await runOptionsReview(t);
   const cases = [
     [models({ coordinator: { model: "claude-opus-3", effort: null, typed: false } }), "coordinator", "Claude Code on this computer does not offer the model claude-opus-3."],
@@ -233,7 +232,7 @@ test("clause 9: a models change takes only values the host reports, or a model n
   assert.deepEqual((await state(s.root)).state.settings.models["claude-code"].coordinator, { model: "us.anthropic.claude-opus-4-8[1m]", effort: "max", typed: true });
 });
 
-test("clause 9: a host this computer lacks takes no models change, and a host whose read failed takes only host defaults and typed names", { skip: posixOnly }, async (t) => {
+test("clause 9: a host this computer lacks takes no models change, and a host whose read failed takes only host defaults and typed names", async (t) => {
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const missing = await send(s, "initiative.models", models({ host: "codex" }));
   assert.equal(missing.status, 400);
@@ -246,7 +245,7 @@ test("clause 9: a host this computer lacks takes no models change, and a host wh
   assert.equal(typed.status, 200, "a typed name needs no report");
 });
 
-test("clause 9: a host whose read failed refuses the field that needed it with the read's own reason, never as a choice it does not offer", { skip: posixOnly }, async (t) => {
+test("clause 9: a host whose read failed refuses the field that needed it with the read's own reason, never as a choice it does not offer", async (t) => {
   const s = await runOptionsReview(t);
   await s.setCatalog({ claude: { fail: "Not logged in" }, codex: { fail: "Authentication required" } });
   const cases = [
@@ -269,7 +268,7 @@ test("clause 9: a host whose read failed refuses the field that needed it with t
   assert.equal((await state(s.root)).state?.settings?.models, undefined, "nothing refused is stored");
 });
 
-test("clause 10: every setting and every value says what it means in plain words", { skip: posixOnly }, async (t) => {
+test("clause 10: every setting and every value says what it means in plain words", async (t) => {
   const s = await runOptionsReview(t);
   const listed = (await actions(s)).filter((action) => action.group === "Initiative settings");
   const by = Object.fromEntries(listed.map((action) => [action.id, action]));
@@ -316,7 +315,7 @@ test("clause 11: update_coordination_state takes the host and the per-host model
   }
 });
 
-test("clause 12: a stored earlier name stands alone in the choice of an agent kind and keeps its rule", { skip: posixOnly }, async (t) => {
+test("clause 12: a stored earlier name stands alone in the choice of an agent kind and keeps its rule", async (t) => {
   const s = await runOptionsReview(t);
   const stored = { "claude-code": { designImplementation: { earlier: EARLIER }, codeReview: { model: "opus" } }, codex: { gateSummary: { earlier: "Opus 4.1 (work)" } } };
   await write(s.root, { models: stored });
@@ -336,7 +335,7 @@ test("clause 12: a stored earlier name stands alone in the choice of an agent ki
   assert.deepEqual((await state(s.root)).state.settings.models, stored, "a refused write changes nothing");
 });
 
-test("clause 13: the models action shows an earlier name, refuses to apply it with its reason, and takes any other value in its place", { skip: posixOnly }, async (t) => {
+test("clause 13: the models action shows an earlier name, refuses to apply it with its reason, and takes any other value in its place", async (t) => {
   const s = await runOptionsReview(t);
   const migrated = { designImplementation: { earlier: EARLIER }, codeReview: { model: "sonnet", typed: true }, securityReview: { model: "opus", typed: true } };
   await write(s.root, { models: { delivery: EARLIER, review: "sonnet", securityReview: "opus" } });

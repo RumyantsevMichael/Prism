@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CLOUD_ENV, askedGate, card } from "./fixtures/answer-continues.mjs";
 import { writeComputer } from "./fixtures/answer-targets.mjs";
-import { launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { pause, repainted, settled } from "./fixtures/wait.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
 
@@ -11,7 +11,6 @@ import { startActionReview } from "./fixtures/review-actions.mjs";
 // a press on another control that closes such a menu still acts on that control, and a pick that a later listing makes unavailable falls back to the preset,
 // at once and also while the menu is open, so the card shows the target that Send answer sends, which one press sends once.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 const SHEET = ".attention-sheet:not([hidden])";
 
 // This machine's writable review page on Attention, opened through its own review server so it holds a write session.

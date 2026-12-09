@@ -165,3 +165,47 @@ test("clause 54: a long value wraps inside the list, which stays inside its cont
   assert.ok(inner.x >= outer.x && inner.x + inner.width <= outer.x + outer.width + 0.5, `the list stays inside: ${JSON.stringify({ outer, inner })}`);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 });
+
+const remove = (name) => `<prism-button slot="action" value="remove" variant="ghost" size="sm" shape="square" label="Remove ${name}"><prism-icon name="close" size="sm"></prism-icon></prism-button>`;
+const TWO = `<prism-button id="trigger">Workspaces</prism-button>
+<prism-menu id="menu" for="trigger">
+  <prism-menu-item type="radio" value="alpha" checked>Alpha${action("Alpha")}${remove("Alpha")}</prism-menu-item>
+  <prism-menu-item type="radio" value="long">${LONG}${action("long")}${remove("long")}</prism-menu-item>
+</prism-menu>`;
+
+test("an item holds two actions side by side inside it, each sending its own prism-action, and the side arrows move through them in order", { skip, timeout: 60000 }, async (context) => {
+  const kit = await import(pathToFileURL(path.join(ROOT, "dist/server/review/public/kit/kit.js")).href);
+  assert.ok(kit.KIT_ELEMENTS.find((element) => element.tag === "prism-menu-item").catalog.states.includes("actions"), "the catalog lists the actions state");
+  const page = await catalog(context);
+  await mount(page, TWO);
+  await page.locator("#trigger").click();
+  const item = page.getByRole("menuitemradio", { name: /^A workspace whose name/ });
+  const gear = page.getByRole("button", { name: "Settings of long", exact: true });
+  const cross = page.getByRole("button", { name: "Remove long", exact: true });
+  await cross.waitFor();
+  const [outer, first, second] = [await item.boundingBox(), await gear.boundingBox(), await cross.boundingBox()];
+  assert.ok(first.x + first.width <= second.x + 0.5, `the actions sit side by side in their order: ${JSON.stringify({ first, second })}`);
+  assert.ok(first.x >= outer.x && second.x + second.width <= outer.x + outer.width + 0.5, `both stay inside their item: ${JSON.stringify({ outer, first, second })}`);
+  await page.getByRole("button", { name: "Remove Alpha", exact: true }).click();
+  assert.deepEqual(await settled(() => events(page), (value) => value.length > 0), [{ name: "prism-action", detail: { value: "alpha", action: "remove" } }]);
+  await page.locator("#trigger").focus();
+  await page.keyboard.press("ArrowDown");
+  const focused = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return active?.getAttribute("label") ?? active?.getAttribute("value") ?? null;
+  });
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await focused(), "Settings of Alpha");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await focused(), "Remove Alpha");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await focused(), "Remove Alpha", "the last action keeps focus");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await focused(), "Settings of Alpha");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await focused(), "alpha", "focus returns to the item");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  assert.deepEqual((await settled(() => events(page), (value) => value.length > 1)).at(-1), { name: "prism-action", detail: { value: "alpha", action: "remove" } });
+});

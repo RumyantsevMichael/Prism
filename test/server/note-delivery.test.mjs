@@ -7,6 +7,8 @@ import { answerGate, browserRequest, checkout, git, isolateGit, ok, requirementF
 import { CLAUDE_CLIENT, CLAUDE_SESSION, actionOf, apply, askerFixture, askerServer, get, listing, result } from "./fixtures/gate-askers.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
+const posixDialogs = process.platform === "win32" ? "the stub dialogs are POSIX scripts" : false;
+
 // Contract clauses 61 to 68, with clause 54, of the notes on documents design: a reply to an agent's note and a mention reach the sessions they point at, once, and the page shows whether they arrived.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
@@ -139,9 +141,8 @@ test("clauses 64 and 54: a mention of a session that no delivery can reach is re
   assert.equal(note.state, "open");
 });
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
-test("clause 63: a reply to the note of a session that is not running resumes that session on this machine and never starts a new session", { skip: posixOnly }, async (context) => {
+test("clause 63: a reply to the note of a session that is not running resumes that session on this machine and never starts a new session", { skip: posixDialogs }, async (context) => {
   const s = await askerFixture(context, { dialog: { code: 0 }, plans: { claude: [{ hold: "forever" }] } });
   const store = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notes-store-")));
   context.after(() => rm(store, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
@@ -161,7 +162,7 @@ test("clause 63: a reply to the note of a session that is not running resumes th
   assert.equal(s.starts().length, 1);
 });
 
-test("clause 68: a teammate's reply that a store sync brings starts nothing on this machine", { skip: posixOnly }, async (context) => {
+test("clause 68: a teammate's reply that a store sync brings starts nothing on this machine", async (context) => {
   const s = await askerFixture(context, { dialog: { code: 0 } });
   const store = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-notes-store-")));
   context.after(() => rm(store, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));

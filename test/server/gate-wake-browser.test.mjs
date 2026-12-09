@@ -3,14 +3,13 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { CLAUDE_CLIENT, CLOUD_ASKER_ENV, INITIATIVE, askGate, askerFixture, askerServer, answer, card } from "./fixtures/gate-askers.mjs";
-import { contrastFailures, escapes, launch, openPage, reviewUrl, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
+import { contrastFailures, escapes, launch, openPage, reviewUrl, skip, waitForView } from "./fixtures/kit-browser.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // The gate card of an answer without a continuation record, as an earlier release recorded it, names the latest wake that this
 // computer sent to the cloud session that asked: when it was sent, or why Claude Code did not deliver it, in both themes and without
 // escaping its card.
 
-const skip = process.platform === "win32" ? "the stub hosts are POSIX scripts" : noBrowser;
 // A cloud session of the Claude account that this machine's Claude Code is signed in to, so its wake applies here.
 const CLOUD_ENV = CLOUD_ASKER_ENV;
 const REFUSAL = "Error: session cse_01LateGateCloudSession7 belongs to another account";

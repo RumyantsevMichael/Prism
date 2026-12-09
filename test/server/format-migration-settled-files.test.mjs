@@ -5,7 +5,6 @@ import test from "node:test";
 import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs";
 import { AUDIT, AUDIT_SOURCE, auditProposal, entryFor, readRun, runCheckout, runFor, waitFor } from "./fixtures/format-migration-runs.mjs";
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 // A file that already applied or failed in a format migration run is settled there:
 // its newer version neither ends the run nor fails the run's other files, while a newer version of a file that is still waiting ends the run.
@@ -34,7 +33,7 @@ async function staleAndAsking(context) {
   return { root, call, run };
 }
 
-test("a check after a file failed in a run leaves the run asking about its other file", { skip: posixOnly }, async (context) => {
+test("a check after a file failed in a run leaves the run asking about its other file", async (context) => {
   const { call, run } = await staleAndAsking(context);
   await entryFor(call, AUDIT);
   const after = await readRun(call, run);
@@ -43,7 +42,7 @@ test("a check after a file failed in a run leaves the run asking about its other
   assert.equal(after.migrations.find((migration) => migration.source.path === AUDIT).outcome, null);
 });
 
-test("a newer version of a file that has no outcome yet still ends the run", { skip: posixOnly }, async (context) => {
+test("a newer version of a file that has no outcome yet still ends the run", async (context) => {
   const { root, call, run } = await staleAndAsking(context);
   await writeFile(path.join(root, AUDIT), AUDIT_SOURCE.replace("record every administrative action", "record every administrative action and its author"));
   const ended = await waitFor(async () => {

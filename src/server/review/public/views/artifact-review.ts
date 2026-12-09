@@ -1,6 +1,6 @@
 import { blockDiff } from "./block-diff.js";
 import { diffHtml } from "./line-diff.js";
-import { badge, chip, emptyNote, escapeHtml, keyValues, plural } from "./util.js";
+import { badge, chip, emptyNote, escapeHtml, keyValues, plural, shortDate } from "./util.js";
 
 // The review view of a store artifact, shown above its content: its scope, and its lines against the version a person last accepted.
 // People's notes on the file show on the document itself and in the header's navigator, which the document notes view draws.
@@ -10,36 +10,82 @@ function acceptance(review: any) {
   return review.changed ? badge("Changed since accepted", "warning") : badge("Matches the accepted version", "success");
 }
 
-// The changes of a store artifact's text against the version a person last accepted, or against nothing when no version was accepted yet.
-// A line above the text says that it changed and shows or hides the changes, which the text then shows on its rendered blocks or as numbered source lines.
+// The changes of a store artifact's text against the version its reader last decided on: the accepted version, else the version last answered at a gate, else nothing.
+// A line above the text names that version and holds the one button that shows or hides the changes, which the text then shows on its rendered blocks or as numbered source lines.
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+// A time as the baseline line names it: Today 08:40 for today, 2 Dec, 22:22 within the year, and 2 Dec 2025, 22:22 before it.
+function baselineTime(at: string, now = new Date()) {
+  const time = new Date(at);
+  if (Number.isNaN(time.getTime())) return "";
+  const clock = `${pad(time.getHours())}:${pad(time.getMinutes())}`;
+  if (time.toDateString() === now.toDateString()) return `Today ${clock}`;
+  return `${shortDate(at, { now })}, ${clock}`;
+}
+
+const ANSWERS: Record<string, string> = { approve: "Approved", "request-changes": "Changes requested" };
+
+// The baseline's own words: what it is, and when and by whom it was decided, leaving out whichever the record does not keep.
+function baselineWords(baseline: any) {
+  const when = baseline.at ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(baselineTime(baseline.at))}</time>` : "";
+  const who = baseline.by?.name ? `by ${escapeHtml(baseline.by.name)}` : "";
+  if (baseline.kind === "accepted") return { text: "the accepted version", detail: ["accepted", when, who].filter(Boolean).join(" "), icon: "check-circle" };
+  // A migration's proposed file compares with its source as the migration read it when it proposed the file.
+  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail: when ? `proposed ${when}` : "", icon: "layers" };
+  const answered = ANSWERS[baseline.choice] ?? "Answered";
+  return { text: "the version answered at a gate", detail: [answered, when, who].filter(Boolean).join(" "), icon: "gate" };
+}
+
+// The request a person answered with, quoted under the line, since the changes since then answer it.
+const quoted = (baseline: any) => baseline.kind === "answered" && baseline.note
+  ? `<prism-inline-note class="artifact-baseline-quote" tone="neutral"><prism-icon slot="start" name="note" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(`\u201c${baseline.note}\u201d`)}</span></prism-inline-note>`
+  : "";
+
+function baselineLine(icon: string, text: string, detail: string, extra = "") {
+  return `<div class="artifact-changes artifact-baseline" data-baseline>
+    <prism-icon name="${icon}" size="sm" aria-hidden="true"></prism-icon>
+    <p class="artifact-baseline-text"><strong>${escapeHtml(text)}</strong>${detail ? `<span class="muted"> · ${detail}</span>` : ""}</p>
+    ${extra}
+  </div>`;
+}
+
+/** Whether a store artifact's changes show when its page opens: at once while an approval waits on it and it differs from its baseline, hidden otherwise. */
+export function changesShownAtOpen(review: any) {
+  const baseline = review?.baseline;
+  return Boolean(review?.approvals?.length) && baseline?.kind !== "none" && baseline?.held === true && baseline.version !== review.version;
+}
 
 /**
- * The line above a store artifact's text, and the text's body while its changes show, as { row, body }, with body null when the text shows as it is.
- * render(content) renders a version of the file as the page renders the file; state keeps whether the changes show and how.
+ * The line above a store artifact's text, and the text's marked or source body while its changes show, as { row, marked, body }:
+ * marked is the rendered text with its change marks, which the page shows as its notes document, body the numbered source lines, and both null when the text shows as it is.
+ * render(content) renders a version of the file as the page renders its notes document; state keeps whether the changes show and how.
  */
 export function artifactChangesView(data: any, state: any, render: any) {
   const review = data.artifact;
-  if (!review) return { row: "", body: null };
-  if (review.accepted && review.accepted.content === null) {
-    return { row: '<p class="notice artifact-changes-notice">The record store no longer holds the accepted version of this file, so its changes cannot be shown.</p>', body: null };
+  if (!review) return { row: "", marked: null, body: null };
+  const baseline = review.baseline ?? { kind: "none", held: false };
+  if (baseline.kind === "none") return { row: baselineLine("info", "No earlier version to compare with", "no version of this file was accepted or answered at a gate yet"), marked: null, body: null };
+  const words = baselineWords(baseline);
+  if (!baseline.held) {
+    const notice = '<p class="artifact-baseline-notice">The record store no longer holds that version, so its changes cannot be shown.</p>';
+    return { row: baselineLine(words.icon, `Compared with ${words.text}`, words.detail, notice), marked: null, body: null };
   }
-  if (review.accepted && !review.changed) return { row: "", body: null };
-  const before = review.accepted ? review.accepted.content : "";
-  const diff = blockDiff(render(before), render(data.content));
-  const shown = state.changesShown === true;
+  if (baseline.version === review.version) return { row: baselineLine(words.icon, `No changes since ${words.text}`, words.detail, quoted(baseline)), marked: null, body: null };
+  const diff = blockDiff(render(baseline.content), render(data.content));
+  const shown = state.changesShown ?? changesShownAtOpen(review);
   const as = state.changesAs === "source" || !diff ? "source" : "rendered";
   const label = shown ? "Hide changes" : diff ? `Show ${plural(diff.changes, "change")}` : "Show changes";
+  const toggle = `<prism-button size="sm" pressed="${shown}" aria-pressed="${shown}" data-changes-toggle><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(label)}</span></prism-button>`;
   const choice = shown && diff ? `<prism-segmented label="Changes as" value="${as}" data-changes-as><span value="rendered">Rendered</span><span value="source">Source lines</span></prism-segmented>` : "";
   const legend = shown && as === "rendered" ? '<p class="artifact-diff-legend muted"><span class="artifact-diff-key" data-diff="added">Added</span><span class="artifact-diff-key" data-diff="changed">Changed</span><span class="artifact-diff-key" data-diff="removed">Removed</span></p>' : "";
-  const row = `<div class="artifact-changes" data-artifact-changes>
-    ${badge(review.accepted ? "Changed since the accepted version" : "Never accepted, so every block is new", "warning")}
-    <prism-button size="sm" pressed="${shown}" data-changes-toggle><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(label)}</span></prism-button>
-    ${choice}
-  </div>${legend}`;
-  if (!shown) return { row, body: null };
-  const labels = review.accepted ? { beforeLabel: "accepted version", afterLabel: "current version" } : { beforeLabel: "nothing accepted yet", afterLabel: "whole file" };
-  const body = as === "rendered" ? `<prism-doc class="document-content" data-diff-view>${diff!.html}</prism-doc>` : `<div class="artifact-source-diff" data-diff-view>${diffHtml(before, data.content, labels)}</div>`;
-  return { row, body };
+  const row = `${baselineLine(words.icon, `Compared with ${words.text}`, words.detail, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
+  if (!shown) return { row, marked: null, body: null };
+  if (as === "rendered") return { row, marked: diff!.html, body: null };
+  const labels = baseline.kind === "accepted" ? { beforeLabel: "accepted version", afterLabel: "current version" }
+    : baseline.kind === "source" ? { beforeLabel: "source as the migration read it", afterLabel: "proposed file" }
+    : { beforeLabel: "answered version", afterLabel: "current version" };
+  return { row, marked: null, body: `<div class="artifact-source-diff" data-diff-view>${diffHtml(baseline.content, data.content, labels)}</div>` };
 }
 
 // The lines of a text as get_artifact numbers them for offset: each ends at a line feed, and a last line without one still counts.
@@ -113,4 +159,28 @@ export function artifactReviewHtml(data: any, state: any = {}) {
 export function mountArtifactReview(root: any, state: any) {
   root.querySelector("[data-artifact-lines]")?.addEventListener("toggle", (event: any) => { state.artifactLinesOpen = event.detail.open === true; });
   keepLinesInView(root.querySelector(".artifact-lines-scroll"), state);
+}
+
+/**
+ * The banner above a format migration's proposed file, or "" for any other file: it says that the file is proposed and not applied yet, names the run's state,
+ * and holds Accept Prism's recommendations while a point of the file is open, which the migration notes view binds.
+ */
+export function proposedBannerHtml(data: any) {
+  const proposed = data.artifact?.proposed;
+  if (!proposed) return "";
+  const asked = (proposed.points ?? []).filter((point: any) => !point.settled).length;
+  const state = proposed.open
+    ? `Prism rewrote this file into its format and waits for your answers to ${proposed.open === asked ? plural(asked, "point") : `${proposed.open} of its ${plural(asked, "point")}`}. It applies the file, and the files linked to it, once the last point is answered.`
+    : "Prism rewrote this file into its format and has every answer it asked for here. It applies the file once the files linked to it are answered too.";
+  const accept = proposed.open ? '<prism-button slot="actions" variant="primary" size="sm" data-accept-recommendations>Accept Prism\'s recommendations</prism-button>' : "";
+  return `<prism-banner class="artifact-proposed" tone="info" heading="Proposed by a format migration, not applied yet" data-proposed>
+    <span>${escapeHtml(state)}</span>
+    <p class="artifact-proposed-error" role="alert" data-accept-error hidden></p>
+    ${accept}
+  </prism-banner>`;
+}
+
+/** The page head's chip that marks a format migration's proposed file, or "" for any other file. */
+export function proposedChipHtml(data: any) {
+  return data.artifact?.proposed ? '<prism-chip tone="accent" tip="This file is not written yet: it shows what a format migration proposes">Proposed</prism-chip>' : "";
 }

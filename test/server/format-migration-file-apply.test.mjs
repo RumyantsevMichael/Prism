@@ -8,7 +8,6 @@ import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, entryFor, listedTools
 // A format migration run applies each file, with the files linked to it, as soon as it is ready, asks only about the files with open points,
 // and a failure holds back only its own file, so a run can end partly applied.
 
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const UNANCHORED = REQUIREMENT.replace('<a id="2"></a>\n', "");
 const RECOMMENDATION = "Leave it unknown until the team decides.";
 const ASKED_AGAIN = "The run asked again after the person answered.";
@@ -43,7 +42,7 @@ async function answer(root, run, points) {
   await answerMigrationRun(root, run, answersFor(points));
 }
 
-test("clauses 2, 3, 4, 7, 8: finishing applies the file without a question at once, asks only about the file with open points, and shows which file applied", { skip: posixOnly }, async (context) => {
+test("clauses 2, 3, 4, 7, 8: finishing applies the file without a question at once, asks only about the file with open points, and shows which file applied", async (context) => {
   const { root, call, run } = await mixed(context);
   const { repair, audit } = await proposeBoth(call, run);
   const finished = await call("finish_migration_run", { run });
@@ -72,7 +71,7 @@ test("clauses 2, 3, 4, 7, 8: finishing applies the file without a question at on
   assert.equal(entry.migration, null, "no run holds the applied file at its new version");
 });
 
-test("clauses 4, 5: a file that changed since its proposal fails alone, and the run still asks about the other file", { skip: posixOnly }, async (context) => {
+test("clauses 4, 5: a file that changed since its proposal fails alone, and the run still asks about the other file", async (context) => {
   const { root, call, run } = await mixed(context);
   await proposeBoth(call, run);
   const changed = UNANCHORED.replace("Clients give up on the first dropped connection.", "Clients give up on the first dropped connection, every time.");
@@ -88,7 +87,7 @@ test("clauses 4, 5: a file that changed since its proposal fails alone, and the 
   assert.deepEqual(record.result, [], "nothing applied yet");
 });
 
-test("clauses 7, 10, 15: once the answer is in, the run applies the rest, refuses a proposal of a file that applied, and ends applied", { skip: posixOnly }, async (context) => {
+test("clauses 7, 10, 15: once the answer is in, the run applies the rest, refuses a proposal of a file that applied, and ends applied", async (context) => {
   const { root, call, run } = await mixed(context);
   const { repair, audit } = await proposeBoth(call, run);
   await call("finish_migration_run", { run });
@@ -106,7 +105,7 @@ test("clauses 7, 10, 15: once the answer is in, the run applies the rest, refuse
   assert.notEqual(await read(root, AUDIT), AUDIT_SOURCE);
 });
 
-test("clauses 9, 15, 16: a partly answered file keeps asking, a file whose continuation finds a point the person was not asked fails alone, and the run ends partly applied", { skip: posixOnly }, async (context) => {
+test("clauses 9, 15, 16: a partly answered file keeps asking, a file whose continuation finds a point the person was not asked fails alone, and the run ends partly applied", async (context) => {
   const { root, call, run } = await mixed(context);
   const { audit } = await proposeBoth(call, run);
   await call("finish_migration_run", { run });
@@ -129,7 +128,7 @@ test("clauses 9, 15, 16: a partly answered file keeps asking, a file whose conti
   assert.equal((await call("finish_migration_run", { run })).value?.code, "migration_run_closed", "a partly applied run has ended");
 });
 
-test("clauses 11, 15, 17: failing named files fails only them and finishes the rest, and check_artifacts reports the failed file's own reason", { skip: posixOnly }, async (context) => {
+test("clauses 11, 15, 17: failing named files fails only them and finishes the rest, and check_artifacts reports the failed file's own reason", async (context) => {
   const { root, call, run } = await mixed(context);
   assert.equal((await call("propose_migration", repairProposal(run))).refused, false);
   const outside = await call("fail_migration_run", { run, reason: "No.", artifacts: ["docs/requirements/none.md"] });
@@ -148,7 +147,7 @@ test("clauses 11, 15, 17: failing named files fails only them and finishes the r
   assert.deepEqual(entry.migration, { run, status: "failed", reason: "The audit file mixes two decisions." });
 });
 
-test("clause 11: failing named files while others still lack a proposal keeps the run open", { skip: posixOnly }, async (context) => {
+test("clause 11: failing named files while others still lack a proposal keeps the run open", async (context) => {
   const { call, run } = await mixed(context);
   assert.equal((await call("fail_migration_run", { run, reason: "The audit file mixes two decisions.", artifacts: [AUDIT] })).refused, false);
   const record = await readRun(call, run);
@@ -161,7 +160,7 @@ test("clause 11: failing named files while others still lack a proposal keeps th
   assert.equal(late.value?.code, "migration_failed", "a file that failed in the run takes no proposal");
 });
 
-test("clauses 12, 15, 16: failing an asking run without naming files fails every file that has not applied and keeps the applied one", { skip: posixOnly }, async (context) => {
+test("clauses 12, 15, 16: failing an asking run without naming files fails every file that has not applied and keeps the applied one", async (context) => {
   const { root, call, run } = await mixed(context);
   await proposeBoth(call, run);
   await call("finish_migration_run", { run });
@@ -173,7 +172,7 @@ test("clauses 12, 15, 16: failing an asking run without naming files fails every
   assert.equal(await read(root, PATHS.requirements), REQUIREMENT);
 });
 
-test("clause 16: a run whose files failed with different reasons names each file with its reason", { skip: posixOnly }, async (context) => {
+test("clause 16: a run whose files failed with different reasons names each file with its reason", async (context) => {
   const { root, call, run } = await mixed(context);
   await proposeBoth(call, run);
   await writeFile(path.join(root, PATHS.requirements), `${UNANCHORED}\nA later line.\n`);
@@ -185,7 +184,7 @@ test("clause 16: a run whose files failed with different reasons names each file
   assert.equal(record.failure.reason, `${AUDIT}: The team withdrew the audit file. ${PATHS.requirements}: ${stale}`, "each failed file in set order, by its name, with its reason");
 });
 
-test("clause 13: a run that a newer version of its asking file supersedes fails only that file and keeps the applied one", { skip: posixOnly }, async (context) => {
+test("clause 13: a run that a newer version of its asking file supersedes fails only that file and keeps the applied one", async (context) => {
   const { root, call, run } = await mixed(context);
   await proposeBoth(call, run);
   await call("finish_migration_run", { run });
@@ -200,7 +199,7 @@ test("clause 13: a run that a newer version of its asking file supersedes fails 
   assert.equal(await read(root, PATHS.requirements), REQUIREMENT);
 });
 
-test("clause 14: a session that ends with a file unproposed fails that file with the session's reason and applies the proposed one", { skip: posixOnly }, async (context) => {
+test("clause 14: a session that ends with a file unproposed fails that file with the session's reason and applies the proposed one", async (context) => {
   const { root, call, run } = await mixed(context);
   assert.equal((await call("propose_migration", repairProposal(run))).refused, false);
   const { sessionEnded } = await import("../../dist/server/workflow/migration-runs.mjs");
@@ -214,7 +213,7 @@ test("clause 14: a session that ends with a file unproposed fails that file with
   assert.ok(outcome.reason.includes("The host exited with code 1."), outcome.reason);
 });
 
-test("clause 18: a partly applied run runs again for the files that did not apply", { skip: posixOnly }, async (context) => {
+test("clause 18: a partly applied run runs again for the files that did not apply", async (context) => {
   const { root, call, run } = await mixed(context);
   assert.equal((await call("propose_migration", repairProposal(run))).refused, false);
   assert.equal((await call("fail_migration_run", { run, reason: "The audit file mixes two decisions.", artifacts: [AUDIT] })).refused, false);

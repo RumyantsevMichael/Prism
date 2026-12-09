@@ -65,7 +65,7 @@ test("a session's context does not work in the session's folder, so the person c
     if (!/^\d+$/.test(name)) continue;
     const command = await readFile(`/proc/${name}/cmdline`, "utf8").catch(() => "");
     const environment = await readFile(`/proc/${name}/environ`, "utf8").catch(() => "");
-    if (command.includes(path.join("server", "mcp.mjs")) && environment.split("\0").includes(`PRISM_REVIEW_APP_DIR=${folder.directory}`)) contexts.push(await readlink(`/proc/${name}/cwd`).catch(() => null));
+    if (command.startsWith("prism session") && environment.split("\0").includes(`PRISM_REVIEW_APP_DIR=${folder.directory}`)) contexts.push(await readlink(`/proc/${name}/cwd`).catch(() => null));
   }
   assert.equal(contexts.length, 1, "the session's context runs");
   assert.ok(contexts[0] !== null && contexts[0] !== root && !contexts[0].startsWith(`${root}${path.sep}`), `the context works in ${contexts[0]}, not in ${root}`);

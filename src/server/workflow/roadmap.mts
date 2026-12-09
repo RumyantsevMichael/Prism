@@ -276,7 +276,7 @@ export async function dependentsBlockers(projectRoot: string, config: any, initi
         continue;
       }
     }
-    // A dependent passed when the latest run ran it and did not block it; one the run blocked failed, and one it never ran has not run.
+    // A dependent passed when the latest run listed it and did not block it, as a no_tests dependent that ran nothing is never blocked; one the run blocked failed, and one it never listed has not run.
     const ran = new Set((Array.isArray(latest?.entry?.components) ? latest.entry.components : []).map((component: any) => component?.name));
     const red = new Set(Array.isArray(latest?.entry?.blocked) ? latest.entry.blocked : []);
     const blocked = dependents.filter((name) => !ran.has(name) || red.has(name));

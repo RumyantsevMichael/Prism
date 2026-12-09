@@ -6,7 +6,6 @@ import { INITIATIVE, actionOf, actionProject, apply, listing, pageSession, start
 import { runOptionsFixture } from "./fixtures/run-options-hosts.mjs";
 
 const indexer = { status: async () => ({ state: "ready" }), rebuild: async () => {} };
-const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 
 // Every entry under the project's .prism folder, so a test can show that a refusal left the record store as it was.
 async function entries(root) {
@@ -22,7 +21,7 @@ async function entries(root) {
   return found.sort();
 }
 
-test("models mode host defaults stores host defaults whatever the text fields hold", { skip: posixOnly }, async (t) => {
+test("models mode host defaults stores host defaults whatever the text fields hold", async (t) => {
   const { root, env } = await runOptionsFixture(t);
   const { readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
   const { listActions, applyAction } = await import("../../dist/server/workflow/actions.mjs");

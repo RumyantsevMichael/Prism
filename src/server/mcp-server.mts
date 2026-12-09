@@ -57,11 +57,12 @@ import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
 import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
-import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
+import { VERIFY_SLICE_SCHEMA, cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
 import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs, recordSyncsEnded } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { updateDesignView } from "./workflow/design-view.mjs";
+import { getTestCommands, recordTestCommand } from "./workflow/test-commands.mjs";
 import { ArtifactCheckError, checkArtifacts } from "./workflow/artifact-check.mjs";
 import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
@@ -468,8 +469,8 @@ function stateErrorData(error: any) {
   // A refused component declaration or design names the entry, components, dependency, cycle, slice, or crossing paths it is about,
   // an unfinished scope names the leaves it waits on, a blocked ship names each scope and its blocked dependents, an unconfirmed ship its gate and what changed after it was asked, a ship that an open approval stops each ADR and its gates,
   // a ship with open work names its gates, claims, and proposals, a refused change to a shipped initiative names it and its ship time, design refused for an emerging item names the item and its unmet conditions, and a proposal whose root leaves its roadmap entry names the requirements gained and dropped.
-  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
-    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError", "TestCommandError"].includes(error?.name)) {
+    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "gate", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
   }
   if (error?.name !== "CoordinationStateError") {
     // A refused deferral keeps every problem, because the caller needs each finding's reason to correct the request.
@@ -538,6 +539,8 @@ let clientName: any = null;
 let clientVersion: any = null;
 // The harness the client names itself, by title or name, for a gate asker of a client that maps to no launch host.
 let clientHarness: string | null = null;
+// The sandbox policy the harness last reported through codex/sandbox-state/update, which decides whether verification asks before a command runs.
+let harnessSandboxPolicy: { sandboxPolicy: any; sandboxCwd: any } | null = null;
 
 function olderThan(version: any, minimum: any) {
   const parts = String(version ?? "").split(/[.-]/).slice(0, 3).map(Number);
@@ -744,7 +747,8 @@ async function callStateTool(name: string, argumentsValue: any) {
   } else if (name === "validate_coordination_state") {
     resultValue = await validateCoordinationState(input);
   } else if (name === "update_coordination_state") {
-    resultValue = await updateCoordinationState(input);
+    // An agent's change never counts as Prism's own, whatever its arguments hold.
+    resultValue = await updateCoordinationState({ ...input, prism: false });
     // The prompt hooks deliver a gate's answer only to the session that asked it; a gate the session cannot remember is still answered through its wait or a read of the state.
     const opened = (resultValue?.openedGates ?? []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
@@ -931,6 +935,9 @@ async function callRepositoryTool(name: string, argumentsValue: any) {
 const VERIFY_EARLY_RETURN_MS = 45000;
 
 async function callVerifySlice(argumentsValue: any, metadata: any, requestId: any) {
+  // Only the listed arguments reach verification: the folder that holds approvals and logs is this server's own, never one the calling agent names.
+  try { assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments"); }
+  catch (error) { error.code = "validation_failed"; throw error; }
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const controller = new AbortController();
   if (requestId !== undefined) pendingWaits.set(requestId, controller);
@@ -939,7 +946,9 @@ async function callVerifySlice(argumentsValue: any, metadata: any, requestId: an
     const value = await verifySlice({
       ...argumentsValue,
       projectRoot,
+      dataDirectory: undefined,
       signal: controller.signal,
+      harness: { name: clientHarness, host: clientHost(), policy: harnessSandboxPolicy },
       maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
       onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
     });
@@ -1309,7 +1318,7 @@ async function requireCallClaims(name: string, argumentsValue: any) {
 
 // The tools that change a store file, each refused whole, before it reads or changes anything, while the store's format is newer than this process understands.
 const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_notes", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
-  "record_workflow_decision", "verify_slice", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
+  "record_workflow_decision", "verify_slice", "record_test_command", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
 
 async function refuseStoreWriteTool(name: string, argumentsValue: any) {
   if (!STORE_WRITE_TOOLS.has(name) || argumentsValue === null || typeof argumentsValue !== "object") return;
@@ -1464,6 +1473,11 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     if (history) value = { ...value, shippedHistory: (history as any) };
     return { content: [{ type: "text", text: JSON.stringify(value) }, ...await historyMarksContent(projectRoot, history)], structuredContent: value };
   }
+  if (name === "get_test_commands" || name === "record_test_command") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = name === "get_test_commands" ? await getTestCommands(input) : await recordTestCommand(input);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
   if (name === "update_design_view") {
     const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -1604,7 +1618,8 @@ input.on("line", async (line) => {
       configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
-        capabilities: { tools: {} },
+        // A harness that sandboxes its agent can report its policy, so verification knows whether to ask before a command leaves that sandbox.
+        capabilities: { tools: {}, experimental: { "codex/sandbox-state": { version: "1.0.0" } } },
         serverInfo: { name: "prism-review", version: pluginManifest.version }
       });
     } else if (request.method === "tools/list") {
@@ -1646,6 +1661,10 @@ input.on("line", async (line) => {
       } finally {
         if (deliveries && !committed) deliveries.release();
       }
+    } else if (request.method === "codex/sandbox-state/update") {
+      const params = request.params ?? {};
+      if (params.sandboxPolicy && typeof params.sandboxPolicy === "object") harnessSandboxPolicy = { sandboxPolicy: params.sandboxPolicy, sandboxCwd: typeof params.sandboxCwd === "string" ? params.sandboxCwd : null };
+      if (request.id !== undefined) result(request.id, {});
     } else if (request.method === COMMAND_ENVIRONMENT_METHOD) {
       setSessionCommandEnvironment(request.params?.environment);
     } else if (request.method === "notifications/cancelled") {
