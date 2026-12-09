@@ -86,6 +86,9 @@ export async function takeGateAnswers(projectRoot: string, keys: GateTarget[], t
   }
 }
 
+/** The answered gate items of a wait that a take has not already closed: a wait on a gate closed by a take changes no record, so it takes nothing. */
+export const untakenAnswers = (answered: any[]) => answered.filter((gate: any) => gate?.reason !== TAKEN_REASON);
+
 /** The key of an answered gate item as a wait or a hook hands it over: an initiative's gate, a question gate by its target, or an approval gate. */
 export const answeredKey = (gate: any, initiative?: string | null): GateTarget => typeof initiative === "string" && initiative
   ? { initiative, gate: gate.id }

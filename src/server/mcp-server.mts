@@ -80,7 +80,7 @@ import { HOSTS } from "./session/launch-hosts.mjs";
 import { environmentSessionLink } from "./session/session-links.mjs";
 import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
 import { currentGateAsker, withGateAsker } from "./workflow/gate-askers.mjs";
-import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers } from "./workflow/gate-takes.mjs";
+import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "./workflow/gate-takes.mjs";
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
@@ -656,7 +656,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
   }
   // The answers a wait returns reach the calling session here, so it takes them, which closes an initiative's gates.
   if (value.status === "answered" && Array.isArray(value.answered) && value.answered.length) {
-    await takeGateAnswers(projectRoot, value.answered.map((gate: any) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {});
+    await takeGateAnswers(projectRoot, untakenAnswers(value.answered).map((gate: any) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {});
   }
   const list = value.gateIds.join(", ");
   const text = ({

@@ -6,7 +6,7 @@ import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { takeWaitRequest } from "../server/workflow/gate-wait-requests.mjs";
 import { MAIN_AGENT, threadAgent } from "../server/workflow/call-agent.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
-import { answeredKey, localTaker, TAKEN_NOTE, takeGateAnswers } from "../server/workflow/gate-takes.mjs";
+import { answeredKey, localTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "../server/workflow/gate-takes.mjs";
 import { isSessionLink } from "../server/session/session-links.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
@@ -65,7 +65,7 @@ export async function waitForGateAnswers({ input = process.stdin, directory, pol
   const named = request.taker && typeof request.taker === "object" ? request.taker : null;
   const environment = directory ? { ...process.env, PRISM_REVIEW_APP_DIR: path.dirname(directory) } : process.env;
   const taker = await localTaker(request.projectRoot, { harness: typeof named?.harness === "string" ? named.harness : "Codex", cloud: isSessionLink(named?.cloud) ? named.cloud : null, launched: named?.launched === true, launch: typeof named?.launch === "string" ? named.launch : null, env: environment }).catch(() => null);
-  await takeGateAnswers(request.projectRoot, result.answered.map((gate: any) => answeredKey(gate, artifactWait ? null : request.initiative)), taker, { via: "wait", env: environment }).catch(() => {});
+  await takeGateAnswers(request.projectRoot, untakenAnswers(result.answered).map((gate: any) => answeredKey(gate, artifactWait ? null : request.initiative)), taker, { via: "wait", env: environment }).catch(() => {});
   const lines = [
     "The user answered while Prism's wait_for_user_gate call waited after your turn; this is its result.",
     ...result.answered.map(answerText),
