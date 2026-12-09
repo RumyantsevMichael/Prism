@@ -139,7 +139,8 @@ test("after a decline, calling again with the same arguments joins the running d
   // Once the run finished, the same arguments still return that run.
   const later = await verify(root, INITIATIVE, arguments_);
   assert.equal(later.run, finished.run);
-  assert.deepEqual(await pendingGates(root), gates, "no new gate opened");
+  // The declined gate may close meanwhile, once the run reads its answer, so only a gate that was not pending before counts as new.
+  assert.deepEqual((await pendingGates(root)).filter((id) => !gates.includes(id)), [], "no new gate opened");
   assert.equal((await runs()).filter((item) => item.name === "admin" && item.at === "start").length, 2, "admin ran once for each started run");
 });
 
