@@ -258,6 +258,11 @@ A file whose format migration failed offers **Run again**, which runs that migra
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
+The card of an answered or closed question shows, under the answer, **How it ended**: who ended it, on what evidence, and, as a muted note, how far that is proven.
+Who ended it reads `<name> answered in the review app on <machine>.`, `<name> withdrew this question in the review app on <machine> without an answer.`, `An agent on <machine> recorded the person's answer from the conversation.`, `<Value> autonomy settled this without asking.`, or `An agent on <machine> closed this without an answer.`, naming the machine that recorded it, also when that machine is another one that shares the records.
+The evidence is whether the review app's history keeps the answer, the quoted words, as `Quote: “Keep it, the two scripts still need it.”`, who set the autonomy that settled it, or the agent's reason.
+The note reads `Not proven: this rests on the word of the review app on <machine>.` or `Not proven: this rests on the word of the agent on <machine>.`, because Prism has no sign-in yet that proves who answered.
+A question that an agent closed with your answer quoted from the conversation shows the option it recorded, beside the reason.
 Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments on the files this checkout sees, each with the file, its scope, the line, and the start of the comment, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
 A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a comment made in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
@@ -347,6 +352,9 @@ A named model that is no model name, such as `Claude Opus 4.1`, is kept as an ea
 A Models change that still holds it is refused with a reason such as `Prism kept the earlier model name Claude Opus 4.1, which Claude Code cannot take as a model.`, and choosing another model, the host's default, or a model name you type replaces it.
 
 Turning autonomy to `full`, commit on, or push on asks you to confirm first, because it lets agents act further without you.
+
+Under **Autonomy**, in the initiative's **Settings** and in the run configuration, a line says who set it and a muted note how far that is proven, such as `Set by an agent on vm; no person's answer stands behind it.` and `Not proven: this rests on the word of the agent on vm.`
+The line reads `Set by <name> in the review app on <machine>.` when a person set it in a review app, `Set by the person's words that an agent on <machine> quoted: “<quote>”` when an agent recorded your words from the conversation, and `Nobody set it; Conservative is the default.` while the initiative keeps the default.
 
 Every setting can change at any time, including after work on the initiative started.
 Once an initiative ships, its state is history, so every action on the initiative, its slices, and its questions shows as unavailable with the reason `The initiative shipped on <date>, so its state is history.`, and Prism refuses one sent anyway and changes nothing.
