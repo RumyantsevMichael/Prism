@@ -1147,7 +1147,8 @@ export async function answerQuestionGate(seen: any, scope: any, address: any, id
     if (!storePathFits(relative)) throw fail("artifact_path_too_long", "The question lies at a location too long for its answer's file to fit a store path, so nothing was recorded.");
     files.push({ target: await resolveStatusFile(seen, relative), bytes, name, at, value });
   }
-  for (const { target, bytes } of files) {
+  // The answer file is written last, so a reader that does not hold the lock never sees an answered question whose note is still open.
+  for (const { target, bytes } of files.slice().reverse()) {
     await mkdir(path.dirname(target), { recursive: true });
     await writeAtomically(target, bytes);
   }

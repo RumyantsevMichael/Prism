@@ -1108,7 +1108,8 @@ A line above the file's text names the version the page compares it with, the ve
 It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
 A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
 Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
-It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+It marks the changes on the rendered text: an added block has a green bar, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+A marked block takes no fill of its own beside the notes, so a note's highlight on it shows as it does on any other block.
 An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
 The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
 While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
@@ -1175,6 +1176,8 @@ In a note's popover, write in **Reply** and select **Reply** to answer it, selec
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
 An addressed note shows as one collapsed line until you select **Open the whole thread**.
 An agent's question about a block shows as a note titled **Question on** its section, with what the choice changes, the agent's recommendation, and the question's answer controls; **Send answer** records your answer, which marks the question addressed, and the question also waits on Attention with the text of its block until you answer it in either place.
+On Attention, **Open in side panel** on a question's document opens it in the side panel with the question's block at the top, just below the panel's toolbar, and the question's note under it, expanded and focused, and the toolbar's count at that note; pressing it again brings you back to the note.
+A question whose text is gone opens at its note under Notes whose text is gone, and a question whose note the document no longer holds, or an approval's file, opens at the document's top.
 Answering it continues the asking session's work in the same press, where its **Goes to** choice names, as any question's answer does, except that a question that names no initiative lists no new orchestration session.
 A note whose block changed since it was written says **Text changed since** and shows the text it was written on, with its words struck through when the block no longer holds them.
 Notes whose block is gone from the file show after the document, under **Notes whose text is gone**, each marked **Text gone** with the text it was written on.
@@ -1183,6 +1186,24 @@ A diagram or a structured view, such as an API view, takes notes on the whole vi
 On a window 720 pixels wide or narrower, such as a phone, each block's notes follow it in the document instead of opening in popovers, with their words still highlighted and quoted.
 A thread with more than three replies shows its three newest, and a button shows the earlier ones.
 Tap a block to show its **Note on this block** button.
+Selected words stay marked in their block while you write their note, until **Cancel** or **Add note**.
+A selection that spans more than one block takes no note, and a message after the block where it starts says so until you press elsewhere in the document or select again.
+
+A store document opened in the side panel, such as a requirement, ADR, glossary, plan file, or design view, shows and takes its notes there in the layout a phone shows, at every window width, beside the page's own notes.
+The toolbar at the top of the panel counts its open notes, steps through them with Previous open note and Next open note, scrolling only the panel, and counts the addressed notes; it stays in view while the document scrolls.
+In the panel you write, reply to, edit, address, and reopen notes, mention work items and sessions, and answer a question, as on the document's page, and Escape in a note's box keeps the panel open and your text.
+A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
+When the panel and the selected tab show the same document, a note you write, reply to, edit, address, or reopen in one shows in the other at once.
+A note that an agent, another window, or a store sync changes shows in the open panel at the page's next check, and the panel keeps its scroll position, your unsent text, and the notes you expanded.
+
+A requirement, ADR, glossary, or plan file in the side panel also names, at the end of that toolbar, the version its page compares it with, in the page's words, such as `Compared with the accepted version`.
+When and by whom that version was decided, and the note of a request for changes, show as the words' tooltip.
+While the file differs from that version, the toolbar's end also holds the page's button, **Show 3 changes** or **Hide changes**, which marks the changes on the panel's document as the page marks them, with the notes still at their blocks.
+The panel leaves out the page's **Source lines** choice and its color legend, and on a narrow panel the words and the button wrap under the notes' navigator.
+A file that waits for your approval opens in the panel with its changes shown, and any other file with them hidden.
+The panel keeps its own choice for each file while the page stays loaded, when you show other files in the panel and come back, apart from the choice on the file's page.
+While an approval waits on the file, a **Waits for your approval** banner above the document says you answer it on the document's page, and **Open page to answer** opens that page with the approval's answer controls and closes the panel.
+The banner appears and goes away, and the words and button follow, as an approval is asked or answered, without reopening the file, while questions in the panel stay answerable there.
 
 Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
 The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.
