@@ -1152,11 +1152,17 @@ A note holds at most 4000 characters.
 Type `@` in a note or reply to mention a work item or an agent session: choose the kind, keep typing to narrow the list, move with Up and Down, and press Enter to choose; the mention shows in the note as a chip, and the note lists under **Sent to** whether each mention reached its target.
 The agent sessions you can mention are the sessions the Agents page lists, also those that wrote no note, each with its work, who runs it where, and whether it runs; a tab that can only read lists none.
 Your reply to a note that an agent wrote is sent to that agent's session, and a note or reply that mentions a session is sent to that session; a note that replies to no agent and mentions nothing is sent nowhere.
-A session that waits on a question in Prism, or that runs, reads what you sent with its next Prism call, or with your next prompt there in Claude Code.
-When the session is not running, the page continues it once you confirm outside the browser, unlike an answer to a question, which continues its work in the same press: it wakes an idle cloud session, or resumes the session on this computer under its own id, and it never starts a new session for a note.
+Prism finds that session by the id that the note's author or the mention names, so a reply never reaches another session of the same harness that ran later in the same checkout.
+A session that waits on a question in Prism reads what you sent in its wait, and a session that is open reads it with its next Prism call, or with your next prompt there in Claude Code, and nothing starts.
+When the session is not running, your reply or note continues it in the same press, with no confirmation outside the browser, as an answer to a question does.
+It goes to the first of these targets that applies: a wake of the session when it is an idle cloud session, a resume of the session on this computer under its own id, and a new orchestration session of the note's work item on this computer or on another of your computers that can start one.
+A reply sent to a new session waits until the first session that claims the work item reads it, and a reply sent to another of your computers waits for that computer and starts nothing here.
+A reply that no target can carry is stored, says why nothing continued it, and keeps the note open.
 A mention of a work item reaches each running session that works on that item, once each, and wakes or starts nothing; with no such session it is kept for the agents that start on it.
 **Sent to** shows each mention with how far it got: delivered, with how and when, waiting for the session, with why, or not reached, with the reason, and the note stays open either way.
-A reply or mention that a teammate wrote on another machine, which a record store sync brings, starts nothing on this computer.
+A reply or mention that a teammate wrote on another machine, which a record store sync brings, starts nothing on this computer and reads `Only recorded: the person whose session it is continues the work.`; the session reads it once its person continues it from their own computer.
+A session that a teammate runs, such as a cloud session that another Claude account started, is only recorded in the same way when you reply to it.
+Each reply or note that goes to a session leaves a small record in the note's folder of the session it was aimed at, where it went, and which computer sent it, and holds nothing of its text.
 
 In a note's popover, write in **Reply** and select **Reply** to answer it, select **Mark addressed** when it is dealt with, or **Reopen** an addressed note.
 The author of a note can **Edit** it, and an edited note or reply shows **Edited**, which shows its earlier texts when you select it.
