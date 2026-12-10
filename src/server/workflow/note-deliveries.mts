@@ -145,6 +145,20 @@ async function threadOf(folder: string) {
   return { first, text, open: state === "open", replies, deliveries, routes };
 }
 
+/**
+ * The work item that a new orchestration session for a session that a reply reaches orchestrates, as its Goes to targets name it:
+ * the work item of the note when that session wrote it, else the one this computer kept for that session with its id, or null.
+ */
+function sessionWorkItems(env = process.env) {
+  let kept: Promise<Record<string, any>> | null = null;
+  return async (author: any, holder: string): Promise<string | null> => {
+    if (author?.type === "agent" && author.session === holder && typeof author.workItem === "string") return author.workItem;
+    kept ??= import("../session/asker-sessions.mjs").then(({ readAskerSessions }) => readAskerSessions(env)).catch(() => ({}));
+    const initiative = (await kept)[`session:${holder}`]?.initiative;
+    return typeof initiative === "string" ? initiative : null;
+  };
+}
+
 // A text as a delivery shows it: whole up to SHOWN_TEXT_MAX characters, else cut with a pointer to the note.
 const shownText = (text: string) => text.length <= SHOWN_TEXT_MAX ? text : `${text.slice(0, SHOWN_TEXT_MAX)}… (cut; read the whole note with get_artifact)`;
 const authorOf = (author: any) => author?.type === "agent" ? { type: "agent", name: author.name, workItem: author.workItem } : { type: "person", name: author?.name ?? null, host: author?.host ?? null };
@@ -156,15 +170,15 @@ const authorOf = (author: any) => author?.type === "agent" ? { type: "agent", na
  */
 async function waitingFor(base: string, session: string, items: Set<string>) {
   const found = [];
+  const workItemOf = sessionWorkItems();
   for (const { location, note, folder } of await noteFolders(base)) {
     const thread = await threadOf(folder);
     if (!thread) continue;
     for (const [key, change] of thread.deliveries) {
       const to = change.to;
-      // A reply sent to a new orchestration session of the note's work item reaches the first session that claims that work item, as well as its own session.
-      const workItem = typeof thread.first.author?.workItem === "string" ? thread.first.author.workItem : null;
-      const forNewSession = to.kind === "session" && to.id !== session && change.state !== "delivered" && workItem !== null && items.has(workItem)
-        && goesToParts(thread.routes.get(key)?.goesTo)?.kind === "new-session";
+      // A reply sent to a new orchestration session reaches the first session that claims the work item that new session was started for, as well as its own session.
+      const forNewSession = to.kind === "session" && to.id !== session && change.state !== "delivered" && items.size > 0
+        && goesToParts(thread.routes.get(key)?.goesTo)?.kind === "new-session" && items.has((await workItemOf(thread.first.author, to.id)) ?? "");
       // A teammate's reply that this computer only recorded waits for the person whose session it is, who continues it with Continue.
       const onlyRecorded = to.kind === "session" && change.state === "pending" && change.reason === TEAMMATE_REPLY;
       const mine = to.kind === "session" ? !onlyRecorded && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
@@ -185,6 +199,31 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
   }
   return found;
 }
+
+/**
+ * The deliveries that a person's note or reply sent from another computer to a target on this computer wait on: each delivery to a session that is pending,
+ * whose latest route names a wake, a resume, or a new session on the computer whose machine id is machineId and was written by another computer,
+ * as { location, note, reply, session, goesTo, kind, by, at, workItem }, with workItem the one that a new session for it orchestrates.
+ */
+export async function routedHere(base: string, machineId: string) {
+  const found = [];
+  const workItemOf = sessionWorkItems();
+  for (const { location, note, folder } of await noteFolders(base)) {
+    const thread = await threadOf(folder);
+    if (!thread) continue;
+    for (const [key, change] of thread.deliveries) {
+      if (change.to.kind !== "session" || change.state !== "pending") continue;
+      const route = thread.routes.get(key);
+      const parts = goesToParts(route?.goesTo);
+      if (!parts || parts.machineId !== machineId || !ROUTED_KINDS.has(parts.kind) || route.by?.machine?.id === machineId) continue;
+      const written = change.reply === null ? thread.first : thread.replies.get(change.reply);
+      if (written?.author?.type !== "person") continue;
+      found.push({ location, note, reply: change.reply as string | null, session: change.to.id as string, goesTo: route.goesTo as string, kind: parts.kind, by: route.by, at: route.at as string, workItem: await workItemOf(thread.first.author, change.to.id) });
+    }
+  }
+  return found;
+}
+const ROUTED_KINDS = new Set(["wake", "resume", "new-session"]);
 
 // ---- The session's record of what it was shown ----
 
@@ -357,11 +396,12 @@ const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
  * folder, which names the session by its holder id, the Goes to value, and this computer and Claude account, and nothing of the text.
  * A session reaches only its own asker record, found by the holder id that the delivery names, never another session of its harness.
  * sent lists { note, reply, session } as the store applied them, at the artifact's location, whose checkout path is path or null;
- * startNewSession starts the new orchestration session of the note's work item that a new-session target on this computer names.
+ * startNewSession starts the new orchestration session of the note's work item that a new-session target on this computer names;
+ * routed false writes no route, for a reply that another computer sent here with its own.
  */
-export async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, env = process.env }: {
+export async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, routed = true, env = process.env }: {
   projectRoot: string; location: string; path: string | null; sent: { note: string; reply: string | null; session: string }[]; goals: Map<string, ReplyGoal>;
-  by: { account: string | null; machine: { id: string; host: string } }; startNewSession: (session: string) => Promise<{ initiative: string; host: string }>; env?: NodeJS.ProcessEnv
+  by: { account: string | null; machine: { id: string; host: string } }; startNewSession: (session: string) => Promise<{ initiative: string; host: string }>; routed?: boolean; env?: NodeJS.ProcessEnv
 }): Promise<ContinuedDelivery[]> {
   if (!sent.length) return [];
   const store = await recordStoreOf(projectRoot);
@@ -379,8 +419,9 @@ export async function continueSent({ projectRoot, location, path: file, sent, go
     const own = sent.filter((item) => item.session === session);
     const goal = goals.get(session) ?? { mode: "none", reason: NO_RECORD };
     const to = { kind: "session", id: session };
-    // The route is written before the session is continued, so it reaches every computer with the reply or ahead of its delivery.
-    await write(grouped(own, (item) => ({ kind: "route", reply: item.reply, to, goesTo: goalValue(goal), by })));
+    // The route is written before the session is continued, so it reaches every computer with the reply or ahead of its delivery;
+    // a reply that another computer routed here keeps that computer's route.
+    if (routed) await write(grouped(own, (item) => ({ kind: "route", reply: item.reply, to, goesTo: goalValue(goal), by })));
     let outcome: { state: string; reason: string };
     try {
       outcome = await reach(projectRoot, session, { gate: null, note: own[0].note, initiative: null, artifact: file ?? location }, goal, startNewSession, env);

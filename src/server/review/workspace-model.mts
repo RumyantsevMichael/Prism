@@ -1016,6 +1016,8 @@ export async function loadAttention(projectRoot: string) {
   const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
   // The answers that this computer's target names and one of the person's computers sent are continued here, apart from the listing.
   continueTargetedInBackground(projectRoot, listed);
+  // So are the replies that another of the person's computers sent to a target on this computer.
+  continueRoutedInBackground(projectRoot);
   // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions,
   // as does a teammate's answer to the person's own gate that waits with no target, which starts nothing until the person continues it;
   // a teammate's answer to a teammate's gate stays answered.
@@ -1046,6 +1048,15 @@ function continueTargetedInBackground(projectRoot: string, items: any[]) {
     const run = import("../workflow/actions.mjs").then(({ continueTargeted }) => continueTargeted({ projectRoot, reference })).catch(() => {}).finally(() => targetedRuns.delete(key));
     targetedRuns.set(key, run);
   }
+}
+
+// Continues, apart from the request that listed Attention, the replies that wait for this computer, one look per project at a time;
+// a failure leaves each for the next look.
+const routedRuns = new Set<string>();
+function continueRoutedInBackground(projectRoot: string) {
+  if (routedRuns.has(projectRoot)) return;
+  routedRuns.add(projectRoot);
+  import("../workflow/actions.mjs").then(({ continueRoutedReplies }) => continueRoutedReplies({ projectRoot })).catch(() => {}).finally(() => routedRuns.delete(projectRoot));
 }
 
 // After a sync of a project's record store that reached its remote, Attention is listed again apart from any page, so the answers the

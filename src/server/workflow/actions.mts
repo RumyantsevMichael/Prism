@@ -21,7 +21,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
-import { continueSent, NO_RECORD, sessionAskerKey, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
+import { continueSent, NO_RECORD, routedHere, sessionAskerKey, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -34,7 +34,7 @@ import { installAgent, removeAgent, updateAgent } from "../session/agent-install
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
-import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
+import { claudeAccountId, signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
 import { claimContinuation, deliveryContinuationKey, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, thisParty } from "./gate-continuations.mjs";
 import { answerTargets, gateOwner, presetTarget, REPLY_CONSEQUENCES, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
@@ -1009,12 +1009,12 @@ function reachedSessions(definition: any, read: any, after: any) {
   return holders;
 }
 
-// A delivery's Continue is available while the session has not read it, is the person's own, does not run, and has a target here.
+// A delivery's Continue is available while the session has not read it, is the person's own, and has a target here: a running session for a delivery that was only recorded, which it reads once continued, and otherwise a session that does not run.
 function noteContinueUnavailable(context: any) {
   if (context.delivery.state === "delivered") return "The session already read it.";
   const entry = context.entry;
   if (entry.owner === "teammate") return "The person whose session it is continues the work.";
-  if (entry.running) return "The session is running, so it reads it by itself.";
+  if (entry.running) return context.delivery.state === "pending" && context.delivery.reason === TEAMMATE_REPLY ? null : "The session is running, so it reads it by itself.";
   if (entry.preset === null) return `Nothing continues it from this computer: ${entry.reason ?? NO_RECORD}`;
   return null;
 }
@@ -2870,6 +2870,55 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
+}
+
+/**
+ * Continues each person's note or reply that another computer sent to a wake, resume, or new session on this computer, as its review app does each time it lists Attention
+ * and after each store sync, as an answer that waits for this computer continues: only a reply that one of the person's computers sent, by its Claude account, starts anything,
+ * after a claim of the delivery's continuation record that the store's remote confirms, so one computer continues a reply once. A session that runs here now reads it by itself,
+ * and a target that this computer no longer offers leaves it not reached with why. Answers the continued deliveries.
+ */
+export async function continueRoutedReplies({ projectRoot, env = process.env }: { projectRoot: string; env?: NodeJS.ProcessEnv }) {
+  const store = await recordStoreOf(projectRoot).catch(() => null);
+  if (!store?.external) return [];
+  const machine = await thisMachine(env).catch(() => null);
+  if (!machine) return [];
+  const account = await thisClaudeAccount(env).catch(() => null);
+  const routed = (await routedHere(store.base, machine.id)).filter((item) => partyIsHere({ account: claudeAccountId(item.by?.account), machine: item.by.machine }, { machineId: machine.id, account }));
+  const continued: any[] = [];
+  if (!routed.length) return continued;
+  const { artifactAtLocation } = await import("./store-artifacts.mjs");
+  for (const item of routed) {
+    const artifact: any = await artifactAtLocation(projectRoot, store.base, item.location).catch(() => null);
+    if (!artifact?.scope?.label) continue;
+    const reference = `note-delivery:${artifact.scope.label}:${item.location}#${item.note}${item.reply === null ? "" : `/${item.reply}`}@${item.session}`;
+    const key = deliveryContinuationKey(reference);
+    const done = await serializeContinuation(projectRoot, key, async () => {
+      const record = await readContinuation(projectRoot, key);
+      if (record && effectiveState(record) !== "pending") return null;
+      if (!(await remoteLastReached(projectRoot))) return null;
+      const sentBy = { account: claudeAccountId(item.by.account), machine: { id: item.by.machine.id, host: item.by.machine.host } };
+      const claim = await claimContinuation(projectRoot, key, item.at, env, { target: { kind: item.kind as any, machine }, sentBy, answeredBy: sentBy, expected: record });
+      if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+      const entry: any = await sessionTargetsOf(projectRoot, item.session, { workItem: item.workItem, env });
+      let goal: ReplyGoal;
+      if (entry.owner === "teammate") goal = { mode: "teammate" };
+      else if (entry.running) goal = { mode: "running", waiting: entry.waiting, value: entry.preset };
+      else {
+        const option = entry.options.find((candidate: any) => candidate.value === item.goesTo);
+        goal = option && option.reason === null ? { mode: "target", option } : { mode: "none", reason: option?.reason ?? "This computer no longer offers that target for the session." };
+      }
+      const [delivery] = await continueSent({
+        projectRoot, location: item.location, path: artifact.path ?? null, sent: [{ note: item.note, reply: item.reply, session: item.session }], goals: new Map([[item.session, goal]]),
+        by: { account, machine }, routed: false, startNewSession: () => startReplySession(projectRoot, entry, env), env
+      });
+      const state = delivery.state === "delivered" ? "delivered" : delivery.state === "not-reached" ? "failed" : goal.mode === "target" ? "started" : "none";
+      await finishContinuation(projectRoot, key, claim.record, { state, kind: goal.mode === "target" ? item.kind as any : null, reason: delivery.reason }).catch(() => {});
+      return delivery;
+    }).catch(() => null);
+    if (done) continued.push(done);
+  }
+  return continued;
 }
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
