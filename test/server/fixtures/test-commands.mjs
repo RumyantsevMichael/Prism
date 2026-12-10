@@ -181,9 +181,13 @@ export async function coordination(root) {
 /** Answer a gate as the person does in the review app. */
 export async function answer(root, id, choice, note = null) {
   const { answerUserGate } = await import("../../../dist/server/workflow/state.mjs");
-  // The person answers on the machine of the server that asked, so the answer's record goes to that server's application folder.
+  // The person answers on the machine of the server that asked, so what the review page showed is kept in that server's application folder.
   const folder = applicationFolders.get(path.resolve(root));
-  return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note, ...(folder ? { env: { ...process.env, PRISM_REVIEW_APP_DIR: folder } } : {}) });
+  if (!folder) return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note });
+  const before = process.env.PRISM_REVIEW_APP_DIR;
+  process.env.PRISM_REVIEW_APP_DIR = folder;
+  try { return await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note }); }
+  finally { if (before === undefined) delete process.env.PRISM_REVIEW_APP_DIR; else process.env.PRISM_REVIEW_APP_DIR = before; }
 }
 
 /** The arguments of a discovery of billing's command, citing its package manifest. */

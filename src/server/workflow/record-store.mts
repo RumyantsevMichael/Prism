@@ -35,6 +35,14 @@ const APPROVAL_ASKERS = "approval-askers";
 const CONTINUATIONS = "continuations";
 const APPROVAL_CONTINUATIONS = "approval-continuations";
 const ASKER_GATE = /^(?:gate|approval)-[0-9a-f]{8,32}$/;
+// How each gate ended is a record of its own beside the gate too, and who set an initiative's setting is a record in its settings folder.
+const RESOLUTIONS = "resolutions";
+const APPROVAL_RESOLUTIONS = "approval-resolutions";
+// Each asking of a gate keeps its resolution in a file of its own in the gate's folder, named asking- and 16 hexadecimal digits of the asking's time;
+// a file named by the gate's id alone is a resolution that an earlier build wrote without its asking.
+const ASKING_NAME = /^asking-[0-9a-f]{16}$/;
+const SETTINGS = "settings";
+const SETTING_NAMES = new Set(["autonomy"]);
 // Each computer of the person whose review app can run sessions says so in a record of its own, named by its machine id, which only it writes.
 export const COMPUTERS = "computers";
 const COMPUTER_ID = /^machine-[0-9a-f]{16}$/;
@@ -107,14 +115,27 @@ function requireGate(value: any) {
   return value;
 }
 
+function requireAsking(value: any) {
+  if (typeof value !== "string" || !ASKING_NAME.test(value)) throw fail("invalid_path", "The asking must be asking- and 16 hexadecimal digits.");
+  return value;
+}
+
+// A resolution key names one asking of its gate with asking, or with none the earlier record under the gate's id alone.
+const resolutionFile = (key: any) => (key.asking === undefined ? `${requireGate(key.gate)}.json` : `${requireGate(key.gate)}/${requireAsking(key.asking)}.json`);
+
+function requireSetting(value: any) {
+  if (typeof value !== "string" || !SETTING_NAMES.has(value)) throw fail("invalid_path", "The setting must be one whose changes Prism records, such as autonomy.");
+  return value;
+}
+
 function requireSlug(value: any, label: string) {
   if (typeof value !== "string" || !SLUG_PATTERN.test(value)) throw fail("invalid_path", `The ${label} identifier must use letters, digits, hyphens, or underscores.`);
   return value;
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "review" | "change-map" | "design-view" | "frozen-tests" | "test-command" | "runs", id?, initiative?, slice?, gate? },
- * where an asker or continuation key names an initiative's gate with initiative, or an approval gate without one, a test-commands key names its component's repository and component,
+ * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "resolution" | "setting" | "review" | "change-map" | "design-view" | "frozen-tests" | "test-command" | "runs", id?, initiative?, slice?, gate?, asking?, setting? },
+ * where an asker, continuation, or resolution key names an initiative's gate with initiative, or an approval gate without one, a resolution key names one asking of its gate with asking, or the earlier record without one, a setting key names an initiative and its setting, a test-commands key names its component's repository and component,
  * and a work-item key names the roadmap entry whose shaping record it is with initiative, so the record sits beside that entry's initiative records.
  */
 export function recordPath(key: any) {
@@ -137,12 +158,15 @@ export function recordPath(key: any) {
     return `${RECORD_DIRECTORY}/${COMPUTERS}/${key.id}.json`;
   }
   if (key?.kind === "asker" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/${requireGate(key.gate)}.json`;
+  if (key?.kind === "resolution" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/${resolutionFile(key)}`;
   if (key?.kind === "continuation" && key.initiative === undefined) return `${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/${requireGate(key.gate)}.json`;
   const initiative = requireSlug(key?.initiative, "initiative");
   if (key.kind === "initiative" || key.kind === "state" || key.kind === "work-item") return `${INITIATIVES}/${initiative}/${RECORD_FILES[key.kind]}`;
   // Each slice's claim is a record of its own, so a claim's changes never touch the initiative record.
   if (key.kind === "claim") return `${INITIATIVES}/${initiative}/${CLAIMS}/${requireSlug(key.slice, "slice")}.json`;
   if (key.kind === "asker") return `${INITIATIVES}/${initiative}/${ASKERS}/${requireGate(key.gate)}.json`;
+  if (key.kind === "resolution") return `${INITIATIVES}/${initiative}/${RESOLUTIONS}/${resolutionFile(key)}`;
+  if (key.kind === "setting") return `${INITIATIVES}/${initiative}/${SETTINGS}/${requireSetting(key.setting)}.json`;
   if (key.kind === "continuation") return `${INITIATIVES}/${initiative}/${CONTINUATIONS}/${requireGate(key.gate)}.json`;
   if (!SLICE_KINDS.has(key.kind)) throw fail("invalid_path", `Unknown record kind ${key.kind}.`);
   const folder = `${INITIATIVES}/${initiative}/slices/${requireSlug(key.slice, "slice")}`;
@@ -157,6 +181,8 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
+  if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "resolution", gate: parts[2].slice(0, -5) };
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && ASKER_GATE.test(parts[2]) && parts[3].endsWith(".json") && ASKING_NAME.test(parts[3].slice(0, -5))) return { kind: "resolution", gate: parts[2], asking: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_CONTINUATIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "continuation", gate: parts[2].slice(0, -5) };
   if (parts[0] !== RECORD_DIRECTORY || parts[1] !== "initiatives" || !SLUG_PATTERN.test(parts[2] ?? "")) return null;
   if (parts.length === 4 && parts[3] === RECORD_FILES.initiative) return { kind: "initiative", initiative: parts[2] };
@@ -164,6 +190,9 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 4 && parts[3] === RECORD_FILES["work-item"]) return { kind: "work-item", initiative: parts[2] };
   if (parts.length === 5 && parts[3] === CLAIMS && parts[4].endsWith(".json") && SLUG_PATTERN.test(parts[4].slice(0, -5))) return { kind: "claim", initiative: parts[2], slice: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === ASKERS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "asker", initiative: parts[2], gate: parts[4].slice(0, -5) };
+  if (parts.length === 5 && parts[3] === RESOLUTIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4].slice(0, -5) };
+  if (parts.length === 6 && parts[3] === RESOLUTIONS && ASKER_GATE.test(parts[4]) && parts[5].endsWith(".json") && ASKING_NAME.test(parts[5].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4], asking: parts[5].slice(0, -5) };
+  if (parts.length === 5 && parts[3] === SETTINGS && parts[4].endsWith(".json") && SETTING_NAMES.has(parts[4].slice(0, -5))) return { kind: "setting", initiative: parts[2], setting: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === CONTINUATIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "continuation", initiative: parts[2], gate: parts[4].slice(0, -5) };
   if (parts[3] !== "slices" || !SLUG_PATTERN.test(parts[4] ?? "")) return null;
   const base = { initiative: parts[2], slice: parts[4] };
@@ -178,7 +207,7 @@ export function parseRecordPath(relative: string) {
 
 /** Whether Prism alone writes this project-relative file, so source snapshots never count it. */
 export function isManagedRecordFile(relative: string) {
-  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 
@@ -217,6 +246,7 @@ export function isStoreFile(relative: string) {
   if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === APPROVAL_RESOLUTIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution";
   if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
   if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
   if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
@@ -235,7 +265,7 @@ const KiB = 1024, MiB = 1024 * KiB;
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, note: 4 * MiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, "test-command": 64 * KiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, computer: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
+  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, "test-command": 64 * KiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, resolution: 64 * KiB, setting: MiB, computer: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
   "root-text": MiB, "root-git": 64 * KiB, "store-format": STORE_FORMAT_BYTES_MAX
 });
 /** The most comment files that one artifact's comment folder holds. */
@@ -272,17 +302,20 @@ export function storeFileBound(relative: string) {
 
 /**
  * Whether a store-relative path is a folder that holds files Prism writes in a record store:
- * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, a repository's folder of test command records, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
+ * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, an approval gate's resolutions folder, a repository's folder of test command records,
+ * or an initiative's folder, its claims, askers, continuations, resolutions, one gate's resolutions, settings, slices, one slice, or that slice's runs.
  */
 export function isStoreFolder(relative: string) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, APPROVAL_RESOLUTIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
   if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
+  if (names[0] === APPROVAL_RESOLUTIONS) return names.length === 2 && ASKER_GATE.test(names[1]);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
-  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === "slices";
+  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === RESOLUTIONS || names[2] === SETTINGS || names[2] === "slices";
+  if (names[2] === RESOLUTIONS) return names.length === 4 && ASKER_GATE.test(names[3]);
   return names[2] === "slices" && SLUG_PATTERN.test(names[3]) && (names.length === 4 || (names.length === 5 && names[4] === "runs"));
 }
 
@@ -1282,6 +1315,13 @@ export async function listClaimRecords(projectRootPath: string, initiative: stri
   return claims;
 }
 
+/** The askings of a gate that hold a resolution record in the gate's folder, by name, for a resolution key that names the gate, in name order. */
+export async function listResolutionAskings(projectRootPath: string, key: any) {
+  const { located } = await locate(projectRootPath, { ...key, kind: "resolution", asking: "asking-0000000000000000" });
+  try { return (await readdir(path.dirname(located.target))).filter((name) => name.endsWith(".json") && ASKING_NAME.test(name.slice(0, -5))).map((name) => name.slice(0, -5)).sort(); }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return []; throw error; }
+}
+
 /** Add one immutable entry under a list key such as runs; an existing entry is never replaced. */
 export async function appendRecord(projectRootPath: string, key: any, id: string, entry: any) {
   if (typeof id !== "string" || !ENTRY_ID.test(id)) throw fail("validation_failed", "An entry id must use letters, digits, dots, hyphens, or underscores.");
@@ -1406,7 +1446,7 @@ export async function listSliceRecords(projectRootPath: string, initiative: stri
   return [...slices].sort();
 }
 
-/** Remove an initiative's coordination records after its coordination ends; run entries outlive the cleanup. */
+/** Remove an initiative's coordination records after its coordination ends; run entries, gate resolutions, and setting records outlive the cleanup. */
 export async function removeInitiativeRecords(projectRootPath: string, initiative: string) {
   const store = await recordStoreOf(projectRootPath);
   await ensureRecords(store.root);

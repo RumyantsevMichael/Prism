@@ -961,6 +961,17 @@
   min-width: 0;
 }
 
+/* How an answered or closed question ended sits under its answer, set off by a rule, its proof a muted note. */
+.gate-ended {
+  gap: var(--prism-space-2);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.gate-ended .muted {
+  font-size: var(--prism-font-size-sm);
+}
+
 .gate-block p,
 .attention-note {
   margin: 0;

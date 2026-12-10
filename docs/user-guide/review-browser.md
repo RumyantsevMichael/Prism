@@ -21,7 +21,8 @@ The browser opens on Attention, or on the artifact you name, and later visits re
 Your [personal setting](workflow.md#personal-settings) `reviewBrowser` chooses the browser, and its default `auto` uses the internal browser in desktop sessions and the system browser in CLI sessions.
 Set it to `internal` or `external` to override this choice.
 The agent opens the internal browser on a review URL that carries no grant, so that tab can only read, as [Which tabs can make changes](#which-tabs-can-make-changes) explains.
-Answer the agent in the conversation instead, or ask it to present the review, which opens the system browser, or run `prism review` in the project.
+Answer in a tab that can make changes instead: ask the agent to present the review, which opens the system browser, or run `prism review` in the project, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains.
 When the selected browser is unavailable, Prism presents the URL and source artifacts.
 
 ### How the page stays current
@@ -187,10 +188,8 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
-When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
-That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
-A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
+Answer a question on Attention, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains, and never for the approval of a requirement or ADR, the correctness review that confirms a ship, or a work item's question, which count only when you answer them on Attention, or for an approval on the file's own page.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -342,6 +341,11 @@ A file whose format migration failed offers **Run again**, which runs that migra
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 **Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each once with its initiative and slice and your answer, with `Taken by <harness> on <computer>` for an answer a session took, or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
+The card of an answered or closed question shows, under the answer, **How it ended**: who ended it, on what evidence, and, as a muted note, how far that is proven.
+Who ended it reads `<name> answered in the review app on <machine>.`, `<name> withdrew this question in the review app on <machine> without an answer.`, `An agent on <machine> recorded the person's answer from the conversation.`, `<Value> autonomy settled this without asking.`, or `An agent on <machine> closed this without an answer.`, naming the machine that recorded it, also when that machine is another one that shares the records.
+The evidence is whether the review app's history keeps the answer, the quoted words, as `Quote: “Keep it, the two scripts still need it.”`, who set the autonomy that settled it, or the agent's reason.
+The note reads `Not proven: this rests on the word of the review app on <machine>.` or `Not proven: this rests on the word of the agent on <machine>.`, because Prism has no sign-in yet that proves who answered.
+A question that an agent closed with your answer quoted from the conversation shows the option it recorded, beside the reason.
 Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
 A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a note action in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
@@ -403,7 +407,7 @@ The reason is one of these:
 To get a tab that can make changes, press the banner's button, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
 Prism opens the browser with `open` on macOS, through the Windows URL handler on Windows, and with `xdg-open` on Linux.
 Under WSL it tries the Windows URL handler first, through the `rundll32.exe` that Windows puts on the WSL path, so the review opens in your Windows browser, and then `wslview` and `xdg-open`.
-When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in the conversation, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
+When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in a tab that `prism review` opens on this or any machine that shares the records, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
 The review app keeps the write sessions it issued when a newer session replaces it on the same port, and accepts none after it exits and starts again, so after such a restart open the review again the same way.
 Only a tab that can make changes counts as an open review tab, so a read-only tab never stops Prism from opening a tab that can.
 A session of an earlier Prism release that presents through a newer review app opens only tabs that can read, so for that session any open review tab still counts and it opens no further tab.
@@ -436,6 +440,9 @@ A named model that is no model name, such as `Claude Opus 4.1`, is kept as an ea
 A Models change that still holds it is refused with a reason such as `Prism kept the earlier model name Claude Opus 4.1, which Claude Code cannot take as a model.`, and choosing another model, the host's default, or a model name you type replaces it.
 
 Turning autonomy to `full`, commit on, or push on asks you to confirm first, because it lets agents act further without you.
+
+Under **Autonomy**, in the initiative's **Settings** and in the run configuration, a line says who set it and a muted note how far that is proven, such as `Set by an agent on vm; no person's answer stands behind it.` and `Not proven: this rests on the word of the agent on vm.`
+The line reads `Set by <name> in the review app on <machine>.` when a person set it in a review app, `Set by the person's words that an agent on <machine> quoted: “<quote>”` when an agent recorded your words from the conversation, and `Nobody set it; Conservative is the default.` while the initiative keeps the default.
 
 Every setting can change at any time, including after work on the initiative started.
 Once an initiative ships, its state is history, so every action on the initiative, its slices, and its questions shows as unavailable with the reason `The initiative shipped on <date>, so its state is history.`, and Prism refuses one sent anyway and changes nothing.

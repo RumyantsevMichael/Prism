@@ -339,6 +339,14 @@ function formHtml(action: any, entry: any, state: any, { disabled, layout, rende
   return `${body}<div class="action-submit is-form">${formHintHtml(id, words, form)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
 }
 
+// A setting that says who set it, as Autonomy does, shows the setter and, as a muted note, how far that is proven, or that nobody set it.
+function setByHtml(action: any) {
+  if (!Object.hasOwn(action, "setBy")) return "";
+  const words = action.setBy?.words;
+  if (!words) return `<div class="action-set-by"><p>Nobody set it; Conservative is the default.</p></div>`;
+  return `<div class="action-set-by"><p>${escapeHtml(words.setter)}</p><p class="action-set-by-strength">${escapeHtml(words.strength)}</p></div>`;
+}
+
 function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form = null, named = false }: { writable: any; renderMarkdown: any; heading: any; submitLabel: any; batch: any; unavailableButtons: any; layoutOf: any; form?: any; named?: boolean }) {
   const { key, draft, error, sending } = entry;
   const layout = layoutOf(entry.target, action);
@@ -376,7 +384,7 @@ function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading
     control = `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, choice)}${fields ? `<div class="action-fields">${fields}</div>` : ""}${slot}${submit}`;
   }
   return `<div class="action-row${action.available ? "" : " is-unavailable"}" data-action-key="${escapeHtml(key)}" aria-busy="${Boolean(sending)}">
-    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
+    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}${setByHtml(action)}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
     <div class="action-control">${control}<p class="action-error" role="alert"${error ? "" : " hidden"}>${escapeHtml(error ?? "")}</p></div>
   </div>`;
 }

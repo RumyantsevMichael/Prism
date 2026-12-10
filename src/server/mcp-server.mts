@@ -70,6 +70,7 @@ import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
@@ -272,7 +273,7 @@ async function callFacts(meta: any) {
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
 // A presentation whose browser open failed leaves the person only the URL, and a tab opened from it can only read.
-const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in a tab that prism review opens on this or any machine that shares the records, and in the conversation only where Prism reads the review app as unreachable.";
 
 function reviewContent(url: string, review: any) {
   const fallback = review.privateServer?.();
@@ -478,7 +479,7 @@ function stateErrorData(error: any) {
     return undefined;
   }
   const data: Record<string, any> = { code: error.code };
-  for (const key of ["errors", "warnings", "current", "validation"]) {
+  for (const key of ["errors", "warnings", "current", "validation", "field", "gate", "kind", "resolver", "accepts", "reviewApp"]) {
     if (error[key] !== undefined) {
       data[key] = error[key];
     }
@@ -666,7 +667,7 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
     changed: () => changedText(value),
     noted: () => notedText(value, deliveredText),
     answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : "", source.initiative ? TAKEN_NOTE : ""].filter(Boolean).join("\n"),
-    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
+    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; an agent recorded their answer from the conversation or closed them without an answer.`,
     withdrawn: () => withdrawnText(value),
     timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
     unknown_gate: () => `No pending user gate has any of the ids ${list}.`,
@@ -741,7 +742,10 @@ async function callStateTool(name: string, argumentsValue: any) {
   let resultValue;
   if (name === "get_coordination_state") {
     resultValue = await readCoordinationState(input);
-    resultValue = { ...resultValue, childAgents: childAgents(resultValue) };
+    // How each gate ended, what each open gate accepts, and who set autonomy, read beside the state and never written by the read;
+    // a state that an earlier release left with a field this one refuses still reads its gates.
+    const ended = resultValue.state ? await coordinationResolutions(projectRoot, argumentsValue.initiative, resultValue.state) : { resolutions: {}, gateKinds: {}, settingResolutions: { autonomy: null } };
+    resultValue = { ...resultValue, ...ended, childAgents: childAgents(resultValue) };
     const history = await shippedHistory(projectRoot, argumentsValue.initiative);
     if (history) resultValue = { ...resultValue, shippedHistory: history };
   } else if (name === "validate_coordination_state") {
