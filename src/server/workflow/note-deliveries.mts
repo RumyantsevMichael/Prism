@@ -146,11 +146,12 @@ async function threadOf(folder: string) {
 }
 
 /**
- * The work item that the store's notes name for a session: the one that the newest note or reply that session wrote names, or null.
+ * The work item that the store's notes name for a session: the one that most of the notes and replies that session wrote name, the newest of them on a tie, or null.
  * Every computer that shares the store reads it, also one where the session never ran and so kept nothing for it.
+ * A note dated more than a few minutes ahead of this computer's clock is left out, so a note written with a far-future time cannot outrank the session's own notes.
  */
-export async function storedSessionWorkItem(base: string, holder: string): Promise<string | null> {
-  let found: { at: string; workItem: string } | null = null;
+export async function storedSessionWorkItem(base: string, holder: string, now = Date.now()): Promise<string | null> {
+  const named = new Map<string, { count: number; at: string }>();
   for (const { folder } of await noteFolders(base)) {
     const thread = await threadOf(folder);
     if (!thread) continue;
@@ -158,11 +159,19 @@ export async function storedSessionWorkItem(base: string, holder: string): Promi
       const author = written?.author;
       if (author?.type !== "agent" || author.session !== holder || typeof author.workItem !== "string") continue;
       const at = typeof written.at === "string" ? written.at : "";
-      if (found === null || at > found.at) found = { at, workItem: author.workItem };
+      const time = Date.parse(at);
+      if (Number.isNaN(time) || time > now + CLOCK_SKEW_MS) continue;
+      const seen = named.get(author.workItem);
+      named.set(author.workItem, { count: (seen?.count ?? 0) + 1, at: seen && seen.at > at ? seen.at : at });
     }
   }
+  let found: { workItem: string; count: number; at: string } | null = null;
+  for (const [workItem, { count, at }] of named) if (found === null || count > found.count || (count === found.count && at > found.at)) found = { workItem, count, at };
   return found?.workItem ?? null;
 }
+
+// How far ahead of this computer's clock a stored note's time may be, as computers' clocks differ, before the note counts as dated in the future.
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 /**
  * The work item that a new orchestration session for a session that a reply reaches orchestrates, as its Goes to targets name it:
@@ -378,7 +387,8 @@ export type ReplyGoal =
   | { mode: "none"; reason: string };
 
 /** One continued delivery as an action's result names it: the session, the note and reply, its state and why, and where it went as { kind, machine } or null. */
-export interface ContinuedDelivery { session: string; note: string; reply: string | null; state: string; reason: string; goesTo: { kind: string; machine: string } | null }
+// launch names the launched session that a pending delivery waits on: the new orchestration session or the resumed launched session Prism started for it, else null.
+export interface ContinuedDelivery { session: string; note: string; reply: string | null; state: string; reason: string; goesTo: { kind: string; machine: string } | null; launch: string | null }
 
 const goalValue = (goal: ReplyGoal) => goal.mode === "target" ? goal.option.value : goal.mode === "running" ? goal.value : null;
 const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
@@ -399,7 +409,7 @@ const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
  */
 export async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, routed = true, env = process.env }: {
   projectRoot: string; location: string; path: string | null; sent: { note: string; reply: string | null; session: string }[]; goals: Map<string, ReplyGoal>;
-  by: { account: string | null; machine: { id: string; host: string } }; startNewSession: (session: string) => Promise<{ initiative: string; host: string }>; routed?: boolean; env?: NodeJS.ProcessEnv
+  by: { account: string | null; machine: { id: string; host: string } }; startNewSession: (session: string) => Promise<{ initiative: string; host: string; launch: string | null }>; routed?: boolean; env?: NodeJS.ProcessEnv
 }): Promise<ContinuedDelivery[]> {
   if (!sent.length) return [];
   const store = await recordStoreOf(projectRoot);
@@ -420,7 +430,7 @@ export async function continueSent({ projectRoot, location, path: file, sent, go
     // The route is written before the session is continued, so it reaches every computer with the reply or ahead of its delivery;
     // a reply that another computer routed here keeps that computer's route.
     if (routed) await write(grouped(own, (item) => ({ kind: "route", reply: item.reply, to, goesTo: goalValue(goal), by })));
-    let outcome: { state: string; reason: string };
+    let outcome: { state: string; reason: string; launch?: string | null };
     try {
       outcome = await reach(projectRoot, session, { gate: null, note: own[0].note, initiative: null, artifact: file ?? location }, goal, startNewSession, env);
     } catch (error) {
@@ -428,13 +438,13 @@ export async function continueSent({ projectRoot, location, path: file, sent, go
     }
     const reason = outcome.reason.slice(0, 1000);
     await write(grouped(own, (item) => ({ kind: "delivery", reply: item.reply, to, state: outcome.state, reason })));
-    for (const item of own) continued.push({ session, note: item.note, reply: item.reply, state: outcome.state, reason, goesTo: goalView(goal, by.machine) });
+    for (const item of own) continued.push({ session, note: item.note, reply: item.reply, state: outcome.state, reason, goesTo: goalView(goal, by.machine), launch: outcome.state === "pending" ? outcome.launch ?? null : null });
   }
   return continued;
 }
 
 // How one session is reached on its goal: pending while it runs, is a teammate's, or waits for another computer or a new session; delivered by a wake or a resume; or not-reached with the reason.
-async function reach(projectRoot: string, session: string, subject: any, goal: ReplyGoal, startNewSession: (session: string) => Promise<{ initiative: string; host: string }>, env: NodeJS.ProcessEnv): Promise<{ state: string; reason: string }> {
+async function reach(projectRoot: string, session: string, subject: any, goal: ReplyGoal, startNewSession: (session: string) => Promise<{ initiative: string; host: string; launch: string | null }>, env: NodeJS.ProcessEnv): Promise<{ state: string; reason: string; launch?: string | null }> {
   if (goal.mode === "teammate") return { state: "pending", reason: TEAMMATE_REPLY };
   if (goal.mode === "none") return { state: "not-reached", reason: goal.reason };
   if (goal.mode === "elsewhere") return { state: "pending", reason: `The session ran on ${goal.host}, so this computer cannot tell whether it is open; it reads the note with its next Prism call.` };
@@ -447,7 +457,7 @@ async function reach(projectRoot: string, session: string, subject: any, goal: R
     try {
       const started = await startNewSession(session);
       // The new session starts from its own prompt and reads the reply once it claims the work item, so the delivery stays pending until then.
-      return { state: "pending", reason: `Prism started a new orchestration session of ${started.initiative} on ${hostLabel()}; the first session that claims ${started.initiative} reads the note.` };
+      return { state: "pending", reason: `Prism started a new orchestration session of ${started.initiative} on ${hostLabel()}; the first session that claims ${started.initiative} reads the note.`, launch: started.launch };
     } catch (error) { return refused(error); }
   }
   const { readSessionAsker } = await import("./gate-askers.mjs");
@@ -478,7 +488,7 @@ async function reach(projectRoot: string, session: string, subject: any, goal: R
     try {
       await resumeLaunch({ id: kept.launch!, env, cause: "person" });
       // A resumed launched session starts from its own prompt, so it reads the note with its first Prism call.
-      return { state: "pending", reason: `Prism resumed its launched session on ${hostLabel()}; it reads the note with its next Prism call.` };
+      return { state: "pending", reason: `Prism resumed its launched session on ${hostLabel()}; it reads the note with its next Prism call.`, launch: kept.launch! };
     } catch (error) { return refused(error); }
   }
   if (kept.host !== "claude-code" && kept.host !== "codex") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
