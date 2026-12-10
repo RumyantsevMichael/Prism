@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, opendir } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { aheadOfClock, commentFolderOf, FUTURE_SLACK_MS, storedTime } from "./artifact-comments.mjs";
@@ -36,7 +36,7 @@ const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
 const CARRIED_PREFIX = "c-";
-const KINDS = new Set(["note", "reply", "edit", "state", "answer", "delivery"]);
+const KINDS = new Set(["note", "reply", "edit", "state", "answer", "delivery", "route"]);
 const GATE_ID = /^gate-[0-9a-f]{16}$/;
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The bounds of a question gate's parts, as a decision gate of an initiative takes them. */
@@ -51,6 +51,17 @@ const STATES = new Set(["open", "addressed"]);
 export const SESSION_DELIVERY_STATES = ["pending", "delivered", "not-reached"];
 export const ITEM_DELIVERY_STATES = ["kept", "reached"];
 const DELIVERY_REASON_MAX = 1000;
+const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
+// A Goes to value that a route names: the kind of continuation and the computer that carries it, as the review app lists it.
+const GOES_TO = /^(now|wake|resume|new-session)@(machine-[0-9a-f]{16})$/;
+/** A Goes to value read into its kind and machine id, or null for none or one of another form. */
+export function goesToParts(value: any): { kind: string; machineId: string } | null {
+  const match = typeof value === "string" ? GOES_TO.exec(value) : null;
+  return match ? { kind: match[1], machineId: match[2] } : null;
+}
+// The computer and Claude account that sent a reply on its way, as a route names them.
+const storedSender = (by: any) => hasKeys(by, ["account", "machine"]) && nullableText(by.account, 200) && hasKeys(by.machine, ["id", "host"])
+  && typeof by.machine.id === "string" && MACHINE_ID.test(by.machine.id) && textOf(by.machine.host, 0, 255);
 const TYPES = new Set(["comment", "question"]);
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -154,6 +165,13 @@ const FORMS: Record<string, { keys: string[]; check: (value: any) => boolean }> 
     keys: ["kind", "reply", "to", "state", "reason", "at"],
     check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to)
       && (value.to.kind === "session" ? SESSION_DELIVERY_STATES : ITEM_DELIVERY_STATES).includes(value.state) && nullableText(value.reason, DELIVERY_REASON_MAX)
+  },
+  // Where a person's note or reply to a session was sent: the session by its holder id, the Goes to value or null, and the computer and account that sent it,
+  // never the session's harness id or anything of the text; a release that does not know the kind leaves the file out.
+  route: {
+    keys: ["kind", "reply", "to", "goesTo", "by", "at"],
+    check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to) && value.to.kind === "session"
+      && (value.goesTo === null || goesToParts(value.goesTo) !== null) && storedSender(value.by)
   }
 };
 
@@ -576,6 +594,9 @@ export const deliveryKey = (reply: string | null, to: { kind: string; id: string
  */
 export function deliveriesOf(changes: any[]) {
   const found = new Map<string, any>();
+  // The latest route of each delivery, which says where it was sent.
+  const routes = new Map<string, any>();
+  for (const change of changes) if (change?.kind === "route") routes.set(deliveryKey(change.reply, change.to), change);
   for (const change of changes) {
     if (change?.kind !== "delivery") continue;
     const key = deliveryKey(change.reply, change.to);
@@ -584,10 +605,17 @@ export function deliveriesOf(changes: any[]) {
   }
   const byReply = new Map<string | null, any[]>();
   for (const value of found.values()) {
-    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at } : { item: value.to.id, state: value.state, at: value.at };
+    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at, goesTo: routeGoesTo(routes.get(deliveryKey(value.reply, value.to))) } : { item: value.to.id, state: value.state, at: value.at };
     byReply.set(value.reply, [...(byReply.get(value.reply) ?? []), entry]);
   }
   return byReply;
+}
+
+// Where a route sent its delivery, { kind, machine }, with the machine's id until a read names its host, or null for a route that names no target.
+function routeGoesTo(route: any) {
+  const parts = route ? goesToParts(route.goesTo) : null;
+  if (!parts) return null;
+  return { kind: parts.kind, machine: parts.machineId === route.by.machine.id ? route.by.machine.host : parts.machineId };
 }
 
 /** A note's or reply's deliveries with each work item it mentions that no session read yet, which is kept for the agents that start on it, from the time it was written. */
@@ -647,7 +675,39 @@ function questionGate(gate: any, askedAt: string, answer: any) {
 }
 
 /** A note as a read returns it, with the block it was written on bounded as blocks are, or whole for the review app. */
-const returnedNote = async (entry: { note: any; model: any }, whole = false) => ({ ...entry.note, block: await returnedBlock(entry.model, whole) });
+// The host of a computer that a delivery was sent to, from its record in the store's computers/ folder, or null when the store holds none that reads.
+async function computerHost(seen: any, id: string): Promise<string | null> {
+  if (!MACHINE_ID.test(id) || typeof seen?.store?.base !== "string") return null;
+  try {
+    const file = path.join(seen.store.base, "computers", `${id}.json`);
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 64 * 1024) return null;
+    const value = parseStoreJson(await readFile(file, "utf8"));
+    return isRecord(value) && isRecord(value.machine) && value.machine.id === id && textOf(value.machine.host, 1, 255) ? value.machine.host : null;
+  } catch {
+    return null;
+  }
+}
+
+// The deliveries of a note and its replies with each Goes to naming its computer by host, as a read returns them.
+async function namedDeliveries(seen: any, note: any) {
+  const hosts = new Map<string, string>();
+  const name = async (deliveries: any[]) => {
+    const named = [];
+    for (const delivery of deliveries) {
+      const machine = delivery.goesTo?.machine;
+      if (typeof machine !== "string" || !MACHINE_ID.test(machine)) { named.push(delivery); continue; }
+      if (!hosts.has(machine)) hosts.set(machine, await computerHost(seen, machine) ?? "another computer");
+      named.push({ ...delivery, goesTo: { ...delivery.goesTo, machine: hosts.get(machine) } });
+    }
+    return named;
+  };
+  const replies = [];
+  for (const reply of note.replies) replies.push({ ...reply, deliveries: await name(reply.deliveries) });
+  return { deliveries: await name(note.deliveries), replies };
+}
+
+const returnedNote = async (entry: { note: any; model: any }, whole = false, seen: any = null) => ({ ...entry.note, ...(await namedDeliveries(seen, entry.note)), block: await returnedBlock(entry.model, whole) });
 
 
 /**
@@ -664,7 +724,7 @@ export async function listNotes(seen: any, scope: any, address: any, artifact: A
   const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last)
     .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX && !whole ? { ...block, text: null, shown: null } : block);
   const returned = [];
-  for (const entry of page) returned.push(await returnedNote(entry, whole));
+  for (const entry of page) returned.push(await returnedNote(entry, whole, seen));
   return { notes: returned, totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
 }
 
@@ -676,7 +736,7 @@ export async function noteOf(seen: any, scope: any, address: any, artifact: Arti
   const { notes } = await readModel(seen, scope, address, artifact);
   const entry = notes.find((item) => item.note.id === id);
   if (!entry) return null;
-  return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
+  return { note: await returnedNote(entry, false, seen), revision: entry.model.files.at(-1)?.name ?? id };
 }
 
 /** The id of the review app's history entry that one change file of a note stands for, the same on every machine that holds the file: from the note's id and the file's name, which never change. */
@@ -801,7 +861,7 @@ export async function notesMentioning(seen: any, scope: any, address: any, read:
   if (!artifact) return [];
   const { notes } = await readModel(seen, scope, address, artifact);
   const found = [];
-  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry));
+  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry, false, seen));
   return found;
 }
 
@@ -1057,7 +1117,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   const touched = new Set(results.map((result) => result.note));
   const after = await readModel(seen, scope, address, artifact);
   const notes = [];
-  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
+  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry, false, seen));
   // The review app names each change it applied by its file, so its history entry is the one every reader derives from that file.
   if (places) return { results, notes, sent, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
@@ -1184,7 +1244,7 @@ export async function addDeliveryChanges(store: { base: string; sync: boolean },
     const change = { ...value, at };
     const name = changeName(at);
     const bytes = Buffer.from(`${JSON.stringify(change)}\n`, "utf8");
-    if (change.kind !== "delivery" || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
+    if ((change.kind !== "delivery" && change.kind !== "route") || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
     files.push({ target: path.join(folder, name), bytes, change });
   }
   for (const { target, bytes } of files) await writeAtomically(target, bytes);

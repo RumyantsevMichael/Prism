@@ -1874,7 +1874,7 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       // The session that wrote is recorded as the asker of its notes, so the review app that a person's reply to it reaches can tell how to continue it.
       if (author?.type === "agent") {
         const { recordNoteSession } = await import("./note-deliveries.mjs");
-        await recordNoteSession(input.projectRoot, author.session);
+        await recordNoteSession(input.projectRoot, author.session, { workItem: typeof author.workItem === "string" ? author.workItem : null });
       }
       // Each question's gate records the calling session as its asker, as every gate does, under the note-gate target that its answer and continuations name.
       const asked = applied.results.filter((result: any) => typeof result.gate === "string");

@@ -3,7 +3,7 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
-import { addDeliveryChanges, deliveryKey, noteFolderChanges, noteFolderEntries, sameAuthor } from "./artifact-notes.mjs";
+import { addDeliveryChanges, deliveryKey, goesToParts, noteFolderChanges, noteFolderEntries, sameAuthor } from "./artifact-notes.mjs";
 import { ARTIFACT_NOTES, NOTE_ID, wellFormedName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
@@ -41,21 +41,24 @@ export function deliveryDirectory(env = process.env) {
  * The asker record of an agent session that wrote notes: a record beside the approval gates' askers, keyed by a gate-form digest of the session's holder id,
  * so the review app that a person's reply or mention reaches can tell whether that session waits, runs, or can be woken or resumed, as it tells for a gate's asker.
  */
-export function sessionAskerKey(session: string): GateTarget {
-  return { gate: `gate-${createHash("sha256").update(`note-session\0${session}`).digest("hex").slice(0, 32)}`, target: `session:${session}` };
+export function sessionAskerKey(session: string): { gate: string; target: string; holder: string } {
+  return { gate: `gate-${createHash("sha256").update(`note-session\0${session}`).digest("hex").slice(0, 32)}`, target: `session:${session}`, holder: session };
 }
 
 /**
  * Records the calling session as the asker of its notes, as a question records its asker, once: a session whose shared record and this machine's entry exist keeps them,
  * so its later notes write nothing more to the store. A failure never fails the note.
  */
-export async function recordNoteSession(projectRoot: string, session: string, env = process.env) {
+export async function recordNoteSession(projectRoot: string, session: string, { workItem = null, env = process.env }: { workItem?: string | null; env?: NodeJS.ProcessEnv } = {}) {
   try {
     const { readGateAsker, recordGateAskers } = await import("./gate-askers.mjs");
     const { readAskerSessions } = await import("../session/asker-sessions.mjs");
     const key = sessionAskerKey(session);
-    if ((await readGateAsker(projectRoot, key)).known && (await readAskerSessions(env))[`session:${session}`]) return;
-    await recordGateAskers(projectRoot, [key]);
+    // A record that an earlier release wrote names no holder, so it is written again once.
+    const shared = await readGateAsker(projectRoot, key);
+    if (shared.known && shared.holder === session && (await readAskerSessions(env))[`session:${session}`]) return;
+    // The session's work item is kept with its id on this computer, so a new orchestration session for a reply to it knows what to orchestrate.
+    await recordGateAskers(projectRoot, [{ ...key, named: workItem }]);
   } catch {
     // The session then reads as one Prism has no record of, which a delivery to it reports.
   }
@@ -111,8 +114,11 @@ async function threadOf(folder: string) {
   let text = first.text, mentions = first.mentions, state = "open";
   const replies = new Map<string, any>();
   const deliveries = new Map<string, any>();
+  // The latest route of each delivery to a session, which says where a person sent it.
+  const routes = new Map<string, any>();
   for (const change of changes) {
     if (!change || change === first) continue;
+    if (change.kind === "route") { routes.set(deliveryKey(change.reply, change.to), change); continue; }
     if (change.kind === "reply" && !replies.has(change.reply)) replies.set(change.reply, { author: change.author, at: change.at, text: change.text, mentions: change.mentions });
     else if (change.kind === "edit" && change.reply === null && sameAuthor(change.author, first.author)) { text = change.text; mentions = change.mentions; }
     else if (change.kind === "edit" && replies.has(change.reply) && sameAuthor(change.author, replies.get(change.reply).author)) Object.assign(replies.get(change.reply), { text: change.text, mentions: change.mentions });
@@ -136,7 +142,7 @@ async function threadOf(folder: string) {
   }
   // A work item that an edit took out of the text's mentions is sent nothing more.
   for (const [key, change] of deliveries) if (change.to.kind === "item" && !mentioned.has(key)) deliveries.delete(key);
-  return { first, text, open: state === "open", replies, deliveries };
+  return { first, text, open: state === "open", replies, deliveries, routes };
 }
 
 // A text as a delivery shows it: whole up to SHOWN_TEXT_MAX characters, else cut with a pointer to the note.
@@ -155,7 +161,13 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
     if (!thread) continue;
     for (const [key, change] of thread.deliveries) {
       const to = change.to;
-      const mine = to.kind === "session" ? to.id === session && change.state !== "delivered" : items.has(to.id) && thread.open;
+      // A reply sent to a new orchestration session of the note's work item reaches the first session that claims that work item, as well as its own session.
+      const workItem = typeof thread.first.author?.workItem === "string" ? thread.first.author.workItem : null;
+      const forNewSession = to.kind === "session" && to.id !== session && change.state !== "delivered" && workItem !== null && items.has(workItem)
+        && goesToParts(thread.routes.get(key)?.goesTo)?.kind === "new-session";
+      // A teammate's reply that this computer only recorded waits for the person whose session it is, who continues it with Continue.
+      const onlyRecorded = to.kind === "session" && change.state === "pending" && change.reason === TEAMMATE_REPLY;
+      const mine = to.kind === "session" ? !onlyRecorded && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
       if (!mine) continue;
       const reply = change.reply === null ? null : thread.replies.get(change.reply) ?? null;
       if (change.reply !== null && !reply) continue;
@@ -165,7 +177,7 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
       found.push({
         key: `${location}\0${note}\0${key}`, folder, location, note, reply: change.reply, to, reached: change.state === "reached",
         shown: {
-          note, reply: change.reply, sentFor: to.kind === "item" ? { item: to.id } : change.reply !== null && thread.first.author?.type === "agent" && thread.first.author.session === session ? "reply to your note" : "mention",
+          note, reply: change.reply, sentFor: to.kind === "item" ? { item: to.id } : forNewSession ? "new orchestration session" : change.reply !== null && thread.first.author?.type === "agent" && thread.first.author.session === session ? "reply to your note" : "mention",
           author: authorOf(written.author), at: written.at, text: shownText(written.text), ...(change.reply === null ? {} : { noteText: shownText(thread.text), noteAuthor: authorOf(thread.first.author) })
         }
       });
@@ -284,7 +296,9 @@ const writer = (author: any) => author?.type === "agent" ? `the agent ${quoted(a
 // One delivered note as a line: who wrote it, where, why it reached this session, its text, and, for a reply, the note it answers with that note's own writer.
 function deliveredLine(item: any) {
   const where = `note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""} on ${quoted(item.artifact.path ?? item.artifact.location)}`;
-  const why = typeof item.sentFor === "object" ? `mentions the work item ${item.sentFor.item} that you work on` : item.sentFor === "reply to your note" ? "replies to your note" : "mentions this session";
+  const why = typeof item.sentFor === "object" ? `mentions the work item ${item.sentFor.item} that you work on`
+    : item.sentFor === "reply to your note" ? "replies to your note"
+      : item.sentFor === "new orchestration session" ? "the person sent to a new orchestration session of the work item that you work on" : "mentions this session";
   const note = item.noteText ? ` The note${item.noteAuthor ? `, which ${writer(item.noteAuthor)} wrote,` : ""} reads: ${quoted(item.noteText)}` : "";
   return `- ${writer(item.author)} in ${where}, which ${why}: ${quoted(item.text)}${note}`;
 }
@@ -306,87 +320,123 @@ export function deliveredText(delivered: any[]) {
 
 // ---- Continuing a session that a person's note or reply was sent to ----
 
-const continuing = new Set<Promise<unknown>>();
-/** Settles once every continuation that this process started has settled, for a review app that closes and for tests. */
-export const settledContinuations = () => Promise.allSettled([...continuing]);
+/** The reason that a teammate's reply, or a reply to a teammate's session, is only recorded. */
+export const TEAMMATE_REPLY = "Only recorded: the person whose session it is continues the work.";
+export const NO_RECORD = "Prism has no record of this session that would let it wake or resume it; the session reads the note if it calls Prism again.";
+const WAITING_IN_GATE = "The session waits on a gate in Prism, so it reads the note there.";
+const OPEN_SESSION = "The session is open; it reads the note with its next Prism call or the person's next prompt there.";
+const REPLY_DOING = { wake: "wake the cloud session", resume: "resume the session", "new-session": "start a new orchestration session", now: "pass it to the session" } as const;
+/** Why a reply sent to another computer waits: for that computer to continue it with the target's kind. */
+export const replyWaitingReason = (host: string, kind: string) => `Waiting for ${host} to ${REPLY_DOING[kind as keyof typeof REPLY_DOING] ?? "continue the session"}.`;
 
 /**
- * Continue each session that a person's own note or reply, applied in this review app, was sent to, apart from the action's response:
- * a session that waits on a gate or runs reads the note itself and stays pending with why; a session that is not running is woken when it is an idle cloud session,
- * or resumed on this machine under its own id, once the person confirmed it outside the page, unlike a gate answer, which continues its asker in the same press; and never a new session.
- * A delivery that no wake or resume can continue, or whose wake or resume fails, or whose session Prism cannot find, is recorded not-reached with the reason.
- * sent lists { note, reply, session } as the store applied them, at the artifact's location, whose checkout path is path or null.
+ * Where a reply to one session goes, as the review app decided it from the targets it listed: a Goes to option, a teammate's session
+ * that this computer only records it for, a running session that reads it by itself, or none with why.
  */
-export function continueDeliveries({ projectRoot, location, path: file, sent, env = process.env }: { projectRoot: string; location: string; path: string | null; sent: { note: string; reply: string | null; session: string }[]; env?: NodeJS.ProcessEnv }) {
-  if (!sent.length) return Promise.resolve();
-  const running = (async () => {
-    const store = await recordStoreOf(projectRoot);
-    const sessions = [...new Set(sent.map((item) => item.session))];
-    for (const session of sessions) {
-      const own = sent.filter((item) => item.session === session);
-      let outcome: { state: string; reason: string };
-      try {
-        outcome = await reach(projectRoot, session, { gate: null, note: own[0].note, initiative: null, artifact: file ?? location }, env);
-      } catch (error) {
-        outcome = { state: "not-reached", reason: `Prism could not continue the session: ${error?.message ?? String(error)}` };
-      }
-      const byNote = new Map<string, any[]>();
-      for (const item of own) byNote.set(item.note, [...(byNote.get(item.note) ?? []), { kind: "delivery", reply: item.reply, to: { kind: "session", id: session }, state: outcome.state, reason: outcome.reason.slice(0, 1000) }]);
-      await withArtifactStoreLock({ store }, async () => {
-        for (const [note, values] of byNote) await addDeliveryChanges(store, path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note), values).catch(() => []);
-      }).catch(() => {});
+export type ReplyGoal =
+  | { mode: "target"; option: { value: string; kind: string; machine: { id: string; host: string; thisMachine: boolean } | null } }
+  | { mode: "teammate" }
+  | { mode: "running"; waiting: boolean; value: string | null }
+  | { mode: "elsewhere"; host: string }
+  | { mode: "none"; reason: string };
+
+/** One continued delivery as an action's result names it: the session, the note and reply, its state and why, and where it went as { kind, machine } or null. */
+export interface ContinuedDelivery { session: string; note: string; reply: string | null; state: string; reason: string; goesTo: { kind: string; machine: string } | null }
+
+const goalValue = (goal: ReplyGoal) => goal.mode === "target" ? goal.option.value : goal.mode === "running" ? goal.value : null;
+const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
+  if (goal.mode === "target") return { kind: goal.option.kind, machine: goal.option.machine?.host ?? "another computer" };
+  if (goal.mode === "running" && goal.value !== null) return { kind: "now", machine: here.host };
+  return null;
+};
+
+/**
+ * Continues each session that a person's own note or reply, applied in this review app, was sent to, in the same press and with no
+ * confirmation outside the page, on the goal the review app chose for that session from the targets it listed for it, and answers
+ * each delivery as the action's result names it. Before it continues a session it writes one route record per delivery in its note's
+ * folder, which names the session by its holder id, the Goes to value, and this computer and Claude account, and nothing of the text.
+ * A session reaches only its own asker record, found by the holder id that the delivery names, never another session of its harness.
+ * sent lists { note, reply, session } as the store applied them, at the artifact's location, whose checkout path is path or null;
+ * startNewSession starts the new orchestration session of the note's work item that a new-session target on this computer names.
+ */
+export async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, env = process.env }: {
+  projectRoot: string; location: string; path: string | null; sent: { note: string; reply: string | null; session: string }[]; goals: Map<string, ReplyGoal>;
+  by: { account: string | null; machine: { id: string; host: string } }; startNewSession: (session: string) => Promise<{ initiative: string; host: string }>; env?: NodeJS.ProcessEnv
+}): Promise<ContinuedDelivery[]> {
+  if (!sent.length) return [];
+  const store = await recordStoreOf(projectRoot);
+  const folderOf = (note: string) => path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note);
+  const write = (byNote: Map<string, any[]>) => withArtifactStoreLock({ store }, async () => {
+    for (const [note, values] of byNote) await addDeliveryChanges(store, folderOf(note), values).catch(() => []);
+  }).catch(() => {});
+  const grouped = (items: typeof sent, value: (item: (typeof sent)[number]) => any) => {
+    const byNote = new Map<string, any[]>();
+    for (const item of items) byNote.set(item.note, [...(byNote.get(item.note) ?? []), value(item)]);
+    return byNote;
+  };
+  const continued: ContinuedDelivery[] = [];
+  for (const session of [...new Set(sent.map((item) => item.session))]) {
+    const own = sent.filter((item) => item.session === session);
+    const goal = goals.get(session) ?? { mode: "none", reason: NO_RECORD };
+    const to = { kind: "session", id: session };
+    // The route is written before the session is continued, so it reaches every computer with the reply or ahead of its delivery.
+    await write(grouped(own, (item) => ({ kind: "route", reply: item.reply, to, goesTo: goalValue(goal), by })));
+    let outcome: { state: string; reason: string };
+    try {
+      outcome = await reach(projectRoot, session, { gate: null, note: own[0].note, initiative: null, artifact: file ?? location }, goal, startNewSession, env);
+    } catch (error) {
+      outcome = { state: "not-reached", reason: `Prism could not continue the session: ${error?.message ?? String(error)}` };
     }
-  })().catch(() => {});
-  continuing.add(running);
-  running.finally(() => continuing.delete(running));
-  return running;
+    const reason = outcome.reason.slice(0, 1000);
+    await write(grouped(own, (item) => ({ kind: "delivery", reply: item.reply, to, state: outcome.state, reason })));
+    for (const item of own) continued.push({ session, note: item.note, reply: item.reply, state: outcome.state, reason, goesTo: goalView(goal, by.machine) });
+  }
+  return continued;
 }
 
-const NO_RECORD = "Prism has no record of this session that would let it wake or resume it; the session reads the note if it calls Prism again.";
-
-// How one session is reached: pending with why it waits, delivered by a wake or a resume, or not-reached with the reason.
-async function reach(projectRoot: string, session: string, subject: any, env: NodeJS.ProcessEnv): Promise<{ state: string; reason: string }> {
-  const { readGateAsker } = await import("./gate-askers.mjs");
-  const { askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
-  const key = sessionAskerKey(session);
-  const asker = await readGateAsker(projectRoot, key);
-  const kept = (await readAskerSessions(env).catch(() => ({} as Record<string, any>)))[`session:${session}`] ?? null;
-  if (!asker.known && !kept) return { state: "not-reached", reason: NO_RECORD };
-  const state = await askerState(asker, kept, env);
-  if (state.state === "waiting") return { state: "pending", reason: "The session waits on a gate in Prism, so it reads the note there." };
-  if (state.state === "open") return { state: "pending", reason: "The session is open; it reads the note with its next Prism call or the person's next prompt there." };
+// How one session is reached on its goal: pending while it runs, is a teammate's, or waits for another computer or a new session; delivered by a wake or a resume; or not-reached with the reason.
+async function reach(projectRoot: string, session: string, subject: any, goal: ReplyGoal, startNewSession: (session: string) => Promise<{ initiative: string; host: string }>, env: NodeJS.ProcessEnv): Promise<{ state: string; reason: string }> {
+  if (goal.mode === "teammate") return { state: "pending", reason: TEAMMATE_REPLY };
+  if (goal.mode === "none") return { state: "not-reached", reason: goal.reason };
+  if (goal.mode === "elsewhere") return { state: "pending", reason: `The session ran on ${goal.host}, so this computer cannot tell whether it is open; it reads the note with its next Prism call.` };
+  if (goal.mode === "running") return { state: "pending", reason: goal.waiting ? WAITING_IN_GATE : OPEN_SESSION };
+  const { kind, machine } = goal.option;
+  if (!machine?.thisMachine) return { state: "pending", reason: replyWaitingReason(machine?.host ?? "another computer", kind) };
   const { LaunchError } = await import("../session/launched-sessions.mjs");
   const refused = (error: any) => ({ state: "not-reached", reason: error instanceof LaunchError || typeof error?.message === "string" ? error.message : String(error) });
-  const remote = env.CLAUDE_CODE_REMOTE === "true" || Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID);
-  if (asker.cloud) {
-    if (remote) return { state: "not-reached", reason: "The session is a cloud session, and a wake must be sent from your own computer, not from a cloud session." };
+  if (kind === "new-session") {
+    try {
+      const started = await startNewSession(session);
+      // The new session starts from its own prompt and reads the reply once it claims the work item, so the delivery stays pending until then.
+      return { state: "pending", reason: `Prism started a new orchestration session of ${started.initiative} on ${hostLabel()}; the first session that claims ${started.initiative} reads the note.` };
+    } catch (error) { return refused(error); }
+  }
+  const { readSessionAsker } = await import("./gate-askers.mjs");
+  const { readAskerSessions } = await import("../session/asker-sessions.mjs");
+  // The session is found by its own holder id alone: its shared record and the id this computer kept for it.
+  const asker = await readSessionAsker(projectRoot, session);
+  const kept = asker.known ? (await readAskerSessions(env).catch(() => ({} as Record<string, any>)))[`session:${session}`] ?? null : null;
+  if (!asker.known) return { state: "not-reached", reason: NO_RECORD };
+  if (kind === "wake") {
+    if (!asker.cloud) return { state: "not-reached", reason: "The session is not a cloud session, so it cannot be woken." };
     const { isCloudSessionId, sendWake, wakePointer } = await import("../session/cloud-wakes.mjs");
-    const { sessionLinkView } = await import("../session/session-links.mjs");
     const { resolveHost } = await import("../session/launch-hosts.mjs");
-    const { confirmLaunch } = await import("../session/launch-confirmation.mjs");
-    const link = isCloudSessionId(asker.cloudSession) ? sessionLinkView({ kind: "claude-code-web", id: asker.cloudSession })?.url ?? null : null;
     const claude = await resolveHost("claude-code", env);
-    if (!link) return { state: "not-reached", reason: "Prism kept no cloud session id for it, so it cannot wake it." };
+    if (!isCloudSessionId(asker.cloudSession)) return { state: "not-reached", reason: "Prism kept no cloud session id for it, so it cannot wake it." };
     if (!claude?.available || !claude.command) return { state: "not-reached", reason: claude?.reason ?? "Claude Code was not found: no claude executable on PATH." };
     try {
-      const checkout = projectRoot;
-      await confirmLaunch({ initiative: null, host: "claude-code", checkout, wake: { subject, link }, env });
-      const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud: asker.cloudSession!, pointer: wakePointer(subject), checkout, env });
+      const wake = await sendWake({ command: claude.command, prefix: claude.prefix, cloud: asker.cloudSession, pointer: wakePointer(subject), checkout: projectRoot, env });
       return wake.delivered ? { state: "delivered", reason: HOW.wake } : { state: "not-reached", reason: wake.reason ?? "Claude Code did not deliver the wake." };
     } catch (error) { return refused(error); }
   }
-  if (state.state === "unknown") return { state: "pending", reason: state.reason ?? "Prism cannot tell whether the session is open; it reads the note with its next Prism call." };
-  // The session is not running on this machine: resume it under its own id, or its launched session, after the person confirms outside the page.
+  // A resume continues the session under its own id, or its launched session, on this computer.
   if (!kept) return { state: "not-reached", reason: `The session ran on ${asker.machine ?? "another machine"}; Prism can resume it only there.` };
-  const { resolveHost } = await import("../session/launch-hosts.mjs");
-  const { confirmLaunch } = await import("../session/launch-confirmation.mjs");
-  const { resumeLaunch, startAskerResume } = await import("../session/launched-sessions.mjs");
   if (asker.launched) {
     const { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } = await import("../session/launch-records.mjs");
+    const { resumeLaunch } = await import("../session/launched-sessions.mjs");
     const record = kept.launch && LAUNCH_ID_PATTERN.test(kept.launch) ? await readLaunchRecord(launchFolder(env, kept.launch)) : null;
     if (!record) return { state: "not-reached", reason: "Prism launched the session, and its launch record is gone from this computer." };
     try {
-      await confirmLaunch({ initiative: record.initiative ?? null, host: record.host, checkout: record.checkout, resume: subject, env });
       await resumeLaunch({ id: kept.launch!, env, cause: "person" });
       // A resumed launched session starts from its own prompt, so it reads the note with its first Prism call.
       return { state: "pending", reason: `Prism resumed its launched session on ${hostLabel()}; it reads the note with its next Prism call.` };
@@ -394,10 +444,8 @@ async function reach(projectRoot: string, session: string, subject: any, env: No
   }
   if (kept.host !== "claude-code" && kept.host !== "codex") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
   if (!kept.sessionId) return { state: "not-reached", reason: "Prism kept no session id for it, so it cannot resume it." };
-  const host = await resolveHost(kept.host, env);
-  if (!host?.available) return { state: "not-reached", reason: host?.reason ?? `${kept.host} was not found on this computer.` };
+  const { startAskerResume } = await import("../session/launched-sessions.mjs");
   try {
-    await confirmLaunch({ initiative: null, host: kept.host, checkout: kept.checkout, resume: subject, env });
     await startAskerResume({ checkout: kept.checkout, host: kept.host, hostSessionId: kept.sessionId, resume: subject, env });
     return { state: "delivered", reason: HOW.resume };
   } catch (error) { return refused(error); }

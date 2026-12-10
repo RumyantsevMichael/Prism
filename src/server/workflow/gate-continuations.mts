@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -224,4 +224,12 @@ export function continuationView(record: ContinuationRecord | null, here: { mach
   const { machineId } = here;
   const target = record.target ? { kind: record.target.kind, machine: record.target.machine.host, thisMachine: machineId !== null && record.target.machine.id === machineId } : null;
   return { kind: record.kind, state: effectiveState(record, now), reason: record.reason, at: record.at, machine: record.machine.host, thisMachine: machineId !== null && record.machine.id === machineId, target, teammate: !partyIsHere(record.answeredBy, here) };
+}
+
+/**
+ * The key under which a note delivery's continuations run one after another on this computer, as a gate's answers do: its target,
+ * note-delivery:<scope>:<location>#<note>[/<reply>]@<holder>, beside a gate-form digest of it, so one press continues a reply once.
+ */
+export function deliveryContinuationKey(target: string): GateTarget {
+  return { gate: `gate-${createHash("sha256").update(`note-delivery\0${target}`).digest("hex").slice(0, 32)}`, target };
 }

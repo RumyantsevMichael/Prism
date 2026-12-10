@@ -21,9 +21,17 @@ const DEFAULT_HOLD_MS = 15 * 60 * 1000;
  * An initiative's gate, or an artifact's gate, which names the initiative it serves in named when it names one: an approval gate of a requirement or ADR,
  * or a question gate kept with an artifact's notes, which gives its note-gate target in target. Both keep their shared record beside the approval gates'.
  */
-export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string };
+export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string; holder?: string };
 /** What the asking tool call knows of its session: the harness label, the launch host, its session id, the cloud link, and the launch. */
 export type AskerContext = { harness: string | null; host: string | null; sessionId: string | null; cloud: SessionLink | null; launch: string | null };
+
+/** The shared asker record of a session that wrote notes, found by the holder id that its notes' author and mentions name. */
+export async function readSessionAsker(projectRoot: string, holder: string, now = Date.now()) {
+  const { sessionAskerKey } = await import("./note-deliveries.mjs");
+  const read = await readGateAsker(projectRoot, sessionAskerKey(holder), now);
+  // A record that names another holder is not this session's.
+  return read.holder === null || read.holder === holder ? read : { ...read, known: false };
+}
 
 export const targetOf = (key: GateTarget) => (key.initiative === undefined ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
 const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate });
@@ -81,7 +89,9 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     account: !known ? null : Object.hasOwn(record!, "account") ? claudeAccountId(record!.account) : isRecord(record!.cloud) ? claudeAccountId(record!.cloud.account) : null,
     launched: known && record!.launched === true,
     askedAt: known ? record!.askedAt as string : null,
-    held: Object.values(liveHolds(record, now)).length > 0
+    held: Object.values(liveHolds(record, now)).length > 0,
+    // The holder id of a session that wrote notes, which names it as a note's author or a mention does; null for a gate's asker.
+    holder: known ? text(record!.holder) : null
   };
 }
 
@@ -102,7 +112,9 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous) }, null, 2)}\n`);
+        // The record of a session that wrote notes names the session's holder id, by which a reply to it finds this record; earlier releases read it by schemaVersion alone.
+        const holder = key.initiative === undefined && typeof key.holder === "string" ? { holder: key.holder } : {};
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous) }, null, 2)}\n`);
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
