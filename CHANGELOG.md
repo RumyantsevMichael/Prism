@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/RumyantsevMichael/Prism/compare/v0.43.0...v0.44.0) (2026-12-09)
+
+
+### Added
+
+* discover the test command for each slice ([#670](https://github.com/RumyantsevMichael/Prism/issues/670)) ([e048a71](https://github.com/RumyantsevMichael/Prism/commit/e048a71dbf9580fc57bafe546ecce2ef9adbbb17))
+
+
+### Documentation
+
+* replace the README banner with the Prism by unhumankind lockup ([#667](https://github.com/RumyantsevMichael/Prism/issues/667)) ([0c7bc08](https://github.com/RumyantsevMichael/Prism/commit/0c7bc08cdb8a4880ec1b645dfac37afdf9f03757))
+
 ## [0.43.0](https://github.com/RumyantsevMichael/Prism/compare/v0.42.1...v0.43.0) (2026-12-08)
 
 

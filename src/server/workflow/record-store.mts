@@ -24,8 +24,9 @@ const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
 // The project-wide settings of a workspace are one record at the store's root, beside the roadmap, which every repository and branch of the workspace reads.
 const PROJECT_SETTINGS_RECORD = `${RECORD_DIRECTORY}/project-settings.json`;
-const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json" });
-const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "runs"]);
+const RECORD_FILES: Readonly<Record<string, string>> = Object.freeze({ initiative: "initiative.json", state: "state.json", "work-item": "work-item.json", review: "review.json", "change-map": "change-map.json", "design-view": "design-view.json", "frozen-tests": "frozen-tests.json", "test-command": "test-command.json" });
+// A slice's test command record holds the command its verification runs, fixed when its design is accepted, beside its runs.
+const SLICE_KINDS = new Set(["review", "change-map", "design-view", "frozen-tests", "test-command", "runs"]);
 const LEGACY_CHANGE_MAP = "concept-delta.json";
 const CLAIMS = "claims";
 // The asker of each gate is a record of its own beside the gate: an initiative's gates in its folder, approval gates of requirements and ADRs in a folder of their own.
@@ -48,6 +49,8 @@ const FORMAT_MIGRATION_FILE = /^(?:migration-[0-9a-f]{8,64}|run-[0-9a-f]{16})\.j
 export const FORMAT_FINDINGS = "format-findings";
 const FORMAT_FINDING_ID = /^finding-[0-9a-f]{16,64}$/;
 const FORMAT_FINDING_FILE = /^finding-[0-9a-f]{16,64}\.json$/;
+// Each component's test command record is a workspace record of its own, named by the component's identity <repository>/<component>.
+export const TEST_COMMANDS = "test-commands";
 const HOUSEKEEPING = Object.freeze({
   ".gitattributes": "# Prism writes these records through its MCP tools; hosts collapse them in pull request diffs.\n/roadmap.json linguist-generated=true gitlab-generated\n/initiatives/** linguist-generated=true gitlab-generated\n",
   ".gitignore": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
@@ -111,8 +114,8 @@ function requireSlug(value: any, label: string) {
 }
 
 /**
- * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "review" | "change-map" | "design-view" | "frozen-tests" | "runs", id?, initiative?, slice?, gate? },
- * where an asker or continuation key names an initiative's gate with initiative, or an approval gate without one,
+ * The project-relative location of a record key: { kind: "roadmap" | "project-settings" | "format-migration" | "format-finding" | "test-commands" | "initiative" | "state" | "work-item" | "claim" | "asker" | "continuation" | "review" | "change-map" | "design-view" | "frozen-tests" | "test-command" | "runs", id?, initiative?, slice?, gate? },
+ * where an asker or continuation key names an initiative's gate with initiative, or an approval gate without one, a test-commands key names its component's repository and component,
  * and a work-item key names the roadmap entry whose shaping record it is with initiative, so the record sits beside that entry's initiative records.
  */
 export function recordPath(key: any) {
@@ -125,6 +128,10 @@ export function recordPath(key: any) {
   if (key?.kind === "format-finding") {
     if (typeof key.id !== "string" || !FORMAT_FINDING_ID.test(key.id)) throw fail("invalid_path", "A format finding id is finding- and hexadecimal digits.");
     return `${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/${key.id}.json`;
+  }
+  if (key?.kind === "test-commands") {
+    if (typeof key.repository !== "string" || !COMPONENT_NAME.test(key.repository) || typeof key.component !== "string" || !COMPONENT_NAME.test(key.component)) throw fail("invalid_path", "A test command record names a repository and a component, each lowercase letters, digits, hyphens, or underscores.");
+    return `${RECORD_DIRECTORY}/${TEST_COMMANDS}/${key.repository}/${key.component}.json`;
   }
   if (key?.kind === "computer") {
     if (typeof key.id !== "string" || !COMPUTER_ID.test(key.id)) throw fail("invalid_path", "A computer record id is machine- and 16 hexadecimal digits.");
@@ -148,6 +155,7 @@ export function parseRecordPath(relative: string) {
   if (relative === ROADMAP_RECORD) return { kind: "roadmap" };
   if (relative === PROJECT_SETTINGS_RECORD) return { kind: "project-settings" };
   const parts = typeof relative === "string" ? relative.split("/") : [];
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_CONTINUATIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "continuation", gate: parts[2].slice(0, -5) };
@@ -164,13 +172,14 @@ export function parseRecordPath(relative: string) {
   if (parts.length === 6 && [RECORD_FILES["change-map"], LEGACY_CHANGE_MAP].includes(parts[5])) return { kind: "change-map", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["design-view"]) return { kind: "design-view", ...base };
   if (parts.length === 6 && parts[5] === RECORD_FILES["frozen-tests"]) return { kind: "frozen-tests", ...base };
+  if (parts.length === 6 && parts[5] === RECORD_FILES["test-command"]) return { kind: "test-command", ...base };
   if (parts[5] === "runs") return { kind: "runs", ...base };
   return null;
 }
 
 /** Whether Prism alone writes this project-relative file, so source snapshots never count it. */
 export function isManagedRecordFile(relative: string) {
-  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 
@@ -209,6 +218,7 @@ export function isStoreFile(relative: string) {
   if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
   if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
   if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
   if (names[0] !== "initiatives") return false;
@@ -226,7 +236,7 @@ const KiB = 1024, MiB = 1024 * KiB;
  */
 export const STORE_FILE_BOUNDS: Readonly<Record<string, number>> = Object.freeze({
   artifact: 16 * MiB, accepted: 16 * MiB, status: 16 * MiB, identity: 256, comment: 64 * KiB, note: 4 * MiB, ledger: 16 * MiB, migration: 16 * MiB, "format-migration": 16 * MiB, "format-finding": 64 * KiB, registration: 64 * KiB,
-  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, computer: 64 * KiB, runs: 4 * MiB,
+  roadmap: MiB, "project-settings": MiB, initiative: MiB, state: MiB, "work-item": MiB, "change-map": MiB, review: 4 * MiB, "design-view": 4 * MiB, "frozen-tests": 4 * MiB, "test-command": 64 * KiB, claim: 64 * KiB, asker: 64 * KiB, continuation: 64 * KiB, computer: 64 * KiB, runs: 4 * MiB, "test-commands": 4 * MiB,
   "root-text": MiB, "root-git": 64 * KiB, "store-format": STORE_FORMAT_BYTES_MAX
 });
 /** The most comment files that one artifact's comment folder holds. */
@@ -263,12 +273,13 @@ export function storeFileBound(relative: string) {
 
 /**
  * Whether a store-relative path is a folder that holds files Prism writes in a record store:
- * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
+ * a top folder of the layout, a folder below artifacts/ whose every name follows the artifact name form, a repository's folder of test command records, or an initiative's folder, its claims, slices, one slice, or that slice's runs.
  */
 export function isStoreFolder(relative: string) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES].includes(names[0]);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
@@ -1091,6 +1102,7 @@ export async function artifactsInCheckout(projectRootPath: string) {
 async function storedFrozenTests(store: RecordStore) {
   const tests = new Set();
   let names: any[] = [];
+  await checkListedFolder(store, path.join(store.base, "initiatives"));
   try { names = (await readdir(path.join(store.base, "initiatives"), { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name); }
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
   for (const name of names) {
@@ -1393,16 +1405,26 @@ export async function listRecordEntries(projectRootPath: string, key: any, { max
   return entries.map(({ name, bytes }) => ({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) }));
 }
 
-async function directoryNames(target: string) {
+// The folder names a store listing takes from target, after the folder checks a record read makes, so a listing never names what a linked folder outside holds:
+// in an external store no folder from the store down to target may be a link, and in either kind of store target itself must resolve inside the folder no record leaves.
+// A write that removes what it lists checks every folder again, as every write does.
+async function directoryNames(store: RecordStore, target: string, { write = false } = {}) {
+  await checkListedFolder(store, target, { write });
   try { return (await readdir(target, { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name).sort(); }
   catch (error) { if (error.code === "ENOENT") return []; throw error; }
+}
+
+async function checkListedFolder(store: RecordStore, folder: string, { write = false } = {}) {
+  if (store.external) await assertUnlinked(store.base, folder);
+  // The folder is resolved itself, through a name below it, because a check of a record resolves only the folders above the record.
+  await assertContained(store.contain, path.join(folder, "x"), storeLabel(store), null, { write });
 }
 
 /** The initiatives that hold an initiative record or coordination state. */
 export async function listInitiatives(projectRootPath: string) {
   const store = await openStore(projectRootPath);
   const ids = new Set<string>();
-  for (const initiative of await directoryNames(physical(store, INITIATIVES))) {
+  for (const initiative of await directoryNames(store, physical(store, INITIATIVES))) {
     for (const kind of ["initiative", "state"]) if (await regularFile(physical(store, recordPath({ kind, initiative })))) { ids.add(initiative); break; }
   }
   for (const relative of (await legacyLocations(store.root, store)).keys()) {
@@ -1416,14 +1438,14 @@ export async function listInitiatives(projectRootPath: string) {
 export async function listWorkItemRecords(projectRootPath: string) {
   const store = await openStore(projectRootPath);
   const ids = [];
-  for (const item of await directoryNames(physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
+  for (const item of await directoryNames(store, physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
   return ids;
 }
 
 /** The slices of an initiative that hold any record. */
 export async function listSliceRecords(projectRootPath: string, initiative: string) {
   const store = await openStore(projectRootPath);
-  const slices = new Set(await directoryNames(path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
+  const slices = new Set(await directoryNames(store, path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
   for (const relative of (await legacyLocations(store.root, store)).keys()) {
     const key = parseRecordPath(relative);
     if (key?.slice && key.initiative === initiative) slices.add(key.slice);
@@ -1450,7 +1472,7 @@ async function removeInitiativeFiles(store: RecordStore, target: string, initiat
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
   await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
-  for (const slice of await directoryNames(path.join(target, "slices"))) {
+  for (const slice of await directoryNames(store, path.join(target, "slices"), { write: true })) {
     const folder = path.join(target, "slices", slice);
     for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {});

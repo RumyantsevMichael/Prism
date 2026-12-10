@@ -344,7 +344,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -369,11 +369,18 @@ jobs:
         run: npm install -g @openai/codex@0.147.0
 
       # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
+      # A Codex release publishes its main package minutes before its per-platform packages, and npm then installs it without the platform
+      # binary, so an install that cannot start Codex is repeated for up to 15 minutes before the job fails.
       - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex
         run: |
-          npm install --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest
           export CODEX_BIN="$RUNNER_TEMP/codex-current/node_modules/@openai/codex/bin/codex.js"
-          node "$CODEX_BIN" --version
+          for attempt in $(seq 1 16); do
+            rm -rf "$RUNNER_TEMP/codex-current"
+            if npm install --prefer-online --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest && node "$CODEX_BIN" --version; then break; fi
+            if [ "$attempt" -eq 16 ]; then echo "::error::The latest Codex could not start after 16 installs; its platform package may be missing."; exit 1; fi
+            echo "The latest Codex could not start, perhaps because its platform package is not published yet; installing again in 60 seconds."
+            sleep 60
+          done
           node scripts/host-smoke.mjs codex-turn
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.

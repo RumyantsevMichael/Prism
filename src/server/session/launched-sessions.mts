@@ -434,6 +434,26 @@ async function launchOf(env: NodeJS.ProcessEnv, id: string, { projectRoot, initi
 }
 
 /**
+ * Which gate the launch that env.PRISM_LAUNCH names continues on this machine: { kind: "new-session", gate, initiative } for a launch
+ * started for an answered gate, { kind: "resume", gate, initiative } for a resumed asker of a gate, and null for any other launch or none.
+ */
+export async function launchContinues(env: NodeJS.ProcessEnv = process.env): Promise<{ kind: "new-session" | "resume"; gate: string; initiative: string | null } | null> {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record) return null;
+    const initiative = typeof record.initiative === "string" ? record.initiative : null;
+    if (typeof record.answeredGate === "string" && record.answeredGate) return { kind: "new-session", gate: record.answeredGate, initiative };
+    const asker = askerResumeOf(record.askerResume);
+    if (asker?.gate) return { kind: "resume", gate: asker.gate, initiative: asker.initiative ?? initiative };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The host of the launch that env.PRISM_LAUNCH names, when its record on this machine is of the record store of projectRoot and of the
  * initiative given, or of any initiative when initiative is null; otherwise null. A claim takes it as a fact about the session's harness.
  */
@@ -804,7 +824,12 @@ async function pageViewer(projectRoot: string, at: number) {
     // That supervisor marked its result check before it recorded the end, and its result before it exited, so marks read before the end
     // may hold neither: they are read again after the record, and the ended run never shows as finished before Prism checked its result.
     if (current !== record) read = await factsOf(folder, current);
-    return launchView(current, { now: at, ...read });
+    const view = launchView(current, { now: at, ...read });
+    // A check mark read just before its supervisor recorded the run's result and exited names a process that is gone by the time the view
+    // asks whether it lives, so the run would show as finished; the marks are read once more, and then hold the result the supervisor recorded.
+    const token = current.runs.at(-1)?.token;
+    if (view.state === "finished" && read.results.checks.some((check: any) => check.run === token)) return launchView(current, { now: at, ...(await factsOf(folder, current)) });
+    return view;
   };
   return { checkout, store, viewOf };
 }

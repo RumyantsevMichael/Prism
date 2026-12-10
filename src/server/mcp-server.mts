@@ -57,11 +57,12 @@ import { savedComment } from "./workflow/artifact-comments.mjs";
 import { keptExplanation, shownPath } from "./workflow/artifact-migration.mjs";
 import { ARTIFACT_MIGRATIONS, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX } from "./workflow/artifact-paths.mjs";
 import { forgetAskedGates, recordAskedGates } from "./workflow/approval-deliveries.mjs";
-import { cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
+import { VERIFY_SLICE_SCHEMA, cancelVerifications, verificationBrief, verifySlice } from "./workflow/verification.mjs";
 import { configureRecordSync, gitTimeoutMs, handOffRecordSyncs, recordSyncsEnded } from "./workflow/record-store-sync.mjs";
 import { stopClaimRenewals } from "./workflow/slice-claims.mjs";
 import { managedStoresDirectory } from "./workflow/remote-url.mjs";
 import { updateDesignView } from "./workflow/design-view.mjs";
+import { getTestCommands, recordTestCommand } from "./workflow/test-commands.mjs";
 import { ArtifactCheckError, checkArtifacts } from "./workflow/artifact-check.mjs";
 import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
@@ -79,7 +80,8 @@ import { getSkill, SkillFileError } from "./workflow/skill-files.mjs";
 import { HOSTS } from "./session/launch-hosts.mjs";
 import { environmentSessionLink } from "./session/session-links.mjs";
 import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
-import { withGateAsker } from "./workflow/gate-askers.mjs";
+import { currentGateAsker, withGateAsker } from "./workflow/gate-askers.mjs";
+import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "./workflow/gate-takes.mjs";
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
@@ -467,8 +469,8 @@ function stateErrorData(error: any) {
   // A refused component declaration or design names the entry, components, dependency, cycle, slice, or crossing paths it is about,
   // an unfinished scope names the leaves it waits on, a blocked ship names each scope and its blocked dependents, an unconfirmed ship its gate and what changed after it was asked, a ship that an open approval stops each ADR and its gates,
   // a ship with open work names its gates, claims, and proposals, a refused change to a shipped initiative names it and its ship time, design refused for an emerging item names the item and its unmet conditions, and a proposal whose root leaves its roadmap entry names the requirements gained and dropped.
-  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError"].includes(error?.name)) {
-    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
+  if (error instanceof InitiativeError || error instanceof RoadmapError || ["ShippedHistoryError", "UnreadableRoadmapError", "InitiativeGraphError", "VerificationError", "SliceDesignError", "DesignViewError", "ComponentError", "TestCommandError"].includes(error?.name)) {
+    return { code: error.code, ...Object.fromEntries(["errors", "problems", "currentRevision", "state", "progress", "diagnostics", "claim", "syncState", "entry", "components", "component", "dependency", "cycle", "slice", "gate", "paths", "folder", "scope", "waiting", "scopes", "afterGate", "changed", "adrs", "gates", "claims", "proposals", "fixes", "initiative", "shippedAt", "item", "decision", "unmet", "gained", "dropped"].filter(key => error[key] !== undefined).map(key => [key, Array.isArray(error[key]) ? error[key].slice(0, 100) : error[key]])) };
   }
   if (error?.name !== "CoordinationStateError") {
     // A refused deferral keeps every problem, because the caller needs each finding's reason to correct the request.
@@ -537,6 +539,8 @@ let clientName: any = null;
 let clientVersion: any = null;
 // The harness the client names itself, by title or name, for a gate asker of a client that maps to no launch host.
 let clientHarness: string | null = null;
+// The sandbox policy the harness last reported through codex/sandbox-state/update, which decides whether verification asks before a command runs.
+let harnessSandboxPolicy: { sandboxPolicy: any; sandboxCwd: any } | null = null;
 
 function olderThan(version: any, minimum: any) {
   const parts = String(version ?? "").split(/[.-]/).slice(0, 3).map(Number);
@@ -611,7 +615,10 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
     value = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 0.0001, settleMs: 0, knownEntries, notices: held, watchChanges: coordinates, holdAskers: false });
     if (value.status === "timeout") {
       const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
-      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}) });
+      // The hook takes the answers it returns for the session that asked for the wait, so the request keeps how that session is named.
+      const asker = currentGateAsker();
+      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null, launch: asker.launch ?? namedLaunch() } : null;
+      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}), taker });
       // The request this one replaced never reaches the hook, so its wait lets go of its gates.
       if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {});
       if (held) keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId: hookSession, agent: currentCallAgent() });
@@ -650,11 +657,15 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
       pendingWaits.delete(requestId);
     }
   }
+  // The answers a wait returns reach the calling session here, so it takes them, which closes an initiative's gates.
+  if (value.status === "answered" && Array.isArray(value.answered) && value.answered.length) {
+    await takeGateAnswers(projectRoot, untakenAnswers(value.answered).map((gate: any) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {});
+  }
   const list = value.gateIds.join(", ");
   const text = ({
     changed: () => changedText(value),
     noted: () => notedText(value, deliveredText),
-    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
+    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : "", source.initiative ? TAKEN_NOTE : ""].filter(Boolean).join("\n"),
     resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
     withdrawn: () => withdrawnText(value),
     timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
@@ -712,6 +723,18 @@ function childAgents(read: any) {
   return { host, kinds };
 }
 
+// The launch that PRISM_LAUNCH names for this server, or null.
+const namedLaunch = () => typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+
+// A read of answered gates takes each one whose continuation session the calling session is: the launch that a new session or a resume
+// started for it, or the woken cloud session that asked it. Any other session's read takes nothing, and a failure never fails the read.
+async function takeReadAnswers(projectRoot: string, keys: { initiative?: string; gate: string }[]) {
+  const asker = currentGateAsker();
+  if (!keys.length || !asker || (asker.launch === null && namedLaunch() === null && asker.cloud === null)) return;
+  const taker = await callTaker(projectRoot).catch(() => null);
+  await takeGateAnswers(projectRoot, keys, taker, { via: "read" }).catch(() => {});
+}
+
 async function callStateTool(name: string, argumentsValue: any) {
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const input = { ...argumentsValue, projectRoot };
@@ -724,9 +747,10 @@ async function callStateTool(name: string, argumentsValue: any) {
   } else if (name === "validate_coordination_state") {
     resultValue = await validateCoordinationState(input);
   } else if (name === "update_coordination_state") {
-    resultValue = await updateCoordinationState(input);
+    // An agent's change never counts as Prism's own, whatever its arguments hold.
+    resultValue = await updateCoordinationState({ ...input, prism: false });
     // The prompt hooks deliver a gate's answer only to the session that asked it; a gate the session cannot remember is still answered through its wait or a read of the state.
-    const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
+    const opened = (resultValue?.openedGates ?? []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
   } else if (name === "checkpoint_pause") {
     resultValue = await checkpointPause(input);
@@ -741,6 +765,10 @@ async function callStateTool(name: string, argumentsValue: any) {
     throw new Error(`Unknown state tool: ${name}`);
   }
   if (name === "get_coordination_state" || name === "update_coordination_state") resultValue = await withRecordStore(projectRoot, resultValue);
+  // A continuation session that reads its own answered gate takes the answer, after the result is made, so the result shows the gate as it was read.
+  if (name === "get_coordination_state" && typeof argumentsValue.initiative === "string" && Array.isArray(resultValue?.state?.pending)) {
+    await takeReadAnswers(projectRoot, resultValue.state.pending.filter((gate: any) => gate && typeof gate.id === "string" && gate.answer).map((gate: any) => ({ initiative: argumentsValue.initiative, gate: gate.id })));
+  }
   // Closed gates are history for the review browser, which a read keeps so an agent can tell a question the person withdrew; an update leaves them out.
   if (name !== "get_coordination_state" && resultValue?.state?.closed) {
     const { closed, ...state } = resultValue.state;
@@ -907,6 +935,9 @@ async function callRepositoryTool(name: string, argumentsValue: any) {
 const VERIFY_EARLY_RETURN_MS = 45000;
 
 async function callVerifySlice(argumentsValue: any, metadata: any, requestId: any) {
+  // Only the listed arguments reach verification: the folder that holds approvals and logs is this server's own, never one the calling agent names.
+  try { assertExactToolArguments(argumentsValue, Object.keys(VERIFY_SLICE_SCHEMA.properties), ["initiative", "slice"], "verify_slice arguments"); }
+  catch (error) { error.code = "validation_failed"; throw error; }
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const controller = new AbortController();
   if (requestId !== undefined) pendingWaits.set(requestId, controller);
@@ -915,7 +946,9 @@ async function callVerifySlice(argumentsValue: any, metadata: any, requestId: an
     const value = await verifySlice({
       ...argumentsValue,
       projectRoot,
+      dataDirectory: undefined,
       signal: controller.signal,
+      harness: { name: clientHarness, host: clientHost(), policy: harnessSandboxPolicy },
       maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
       onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
     });
@@ -1285,7 +1318,7 @@ async function requireCallClaims(name: string, argumentsValue: any) {
 
 // The tools that change a store file, each refused whole, before it reads or changes anything, while the store's format is newer than this process understands.
 const STORE_WRITE_TOOLS = new Set(["update_initiative", "update_roadmap", "update_artifact", "update_notes", "update_coordination_state", "checkpoint_pause", "update_review", "update_design_view",
-  "record_workflow_decision", "verify_slice", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
+  "record_workflow_decision", "verify_slice", "record_test_command", "report_format_finding", "propose_migration", "finish_migration_run", "fail_migration_run"]);
 
 async function refuseStoreWriteTool(name: string, argumentsValue: any) {
   if (!STORE_WRITE_TOOLS.has(name) || argumentsValue === null || typeof argumentsValue !== "object") return;
@@ -1440,6 +1473,11 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     if (history) value = { ...value, shippedHistory: (history as any) };
     return { content: [{ type: "text", text: JSON.stringify(value) }, ...await historyMarksContent(projectRoot, history)], structuredContent: value };
   }
+  if (name === "get_test_commands" || name === "record_test_command") {
+    const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
+    const value = name === "get_test_commands" ? await getTestCommands(input) : await recordTestCommand(input);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+  }
   if (name === "update_design_view") {
     const value = await updateDesignView({ ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) });
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -1484,6 +1522,7 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
     await noteApprovalDelivery(name, input.projectRoot, value);
+    if (name === "get_artifact" && typeof value?.latestAnswer?.gate === "string") await takeReadAnswers(input.projectRoot, [{ gate: value.latestAnswer.gate }]);
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_notes") {
@@ -1579,7 +1618,8 @@ input.on("line", async (line) => {
       configureClaims({ client: clientOwnName(request.params?.clientInfo) });
       result(request.id, {
         protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
-        capabilities: { tools: {} },
+        // A harness that sandboxes its agent can report its policy, so verification knows whether to ask before a command leaves that sandbox.
+        capabilities: { tools: {}, experimental: { "codex/sandbox-state": { version: "1.0.0" } } },
         serverInfo: { name: "prism-review", version: pluginManifest.version }
       });
     } else if (request.method === "tools/list") {
@@ -1621,6 +1661,10 @@ input.on("line", async (line) => {
       } finally {
         if (deliveries && !committed) deliveries.release();
       }
+    } else if (request.method === "codex/sandbox-state/update") {
+      const params = request.params ?? {};
+      if (params.sandboxPolicy && typeof params.sandboxPolicy === "object") harnessSandboxPolicy = { sandboxPolicy: params.sandboxPolicy, sandboxCwd: typeof params.sandboxCwd === "string" ? params.sandboxCwd : null };
+      if (request.id !== undefined) result(request.id, {});
     } else if (request.method === COMMAND_ENVIRONMENT_METHOD) {
       setSessionCommandEnvironment(request.params?.environment);
     } else if (request.method === "notifications/cancelled") {
