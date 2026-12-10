@@ -1157,7 +1157,9 @@ A session that waits on a question in Prism reads what you sent in its wait, and
 When the session is not running, your reply or note continues it in the same press, with no confirmation outside the browser, as an answer to a question does.
 It goes to the first of these targets that applies: a wake of the session when it is an idle cloud session, a resume of the session on this computer under its own id, and a new orchestration session of the note's work item on this computer or on another of your computers that can start one.
 A reply sent to a new session waits until the first session that claims the work item that new session orchestrates reads it, and a reply sent to another of your computers waits for that computer and starts nothing here.
-That computer's review browser continues the reply on its target the next time it lists **Attention** or syncs the record store, once, after the same claim that an answer waits for, and only for a reply that one of your computers sent.
+That computer starts nothing by itself when a sync brings the reply: it waits there, as a teammate's reply does, until you press **Continue** on it in that computer's review browser.
+A press of **Continue** that wakes, resumes, or starts a session claims the reply first, so it continues it once, and a later press there or on another of your computers is refused with the computer that continued it.
+A store's files cannot prove which person sent a reply, so until replies are signed Prism never continues a reply from the store without your press on the computer that carries it.
 A reply that no target can carry is stored, says why nothing continued it, and keeps the note open.
 A mention of a work item reaches each running session that works on that item, once each, and wakes or starts nothing; with no such session it is kept for the agents that start on it.
 **Sent to** shows each mention with how far it got: delivered, with how and when, waiting for the session, with why, or not reached, with the reason, and the note stays open either way.

@@ -21,7 +21,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { NOTE_ID } from "./artifact-paths.mjs";
-import { continueSent, NO_RECORD, routedHere, sessionAskerKey, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
+import { continueSent, NO_RECORD, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -251,7 +251,9 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!found || !delivery) throw unknownTarget(parsed.reference);
     const workItem = found.note.author?.type === "agent" && found.note.author.session === parsed.session ? found.note.author.workItem ?? null : null;
     const entry = await sessionTargetsOf(projectRoot, parsed.session, { workItem, env, readOptions });
-    return { ...parsed, artifact: found, noteRecord: found.note, delivery, entry, workItem };
+    // The delivery's continuation record says whether a press here or on another computer already continued it.
+    const continuationRecord = await readContinuation(projectRoot, deliveryContinuationKey(parsed.reference));
+    return { ...parsed, artifact: found, noteRecord: found.note, delivery, entry, workItem, continuationRecord };
   }
   if (parsed.kind === "note-gate") {
     // A question gate lives with its artifact's notes in the store: a pending one is a target, and an answered one whose asker Prism recorded, or whose answer Prism continued,
@@ -916,7 +918,8 @@ async function sessionTargetsOf(projectRoot: string, holder: string, { workItem 
     const option = { value: `now@${machine.id}`, label: waiting ? `${harness} waits on a gate` : `${harness} is open`, consequence: waiting ? RUNNING_CONSEQUENCE.waiting : RUNNING_CONSEQUENCE.open, reason: null, group: "running", kind: "now", machine: self, online: true, seenAt: null, display: `${harness} · ${waiting ? "waiting" : "open"}`, detail: waiting ? "Reads it in its gate wait" : "Reads it with its next Prism call" };
     return { ...base, running: true, waiting, options: [option], preset: option.value };
   }
-  const named = workItem ?? asker.kept?.initiative ?? null;
+  // A computer where the session never ran kept no work item for it, so the work item that the session's own notes in the store name stands in.
+  const named = workItem ?? asker.kept?.initiative ?? await storedWorkItem(projectRoot, holder);
   const context: any = { kind: "note-session", gate: null, gateRecord: { initiative: named }, asker, machine };
   const c: any = await continuationOf(projectRoot, context, env, readOptions ?? runOptionsReader(projectRoot, env));
   context.continuation = c;
@@ -939,6 +942,12 @@ async function sessionTargetsOf(projectRoot: string, holder: string, { workItem 
   // A session that ran on another computer may still be open there, which this computer cannot tell, so it reads what no target here carries with its next Prism call.
   const elsewhere = asker.known && !asker.cloud && !asker.kept && asker.machineId !== machine.id ? asker.machine ?? "another computer" : null;
   return { ...base, options, preset, reason, context, elsewhere };
+}
+
+// The work item that a session's own notes in the record store name, or null.
+async function storedWorkItem(projectRoot: string, holder: string) {
+  const store = await recordStoreOf(projectRoot).catch(() => null);
+  return store?.external ? storedSessionWorkItem(store.base, holder).catch(() => null) : null;
 }
 
 // An entry as /api/note-targets and the page read it.
@@ -1012,11 +1021,49 @@ function reachedSessions(definition: any, read: any, after: any) {
 // A delivery's Continue is available while the session has not read it, is the person's own, and has a target here: a running session for a delivery that was only recorded, which it reads once continued, and otherwise a session that does not run.
 function noteContinueUnavailable(context: any) {
   if (context.delivery.state === "delivered") return "The session already read it.";
+  const continued = deliveryContinued(context.continuationRecord);
+  if (continued) return continued;
   const entry = context.entry;
   if (entry.owner === "teammate") return "The person whose session it is continues the work.";
   if (entry.running) return context.delivery.state === "pending" && context.delivery.reason === TEAMMATE_REPLY ? null : "The session is running, so it reads it by itself.";
   if (entry.preset === null) return `Nothing continues it from this computer: ${entry.reason ?? NO_RECORD}`;
   return null;
+}
+
+// Why a delivery whose continuation record says a press already continued it, or is continuing it now, on this or another computer, cannot be continued again; null while it can.
+function deliveryContinued(record: any) {
+  const state = effectiveState(record);
+  if (state === "claimed") return `${record.machine.host} is continuing it.`;
+  if (state === "started" || state === "delivered") return `${record.machine.host} already continued it.`;
+  return null;
+}
+
+const DELIVERY_CHANGED = "The reply's continuation changed since the page read it; read it again.";
+
+// Writes how a claimed delivery's continuation ended: delivered, started while the session it started has not read it yet, or failed, which a later press may retry.
+function finishDelivery(projectRoot: string, key: any, claimed: any, goal: any, delivery: any) {
+  const state = delivery?.state === "delivered" ? "delivered" : delivery?.state === "pending" ? "started" : "failed";
+  return finishContinuation(projectRoot, key, claimed, { state, kind: state === "failed" ? null : goal.option.kind, reason: delivery?.reason ?? null }).catch(() => {});
+}
+
+// Claims a delivery's continuation for a press that continues it on this computer, so no second press here or on another computer continues it again:
+// the claim is written only while the record is the one the press read, and holds once the store's remote confirms it. Answers the claim, or refuses why not.
+async function claimDelivery(projectRoot: string, key: any, read: any, option: any, env: NodeJS.ProcessEnv) {
+  const record = read.continuationRecord ?? null;
+  const refused = deliveryContinued(record);
+  if (refused) throw fail("action_unavailable", refused, { reason: refused });
+  const claim = await claimContinuation(projectRoot, key, read.reply ?? read.note, env, { target: { kind: option.kind, machine: { id: option.machine.id, host: option.machine.host } }, expected: record });
+  if (!claim) {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? DELIVERY_CHANGED;
+    throw fail("action_unavailable", reason, { reason });
+  }
+  const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
+  if (confirmed === "unreachable") throw fail("action_unavailable", CLAIM_UNREACHABLE, { reason: CLAIM_UNREACHABLE });
+  if (confirmed === "lost") {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? "Another computer is continuing it.";
+    throw fail("action_unavailable", reason, { reason });
+  }
+  return claim;
 }
 
 // A person's reply or note that a session has not read yet, such as a teammate's that a store sync brought, continues that session in one press on its Goes to target.
@@ -2575,10 +2622,20 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     // Continue sends the delivery on the target its Goes to names, or the entry's preset, in this press; it records no history entry, since the delivery's own files say what became of it.
     const checked = await check(definition, read, request);
     const goal = replyGoal(read.entry, checked!.values.goesTo ?? null);
-    const deliveries = await continueSent({
-      projectRoot, location: read.artifact.location, path: read.artifact.path, sent: [{ note: parsed.note, reply: parsed.reply, session: parsed.session }],
-      goals: new Map([[parsed.session, goal]]), by: await thisParty(env), startNewSession: () => startReplySession(projectRoot, read.entry, env), env
-    });
+    // A press that wakes, resumes, or starts a session here claims the delivery's continuation first, so a second press, here or on another computer, continues it no more.
+    const key = deliveryContinuationKey(parsed.reference);
+    const claim = goal.mode === "target" && goal.option.machine?.thisMachine ? await claimDelivery(projectRoot, key, read, goal.option, env) : null;
+    let deliveries: any[];
+    try {
+      deliveries = await continueSent({
+        projectRoot, location: read.artifact.location, path: read.artifact.path, sent: [{ note: parsed.note, reply: parsed.reply, session: parsed.session }],
+        goals: new Map([[parsed.session, goal]]), by: await thisParty(env), startNewSession: () => startReplySession(projectRoot, read.entry, env), env
+      });
+    } catch (error) {
+      if (claim) await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+      throw error;
+    }
+    if (claim) await finishDelivery(projectRoot, key, claim.record, goal, deliveries[0]);
     const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
     return { applied: null, actions, artifact: { path: read.artifact.path, scope: read.artifact.scope }, deliveries };
   }
@@ -2704,6 +2761,14 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
         projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, goals, by: await thisParty(env),
         startNewSession: (session: string) => startReplySession(projectRoot, entries.get(session), env), env
       });
+      // Each delivery that this press continued here records it in its continuation record, so a later Continue does not start the same session again.
+      for (const delivery of deliveries) {
+        const goal: any = goals.get(delivery.session);
+        if (goal?.mode !== "target" || !goal.option.machine?.thisMachine || delivery.state === "not-reached") continue;
+        const key = deliveryContinuationKey(`note-delivery:${artifact.scope.label}:${written.deliveries.location}#${delivery.note}${delivery.reply === null ? "" : `/${delivery.reply}`}@${delivery.session}`);
+        const claim = await claimContinuation(projectRoot, key, delivery.reply ?? delivery.note, env, { target: { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } }).catch(() => null);
+        if (claim) await finishDelivery(projectRoot, key, claim.record, goal, delivery);
+      }
     }
     // The note action's history entry is the one that its change file gives every reader, so Recent changes lists it alike on this page, after a reload, and in every checkout that sees the artifact.
     const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
@@ -2870,55 +2935,6 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
-}
-
-/**
- * Continues each person's note or reply that another computer sent to a wake, resume, or new session on this computer, as its review app does each time it lists Attention
- * and after each store sync, as an answer that waits for this computer continues: only a reply that one of the person's computers sent, by its Claude account, starts anything,
- * after a claim of the delivery's continuation record that the store's remote confirms, so one computer continues a reply once. A session that runs here now reads it by itself,
- * and a target that this computer no longer offers leaves it not reached with why. Answers the continued deliveries.
- */
-export async function continueRoutedReplies({ projectRoot, env = process.env }: { projectRoot: string; env?: NodeJS.ProcessEnv }) {
-  const store = await recordStoreOf(projectRoot).catch(() => null);
-  if (!store?.external) return [];
-  const machine = await thisMachine(env).catch(() => null);
-  if (!machine) return [];
-  const account = await thisClaudeAccount(env).catch(() => null);
-  const routed = (await routedHere(store.base, machine.id)).filter((item) => partyIsHere({ account: claudeAccountId(item.by?.account), machine: item.by.machine }, { machineId: machine.id, account }));
-  const continued: any[] = [];
-  if (!routed.length) return continued;
-  const { artifactAtLocation } = await import("./store-artifacts.mjs");
-  for (const item of routed) {
-    const artifact: any = await artifactAtLocation(projectRoot, store.base, item.location).catch(() => null);
-    if (!artifact?.scope?.label) continue;
-    const reference = `note-delivery:${artifact.scope.label}:${item.location}#${item.note}${item.reply === null ? "" : `/${item.reply}`}@${item.session}`;
-    const key = deliveryContinuationKey(reference);
-    const done = await serializeContinuation(projectRoot, key, async () => {
-      const record = await readContinuation(projectRoot, key);
-      if (record && effectiveState(record) !== "pending") return null;
-      if (!(await remoteLastReached(projectRoot))) return null;
-      const sentBy = { account: claudeAccountId(item.by.account), machine: { id: item.by.machine.id, host: item.by.machine.host } };
-      const claim = await claimContinuation(projectRoot, key, item.at, env, { target: { kind: item.kind as any, machine }, sentBy, answeredBy: sentBy, expected: record });
-      if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
-      const entry: any = await sessionTargetsOf(projectRoot, item.session, { workItem: item.workItem, env });
-      let goal: ReplyGoal;
-      if (entry.owner === "teammate") goal = { mode: "teammate" };
-      else if (entry.running) goal = { mode: "running", waiting: entry.waiting, value: entry.preset };
-      else {
-        const option = entry.options.find((candidate: any) => candidate.value === item.goesTo);
-        goal = option && option.reason === null ? { mode: "target", option } : { mode: "none", reason: option?.reason ?? "This computer no longer offers that target for the session." };
-      }
-      const [delivery] = await continueSent({
-        projectRoot, location: item.location, path: artifact.path ?? null, sent: [{ note: item.note, reply: item.reply, session: item.session }], goals: new Map([[item.session, goal]]),
-        by: { account, machine }, routed: false, startNewSession: () => startReplySession(projectRoot, entry, env), env
-      });
-      const state = delivery.state === "delivered" ? "delivered" : delivery.state === "not-reached" ? "failed" : goal.mode === "target" ? "started" : "none";
-      await finishContinuation(projectRoot, key, claim.record, { state, kind: goal.mode === "target" ? item.kind as any : null, reason: delivery.reason }).catch(() => {});
-      return delivery;
-    }).catch(() => null);
-    if (done) continued.push(done);
-  }
-  return continued;
 }
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that

@@ -146,16 +146,39 @@ async function threadOf(folder: string) {
 }
 
 /**
- * The work item that a new orchestration session for a session that a reply reaches orchestrates, as its Goes to targets name it:
- * the work item of the note when that session wrote it, else the one this computer kept for that session with its id, or null.
+ * The work item that the store's notes name for a session: the one that the newest note or reply that session wrote names, or null.
+ * Every computer that shares the store reads it, also one where the session never ran and so kept nothing for it.
  */
-function sessionWorkItems(env = process.env) {
+export async function storedSessionWorkItem(base: string, holder: string): Promise<string | null> {
+  let found: { at: string; workItem: string } | null = null;
+  for (const { folder } of await noteFolders(base)) {
+    const thread = await threadOf(folder);
+    if (!thread) continue;
+    for (const written of [thread.first, ...thread.replies.values()]) {
+      const author = written?.author;
+      if (author?.type !== "agent" || author.session !== holder || typeof author.workItem !== "string") continue;
+      const at = typeof written.at === "string" ? written.at : "";
+      if (found === null || at > found.at) found = { at, workItem: author.workItem };
+    }
+  }
+  return found?.workItem ?? null;
+}
+
+/**
+ * The work item that a new orchestration session for a session that a reply reaches orchestrates, as its Goes to targets name it:
+ * the work item of the note when that session wrote it, else the one this computer kept for that session with its id,
+ * else the one that the session's own notes in the store name, or null.
+ */
+function sessionWorkItems(base: string, env = process.env) {
   let kept: Promise<Record<string, any>> | null = null;
+  const stored = new Map<string, Promise<string | null>>();
   return async (author: any, holder: string): Promise<string | null> => {
     if (author?.type === "agent" && author.session === holder && typeof author.workItem === "string") return author.workItem;
     kept ??= import("../session/asker-sessions.mjs").then(({ readAskerSessions }) => readAskerSessions(env)).catch(() => ({}));
     const initiative = (await kept)[`session:${holder}`]?.initiative;
-    return typeof initiative === "string" ? initiative : null;
+    if (typeof initiative === "string") return initiative;
+    if (!stored.has(holder)) stored.set(holder, storedSessionWorkItem(base, holder).catch(() => null));
+    return stored.get(holder)!;
   };
 }
 
@@ -170,7 +193,7 @@ const authorOf = (author: any) => author?.type === "agent" ? { type: "agent", na
  */
 async function waitingFor(base: string, session: string, items: Set<string>) {
   const found = [];
-  const workItemOf = sessionWorkItems();
+  const workItemOf = sessionWorkItems(base);
   for (const { location, note, folder } of await noteFolders(base)) {
     const thread = await threadOf(folder);
     if (!thread) continue;
@@ -199,31 +222,6 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
   }
   return found;
 }
-
-/**
- * The deliveries that a person's note or reply sent from another computer to a target on this computer wait on: each delivery to a session that is pending,
- * whose latest route names a wake, a resume, or a new session on the computer whose machine id is machineId and was written by another computer,
- * as { location, note, reply, session, goesTo, kind, by, at, workItem }, with workItem the one that a new session for it orchestrates.
- */
-export async function routedHere(base: string, machineId: string) {
-  const found = [];
-  const workItemOf = sessionWorkItems();
-  for (const { location, note, folder } of await noteFolders(base)) {
-    const thread = await threadOf(folder);
-    if (!thread) continue;
-    for (const [key, change] of thread.deliveries) {
-      if (change.to.kind !== "session" || change.state !== "pending") continue;
-      const route = thread.routes.get(key);
-      const parts = goesToParts(route?.goesTo);
-      if (!parts || parts.machineId !== machineId || !ROUTED_KINDS.has(parts.kind) || route.by?.machine?.id === machineId) continue;
-      const written = change.reply === null ? thread.first : thread.replies.get(change.reply);
-      if (written?.author?.type !== "person") continue;
-      found.push({ location, note, reply: change.reply as string | null, session: change.to.id as string, goesTo: route.goesTo as string, kind: parts.kind, by: route.by, at: route.at as string, workItem: await workItemOf(thread.first.author, change.to.id) });
-    }
-  }
-  return found;
-}
-const ROUTED_KINDS = new Set(["wake", "resume", "new-session"]);
 
 // ---- The session's record of what it was shown ----
 
