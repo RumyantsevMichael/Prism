@@ -18,6 +18,8 @@ const OTHER_SESSION = "5b1d7e2a-0000-4a8e-9d21-7f0c3b9e4a16";
 // A resumed session that keeps running, so the test sees one start and no second one.
 const HOLD = { claude: [{ hold: "forever" }] };
 const resumes = (s, id = CLAUDE_SESSION) => s.starts().filter((entry) => entry.argv.includes(id));
+// Every resume is itself a claude run, so a new session is a claude run that resumes no session.
+const freshRuns = (s, id = CLAUDE_SESSION) => s.runs("claude").filter((run) => !run.argv.includes(id));
 
 test("clauses 7 and 9: a reply's targets name the note's session first, and Reply resumes that session under its own id in the same press", { skip: posixOnly }, async (context) => {
   const { s, review, agent, note, holder } = await replyProject(context, { plans: HOLD });
@@ -39,7 +41,7 @@ test("clauses 7 and 9: a reply's targets name the note's session first, and Repl
   assert.equal(typeof delivery.at, "string");
   await pause(1000, "a continued reply must not be continued again, which no event signals");
   assert.equal(resumes(s).length, 1, "exactly one resume");
-  assert.equal(s.runs("claude").length, 0, "no new session starts beside it");
+  assert.equal(freshRuns(s).length, 0, "no new session starts beside it");
 });
 
 test("clause 10: a reply sent to a new orchestration session starts one for the note's work item, and the reply waits for it", { skip: posixOnly }, async (context) => {
