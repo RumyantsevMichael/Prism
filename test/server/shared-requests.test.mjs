@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -120,6 +121,10 @@ test("a GET that arrives after an applied action computes afresh while an identi
   removeLast(context, parent);
   const root = path.join(parent, "project");
   await mkdir(path.join(root, ".prism"), { recursive: true });
+  // An answer records who gave it, so the checkout names its author rather than relying on the runner's global Git settings.
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root, stdio: "pipe" });
+  execFileSync("git", ["config", "user.name", "Ada Reviewer"], { cwd: root, stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "ada@example.com"], { cwd: root, stdio: "pipe" });
   await mkdir(path.join(parent, "store"));
   await writeFile(path.join(root, ".prism/workflow.md"), "## Paths\n- Requirements: docs/requirements\n- Plans: docs/plans\n- Roadmap: docs/roadmap.md\n\n## Workspace\n- Store: ../store\n- Repository: project\n");
   await updateInitiative({ projectRoot: root, initiative: "reports", expectedRevision: null, operations: [{ op: "create", slug: "reports", title: "Reports", requirements: [`${REQUIREMENT}#1`] }] });
