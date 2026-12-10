@@ -64,7 +64,8 @@ export function onStoreEntriesDropped(listener: (base: string, relatives: string
 }
 
 // git is null while the store's HEAD is unknown, which no later stamp equals.
-type Stamp = { git: string | null; token: string };
+// The stamp of HEAD and the write token, and the loose ref file of HEAD's branch that the stamp looked at, or null when HEAD is detached or unknown.
+type Stamp = { git: string | null; token: string; refFile: string | null };
 const bigStamp = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint } | null) => info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` : "missing";
 const statOf = (target: string) => lstat(target, { bigint: true }).catch(() => null);
 
@@ -130,37 +131,49 @@ class Layer implements StoreReads {
 
   // The stamp of the store's HEAD, its branch's ref, and the packed refs, by lstat, reading the HEAD file only when it changed,
   // in the Git directory that .git is or that a gitdir file there names, as in a worktree or submodule;
-  // null while HEAD is unknown, such as a link, a special file, or a file too large to be Git's, which is never opened.
-  async #gitStamp(): Promise<string | null> {
+  // null while HEAD is unknown, such as a link, a special file, or a file too large to be Git's, which is never opened;
+  // with it, the path of the branch's loose ref file in the common Git directory, or null when HEAD is detached or unknown.
+  async #gitStamp(): Promise<{ git: string | null; refFile: string | null }> {
+    const unknown = (git: string | null) => ({ git, refFile: null });
     const dot = path.join(this.base, ".git");
     const dotInfo = await statOf(dot);
-    if (!dotInfo) return "missing";
+    if (!dotInfo) return unknown("missing");
     const dir = dotInfo.isDirectory() ? dot : dotInfo.isFile() ? await gitDirOf(this.base, dot, "gitdir") : null;
-    if (dir === null) return null;
+    if (dir === null) return unknown(null);
     // A worktree keeps its HEAD in its own Git directory and its branches in the common one.
     const common = dir === dot ? dot : (await statOf(path.join(dir, "commondir")) ? await gitDirOf(dir, path.join(dir, "commondir"), null) : dir);
-    if (common === null) return null;
+    if (common === null) return unknown(null);
     const headInfo = await statOf(path.join(dir, "HEAD"));
-    if (!headInfo) return "missing";
-    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return null;
+    if (!headInfo) return unknown("missing");
+    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return unknown(null);
     const headStamp = `${dir}:${bigStamp(headInfo)}`;
     if (this.#headFile?.stamp !== headStamp) {
       const text = await readGitFile(path.join(dir, "HEAD"));
-      if (text === null) return null;
+      if (text === null) return unknown(null);
       const ref = /^ref: (refs\/[^\s]+)\s*$/.exec(text)?.[1] ?? null;
       this.#headFile = { stamp: headStamp, ref: ref && !ref.split("/").includes("..") ? ref : null };
     }
     const ref = this.#headFile.ref;
-    const refStamp = ref ? bigStamp(await statOf(path.join(common, ...ref.split("/")))) : "detached";
-    return `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}`;
+    const refPath = ref ? path.join(common, ...ref.split("/")) : null;
+    const refStamp = refPath ? bigStamp(await statOf(refPath)) : "detached";
+    // Only a branch is kept in the common Git directory, so only a branch's file names HEAD's commit; any other ref is asked of Git.
+    const refFile = ref?.startsWith("refs/heads/") ? refPath : null;
+    return { git: `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}`, refFile };
   }
 
   async #stamp(): Promise<Stamp> {
-    const [git, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
-    return { git, token };
+    const [{ git, refFile }, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
+    return { git, token, refFile };
   }
 
-  async #headNow(): Promise<string | null> {
+  // The commit that HEAD names: read from the branch's loose ref file when it holds one object id, which Git replaces whole by a rename,
+  // so a moved HEAD starts no Git process and sends no request to a running reader; Git is asked for a packed, reftable, or detached HEAD, or a ref file that is not one object id.
+  async #headNow(refFile: string | null): Promise<string | null> {
+    if (refFile !== null) {
+      const text = await readGitFile(refFile);
+      const id = text === null ? null : /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?=(?:\r?\n)?$)/.exec(text)?.[0];
+      if (id) return id;
+    }
     if (!storeGit) return null;
     return storeGit.head(this.base).catch(() => null);
   }
@@ -184,7 +197,7 @@ class Layer implements StoreReads {
       let moved = seen !== null && seen.token !== stamp.token && stamp.token !== this.#ownToken;
       if (seen === null || seen.git === null || seen.git !== stamp.git) {
         // An unknown HEAD is not asked of Git, which would read the same file, and drops every entry.
-        const head = stamp.git === null ? null : await this.#headNow();
+        const head = stamp.git === null ? null : await this.#headNow(stamp.refFile);
         if (head !== this.#head || head === null) {
           // At the first look nothing was kept from before it, unless a read ran around the check, whose entries are dropped.
           if (this.#head !== undefined || this.#kept()) {
@@ -220,8 +233,8 @@ class Layer implements StoreReads {
       this.#drop(dropped);
       this.#bump();
       this.#head = after;
-      const git = await this.#gitStamp();
-      if (this.#seen) this.#seen = { ...this.#seen, git };
+      const { git, refFile } = await this.#gitStamp();
+      if (this.#seen) this.#seen = { ...this.#seen, git, refFile };
     });
   }
 
@@ -333,7 +346,7 @@ class Layer implements StoreReads {
 
 const notRegular = (name: string) => new StoreReadError("invalid_path", `The store file ${name} is not a regular file, such as a folder, pipe, or device, which Prism does not open as a file.`);
 
-// Git's HEAD, gitdir, and commondir files hold one line, far below this bound.
+// Git's HEAD, gitdir, commondir, and loose ref files hold one line, far below this bound.
 const GIT_FILE_BOUND = 4096;
 
 // A small Git file read only when it is a regular file within the bound, opened without following a link or blocking, or null when it is not.

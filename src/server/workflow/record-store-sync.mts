@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
-import { configureStoreGit, storeSynced } from "./store-reads.mjs";
+import { configureStoreGit, storePathsWritten, storeSynced } from "./store-reads.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -1134,15 +1134,14 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
 export async function prepareStoreFiles(base: string) {
   if (!(migrated.has(base) || await rawFilesRecorded(base))) {
     await mkdir(syncPath(base), { recursive: true });
-    // A migration rewrites files on disk without moving HEAD, so the store read layer drops every file it kept of the store.
-    try { await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs }); }
-    finally { if (migrated.has(base)) storeSynced(base, null); }
+    // A migration rewrites files on disk without moving HEAD; each rewrite goes through an atomic write, which the store read layer observes,
+    // so the layer reads again only the files rewritten and keeps every other entry and the HEAD it saw.
+    await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
   }
   if (adopted.has(base)) return;
   await mkdir(syncPath(base), { recursive: true });
-  // An adoption writes files back from the branch without moving HEAD, so the layer drops every file it kept of the store too.
-  try { await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs }); }
-  finally { if (adopted.has(base)) storeSynced(base, null); }
+  // An adoption writes files back from the branch without moving HEAD, and tells the layer of each file it writes or removes, so the layer reads only those again.
+  await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
 
 // The clones this process adopted, or found a disk record of its own version in, so it checks each once,
@@ -1195,7 +1194,8 @@ async function adoptClone(base: string) {
         await mkdir(path.dirname(copy), { recursive: true });
         await copyFile(target, copy);
         saved.push(file);
-        if (next) await writeAtomically(target, next); else await rm(target, { force: true });
+        if (next) await writeAtomically(target, next);
+        else { try { await rm(target, { force: true }); } finally { storePathsWritten([target]); } }
         return;
       }
       if (await lstat(target).catch(() => null)) return;
@@ -1475,6 +1475,8 @@ async function keepUnreceivedFiles(base: string, previous: any, branch: Map<stri
         if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
       } finally {
         await rm(temporary, { force: true });
+        // A file written back changes what values derived from the store hold, so the store read layer hears of it as of any other write.
+        storePathsWritten([target]);
       }
     }
     restored.push(...unreceived);
@@ -1501,7 +1503,7 @@ async function keepUnreceivedFiles(base: string, previous: any, branch: Map<stri
           return;
         }
         if (next) await writeAtomically(target, bytes);
-        else await rm(target, { force: true });
+        else { try { await rm(target, { force: true }); } finally { storePathsWritten([target]); } }
         (next ? restored : unapplied).push(file);
       };
       if (isGuardedFile(file)) await replace();

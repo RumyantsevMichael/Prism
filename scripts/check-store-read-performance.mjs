@@ -167,8 +167,8 @@ async function generate(scratch, settings, syncs) {
   // The plans fill the store up to its size, counted from the files the remote holds, leaving room for the one file each change adds.
   const held = git(storeA, "ls-files").split("\n").filter(Boolean).length;
   const plans = Math.max(0, settings.files - held);
-  for (let from = 0; from < plans; from += 200) {
-    await write(Array.from({ length: Math.min(200, plans - from) }, (_, offset) => {
+  for (let from = 0; from < plans; from += 50) {
+    await write(Array.from({ length: Math.min(50, plans - from) }, (_, offset) => {
       const n = from + offset;
       return { op: "write", path: `docs/plans/store/area-${Math.floor(n / 50)}/plan-${n}.md`, content: plan(n, plans), expectedVersion: null };
     }));
@@ -384,10 +384,6 @@ async function serve(projectRoot, base) {
   syncBuiltinESMExports();
   const syncs = await import(dist("workflow/record-store-sync.mjs"));
   syncs.configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15, pullOnRead: false });
-  // The server prepares a clone's files once per process at its first record access, which drops every entry the read layer kept of the store, as a start does.
-  // The clone is prepared before the server starts, so the warm reads come after that drop: a file that the server reads again only on a timer,
-  // such as the registration that the repository name check rereads once its trust of 5 s ends, is then kept, and a read after a sync is never a first read since the start.
-  await syncs.prepareStoreFiles(base);
   const { startReviewServer } = await import(dist("review/review-server.mjs"));
   let grantUrl = null;
   const review = await startReviewServer({ projectRoot, openBrowser: async (url) => { grantUrl = url; return true; } });
