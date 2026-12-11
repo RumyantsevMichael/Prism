@@ -7,21 +7,17 @@ Agents open it for design and correctness reviews, and you can answer recorded q
 
 Prism opens the browser when a design waits for your approval or a question waits for your answer.
 Repeated viewer requests update that session instead of opening another browser tab.
-Ask the agent to open the viewer at any time during an active session.
-
-Start a review from a Prism checkout when no agent session is active:
-
-```bash
-node dist/server/cli.mjs review
-node dist/server/cli.mjs review docs/requirements/reports.md
-```
+To open it yourself, run Prism's `open` skill in your agent: type `/prism:open` in Claude Code, or `$` and choose `open` from Prism in Codex.
+Any other agent opens it when you ask it to open Prism.
+Name an artifact after the command, such as `/prism:open docs/requirements/reports.md`, to open it as a tab.
 
 The browser opens on Attention, or on the artifact you name, and later visits restore the tabs you left open.
+Without an agent, run `node "<plugin folder>/dist/server/cli.mjs" review` in the project, or `node dist/server/cli.mjs review` from a Prism checkout.
 
 Your [personal setting](workflow.md#personal-settings) `reviewBrowser` chooses the browser, and its default `auto` uses the internal browser in desktop sessions and the system browser in CLI sessions.
 Set it to `internal` or `external` to override this choice.
 The agent opens the internal browser on a review URL that carries no grant, so that tab can only read, as [Which tabs can make changes](#which-tabs-can-make-changes) explains.
-Answer in a tab that can make changes instead: ask the agent to present the review, which opens the system browser, or run `prism review` in the project, on this or any machine that shares the records.
+Answer in a tab that can make changes instead: run `/prism:open` or ask the agent to present the review, which opens the system browser, on this or any machine that shares the records.
 The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains.
 When the selected browser is unavailable, Prism presents the URL and source artifacts.
 
@@ -175,7 +171,7 @@ Claims are read-only in the browser.
 
 A banner appears when the review server stops responding, and it clears when the connection returns.
 When the server stays silent for about 15 seconds, the banner says that the review app stopped and the page is no longer live, and actions that need the server say so instead of failing silently.
-A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `node dist/server/cli.mjs review` from a Prism checkout.
+A restarted app uses a new link, so run `/prism:open` or ask the agent to open Prism to get one.
 Opening an old link after a restart, or the app's port without a link, shows a page that says the link no longer works; it cannot list your projects, because the link is what keeps other users of the computer from reading them.
 The app's own address opens the workspace an agent session used most recently, and a link to a workspace or checkout the app no longer lists opens that workspace too, with a notice to choose another from the workspace switcher; with no workspace yet, it opens the page that offers to add one.
 The page keeps checking and recovers on its own when the same app or its upgraded successor answers.
