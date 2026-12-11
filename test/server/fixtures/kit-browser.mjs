@@ -200,7 +200,7 @@ export function reviewUrl(base, ref) {
   return `${base}/review?artifact=${encodeURIComponent(ref)}`;
 }
 
-const HARNESSES = { "Claude Code": "claude-code", Codex: "codex" };
+const HARNESSES = { "Claude Code": "claude-code", Codex: "codex", Antigravity: "antigravity" };
 /**
  * Writes a claim record for a slice of a project, as a Prism server writes one: live for `minutesLeft`, or lapsed `minutesLeft` minutes ago when it is negative.
  * A host of Claude Code or Codex is written as the harness identifier this release records, and any other host as the host an earlier release wrote from its client's name.

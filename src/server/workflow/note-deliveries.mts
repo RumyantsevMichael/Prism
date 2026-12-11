@@ -392,7 +392,7 @@ async function reach(projectRoot: string, session: string, subject: any, env: No
       return { state: "pending", reason: `Prism resumed its launched session on ${hostLabel()}; it reads the note with its next Prism call.` };
     } catch (error) { return refused(error); }
   }
-  if (kept.host !== "claude-code" && kept.host !== "codex") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
+  if (kept.host !== "claude-code" && kept.host !== "codex" && kept.host !== "antigravity") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
   if (!kept.sessionId) return { state: "not-reached", reason: "Prism kept no session id for it, so it cannot resume it." };
   const host = await resolveHost(kept.host, env);
   if (!host?.available) return { state: "not-reached", reason: host?.reason ?? `${kept.host} was not found on this computer.` };

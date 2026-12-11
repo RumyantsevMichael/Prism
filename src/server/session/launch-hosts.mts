@@ -37,6 +37,14 @@ export const HOSTS = Object.freeze([
       args: Object.freeze(["app-server"]),
       client: Object.freeze({ clientInfo: Object.freeze({ name: "prism-options", version: "1" }), capabilities: Object.freeze({ experimentalApi: true }) })
     })
+  }),
+  Object.freeze({
+    host: "antigravity",
+    label: "Antigravity",
+    executable: "agy",
+    optionsRead: Object.freeze({
+      args: Object.freeze(["acp"])
+    })
   })
 ]);
 
@@ -51,7 +59,16 @@ export const STRIPPED_VARIABLES = Object.freeze([
   "CLAUDE_PROJECT_DIR",
   "CLAUDE_PLUGIN_ROOT",
   "CLAUDE_PLUGIN_DATA",
-  "CODEX_THREAD_ID"
+  "CODEX_THREAD_ID",
+  "ANTIGRAVITY_CONVERSATION_ID",
+  "ANTIGRAVITY_SESSION_ID",
+  "ANTIGRAVITY_PLUGIN_ROOT",
+  "ANTIGRAVITY_PLUGIN_DATA",
+  "ANTIGRAVITY_REMOTE",
+  "JETSKI_REMOTE_AGENT",
+  "JULES_SESSION_ID",
+  "PLUGIN_ROOT",
+  "PLUGIN_DATA"
 ]);
 
 // Claude Code decides what it can in its auto mode and sends Prism each permission prompt that it still asks, as a can_use_tool
@@ -320,6 +337,10 @@ export function hostArguments({ host, hostSessionId, resume, coordinator = null,
     return ["-p", "--verbose", resume ? "--resume" : "--session-id", hostSessionId, ...(readOnly(access) ? claudeReadOnly(deniedOf(deniedRoots), requiredConfig(mcpConfig)) : [...CLAUDE_FLAGS, "--append-system-prompt", LAUNCH_NOTE]), ...(model === null ? [] : ["--model", model]), ...(effort === null ? [] : ["--effort", effort])];
   }
   if (host === "codex") return ["app-server"];
+  if (host === "antigravity") {
+    if (readOnly(access)) throw new Error("Antigravity does not support read-only format migration runs yet.");
+    return ["acp"];
+  }
   if (acp) return [...acp.args];
   throw new Error(`Unknown host ${host}.`);
 }
@@ -506,6 +527,7 @@ export function resumeCommandOf(host: string, hostSessionId: unknown, env: NodeJ
   if (!validHostSessionId(hostSessionId)) return null;
   if (host === "claude-code") return `claude --resume ${hostSessionId}`;
   if (host === "codex") return `codex resume --sandbox ${readOnly(access) ? "read-only" : CODEX_POLICY.sandbox} ${hostSessionId}`;
+  if (host === "antigravity") return `agy --conversation ${hostSessionId}`;
   const template = isAcpHost(host) ? acpHostDefinition(host, env)?.acp.resumeCommand : null;
   return template ? template.replaceAll("{session}", hostSessionId) : null;
 }
@@ -727,20 +749,24 @@ export function hostConversation(host: string, { initiative = null, migrationRun
     inputOpen = false;
     closeInput();
   };
-  if (host !== "claude-code" && host !== "codex" && !acp) throw new Error(`Unknown host ${host}.`);
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity" && !acp) throw new Error(`Unknown host ${host}.`);
+  if (host === "antigravity" && readOnly(access)) throw new Error("Antigravity does not support read-only format migration runs yet.");
   // Prism's own runs never run on an ACP agent, so its conversation always serves an initiative.
-  if (acp && typeof initiative !== "string") throw new Error("An ACP agent runs only an initiative's orchestration.");
+  if (host !== "antigravity" && acp && typeof initiative !== "string") throw new Error("An ACP agent runs only an initiative's orchestration.");
   const handle = host === "claude-code" ? claudeHandler() : host === "codex" ? codexHandler() : acpConversation({
-    label: acp!.label,
-    autoMode: acp!.autoMode,
-    initiative: initiative as string,
+    label: acp?.label ?? "Antigravity",
+    autoMode: acp?.autoMode ?? null,
+    pluginBacked: host === "antigravity",
+    initiative,
     checkout,
     hostSessionId,
     resume,
     coordinator: coordinatorOf(coordinator),
     answeredGate,
-    env: acp!.env,
-    launch: acp!.launch,
+    asker,
+    askerAnswered,
+    env: acp?.env ?? process.env,
+    launch: acp?.launch ?? null,
     facts,
     write,
     close,

@@ -2094,7 +2094,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       }
     } else if (route === "/api/launches" && request.method === "GET") {
       // Every launched session of this machine that shares this checkout's record store; reading needs no write session.
-      sendJson(response, 200, await listLaunches({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listLaunches({ projectRoot, env: actionEnv }));
     } else if (route === "/api/run-options" && request.method === "GET") {
       // A read starts a host process, so only the page's write session may ask, and a refused query starts nothing.
       if (!writableRequest(request)) {
@@ -2102,7 +2102,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         return;
       }
       try {
-        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, process.env), checkout: projectRoot, env: process.env }));
+        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, actionEnv), checkout: projectRoot, env: actionEnv }));
       } catch (error) {
         if (error?.name !== "RunOptionsError") throw error;
         sendJson(response, error.status, { code: error.code, message: error.message, ...(error.field ? { field: error.field } : {}) });
@@ -2110,22 +2110,22 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/coding-agents" && request.method === "GET") {
       // The registry state, the registry agents for this computer with their install and update marks, and the installed and declared
       // ACP agents with their launch availability, which stay listed while the registry is down; reading needs no write session.
-      sendJson(response, 200, await listCodingAgents({ env: process.env }));
+      sendJson(response, 200, await listCodingAgents({ env: actionEnv }));
     } else if (route === "/api/agents" && request.method === "GET") {
       // Every agent once: this computer's launched sessions and the workspace's claims that none of them holds; reading needs no write session.
-      sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listAgents({ projectRoot, env: actionEnv }));
     } else if (route === "/api/mention-sessions" && request.method === "GET") {
       // The sessions a note may mention, each with its holder id, for the mention picker alone: only the page's write session, which writes the mention, may read them.
       if (!writableRequest(request)) {
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listMentionSessions({ projectRoot, env: actionEnv }));
     } else if (route === "/api/project-settings" && request.method === "GET") {
       // A workspace of the review app reads its settings from its store and from the clones Prism keeps; a session server reads the project-wide settings
       // and every checkout of the store this machine records, each named by its id. Reading needs no write session.
-      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
-      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: actionEnv }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: actionEnv }));
     } else if (route === "/api/component-dependencies" && request.method === "GET") {
       // A workspace repository's derived component dependencies, read from Prism's clone at its default branch tip for the Edit component dialog; reading needs no write session.
       if (!workspace?.settings) {

@@ -713,8 +713,9 @@ function gateAsker(metadata: any, ticket: any = currentAntigravityCallTicket()) 
   return { harness: label, host, sessionId, cloud: environmentSessionLink(), launch };
 }
 
-// The calling client's host: the first supported host whose label's first word, such as Claude or Codex, the client's name contains.
+// The calling client's host: a verified Antigravity call ticket, else the first supported host whose label's first word, such as Claude, Codex, or Antigravity, the client's name contains.
 function clientHost() {
+  if (currentAntigravityCallTicket()) return "antigravity";
   const name = (clientName ?? "").toLowerCase();
   const found = HOSTS.find(({ label }) => name.includes(label.split(" ")[0].toLowerCase()));
   return found?.host ?? null;
