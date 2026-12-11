@@ -31,14 +31,16 @@ const DECLARATION = [
   `  - Test command: ${command("shared")}`,
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   ""
 ].join("\n");
+// billing depends on shared through its package.json, as Prism derives it at the tested commit.
+const manifest = (name, dependencies = []) => `${JSON.stringify({ name, version: "1.0.0", dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) }, null, 2)}\n`;
+const MANIFESTS = { "packages/shared/package.json": manifest("@shop/shared"), "packages/billing/package.json": manifest("@shop/billing", ["@shop/shared"]) };
 
 const verify = (root, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
 
 async function startedScope(context) {
-  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), requirements: ["r.md#2"] });
+  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), files: MANIFESTS, requirements: ["r.md#2"] });
   await writeFile(path.join(root, `docs/plans/${INITIATIVE}/slice.md`), "# Work\n\n## Contract\n1. Shared values.\n\n## Changes\n- change `packages/shared/index.mjs`: `shared` (§1)\n");
   await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "accept_design", slug: INITIATIVE, frozenTests: ["packages/shared/test/shared.test.mjs"], review: "none", component: "shared" }] }]);
   await update(root, [{ op: "accept_proposal", slug: INITIATIVE, reviewRequired: [] }]);

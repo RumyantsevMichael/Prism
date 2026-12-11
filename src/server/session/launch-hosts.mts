@@ -522,14 +522,17 @@ export function strippedEnvironment(env: NodeJS.ProcessEnv) {
 }
 
 /**
- * The environment of a run: the starter's own, without the host session variables, with PRISM_LAUNCH naming the launch,
+ * The environment of a run: the starter's own, without the host session variables and the starter's review app reachability, with PRISM_LAUNCH naming the launch,
  * only for a format migration run's launch with PRISM_MIGRATION_RUN naming the run and PRISM_MIGRATION_PROJECT its checkout,
  * and for an ACP agent's run with the environment of its declaration or install record.
  */
 export function hostEnvironment(env: NodeJS.ProcessEnv, launchId: string, migrationRun: string | null = null, project: string | null = null, acp: { env: Readonly<Record<string, string>> } | null = null) {
   // A migration run's Claude Code session also loads no claude.ai connector.
   const scoped = typeof migrationRun === "string" && migrationRun ? { [MIGRATION_SCOPE_VARIABLE]: migrationRun, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(typeof project === "string" && project ? { [MIGRATION_PROJECT_VARIABLE]: project } : {}) } : {};
-  return { ...strippedEnvironment(env), ...(acp ? acp.env : {}), PRISM_LAUNCH: launchId, ...scoped };
+  // A launched session runs under this machine's review app, so it reads that review app as reachable: it inherits neither the starter's
+  // cloud session flag nor its own reachability setting, which would make the session take a quoted answer the review app can give.
+  const { CLAUDE_CODE_REMOTE: _remote, PRISM_REVIEW_APP_REACHABLE: _reach, ...inherited } = strippedEnvironment(env);
+  return { ...inherited, ...(acp ? acp.env : {}), PRISM_LAUNCH: launchId, ...scoped };
 }
 
 /** Splits a byte stream into lines, dropping every line longer than maxBytes, MAX_LINE_BYTES unless given. */

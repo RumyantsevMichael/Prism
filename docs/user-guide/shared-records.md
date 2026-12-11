@@ -27,6 +27,8 @@ In a project without a record store, all of these files stay in the checkout, an
 
 Each file in the store belongs to a scope: the whole workspace, one repository, or one component of a repository, labeled `workspace`, `<repository>`, or `<repository>/<component>`.
 A checkout sees the workspace's files, its own repository's files, and the files of its repository's components, and the review browser shows each file's scope.
+A repository's components are the ones its configuration declares, each with a folder and a test command and no dependencies, and a component nested inside another's folder is a scope of its own, as [Components](workflow.md#components) describes.
+The **Edit component** dialog of the review browser's workspace settings shows the dependencies Prism derives for a component as a read-only **Depends on** list, as [Workspace settings](review-browser.md#workspace-settings) describes.
 A new file takes the scope that the agent names, else the scope that holds the nearest folder above it, else the workspace scope.
 An agent moves a file to another scope with the `move_scope` operation of `update_artifact`, which takes its status, comments, and notes with it.
 Two scopes can hold a file at the same path, such as `docs/ADRs/storage.md` in the workspace and in a repository; the agent then names the scope it means, and a read or change without one is refused with `artifact_ambiguous`, which lists both scopes.

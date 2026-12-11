@@ -590,6 +590,13 @@ function detailSheet({ head = "", title, body = "", className = "" }: { head?: s
   </article>`;
 }
 
+// How an answered or closed question ended: who resolved it, on what evidence, and, as a muted note, how far that is proven.
+function howItEnded(item: any) {
+  const words = item.resolution?.words;
+  if (!words) return "";
+  return `<div class="gate-block gate-ended"><p class="label-caps">How it ended</p><p>${escapeHtml(words.resolver)}</p><p>${escapeHtml(words.evidence)}</p><p class="muted">${escapeHtml(words.strength)}</p></div>`;
+}
+
 // Where an answered question stands, as its row in Answered says it.
 function answeredState(item: any) {
   const state = item.continuation?.state;
@@ -646,7 +653,7 @@ function answeredDetail(item: any, ctx: any) {
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
     // A taken answer already reached its session, so the card names that session instead of saying an agent will pick the answer up.
-    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`}`
+    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${howItEnded(item)}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as “go”.</p>`}`
   });
 }
 
@@ -695,17 +702,20 @@ export const continueFormOptions = {
   wording: (action: any) => ({ submit: { label: action.label, variant: "primary", tip: action.effect }, ready: true })
 };
 
-// A closed question shows the person's withdrawal, with any answer it kept as context, the browser answer, or the reason the agent gave when it
-// resolved the question without one.
+// A closed question shows the person's withdrawal, with any answer it kept as context, the browser answer, the choice an agent recorded
+// from the person's quoted words or a policy settled, or the reason the agent gave when it resolved the question without one, and then how it ended.
 function closedDetail(item: any, ctx: any) {
+  const choice = item.resolution?.outcome === "answered" ? item.resolution.choice ?? null : null;
   const outcome = isWithdrawn(item)
     ? `${badge("Withdrawn")}${item.answer ? ` <span>${escapeHtml(keptAnswer(item))}</span>` : ""}`
-    : item.answer ? given(item) : badge("Closed by the agent");
+    : item.answer ? given(item)
+    : choice ? badge(choiceLabel(item, choice), "success")
+    : badge("Closed by the agent");
   return detailSheet({
     className: `is-closed gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.closedAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `<p class="gate-given">${outcome}</p>${item.reason ? `<p class="muted">${escapeHtml(item.reason)}</p>` : ""}`
+    body: `<p class="gate-given">${outcome}</p>${item.reason ? `<p class="muted">${escapeHtml(item.reason)}</p>` : ""}${howItEnded(item)}`
   });
 }
 
@@ -1454,7 +1464,7 @@ export function render(container: any, entity: any, ctx: any) {
   ];
   const closed = earlier.map((item: any) => ({
     key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : item.resolution?.outcome === "answered" && item.resolution.choice ? choiceLabel(item, item.resolution.choice) : "Closed by the agent"].join(" · ")), end: shortTime(item.closedAt) },
     detail: closedDetail(item, ctx)
   }));
   const history = [{

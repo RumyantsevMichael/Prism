@@ -17,6 +17,7 @@ import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
 import { readProjectSettingsView } from "./project-settings-view.mjs";
 import { readWorkspaceSettings } from "./workspace-settings.mjs";
+import { componentDependencies } from "./component-dependencies-route.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -2125,6 +2126,14 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       // and every checkout of the store this machine records, each named by its id. Reading needs no write session.
       if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
       else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+    } else if (route === "/api/component-dependencies" && request.method === "GET") {
+      // A workspace repository's derived component dependencies, read from Prism's clone at its default branch tip for the Edit component dialog; reading needs no write session.
+      if (!workspace?.settings) {
+        sendJson(response, 404, { code: "repository_unknown", message: "Only a workspace of the review app reads a repository's component dependencies." });
+        return;
+      }
+      const answer = await componentDependencies({ access: workspace.settings, repository: url.searchParams.get("repository") ?? "", runtime: nativeSemanticRuntime });
+      sendJson(response, answer.status, answer.body);
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
