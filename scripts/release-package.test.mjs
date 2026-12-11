@@ -20,6 +20,8 @@ async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "prism-release-package-"));
   await write(root, ".claude-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
   await write(root, ".claude-plugin/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":"./","category":"workflow"}]}\n');
+  await write(root, ".antigravity-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
+  await write(root, "mcp_config.json", '{"mcpServers":{"prism-review":{"command":"node","args":["${PLUGIN_ROOT}/dist/server/mcp.mjs"]}}}\n');
   await write(root, ".agents/plugins/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":{"source":"local","path":"./"},"category":"Engineering"}]}\n');
   await write(root, "skills/demo/SKILL.md", "---\nname: demo\n---\n");
   await write(root, "dist/server/mcp.mjs", "export {};\n");
@@ -54,7 +56,7 @@ test("the package holds the tracked runtime files and a manifest naming the rele
     const out = path.join(root, "..", `${path.basename(root)}-package`);
     await buildPackage({ checkout: root, out, repository, tag: "v1.2.3", metadata });
     const listed = execFileSync("find", [".", "-type", "f"], { cwd: out, encoding: "utf8" }).split("\n").filter(Boolean).map(file => file.slice(2)).sort();
-    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".antigravity-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "mcp_config.json", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
     assert.ok(files(root).includes("src/server.mts"));
     assert.ok(!files(root).includes("dist/server/mcp.mjs"));
     assert.equal((await stat(path.join(out, "hooks/run"))).mode & 0o111, 0o111);
@@ -110,7 +112,7 @@ test("a package commit continues the package line and leaves the checkout untouc
     const second = commitPackage(root, out, { parent: first, message: "chore: package 1.2.4" });
     assert.equal(git(root, "rev-parse", `${second}^`), first);
     assert.equal(git(root, "status", "--porcelain"), status);
-    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".antigravity-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "mcp_config.json", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
     assert.match(git(root, "ls-tree", first, "hooks/run"), /^100755 /);
     await rm(out, { recursive: true, force: true });
   } finally { await cleanup(); }

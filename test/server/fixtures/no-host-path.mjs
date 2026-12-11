@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// No test may start a real Claude Code, Codex, or coding agent, or show a real native dialog: a launch, a resume, or a read of a host's
+// No test may start a real Claude Code, Codex, Antigravity, or coding agent, or show a real native dialog: a launch, a resume, or a read of a host's
 // run options resolves its host on PATH, and a confirmation its dialog program, and on a developer's machine or in a cloud container
 // that finds the real one, which starts a real session or asks the person. Imported first by every test run, this takes each PATH
 // folder that holds one of those programs out of PATH; on a POSIX system a folder of links to its other executables takes its place,
@@ -13,12 +13,12 @@ import { fileURLToPath } from "node:url";
 // PATH; there the confirmation itself runs no dialog program outside the temporary directory under Node's test runner.
 
 /** The hosts that Prism runs itself. */
-export const HOST_NAMES = Object.freeze(["claude", "codex"]);
+export const HOST_NAMES = Object.freeze(["claude", "codex", "agy"]);
 /** The native dialog programs of Linux and macOS that a confirmation runs. */
 export const DIALOG_NAMES = Object.freeze(["osascript", "zenity", "kdialog"]);
 /** Well-known ACP adapters and agents, among them every agent that the registry fixtures name, which a declaration could name bare. */
 export const AGENT_NAMES = Object.freeze([
-  "claude-agent-acp", "claude-code-acp", "codex-acp", "gemini", "opencode", "goose", "qwen", "cursor-agent", "copilot", "kiro-cli",
+  "claude-agent-acp", "claude-code-acp", "codex-acp", "agy_acp_server", "gemini", "opencode", "goose", "qwen", "cursor-agent", "copilot", "kiro-cli",
   "auggie", "fast-agent", "fast-agent-acp"
 ]);
 const WINDOWS_SUFFIXES = [".exe", ".cmd", ".bat", ".ps1"];

@@ -284,7 +284,115 @@ jobs:
 
       - name: Check manifest versions
         run: |
-          node -e "const fs=require('fs'); const a=JSON.parse(fs.readFileSync('.claude-plugin/plugin.json')); const b=JSON.parse(fs.readFileSync('.codex-plugin/plugin.json')); if(a.version!==b.version) process.exit(1)"
+          node -e '
+            const fs = require("fs");
+            const manifests = [
+              ".claude-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+              ".antigravity-plugin/plugin.json"
+            ];
+            const versions = manifests.map(file => {
+              const value = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (typeof value !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value)) {
+                console.error(file + " must declare a semver version, not " + JSON.stringify(value));
+                process.exit(1);
+              }
+              return [file, value];
+            });
+            const expected = versions[0][1];
+            for (const [file, value] of versions) {
+              if (value !== expected) {
+                console.error("Manifest version mismatch: " + file + " has " + value + ", expected " + expected);
+                process.exit(1);
+              }
+            }
+            for (const file of [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"]) {
+              const marketplace = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (Object.hasOwn(marketplace, "version") || marketplace.plugins.some(entry => Object.hasOwn(entry, "version"))) {
+                console.error(file + " must not declare a version");
+                process.exit(1);
+              }
+            }'
+
+      - name: Validate Antigravity plugin manifest, MCP config, and root layout
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const fail = message => { console.error(message); process.exit(1); };
+            const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
+            // Root layout invariants (AGENTS.md & CONTRIBUTING.md)
+            if (fs.existsSync(".mcp.json")) fail("Root .mcp.json must not exist.");
+            if (fs.existsSync("bin")) fail("Root bin/ directory must not exist.");
+            const claudeEntries = fs.readdirSync(".claude-plugin").sort();
+            if (JSON.stringify(claudeEntries) !== JSON.stringify(["marketplace.json", "plugin.json"])) {
+              fail(".claude-plugin/ must contain only plugin.json and marketplace.json, found: " + claudeEntries.join(", "));
+            }
+            const agyEntries = fs.readdirSync(".antigravity-plugin").sort();
+            if (JSON.stringify(agyEntries) !== JSON.stringify(["plugin.json"])) {
+              fail(".antigravity-plugin/ must contain only plugin.json, found: " + agyEntries.join(", "));
+            }
+
+            // .antigravity-plugin/plugin.json strict schema check
+            const manifest = JSON.parse(fs.readFileSync(".antigravity-plugin/plugin.json", "utf8"));
+            if (!isObj(manifest)) fail(".antigravity-plugin/plugin.json must be a JSON object.");
+            const allowedManifestKeys = new Set([
+              "$schema", "name", "displayName", "version", "description", "logo",
+              "author", "homepage", "repository", "license", "keywords", "suggestedPrompts"
+            ]);
+            for (const key of Object.keys(manifest)) {
+              if (!allowedManifestKeys.has(key)) fail(".antigravity-plugin/plugin.json has unrecognized field: " + key);
+            }
+            if (manifest.$schema !== "https://antigravity.google/schemas/v1/plugin.json") fail("Invalid $schema in .antigravity-plugin/plugin.json.");
+            if (manifest.name !== "prism") fail("Invalid name in .antigravity-plugin/plugin.json.");
+            if (manifest.displayName !== "Prism") fail("Invalid displayName in .antigravity-plugin/plugin.json.");
+            if (typeof manifest.description !== "string" || !manifest.description.trim()) fail("Missing description in .antigravity-plugin/plugin.json.");
+            if (manifest.logo !== "./assets/icon.png" || !fs.existsSync(path.resolve(manifest.logo)) || !fs.statSync(path.resolve(manifest.logo)).isFile()) {
+              fail("Invalid or missing logo file in .antigravity-plugin/plugin.json: " + manifest.logo);
+            }
+            if (!isObj(manifest.author) || typeof manifest.author.name !== "string" || !manifest.author.name.trim()) {
+              fail("Invalid author in .antigravity-plugin/plugin.json.");
+            }
+            if (manifest.author.url !== undefined && (typeof manifest.author.url !== "string" || !manifest.author.url.startsWith("https://"))) {
+              fail("Invalid author.url in .antigravity-plugin/plugin.json.");
+            }
+            if (typeof manifest.homepage !== "string" || !manifest.homepage.startsWith("https://")) fail("Invalid homepage in .antigravity-plugin/plugin.json.");
+            if (typeof manifest.repository !== "string" || !manifest.repository.startsWith("https://")) fail("Invalid repository in .antigravity-plugin/plugin.json.");
+            if (manifest.license !== "Apache-2.0") fail("Invalid license in .antigravity-plugin/plugin.json.");
+            if (!Array.isArray(manifest.keywords) || manifest.keywords.length === 0 || manifest.keywords.some(k => typeof k !== "string" || !k.trim())) {
+              fail("Invalid keywords in .antigravity-plugin/plugin.json.");
+            }
+            if (!Array.isArray(manifest.suggestedPrompts) || manifest.suggestedPrompts.length === 0 || manifest.suggestedPrompts.some(p => typeof p !== "string" || !p.trim())) {
+              fail("Invalid suggestedPrompts in .antigravity-plugin/plugin.json.");
+            }
+
+            // Root mcp_config.json strict schema check
+            const mcp = JSON.parse(fs.readFileSync("mcp_config.json", "utf8"));
+            if (!isObj(mcp) || JSON.stringify(Object.keys(mcp)) !== JSON.stringify(["mcpServers"])) {
+              fail("mcp_config.json must contain only mcpServers.");
+            }
+            if (!isObj(mcp.mcpServers) || JSON.stringify(Object.keys(mcp.mcpServers)) !== JSON.stringify(["prism-review"])) {
+              fail("mcp_config.json must define only the prism-review server.");
+            }
+            const server = mcp.mcpServers["prism-review"];
+            if (!isObj(server)) fail("mcp_config.json prism-review entry must be an object.");
+            const allowedServerKeys = new Set(["command", "args", "timeoutSeconds", "env", "tools"]);
+            for (const key of Object.keys(server)) {
+              if (!allowedServerKeys.has(key)) fail("mcp_config.json prism-review has unrecognized field: " + key);
+            }
+            if (server.command !== "node") fail("mcp_config.json prism-review.command must be node.");
+            if (!Array.isArray(server.args) || JSON.stringify(server.args) !== JSON.stringify(["${PLUGIN_ROOT}/dist/server/mcp.mjs"])) {
+              fail("mcp_config.json prism-review.args must be [\"${PLUGIN_ROOT}/dist/server/mcp.mjs\"].");
+            }
+            if (!fs.existsSync("dist/server/mcp.mjs")) fail("Built dist/server/mcp.mjs missing for mcp_config.json target.");
+            if (server.timeoutSeconds !== 3600) fail("mcp_config.json prism-review.timeoutSeconds must be 3600.");
+            if (!isObj(server.env) || server.env.NODE_USE_ENV_PROXY !== "1" || server.env.PRISM_TOOL_TIMEOUT_MS !== String(server.timeoutSeconds * 1000)) {
+              fail("mcp_config.json prism-review.env must set NODE_USE_ENV_PROXY=1 and PRISM_TOOL_TIMEOUT_MS=3600000.");
+            }
+            if (!isObj(server.tools) || !isObj(server.tools.wait_for_user_gate) || server.tools.wait_for_user_gate.background !== "always") {
+              fail("mcp_config.json prism-review.tools.wait_for_user_gate.background must be \"always\".");
+            }'
 
       # main holds no built runtime, so a catalog entry that installs this repository would install a plugin that cannot start.
       - name: Check that both catalog entries pin a release package

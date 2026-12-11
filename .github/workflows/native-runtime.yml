@@ -11,7 +11,7 @@ on:
         required: true
         type: string
   pull_request:
-    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', '.claude-mcp.json', '.codex-mcp.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
+    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', '.claude-mcp.json', '.codex-mcp.json', '.antigravity-plugin/**', 'mcp_config.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
