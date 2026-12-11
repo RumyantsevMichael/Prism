@@ -48,6 +48,7 @@ import {
   hostAvailability,
   initiativeRunning,
   launchEndReason,
+  launchGone,
   launchRunStatus,
   launchRunningMessage,
   LaunchError,
@@ -1058,12 +1059,16 @@ function deliveryContinued(record: any, launchEnded: string | null = null) {
   return null;
 }
 
-// Why the launched session that a delivery's started continuation on this computer waits on ended while the delivery is still pending, or null while it runs, the delivery was read, or this computer holds no such launch.
+// Why the launched session that a delivery's started continuation on this computer waits on ended while the delivery is still pending, also once its ended launch was cleaned up, or null while it runs or the delivery was read.
 async function startedLaunchEnded(record: any, delivery: any, env: NodeJS.ProcessEnv): Promise<string | null> {
   if (effectiveState(record) !== "started" || !record.launch || delivery?.state !== "pending") return null;
   if (record.machine.id !== (await thisMachine(env).catch(() => null))?.id) return null;
-  return launchEndReason({ id: record.launch, env }).catch(() => null);
+  const reason = await launchEndReason({ id: record.launch, env }).catch(() => null);
+  if (reason !== null) return reason;
+  return (await launchGone({ id: record.launch, env }).catch(() => false)) ? LAUNCH_GONE : null;
 }
+
+const LAUNCH_GONE = "The session that continued it is no longer on this computer.";
 
 const DELIVERY_CHANGED = "The reply's continuation changed since the page read it; read it again.";
 

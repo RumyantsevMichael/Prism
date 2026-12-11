@@ -414,6 +414,12 @@ export async function launchEndReason({ id, env = process.env }: any) {
   return view.reason ?? (view.state === "stopped" ? `${view.hostLabel} was stopped.` : `${view.hostLabel} ended with ${exit}.`);
 }
 
+/** Whether a launch with a valid id is no longer held on this machine, as after its folder was cleaned up once it ended. */
+export async function launchGone({ id, env = process.env }: any) {
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return false;
+  return !(await readLaunchRecord(launchFolder(env, id)));
+}
+
 /** Whether a session of the format migration run, in the record store of projectRoot, runs on this machine. */
 export async function migrationRunRunning({ projectRoot, migrationRun, env = process.env }: any) {
   const store = await storeLocation(await realpath(projectRoot));
