@@ -13,7 +13,7 @@ Prism has coding agents build from requirements you approved and decisions you r
 It works with Claude Code, Codex, and agents that speak the Agent Client Protocol (ACP).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/f54c5324-1c9c-4191-b348-3411ef65943e">
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/083ca5e4-114f-47bd-82d6-77d78c6ac694">
   <img alt="A work item in the app: its rationale, the work it needs and unblocks, the requirement sections it implements, and its slices with the agents on them" src="https://github.com/user-attachments/assets/de48d8c0-b8d9-4f08-9452-64791f05fe75" width="100%">
 </picture>
 
@@ -40,8 +40,8 @@ Prism keeps that part.
   Requirements and decisions that cover more than one repository are kept once, and the app shows the work of all of them together.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/083ca5e4-114f-47bd-82d6-77d78c6ac694">
-  <img alt="Attention: an approval waits on a changed requirement, and the side panel shows the document with its changes since the accepted version and the agent's note on them" src="https://github.com/user-attachments/assets/6f70dc53-ed84-4af8-9764-798606badcc1" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/6f70dc53-ed84-4af8-9764-798606badcc1">
+  <img alt="Attention: an approval waits on a changed requirement, and the side panel shows the document with its changes since the accepted version and the agent's note on them" src="https://github.com/user-attachments/assets/f54c5324-1c9c-4191-b348-3411ef65943e" width="100%">
 </picture>
 
 <picture>
